@@ -1,0 +1,898 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { HerdrAgentStartupBlockedError } from '../../src/main/herdr/screen-state/index.ts'
+import { deliverManagedTerminalText } from '../../src/main/herdr/terminal-lifecycle/index.ts'
+import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
+import { ProjectMemoryService } from '../../src/main/projects/memory-service.ts'
+import { ProjectOrchestrator } from '../../src/main/projects/orchestrator.ts'
+import { ProjectRpcAuthService } from '../../src/main/projects/rpc-auth.ts'
+import type {
+  ProjectRuntimeEvent,
+  ProjectRuntimeHerdrHost,
+} from '../../src/main/projects/runtime-helpers.ts'
+import { ProjectSleepPolicy } from '../../src/main/projects/sleep-policy.ts'
+import { ProjectStore } from '../../src/main/projects/store.ts'
+import { ProjectV3Harness } from '../../src/main/projects/v3-harness.ts'
+import type {
+  WakeTimerDriver,
+  WakeTimerHandle,
+} from '../../src/main/projects/wake-scheduler.ts'
+import type {
+  HerdrSleepState,
+  HerdrSnapshot,
+  HerdrTerminal,
+} from '../../src/shared/herdr.ts'
+import {
+  PROJECT_LABEL_KEY,
+  PROJECT_ROLE_LABEL_KEY,
+  PROJECT_THREAD_LABEL_KEY,
+  type ProjectTurnStatus,
+} from '../../src/shared/projects.ts'
+
+const AGY_FOLDER_TRUST_SCREEN = [
+  '  Do you trust the files in this folder?',
+  '',
+  '  /Users/dev/.vela/herdr-worktrees/repo-t1p3',
+  '',
+  '  > 1. Trust folder',
+  '    2. Trust parent folder (/Users/dev/.vela/herdr-worktrees)',
+  "    3. Don't trust",
+  '',
+  '  Enter to confirm · Esc to cancel',
+].join('\n')
+
+const AGY_BOOTING_SCREEN = [
+  '  Antigravity CLI v1.6.6',
+  '  Loading workspace...',
+].join('\n')
+
+const AGY_READY_SCREEN = [
+  '  Antigravity CLI v1.6.6',
+  '────────────────────────────────────────────────────────',
+  '> Type your message or @path/to/file',
+  '────────────────────────────────────────────────────────',
+  '  ? for shortcuts',
+].join('\n')
+
+const CODEX_SIGN_IN_SCREEN = [
+  '  Welcome to Codex',
+  '  Sign in with ChatGPT',
+  '  > 1. Sign in with ChatGPT',
+  '    2. Provide your own API key',
+  '  Press Enter to continue',
+].join('\n')
+
+const CODEX_DRAFT_SCREEN = [
+  '  OpenAI Codex',
+  '› continue with the review',
+  '  100% context left · ? for shortcuts',
+].join('\n')
+
+const CODEX_READY_SCREEN = [
+  '  OpenAI Codex',
+  '› Ask Codex to do anything',
+  '  100% context left · ? for shortcuts',
+].join('\n')
+
+const AGY_MODEL_PICKER_SCREEN = [
+  '  Select Model',
+  '  > 1. Gemini Pro',
+  '    2. Gemini Flash',
+  '  esc Go Back',
+].join('\n')
+
+class FakeClockAndTimers {
+  nowMs = 1_700_000_000_000
+  private nextId = 1
+  private readonly scheduled = new Map<
+    number,
+    { dueAt: number; fn: () => void }
+  >()
+
+  readonly now = () => this.nowMs
+
+  readonly driver: WakeTimerDriver = {
+    setTimeout: (fn, delayMs) => {
+      const id = this.nextId++
+      this.scheduled.set(id, {
+        dueAt: this.nowMs + Math.max(0, delayMs),
+        fn,
+      })
+      return id as unknown as WakeTimerHandle
+    },
+    clearTimeout: (handle) => {
+      this.scheduled.delete(handle as unknown as number)
+    },
+  }
+
+  activeCount(): number {
+    return this.scheduled.size
+  }
+
+  async advanceBy(ms: number): Promise<void> {
+    const target = this.nowMs + ms
+    while (true) {
+      let earliestId: number | null = null
+      let earliestDue = Infinity
+      for (const [id, entry] of this.scheduled) {
+        if (entry.dueAt <= target && entry.dueAt < earliestDue) {
+          earliestDue = entry.dueAt
+          earliestId = id
+        }
+      }
+      if (earliestId === null) break
+      const entry = this.scheduled.get(earliestId)!
+      this.scheduled.delete(earliestId)
+      this.nowMs = entry.dueAt
+      entry.fn()
+      await flushAsync()
+    }
+    this.nowMs = target
+    await flushAsync()
+  }
+}
+
+async function flushAsync(ticks = 4): Promise<void> {
+  for (let i = 0; i < ticks; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+}
+
+async function waitUntil(
+  predicate: () => boolean,
+  label: string,
+  timeoutMs = 2_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (predicate()) return
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+  if (!predicate()) throw new Error(`Timed out waiting for: ${label}`)
+}
+
+const cleanupPaths: string[] = []
+const cleanupCallbacks: Array<() => Promise<void> | void> = []
+
+afterEach(async () => {
+  while (cleanupCallbacks.length > 0) {
+    await cleanupCallbacks.pop()!()
+  }
+  while (cleanupPaths.length > 0) {
+    rmSync(cleanupPaths.pop()!, { recursive: true, force: true })
+  }
+})
+
+type HarnessFixture = {
+  clock: FakeClockAndTimers
+  store: ProjectStore
+  sleepPolicy: ProjectSleepPolicy
+  harness: ProjectV3Harness
+  events: ProjectRuntimeEvent[]
+  turnStatuses: ProjectTurnStatus[]
+  backgroundErrors: unknown[]
+  sent: Array<{ terminal: string; text: string; force?: boolean }>
+  keysCalls: Array<{ terminal: string; keys: string[] }>
+  putCalls: Array<{ terminal: string; name: string }>
+  screens: Map<string, string>
+  terminals: Map<string, HerdrTerminal>
+  sleepingMap: Record<string, HerdrSleepState>
+  setSendErrorOnce: (err: unknown) => void
+  emitSnapshot: () => void
+  makeTerm: (input: {
+    address: string
+    engine: string
+    slug: string
+    role: 'main' | 'thread'
+    threadId?: string
+    state?: 'live' | 'finished'
+    statusState?: 'idle' | 'working' | 'blocked' | 'done' | 'error'
+    turn?: number
+  }) => HerdrTerminal
+}
+
+async function createFixture(opts?: {
+  pollIntervalMs?: number
+  timeoutMs?: number
+}): Promise<HarnessFixture> {
+  const dir = mkdtempSync(join(tmpdir(), 'vela-blocked-recovery-'))
+  cleanupPaths.push(dir)
+  const home = join(dir, 'home')
+  const agentDir = join(dir, 'vela')
+
+  const clock = new FakeClockAndTimers()
+  const store = new ProjectStore({ agentDir, now: clock.now })
+  const memoryService = new ProjectMemoryService({ store, now: clock.now })
+  const rpcAuth = new ProjectRpcAuthService({ agentDir, now: clock.now })
+  const worktreeService = new GitWorktreeService({ home })
+
+  const terminals = new Map<string, HerdrTerminal>()
+  const screens = new Map<string, string>()
+  const sleepingMap: Record<string, HerdrSleepState> = {}
+  const sent: Array<{ terminal: string; text: string; force?: boolean }> = []
+  const keysCalls: Array<{ terminal: string; keys: string[] }> = []
+  const putCalls: Array<{ terminal: string; name: string }> = []
+  const events: ProjectRuntimeEvent[] = []
+  const turnStatuses: ProjectTurnStatus[] = []
+  const backgroundErrors: unknown[] = []
+  const listeners = new Set<(snap: HerdrSnapshot) => void>()
+  let sendErrorOnce: unknown = null
+  let idSeq = 1
+  let disposed = false
+
+  const buildSnapshot = (): HerdrSnapshot => ({
+    connection: 'connected',
+    socketPath: '/tmp/test-hc.sock',
+    version: '0.1.24',
+    coreName: 'local',
+    features: [],
+    terminals: [...terminals.values()],
+    machines: [],
+    docs: {},
+    templates: [],
+    herdrAppAvailable: false,
+    sessionTitles: {},
+    ...(Object.keys(sleepingMap).length > 0 ? { sleeping: sleepingMap } : {}),
+  })
+
+  const makeTerm: HarnessFixture['makeTerm'] = (input) => {
+    const labels: Record<string, string> = {
+      [PROJECT_LABEL_KEY]: input.slug,
+      [PROJECT_ROLE_LABEL_KEY]: input.role,
+    }
+    if (input.role === 'thread' && input.threadId) {
+      labels[PROJECT_THREAD_LABEL_KEY] = input.threadId
+    }
+    const term: HerdrTerminal = {
+      address: input.address,
+      machine: null,
+      tab: '1',
+      pane: input.address,
+      name: `${input.slug}-${input.role}`,
+      cwd: home,
+      argv: [input.engine],
+      state: input.state ?? 'live',
+      engine: input.engine,
+      exit_code: input.state === 'finished' ? 0 : null,
+      signal: null,
+      reason: input.state === 'finished' ? 'exited' : null,
+      foreground: input.engine,
+      status: { state: input.statusState ?? 'idle', msg: '' },
+      turn: input.turn ?? 0,
+      created_at: new Date(clock.nowMs).toISOString(),
+      labels,
+    }
+    terminals.set(term.address, term)
+    return term
+  }
+
+  // Use a real class method for `readScreen` (matching `HerdrClient`) so any detached-method `this` loss fails fast.
+  class TestHerdrClient {
+    private readonly screenMap = screens
+    getSnapshot() {
+      return buildSnapshot()
+    }
+    async get(addr: string) {
+      return terminals.get(addr) ?? null
+    }
+    async run(): Promise<never> {
+      throw new Error('Unexpected run')
+    }
+    async send(addr: string, text: string, sendOpts?: { force?: boolean }) {
+      if (sendErrorOnce !== null) {
+        const err = sendErrorOnce
+        sendErrorOnce = null
+        throw err
+      }
+      sent.push({ terminal: addr, text, force: sendOpts?.force })
+      const term = terminals.get(addr)
+      if (term) {
+        term.status = { state: 'working', msg: '' }
+      }
+      return {
+        terminal: addr,
+        turn: term?.turn ?? 0,
+        started: true,
+        status: 'working',
+      }
+    }
+    async readScreen(addr: string) {
+      return {
+        terminal: addr,
+        text: this.screenMap.get(addr) ?? '',
+        lines: 24,
+        cols: 100,
+      }
+    }
+    async keys(addr: string, keys: string[]) {
+      keysCalls.push({ terminal: addr, keys })
+      return { terminal: addr, ok: true }
+    }
+    async put(addr: string, name: string) {
+      putCalls.push({ terminal: addr, name })
+      return {
+        terminal: addr,
+        path: `/tmp/uploads/${putCalls.length}-${name}`,
+        bytes: 4,
+      }
+    }
+    async label() {
+      return { terminal: '', labels: {} }
+    }
+  }
+
+  const herdr: ProjectRuntimeHerdrHost = {
+    terminalLifecycle: {
+      deliverText: (input) =>
+        deliverManagedTerminalText({ ...input, retryDelaysMs: [] }),
+    } as never,
+    client: new TestHerdrClient(),
+    worktreeService,
+    subscribeSnapshot: (listener) => {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+  }
+
+  const sleepPolicy = new ProjectSleepPolicy({
+    store,
+    herdrClient: herdr.client,
+    now: clock.now,
+  })
+  const orchestrator = new ProjectOrchestrator({
+    store,
+    launcher: {
+      launchMain: async () => {
+        throw new Error('unused')
+      },
+      spawnThread: async () => {
+        throw new Error('unused')
+      },
+      adoptTerminal: async () => {
+        throw new Error('unused')
+      },
+    } as never,
+    herdrClient: herdr.client,
+    sleepPolicy,
+    now: clock.now,
+  })
+
+  const harness = new ProjectV3Harness({
+    store,
+    memoryService,
+    rpcAuth,
+    herdr,
+    sleepPolicy,
+    getOrchestrator: () => orchestrator,
+    mintAndFlushToken: async () => 'tok_test',
+    getRemoteApiBaseUrl: () => null,
+    isDisposed: () => disposed,
+    emit: (ev) => {
+      events.push(ev)
+      if (ev.type === 'project_turn_state_changed') {
+        turnStatuses.push(ev.status)
+      }
+    },
+    reportBackgroundError: (cause) => backgroundErrors.push(cause),
+    idGenerator: () => `id${idSeq++}`,
+    now: clock.now,
+    launchMain: async () => {
+      throw new Error('unexpected launchMain')
+    },
+    spawnThread: async () => {
+      throw new Error('unexpected spawnThread')
+    },
+    proposeThreads: async () => {
+      throw new Error('unexpected proposeThreads')
+    },
+    resolveThread: async () => {
+      throw new Error('unexpected resolveThread')
+    },
+    v3Options: {
+      mcpServer: { enabled: false },
+      wakeScheduler: {
+        timers: clock.driver,
+        unstartedWakeGraceMs: 0,
+      },
+      blockedWakeRecovery: {
+        pollIntervalMs: opts?.pollIntervalMs ?? 1_000,
+        timeoutMs: opts?.timeoutMs ?? 60_000,
+        timers: clock.driver,
+      },
+    },
+  })
+
+  const emitSnapshot = () => {
+    const snap = buildSnapshot()
+    for (const listener of listeners) listener(snap)
+    harness.observeSnapshot(snap)
+  }
+
+  cleanupCallbacks.push(async () => {
+    disposed = true
+    await harness.dispose()
+    sleepPolicy.dispose()
+  })
+
+  return {
+    clock,
+    store,
+    sleepPolicy,
+    harness,
+    events,
+    turnStatuses,
+    backgroundErrors,
+    sent,
+    keysCalls,
+    putCalls,
+    screens,
+    terminals,
+    sleepingMap,
+    setSendErrorOnce: (err) => {
+      sendErrorOnce = err
+    },
+    emitSnapshot,
+    makeTerm,
+  }
+}
+
+async function seedProjectWithMainAndThread(fx: HarnessFixture, slug = 'demo') {
+  const project = await fx.store.createProject({
+    name: 'Demo',
+    slug,
+    repos: [],
+  })
+  fx.makeTerm({
+    address: 't1p1',
+    engine: 'codex',
+    slug: project.slug,
+    role: 'main',
+    statusState: 'idle',
+  })
+  await fx.store.updateProject(project.slug, {
+    mainTerminalAddress: 't1p1',
+  })
+  const threadId = 'thr_7a3a900922dd'
+  fx.makeTerm({
+    address: 't1p3',
+    engine: 'agy',
+    slug: project.slug,
+    role: 'thread',
+    threadId,
+    statusState: 'idle',
+  })
+  await fx.store.upsertThread(project.slug, {
+    id: threadId,
+    title: 'Fix folder trust',
+    status: 'working',
+    origin: 'main_spawn',
+    engine: 'agy',
+    machine: null,
+    terminalAddress: 't1p3',
+    pinned: false,
+    createdAt: fx.clock.nowMs,
+    updatedAt: fx.clock.nowMs,
+  })
+  return { slug: project.slug, threadId }
+}
+
+describe('BlockedWakeRecoveryManager & ProjectV3Harness auto-recovery', () => {
+  test('recovers blocked initial thread relay wake after human confirms folder trust in Terminal (never sends confirmation keys, clears Turn failed)', async () => {
+    const fx = await createFixture()
+    const { slug, threadId } = await seedProjectWithMainAndThread(fx)
+    fx.screens.set('t1p3', AGY_FOLDER_TRUST_SCREEN)
+
+    await fx.harness.wakeScheduler.enqueueRelayWake({
+      projectSlug: slug,
+      threadId,
+      messageId: 'msg_brief_0',
+      content: 'Coordinator brief: implement worktree trust fix.',
+      timestamp: fx.clock.nowMs,
+    })
+    await flushAsync()
+
+    expect(fx.sent).toHaveLength(0)
+    expect(fx.keysCalls).toHaveLength(0)
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(1)
+    expect(fx.harness.blockedWakeRecovery.pendingTimerCount()).toBe(1)
+    expect(
+      fx.harness.wakeScheduler.getTurnStatus(slug, {
+        role: 'thread',
+        threadId,
+      })?.phase,
+    ).toBe('error')
+
+    // Still showing Trust dialog -> stays stashed, 0 sends, 0 keys.
+    await fx.clock.advanceBy(2_000)
+    expect(fx.sent).toHaveLength(0)
+    expect(fx.keysCalls).toHaveLength(0)
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(1)
+
+    // User clicks Trust; CLI is briefly booting without composer -> waits safely.
+    fx.screens.set('t1p3', AGY_BOOTING_SCREEN)
+    await fx.clock.advanceBy(1_000)
+    expect(fx.sent).toHaveLength(0)
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(1)
+
+    // Composer is ready & empty -> clears Turn failed (error -> waking -> working) and delivers original brief once.
+    fx.screens.set('t1p3', AGY_READY_SCREEN)
+    await fx.clock.advanceBy(1_000)
+    await waitUntil(() => fx.sent.length === 1, 'recovered thread wake sent')
+
+    expect(fx.sent).toHaveLength(1)
+    expect(fx.sent[0]!.terminal).toBe('t1p3')
+    expect(fx.sent[0]!.text).toContain(
+      'Coordinator brief: implement worktree trust fix.',
+    )
+    expect(fx.keysCalls).toHaveLength(0)
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(0)
+    expect(fx.harness.blockedWakeRecovery.pendingTimerCount()).toBe(0)
+    expect(fx.clock.activeCount()).toBe(0)
+
+    const threadPhases = fx.turnStatuses
+      .filter((s) => s.target === threadId)
+      .map((s) => s.phase)
+    expect(threadPhases).toEqual(['waking', 'error', 'waking', 'working'])
+    expect(
+      fx.harness.wakeScheduler.getTurnStatus(slug, {
+        role: 'thread',
+        threadId,
+      })?.phase,
+    ).toBe('working')
+  })
+
+  test('recovers Main Coordinator wake blocked on Codex sign-in immediately on blocked->idle snapshot and preserves uploaded attachments without double-upload', async () => {
+    const fx = await createFixture()
+    const { slug } = await seedProjectWithMainAndThread(fx)
+    fx.terminals.get('t1p1')!.status = { state: 'blocked', msg: '' }
+    fx.screens.set('t1p1', CODEX_SIGN_IN_SCREEN)
+
+    await fx.harness.wakeScheduler.enqueueUserMessageWake({
+      projectSlug: slug,
+      target: { role: 'coordinator' },
+      messageId: 'msg_main_1',
+      content: 'Review the attached screenshot.',
+      attachments: [
+        {
+          name: 'diag.png',
+          mimeType: 'image/png',
+          dataBase64: Buffer.from('png!').toString('base64'),
+        },
+      ],
+      timestamp: fx.clock.nowMs,
+    })
+    await flushAsync()
+
+    expect(fx.sent).toHaveLength(0)
+    expect(fx.putCalls).toHaveLength(1)
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(1)
+    expect(
+      fx.harness.wakeScheduler.getTurnStatus(slug, { role: 'coordinator' })
+        ?.phase,
+    ).toBe('error')
+
+    // User finishes Codex sign-in but is actively typing a draft in Terminal -> waits without clobbering draft.
+    fx.clock.nowMs += 300
+    fx.terminals.get('t1p1')!.status = { state: 'idle', msg: '' }
+    fx.screens.set('t1p1', CODEX_DRAFT_SCREEN)
+    fx.emitSnapshot()
+    await flushAsync()
+    expect(fx.sent).toHaveLength(0)
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(1)
+
+    // Draft clears and composer shows empty placeholder -> recovers immediately on next poll.
+    fx.screens.set('t1p1', CODEX_READY_SCREEN)
+    await fx.clock.advanceBy(1_000)
+    await waitUntil(() => fx.sent.length === 1, 'recovered main wake sent')
+
+    expect(fx.sent).toHaveLength(1)
+    expect(fx.sent[0]!.terminal).toBe('t1p1')
+    expect(fx.sent[0]!.text).toContain('Review the attached screenshot.')
+    expect(fx.sent[0]!.text).toContain(
+      'attached_files:\n/tmp/uploads/1-diag.png',
+    )
+    // Attachment was uploaded once before block and is NOT re-uploaded on recovery.
+    expect(fx.putCalls).toHaveLength(1)
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(0)
+    expect(fx.harness.blockedWakeRecovery.pendingTimerCount()).toBe(0)
+    expect(
+      fx.harness.wakeScheduler.getTurnStatus(slug, { role: 'coordinator' })
+        ?.phase,
+    ).toBe('working')
+  })
+
+  test('stashes regular wake when terminal.status is already blocked on folder_trust, while ignoring non-startup pickers', async () => {
+    const fx = await createFixture()
+    const { slug, threadId } = await seedProjectWithMainAndThread(fx)
+    fx.terminals.get('t1p3')!.status = { state: 'blocked', msg: '' }
+    fx.screens.set('t1p3', AGY_FOLDER_TRUST_SCREEN)
+    fx.setSendErrorOnce(
+      Object.assign(new Error('Terminal is blocked on confirmation'), {
+        kind: 'blocked',
+        code: 'blocked',
+      }),
+    )
+
+    await fx.harness.wakeScheduler.enqueueUserMessageWake({
+      projectSlug: slug,
+      target: { role: 'thread', threadId },
+      messageId: 'msg_regular_1',
+      content: 'Regular wake while trust dialog stays open.',
+      timestamp: fx.clock.nowMs,
+    })
+    await flushAsync()
+
+    expect(fx.sent).toHaveLength(0)
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(1)
+
+    fx.terminals.get('t1p3')!.status = { state: 'idle', msg: '' }
+    fx.screens.set('t1p3', AGY_READY_SCREEN)
+    await fx.clock.advanceBy(1_000)
+    await waitUntil(
+      () => fx.sent.length === 1,
+      'regular blocked wake recovered',
+    )
+
+    expect(fx.sent).toHaveLength(1)
+    expect(fx.sent[0]!.text).toContain(
+      'Regular wake while trust dialog stays open.',
+    )
+
+    // Non-startup model picker returning kind: 'blocked' must NOT arm blocked-wake recovery.
+    await fx.harness.wakeScheduler.recordToolTurnClose(
+      slug,
+      { role: 'thread', threadId },
+      { kind: 'no_reply_needed', reason: 'nothing_to_add' },
+    )
+    fx.terminals.get('t1p3')!.status = { state: 'blocked', msg: '' }
+    fx.screens.set('t1p3', AGY_MODEL_PICKER_SCREEN)
+    fx.setSendErrorOnce(
+      Object.assign(new Error('Terminal is blocked on picker'), {
+        kind: 'blocked',
+        code: 'blocked',
+      }),
+    )
+
+    await fx.harness.wakeScheduler.enqueueUserMessageWake({
+      projectSlug: slug,
+      target: { role: 'thread', threadId },
+      messageId: 'msg_picker_1',
+      content: 'Should not stash for model picker.',
+      timestamp: fx.clock.nowMs,
+    })
+    await flushAsync()
+
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(0)
+    expect(fx.harness.blockedWakeRecovery.pendingTimerCount()).toBe(0)
+  })
+
+  test('coalesces multiple blocked wakes in order, deduplicates messageId, and preserves original timeout ceiling', async () => {
+    const fx = await createFixture({ pollIntervalMs: 1_000, timeoutMs: 5_000 })
+    const { slug, threadId } = await seedProjectWithMainAndThread(fx)
+    fx.screens.set('t1p3', AGY_FOLDER_TRUST_SCREEN)
+
+    await fx.harness.wakeScheduler.enqueueRelayWake({
+      projectSlug: slug,
+      threadId,
+      messageId: 'msg_1',
+      content: 'First blocked brief',
+      timestamp: fx.clock.nowMs,
+    })
+    await fx.clock.advanceBy(2_000)
+    await fx.harness.wakeScheduler.enqueueUserMessageWake({
+      projectSlug: slug,
+      target: { role: 'thread', threadId },
+      messageId: 'msg_2',
+      content: 'Second blocked note',
+      timestamp: fx.clock.nowMs,
+    })
+    // Duplicate messageId should not be appended twice.
+    await fx.harness.wakeScheduler.enqueueUserMessageWake({
+      projectSlug: slug,
+      target: { role: 'thread', threadId },
+      messageId: 'msg_2',
+      content: 'Second blocked note duplicate',
+      timestamp: fx.clock.nowMs,
+    })
+    await flushAsync()
+
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(1)
+
+    // Still within 5s from original block -> recovers with both items in order.
+    fx.screens.set('t1p3', AGY_READY_SCREEN)
+    await fx.clock.advanceBy(1_000)
+    await waitUntil(() => fx.sent.length === 1, 'coalesced wake recovered')
+
+    expect(fx.sent).toHaveLength(1)
+    expect(fx.sent[0]!.text).toContain('First blocked brief')
+    expect(fx.sent[0]!.text).toContain('Second blocked note')
+    expect(fx.sent[0]!.text).not.toContain('Second blocked note duplicate')
+  })
+
+  test('enforces strict at-most-once recovery if the recovered wake hits a second startup block', async () => {
+    const fx = await createFixture()
+    const { slug, threadId } = await seedProjectWithMainAndThread(fx)
+    fx.screens.set('t1p3', AGY_FOLDER_TRUST_SCREEN)
+
+    await fx.harness.wakeScheduler.enqueueRelayWake({
+      projectSlug: slug,
+      threadId,
+      messageId: 'msg_once',
+      content: 'Deliver at most once.',
+      timestamp: fx.clock.nowMs,
+    })
+    await flushAsync()
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(1)
+
+    // Screen becomes ready, recovery pops & dispatches, but send fails again with HerdrAgentStartupBlockedError.
+    fx.screens.set('t1p3', AGY_READY_SCREEN)
+    fx.setSendErrorOnce(
+      new HerdrAgentStartupBlockedError({
+        engine: 'agy',
+        dialogKind: 'credential',
+      }),
+    )
+    await fx.clock.advanceBy(1_000)
+    await waitUntil(
+      () => fx.harness.blockedWakeRecovery.pendingCount() === 0,
+      'at-most-once recovery disarmed',
+    )
+
+    expect(fx.sent).toHaveLength(0)
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(0)
+    expect(fx.harness.blockedWakeRecovery.pendingTimerCount()).toBe(0)
+    expect(fx.clock.activeCount()).toBe(0)
+
+    // Advancing further never retries again.
+    await fx.clock.advanceBy(10_000)
+    expect(fx.sent).toHaveLength(0)
+  })
+
+  test('excludes routine wakes and cleans up cleanly on exit, sleep, replace, newer delivery, MCP close, clear, timeout, and dispose', async () => {
+    const fx = await createFixture({ pollIntervalMs: 1_000, timeoutMs: 3_000 })
+    const { slug, threadId } = await seedProjectWithMainAndThread(fx)
+    fx.screens.set('t1p3', AGY_FOLDER_TRUST_SCREEN)
+    fx.screens.set('t1p1', CODEX_SIGN_IN_SCREEN)
+
+    // 1. Routine wake must NOT be stashed on startup block.
+    const routine = await fx.harness.dispatchRoutineWake({
+      projectSlug: slug,
+      target: 'thread',
+      threadId,
+      routineId: 'rtn_1',
+      prompt: 'Routine check',
+    })
+    await expect(routine.promise).rejects.toThrow()
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(0)
+
+    // Helper to stash a thread wake on t1p3.
+    const stashThread = async (id: string) => {
+      fx.terminals.get('t1p3')!.state = 'live'
+      fx.terminals.get('t1p3')!.status = { state: 'idle', msg: '' }
+      fx.screens.set('t1p3', AGY_FOLDER_TRUST_SCREEN)
+      await fx.harness.wakeScheduler.enqueueRelayWake({
+        projectSlug: slug,
+        threadId,
+        messageId: id,
+        content: `brief-${id}`,
+        timestamp: fx.clock.nowMs,
+      })
+      await flushAsync()
+      expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(1)
+    }
+
+    // 2. Terminal exit clears pending & timer.
+    await stashThread('exit')
+    fx.terminals.get('t1p3')!.state = 'finished'
+    fx.emitSnapshot()
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(0)
+    expect(fx.harness.blockedWakeRecovery.pendingTimerCount()).toBe(0)
+
+    // 3. Terminal sleeping clears pending & timer.
+    await stashThread('sleep')
+    fx.sleepingMap.t1p3 = {
+      address: 't1p3',
+      engine: 'agy',
+      cwd: '/tmp',
+      sleepingSince: fx.clock.nowMs,
+    } as HerdrSleepState
+    fx.emitSnapshot()
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(0)
+    expect(fx.harness.blockedWakeRecovery.pendingTimerCount()).toBe(0)
+    delete fx.sleepingMap.t1p3
+
+    // 4. Terminal replaced in store clears pending on next check without sending.
+    await stashThread('replaced')
+    await fx.store.upsertThread(slug, {
+      ...(await fx.store.listThreads(slug)).find((t) => t.id === threadId)!,
+      terminalAddress: 't1p99',
+    })
+    fx.screens.set('t1p3', AGY_READY_SCREEN)
+    await fx.clock.advanceBy(1_000)
+    await waitUntil(
+      () => fx.harness.blockedWakeRecovery.pendingCount() === 0,
+      'replaced terminal cleaned up',
+    )
+    expect(fx.sent).toHaveLength(0)
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(0)
+    await fx.store.upsertThread(slug, {
+      ...(await fx.store.listThreads(slug)).find((t) => t.id === threadId)!,
+      terminalAddress: 't1p3',
+    })
+
+    // 5. Newer successful delivery cancels stashed wake so it never replays later.
+    await stashThread('newer')
+    fx.screens.set('t1p3', AGY_READY_SCREEN)
+    await fx.harness.wakeScheduler.enqueueUserMessageWake({
+      projectSlug: slug,
+      target: { role: 'thread', threadId },
+      messageId: 'msg_newer_ok',
+      content: 'Fresh message after trust',
+      timestamp: fx.clock.nowMs,
+    })
+    await flushAsync()
+    expect(fx.sent).toHaveLength(1)
+    expect(fx.sent[0]!.text).toContain('Fresh message after trust')
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(0)
+    await fx.harness.wakeScheduler.recordToolTurnClose(
+      slug,
+      { role: 'thread', threadId },
+      { kind: 'no_reply_needed', reason: 'nothing_to_add' },
+    )
+    await fx.clock.advanceBy(5_000)
+    expect(fx.sent).toHaveLength(1)
+
+    // 6. MCP turn close cancels stashed wake.
+    await stashThread('mcp')
+    const ports = fx.harness.getMcpPorts()
+    await ports.onTurnClosed({
+      projectSlug: slug,
+      role: 'thread',
+      threadId,
+      kind: 'no_reply_needed',
+      reason: 'nothing_to_add',
+    })
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(0)
+    expect(fx.harness.blockedWakeRecovery.pendingTimerCount()).toBe(0)
+
+    // 7. onMainSessionChanged cancels coordinator without touching thread.
+    await stashThread('keep_thread')
+    await fx.harness.wakeScheduler.enqueueUserMessageWake({
+      projectSlug: slug,
+      target: { role: 'coordinator' },
+      messageId: 'msg_main_block',
+      content: 'Main blocked',
+      timestamp: fx.clock.nowMs,
+    })
+    await flushAsync()
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(2)
+    await fx.harness.onMainSessionChanged(slug)
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(1)
+
+    // 8. clearThreadState clears remaining thread entry.
+    await fx.harness.clearThreadState(slug, threadId)
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(0)
+    expect(fx.harness.blockedWakeRecovery.pendingTimerCount()).toBe(0)
+
+    // 9. Timeout cleans up entry & timer when dialog stays open past timeoutMs.
+    await stashThread('timeout')
+    await fx.clock.advanceBy(3_500)
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(0)
+    expect(fx.harness.blockedWakeRecovery.pendingTimerCount()).toBe(0)
+    expect(fx.clock.activeCount()).toBe(0)
+
+    // 10. clearProjectState & dispose clean up with zero leaked timers.
+    await stashThread('project_clear')
+    await fx.harness.clearProjectState(slug)
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(0)
+    expect(fx.harness.blockedWakeRecovery.pendingTimerCount()).toBe(0)
+
+    await stashThread('dispose')
+    await fx.harness.dispose()
+    expect(fx.harness.blockedWakeRecovery.pendingCount()).toBe(0)
+    expect(fx.harness.blockedWakeRecovery.pendingTimerCount()).toBe(0)
+    expect(fx.clock.activeCount()).toBe(0)
+  })
+})

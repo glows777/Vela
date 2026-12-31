@@ -8,16 +8,20 @@
 import { existsSync } from 'node:fs'
 import type { HerdrSnapshot } from '../../shared/herdr.ts'
 import {
+  PROJECT_LABEL_KEY,
   PROJECT_THREAD_LABEL_KEY,
   type ProjectTurnStatus,
 } from '../../shared/projects.ts'
 import { mutateProjectTurnState } from './mcp-tools.ts'
 import { projectTurnStateLocation } from './session-bundle.ts'
+import type { ProjectStore } from './store.ts'
+import { mutateProjectThreadById } from './thread-status.ts'
 import type {
   ActiveWakeState,
   InspectedWakeTerminal,
   ProjectTurnCloseEvent,
   ProjectWakeTarget,
+  UnrecoverableTurnFailure,
 } from './wake-scheduler-helpers.ts'
 import { sessionSlotKey } from './wake-scheduler-helpers.ts'
 
@@ -283,4 +287,40 @@ export function createV3WakeWatchdogHooks(params: {
       })
     },
   }
+}
+
+export async function recordStalledThreadFailure(params: {
+  failure: UnrecoverableTurnFailure
+  getSnapshot: () => Pick<HerdrSnapshot, 'terminals'>
+  stalledThreads: Map<string, { terminalAddress: string; turn: number }>
+  store: ProjectStore
+  now: () => number
+}): Promise<void> {
+  if (params.failure.target.role !== 'thread') return
+  const { projectSlug, target } = params.failure
+  const liveTerm = params
+    .getSnapshot()
+    .terminals.find(
+      (t) =>
+        t.state === 'live' &&
+        t.labels[PROJECT_LABEL_KEY]?.trim() === projectSlug &&
+        t.labels[PROJECT_THREAD_LABEL_KEY]?.trim() === target.threadId,
+    )
+  if (liveTerm) {
+    params.stalledThreads.set(`${projectSlug}:${target.threadId}`, {
+      terminalAddress: liveTerm.address,
+      turn: liveTerm.turn,
+    })
+  }
+  const ts = params.now()
+  await mutateProjectThreadById(
+    params.store,
+    projectSlug,
+    target.threadId,
+    (cur) => ({
+      ...cur,
+      status: 'waiting_human',
+      updatedAt: Math.max(ts, cur.updatedAt + 1),
+    }),
+  ).catch(() => {})
 }
