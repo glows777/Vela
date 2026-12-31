@@ -157,6 +157,22 @@ extension BridgeSessionModel {
         )
     }
 
+    public func readAttachmentImage(
+        terminal: String,
+        path: String,
+        thumbnail: Bool = false
+    ) async throws -> String? {
+        try await client.sendRequest(
+            scope: .herdr,
+            payload: HerdrScopeRequest.readAttachmentImage(
+                terminal: terminal,
+                path: path,
+                thumbnail: thumbnail ? true : nil
+            ),
+            as: String?.self
+        )
+    }
+
     public func getReplySuggestions(terminal: String) async throws -> HerdrReplySuggestionsState {
         try await client.sendRequest(
             scope: .herdr,

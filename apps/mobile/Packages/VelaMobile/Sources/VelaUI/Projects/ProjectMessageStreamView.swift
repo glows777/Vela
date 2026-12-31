@@ -310,10 +310,28 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         }
     }
 
+    private var consecutiveAgentMessageIds: Set<String> {
+        var ids: Set<String> = []
+        var prevWasFullAgent = false
+        for msg in messages {
+            let isSimple: Bool = switch msg.author {
+            case .human, .system: true
+            case .coordinator, .thread: false
+            }
+            let isRelay = !isSimple && ProjectsMessagesHelpers.isInterAgentMessage(target: target, author: msg.author)
+            let isFullAgent = !isSimple && !isRelay
+            if isFullAgent && prevWasFullAgent {
+                ids.insert(msg.id)
+            }
+            prevWasFullAgent = isFullAgent
+        }
+        return ids
+    }
+
     private func messagesScrollView(colors: VelaMonoColors) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 16) {
+                LazyVStack(alignment: .leading, spacing: 22) {
                     if !isChannel {
                         ProjectThreadContextHeaderView(
                             quotedRoot: quotedRoot,
@@ -329,6 +347,7 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
                         emptyOrLoadingView(colors: colors)
                     } else {
                         let headerQuotedId = quotedRoot?.id
+                        let consecutiveIds = consecutiveAgentMessageIds
                         ForEach(messages) { message in
                             ProjectMessageRowView(
                                 message: message,
@@ -340,6 +359,7 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
                                 terminalAddress: resolvedTerminalAddress,
                                 workspaceRoot: resolvedWorkspaceRoot,
                                 suppressQuotedMessageId: headerQuotedId,
+                                isConsecutiveAgent: consecutiveIds.contains(message.id),
                                 projectInlineHandlers: projectInlineHandlers,
                                 onSendToAgent: effectiveSendToAgent,
                                 onOpenThread: onOpenThread,

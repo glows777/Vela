@@ -101,6 +101,7 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
     case setPinned(terminal: String, pinned: Bool)
     case send(terminal: String, text: String, opts: HerdrSendOptions? = nil)
     case put(terminal: String, name: String, dataBase64: String)
+    case readAttachmentImage(terminal: String, path: String, thumbnail: Bool? = nil)
     case interrupt(terminal: String, timeout: Int? = nil)
     case attach(streamId: String, opts: HerdrAttachOptions)
     case detach(streamId: String)
@@ -176,6 +177,7 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
         case watch
         case sessionId
         case path
+        case thumbnail
         case refresh
         case probeUnreported
         case styled
@@ -231,6 +233,11 @@ public enum HerdrScopeRequest: Encodable, Sendable, Equatable {
             try container.encode(terminal, forKey: .terminal)
             try container.encode(name, forKey: .name)
             try container.encode(dataBase64, forKey: .dataBase64)
+        case .readAttachmentImage(let terminal, let path, let thumbnail):
+            try container.encode("readAttachmentImage", forKey: .method)
+            try container.encode(terminal, forKey: .terminal)
+            try container.encode(path, forKey: .path)
+            try container.encodeIfPresent(thumbnail, forKey: .thumbnail)
         case .interrupt(let terminal, let timeout):
             try container.encode("interrupt", forKey: .method)
             try container.encode(terminal, forKey: .terminal)

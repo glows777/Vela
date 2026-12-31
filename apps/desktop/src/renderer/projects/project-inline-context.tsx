@@ -7,6 +7,7 @@
  */
 
 import { createContext, useContext } from 'react'
+import type { CanonicalThreadPillInline } from '../../shared/display-projection/project-inline.ts'
 import type {
   CanonicalDisplaySegment,
   CanonicalProjectInline,
@@ -58,6 +59,18 @@ export const ProjectInlineContext =
 
 export function useProjectInlineContext(): ProjectInlineContextValue | null {
   return useContext(ProjectInlineContext)
+}
+
+export const ProjectThreadPillSentinelsContext = createContext<ReadonlyMap<
+  string,
+  CanonicalThreadPillInline
+> | null>(null)
+
+export function useProjectThreadPillSentinels(): ReadonlyMap<
+  string,
+  CanonicalThreadPillInline
+> | null {
+  return useContext(ProjectThreadPillSentinelsContext)
 }
 
 export type InlineCardIdSets = {

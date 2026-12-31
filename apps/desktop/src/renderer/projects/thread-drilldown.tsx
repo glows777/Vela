@@ -639,6 +639,12 @@ export function ThreadDrilldown({
               error={threadMessages.feed.error}
               compact
               quotedRoot={threadMessages.quotedRoot}
+              terminalAddress={terminal?.address ?? thread.terminalAddress}
+              composerDraftKey={
+                isRemoteOffline || reopening
+                  ? undefined
+                  : `${projectSlug}:${thread.id}`
+              }
               leadSlot={
                 todoSummary && todoSummary.total > 0 ? (
                   <div

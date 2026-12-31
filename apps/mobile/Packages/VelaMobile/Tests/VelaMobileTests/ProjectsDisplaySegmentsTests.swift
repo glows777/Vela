@@ -656,4 +656,115 @@ struct ProjectsDisplaySegmentsTests {
         #expect(decoded[0].description == "Refresh en/zh/ja copy")
         #expect(decoded[1].description == nil)
     }
+
+    @Test("coalesceInlineThreadPillSegmentsWithTokens fixes bold/bulleted/heading/table pills, scopes nonce tokens, validates raster images & readAttachmentImage RPC")
+    func inlineThreadPillsRasterImagesAndCompactOutputs() throws {
+        // 1. Bold + bulleted inline thread pills coalesce cleanly without raw ** or broken list boundaries
+        let segments: [CanonicalTurnRenderSegment] = [
+            .prose(id: "p0", markdown: "- **已立刻建单**：[#1433](https://github.com/glows777/Vela/issues/1433) → **", hasMath: nil),
+            .projectInline(id: "i0", inline: .threadPill(threadId: "thr_1433", label: "Fix a|b", status: "working", raw: "[[thread:thr_1433|Fix a|b]]")),
+            .prose(id: "p1", markdown: "**（与手上 3 条线程零文件冲突）", hasMath: nil),
+            .projectInline(id: "i1", inline: .threadPill(threadId: "thr_next", label: "Next", status: "done", raw: "[[thread:thr_next]]")),
+            .prose(id: "p2", markdown: "-", hasMath: nil),
+            .projectInline(id: "i2", inline: .threadPill(threadId: "thr_bullet", label: "Second", status: "working", raw: "[[thread:thr_bullet]]")),
+        ]
+        let coalesced = ProjectsMessagesHelpers.coalesceInlineThreadPillSegmentsWithTokens(segments) { id, label, _ in
+            (label: label ?? id, glyph: "●")
+        }
+        #expect(coalesced.segments.count == 1)
+        #expect(coalesced.allowedThreadPillTokens.count == 3)
+        #expect(coalesced.allowedThreadPillTokens["vela-thread-pill:thr_evil"] == nil)
+        if case .prose(_, let md, _) = coalesced.segments[0] {
+            #expect(!md.contains("→ **"))
+            #expect(!md.contains("**（与手上"))
+            #expect(md.contains("Fix a\\|b ›]("))
+            #expect(md.contains("\n- [● Second ›]("))
+        } else {
+            Issue.record("Expected coalesced .prose segment")
+        }
+
+        // 2. Heading pill followed by body & paragraph breaks stay separated
+        let headingSegments: [CanonicalTurnRenderSegment] = [
+            .prose(id: "h0", markdown: "##", hasMath: nil),
+            .projectInline(id: "hp0", inline: .threadPill(threadId: "thr_h", label: "Heading", status: "working", raw: "[[thread:thr_h]]")),
+            .prose(id: "h1", markdown: "Body paragraph here.", hasMath: nil),
+        ]
+        let headingOut = ProjectsMessagesHelpers.coalesceInlineThreadPillSegmentsWithTokens(headingSegments) { id, label, _ in
+            (label: label ?? id, glyph: "●")
+        }
+        if case .prose(_, let md, _) = headingOut.segments[0] {
+            #expect(md.contains("\nBody paragraph here."))
+        } else {
+            Issue.record("Expected heading coalesced .prose segment")
+        }
+
+        // 3. Standalone pill-only segment stays .projectInline(.threadPill) for full capsule rendering
+        let standalone: [CanonicalTurnRenderSegment] = [
+            .projectInline(id: "solo", inline: .threadPill(threadId: "thr_solo", label: "Solo", status: "working", raw: "[[thread:thr_solo]]"))
+        ]
+        let standaloneOut = ProjectsMessagesHelpers.coalesceInlineThreadPillSegmentsWithTokens(standalone) { id, label, _ in
+            (label: label ?? id, glyph: "●")
+        }
+        #expect(standaloneOut.segments.count == 1)
+        #expect(standaloneOut.allowedThreadPillTokens.isEmpty)
+        if case .projectInline(_, .threadPill(let id, _, _, _)) = standaloneOut.segments[0] {
+            #expect(id == "thr_solo")
+        } else {
+            Issue.record("Expected standalone .threadPill to remain untouched")
+        }
+
+        // 4. Raster image classification (segment-level traversal + strict herdr-core/files shape) & host hint
+        let validImg = ProjectAttachedOutput(
+            kind: .file,
+            label: "image.png",
+            pathOrUrl: "/Users/dev/.local/state/herdr-core/default/files/t1nv/image-6.png"
+        )
+        let doubleDotFilenameImg = ProjectAttachedOutput(
+            kind: .file,
+            label: "v1..v2.png",
+            pathOrUrl: "/Users/dev/.local/state/herdr-core/default/files/t1nv/v1..v2.png"
+        )
+        let nonHerdrPathImg = ProjectAttachedOutput(
+            kind: .file,
+            label: "a.png",
+            pathOrUrl: "docs/herdr-core/files/a.png"
+        )
+        let badTraversalImg = ProjectAttachedOutput(
+            kind: .file,
+            label: "evil.png",
+            pathOrUrl: "/Users/dev/.local/state/herdr-core/default/files/t1nv/../../secret.png"
+        )
+        let nonImageFile = ProjectAttachedOutput(
+            kind: .file,
+            label: "README.md",
+            pathOrUrl: "/Users/dev/.local/state/herdr-core/default/files/t1nv/README.md"
+        )
+        let urlOutput = ProjectAttachedOutput(
+            kind: .url,
+            label: "Issue #1433",
+            pathOrUrl: "https://github.com/glows777/Vela/issues/1433"
+        )
+        #expect(ProjectsMessagesHelpers.isPreviewableRasterImageOutput(validImg) == true)
+        #expect(ProjectsMessagesHelpers.isPreviewableRasterImageOutput(doubleDotFilenameImg) == true)
+        #expect(ProjectsMessagesHelpers.isPreviewableRasterImageOutput(nonHerdrPathImg) == false)
+        #expect(ProjectsMessagesHelpers.isPreviewableRasterImageOutput(badTraversalImg) == false)
+        #expect(ProjectsMessagesHelpers.isPreviewableRasterImageOutput(nonImageFile) == false)
+        #expect(ProjectsMessagesHelpers.isPreviewableRasterImageOutput(urlOutput) == false)
+        #expect(ProjectsMessagesHelpers.compactOutputHostLabel(for: urlOutput) == "github.com")
+        #expect(ProjectsMessagesHelpers.compactOutputHostLabel(for: nonImageFile) == nil)
+
+        // 5. HerdrScopeRequest.readAttachmentImage wire encoding matches bridge contract
+        let reqData = try JSONEncoder().encode(
+            HerdrScopeRequest.readAttachmentImage(
+                terminal: "local/t1nv",
+                path: validImg.pathOrUrl,
+                thumbnail: true
+            )
+        )
+        let reqObj = try #require(try JSONSerialization.jsonObject(with: reqData) as? [String: Any])
+        #expect(reqObj["method"] as? String == "readAttachmentImage")
+        #expect(reqObj["terminal"] as? String == "local/t1nv")
+        #expect(reqObj["path"] as? String == validImg.pathOrUrl)
+        #expect(reqObj["thumbnail"] as? Bool == true)
+    }
 }

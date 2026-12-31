@@ -18,6 +18,7 @@ public struct ProjectMessageRowView: View {
     public let terminalAddress: String?
     public let workspaceRoot: String?
     public let suppressQuotedMessageId: String?
+    public let isConsecutiveAgent: Bool
     public let projectInlineHandlers: ProjectInlineActionHandlers?
     public let onSendToAgent: ((String) -> Void)?
     public let onOpenThread: (String) -> Void
@@ -25,9 +26,7 @@ public struct ProjectMessageRowView: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
-    @Environment(\.openURL) private var openURL
 
-    @State private var copiedOutputKey: String?
     @State private var isRelayExpanded = false
 
     public init(
@@ -40,6 +39,7 @@ public struct ProjectMessageRowView: View {
         terminalAddress: String? = nil,
         workspaceRoot: String? = nil,
         suppressQuotedMessageId: String? = nil,
+        isConsecutiveAgent: Bool = false,
         projectInlineHandlers: ProjectInlineActionHandlers? = nil,
         onSendToAgent: ((String) -> Void)? = nil,
         onOpenThread: @escaping (String) -> Void,
@@ -54,6 +54,7 @@ public struct ProjectMessageRowView: View {
         self.terminalAddress = terminalAddress
         self.workspaceRoot = workspaceRoot
         self.suppressQuotedMessageId = suppressQuotedMessageId
+        self.isConsecutiveAgent = isConsecutiveAgent
         self.projectInlineHandlers = projectInlineHandlers
         self.onSendToAgent = onSendToAgent
         self.onOpenThread = onOpenThread
@@ -91,30 +92,41 @@ public struct ProjectMessageRowView: View {
     // MARK: - Human Message
 
     private func humanMessageRow(colors: VelaMonoColors) -> some View {
-        VStack(alignment: .trailing, spacing: 4) {
-            HStack {
-                Spacer(minLength: 36)
-                VStack(alignment: .leading, spacing: 8) {
-                    if let quoted = visibleQuotedMessage {
-                        inlineQuoteView(quoted, colors: colors)
-                    }
-                    if !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                        Text(verbatim: message.content)
-                            .font(.system(size: textSize.pointSize))
-                            .foregroundStyle(colors.ink)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let outputs = message.attachedOutputs, !outputs.isEmpty {
-                        attachedOutputsStack(outputs, colors: colors)
-                    }
+        let trimmedText = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
+        return VStack(alignment: .trailing, spacing: 6) {
+            if let quoted = visibleQuotedMessage {
+                HStack {
+                    Spacer(minLength: 36)
+                    inlineQuoteView(quoted, colors: colors)
                 }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(colors.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(colors.hairlineStrong, lineWidth: 0.75)
+            }
+
+            if !trimmedText.isEmpty {
+                HStack {
+                    Spacer(minLength: 36)
+                    Text(verbatim: message.content)
+                        .font(.system(size: textSize.pointSize))
+                        .foregroundStyle(colors.ink)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(colors.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .stroke(colors.hairlineStrong, lineWidth: 0.75)
+                        )
+                }
+            }
+
+            if let outputs = message.attachedOutputs, !outputs.isEmpty {
+                ProjectAttachedOutputsView(
+                    messageId: message.id,
+                    outputs: outputs,
+                    terminalAddress: terminalAddress,
+                    session: session,
+                    alignment: .trailing,
+                    onOpenLibraryNode: onOpenLibraryNode
                 )
             }
 
@@ -122,6 +134,15 @@ public struct ProjectMessageRowView: View {
                 .font(.caption2.monospaced())
                 .foregroundStyle(colors.inkTertiary)
                 .padding(.trailing, 6)
+        }
+        .contextMenu {
+            if !trimmedText.isEmpty {
+                Button {
+                    UIPasteboard.general.string = message.content
+                } label: {
+                    Label(VelaL10n.r("Copy", locale: locale), systemImage: "doc.on.doc")
+                }
+            }
         }
         .accessibilityIdentifier("projectHumanMessage_\(message.id)")
     }
@@ -204,7 +225,14 @@ public struct ProjectMessageRowView: View {
                         }
                         messageContentBody(colors: colors)
                         if let outputs = message.attachedOutputs, !outputs.isEmpty {
-                            attachedOutputsStack(outputs, colors: colors)
+                            ProjectAttachedOutputsView(
+                                messageId: message.id,
+                                outputs: outputs,
+                                terminalAddress: resolvedRelayTerminalAddress,
+                                session: session,
+                                alignment: .leading,
+                                onOpenLibraryNode: onOpenLibraryNode
+                            )
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -221,9 +249,16 @@ public struct ProjectMessageRowView: View {
 
     private func agentMessageRow(colors: VelaMonoColors) -> some View {
         VStack(alignment: .leading, spacing: 8) {
+            if isConsecutiveAgent {
+                Rectangle()
+                    .fill(colors.hairline)
+                    .frame(height: 0.75)
+                    .padding(.bottom, 6)
+            }
+
             HStack(spacing: 6) {
                 Text(verbatim: authorLabel)
-                    .font(.caption.weight(.semibold))
+                    .font(.caption.weight(.bold))
                     .foregroundStyle(colors.inkSecondary)
 
                 if message.notify == false {
@@ -250,18 +285,79 @@ public struct ProjectMessageRowView: View {
             messageContentBody(colors: colors)
 
             if let outputs = message.attachedOutputs, !outputs.isEmpty {
-                attachedOutputsStack(outputs, colors: colors)
+                ProjectAttachedOutputsView(
+                    messageId: message.id,
+                    outputs: outputs,
+                    terminalAddress: terminalAddress,
+                    session: session,
+                    alignment: .leading,
+                    onOpenLibraryNode: onOpenLibraryNode
+                )
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .contextMenu {
+            if !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Button {
+                    UIPasteboard.general.string = message.content
+                } label: {
+                    Label(VelaL10n.r("Copy", locale: locale), systemImage: "doc.on.doc")
+                }
+            }
+        }
         .accessibilityIdentifier("projectAgentMessage_\(message.id)")
+    }
+
+    private func resolvedThreadPillLabel(threadId: String, explicitLabel: String?) -> String {
+        let trimmed = explicitLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmed, !trimmed.isEmpty { return trimmed }
+        if let matched = threads.first(where: { $0.id == threadId }) { return matched.title }
+        return threadId
+    }
+
+    private func resolvedThreadPillMark(threadId: String, fallbackStatus: String?) -> HerdrStatusMarkState {
+        if let matched = threads.first(where: { $0.id == threadId }) {
+            switch ProjectsHelpers.effectiveThreadStatus(for: matched, snapshot: snapshot) {
+            case .waitingHuman: return .blocked
+            case .working: return .working
+            case .readyForReview, .done: return .done
+            }
+        }
+        switch fallbackStatus?.lowercased() {
+        case "blocked", "waiting", "waiting_human", "needs_input", "error": return .blocked
+        case "thinking": return .thinking
+        case "ready_for_review", "ready", "done": return .done
+        default: return .working
+        }
+    }
+
+    private func inlinePillGlyph(for mark: HerdrStatusMarkState) -> String {
+        switch mark {
+        case .blocked: "◉"
+        case .done: "✓"
+        case .working, .thinking, .loading, .thought: "●"
+        }
+    }
+
+    private var resolvedRelayTerminalAddress: String? {
+        if case .thread(let threadId, _) = message.author,
+           let matched = threads.first(where: { $0.id == threadId })
+        {
+            return matched.terminalAddress
+        }
+        return terminalAddress
     }
 
     @ViewBuilder
     private func messageContentBody(colors: VelaMonoColors) -> some View {
-        if let renderSegments = ProjectsMessagesHelpers.hostRenderSegments(for: message) {
+        if let rawSegments = ProjectsMessagesHelpers.hostRenderSegments(for: message) {
+            let coalesced = ProjectsMessagesHelpers.coalesceInlineThreadPillSegmentsWithTokens(rawSegments) { threadId, explicitLabel, fallbackStatus in
+                let label = resolvedThreadPillLabel(threadId: threadId, explicitLabel: explicitLabel)
+                let mark = resolvedThreadPillMark(threadId: threadId, fallbackStatus: fallbackStatus)
+                return (label: label, glyph: inlinePillGlyph(for: mark))
+            }
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(renderSegments) { segment in
+                ForEach(coalesced.segments) { segment in
                     switch segment {
                     case .prose(let segId, let text, let hasMath):
                         VelaMarkdownView(
@@ -271,7 +367,11 @@ public struct ProjectMessageRowView: View {
                             isHostProjectedProse: true,
                             hostHasMath: hasMath,
                             terminalAddress: terminalAddress,
-                            session: session
+                            session: session,
+                            allowedThreadPillTokens: coalesced.allowedThreadPillTokens.isEmpty
+                                ? nil
+                                : coalesced.allowedThreadPillTokens,
+                            onOpenProjectThread: onOpenThread
                         )
                     case .code(_, let lang, let code, let isClosed):
                         VelaCodeSegmentView(
@@ -325,19 +425,41 @@ public struct ProjectMessageRowView: View {
             }
         } else if !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let blocks = ProjectsMessagesHelpers.parseThreadPillBlocks(message.content)
+            let synthSegments: [CanonicalTurnRenderSegment] = blocks.enumerated().map { idx, block in
+                switch block {
+                case .markdown(let chunk):
+                    .prose(id: "pmsg_\(message.id)_\(idx)", markdown: chunk, hasMath: nil)
+                case .threadPill(let threadId, let explicitLabel):
+                    .projectInline(
+                        id: "pmsg_\(message.id)_pill_\(idx)",
+                        inline: .threadPill(threadId: threadId, label: explicitLabel, status: nil, raw: "")
+                    )
+                }
+            }
+            let coalesced = ProjectsMessagesHelpers.coalesceInlineThreadPillSegmentsWithTokens(synthSegments) { threadId, explicitLabel, fallbackStatus in
+                let label = resolvedThreadPillLabel(threadId: threadId, explicitLabel: explicitLabel)
+                let mark = resolvedThreadPillMark(threadId: threadId, fallbackStatus: fallbackStatus)
+                return (label: label, glyph: inlinePillGlyph(for: mark))
+            }
             VStack(alignment: .leading, spacing: 8) {
-                ForEach(Array(blocks.enumerated()), id: \.offset) { idx, block in
-                    switch block {
-                    case .markdown(let chunk):
+                ForEach(coalesced.segments) { seg in
+                    switch seg {
+                    case .prose(let segId, let chunk, _):
                         VelaMarkdownView(
                             markdown: chunk,
                             textSize: textSize,
-                            baseId: "pmsg_\(message.id)_\(idx)",
+                            baseId: segId,
                             terminalAddress: terminalAddress,
-                            session: session
+                            session: session,
+                            allowedThreadPillTokens: coalesced.allowedThreadPillTokens.isEmpty
+                                ? nil
+                                : coalesced.allowedThreadPillTokens,
+                            onOpenProjectThread: onOpenThread
                         )
-                    case .threadPill(let threadId, let explicitLabel):
+                    case .projectInline(_, .threadPill(let threadId, let explicitLabel, _, _)):
                         threadPillButton(threadId: threadId, explicitLabel: explicitLabel, colors: colors)
+                    default:
+                        EmptyView()
                     }
                 }
             }
@@ -391,163 +513,17 @@ public struct ProjectMessageRowView: View {
         fallbackStatus: String? = nil,
         colors: VelaMonoColors
     ) -> some View {
-        let matched = threads.first(where: { $0.id == threadId })
-        let trimmedExplicit = explicitLabel?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let label = (trimmedExplicit?.isEmpty == false ? trimmedExplicit : nil) ?? matched?.title ?? threadId
-        let effective = matched.map { ProjectsHelpers.effectiveThreadStatus(for: $0, snapshot: snapshot) }
-        let signal: VelaSignalState = if let effective {
-            switch effective {
-            case .waitingHuman: .blocked
-            case .working: .live
-            case .readyForReview: .unread
-            case .done: .idle
-            }
-        } else if let raw = fallbackStatus?.lowercased() {
-            switch raw {
-            case "working", "running": .live
-            case "blocked", "waiting", "waiting_human", "needs_input", "error": .blocked
-            case "ready_for_review": .unread
-            default: .idle
-            }
-        } else {
-            .idle
-        }
-        let isWaiting = signal == .blocked
-
+        let label = resolvedThreadPillLabel(threadId: threadId, explicitLabel: explicitLabel)
+        let mark = resolvedThreadPillMark(threadId: threadId, fallbackStatus: fallbackStatus)
         return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             onOpenThread(threadId)
         } label: {
-            HStack(spacing: 6) {
-                VelaStatusDot(state: signal, size: 6.5)
-                Text(verbatim: label)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(isWaiting ? colors.blocked : colors.ink)
-                    .lineLimit(1)
-                Image(systemName: "arrow.up.right")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(isWaiting ? colors.blocked.opacity(0.8) : colors.inkTertiary)
-            }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .background(isWaiting ? colors.blockedSoft : colors.surface, in: Capsule())
-            .overlay(
-                Capsule().stroke(isWaiting ? colors.blockedRing : colors.hairlineStrong, lineWidth: 0.75)
-            )
+            ProjectThreadPillCapsuleLabel(label: label, markState: mark, colors: colors)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(VelaL10n.r("Project thread \(label)", locale: locale))
         .accessibilityIdentifier("projectMessageThreadPill_\(threadId)")
-    }
-
-    // MARK: - `attachedOutputs` Cards
-
-    private func attachedOutputsStack(
-        _ outputs: [ProjectAttachedOutput],
-        colors: VelaMonoColors
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ForEach(Array(outputs.enumerated()), id: \.offset) { index, output in
-                attachedOutputCard(output, key: "\(message.id)_\(index)", colors: colors)
-            }
-        }
-    }
-
-    private func attachedOutputCard(
-        _ output: ProjectAttachedOutput,
-        key: String,
-        colors: VelaMonoColors
-    ) -> some View {
-        let previewNode = ProjectsMessagesHelpers.libraryPreviewNode(for: output)
-        let externalURL = ProjectsMessagesHelpers.safeExternalURL(for: output)
-        let isCopied = copiedOutputKey == key
-
-        return Button {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            if let previewNode {
-                onOpenLibraryNode(previewNode)
-            } else if let externalURL {
-                openURL(externalURL)
-            } else {
-                UIPasteboard.general.string = output.pathOrUrl
-                copiedOutputKey = key
-                Task {
-                    try? await Task.sleep(for: .seconds(1.5))
-                    if copiedOutputKey == key { copiedOutputKey = nil }
-                }
-            }
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: iconName(for: output.kind))
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(colors.inkSecondary)
-                    .frame(width: 22)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(verbatim: output.label)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(colors.ink)
-                        .lineLimit(1)
-                    Text(verbatim: output.description?.isEmpty == false ? output.description! : output.pathOrUrl)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(colors.inkTertiary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-
-                Spacer(minLength: 4)
-
-                if isCopied {
-                    Text(VelaL10n.r("Copied path", locale: locale))
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(colors.live)
-                } else {
-                    Image(systemName: trailingIcon(for: output.kind, canPreview: previewNode != nil, canOpenURL: externalURL != nil))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(colors.inkTertiary)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(colors.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(colors.hairlineStrong, lineWidth: 0.75)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(accessibilityLabel(for: output, canPreview: previewNode != nil, canOpenURL: externalURL != nil))
-        .accessibilityIdentifier("projectAttachedOutput_\(key)")
-    }
-
-    private func iconName(for kind: ProjectAttachedOutputKind) -> String {
-        switch kind {
-        case .artifact: "doc.richtext"
-        case .file: "doc.text"
-        case .url: "link"
-        }
-    }
-
-    private func trailingIcon(
-        for kind: ProjectAttachedOutputKind,
-        canPreview: Bool,
-        canOpenURL: Bool
-    ) -> String {
-        if canPreview { return "chevron.right" }
-        if kind == .url && canOpenURL { return "arrow.up.right" }
-        return "doc.on.doc"
-    }
-
-    private func accessibilityLabel(
-        for output: ProjectAttachedOutput,
-        canPreview: Bool,
-        canOpenURL: Bool
-    ) -> LocalizedStringResource {
-        if canPreview { return VelaL10n.r("Open attachment", locale: locale) }
-        if output.kind == .url && canOpenURL { return VelaL10n.r("Open link", locale: locale) }
-        return VelaL10n.r("Copy path", locale: locale)
     }
 }
 #endif

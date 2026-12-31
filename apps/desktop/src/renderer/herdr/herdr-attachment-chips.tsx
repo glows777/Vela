@@ -4,7 +4,7 @@
  */
 
 import { Check, Image, Paperclip } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { attachmentMimeType } from '../../shared/attachment-mime.ts'
 import { HERDR_MAX_PUT_BYTES } from '../../shared/herdr.ts'
 import {
@@ -187,14 +187,18 @@ function AttachmentPill({
   )
 }
 
-function HerdrAttachmentImage({
+export function HerdrAttachmentImage({
   item,
   terminalAddress,
   isLocal = false,
+  fallback,
+  dataAttributes,
 }: {
   item: HerdrMessageAttachment
   terminalAddress?: string
   isLocal?: boolean
+  fallback?: ReactNode
+  dataAttributes?: Readonly<Record<string, string | undefined>>
 }) {
   const path = item.path
   const warmPreview =
@@ -237,10 +241,11 @@ function HerdrAttachmentImage({
       previewLoad={previewLoad}
       load={load}
       localDragPath={isLocal ? path : undefined}
-      fallback={<AttachmentPill item={item} isLocal={isLocal} />}
+      fallback={fallback ?? <AttachmentPill item={item} isLocal={isLocal} />}
       dataAttributes={{
         'data-herdr-attachment-image': 'true',
         'data-attachment-path': path,
+        ...dataAttributes,
       }}
     />
   )

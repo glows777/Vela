@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { chmodSync } from 'node:fs'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { deflateSync } from 'node:zlib'
 import type { Page } from 'playwright'
 import { ProjectChannelStore } from '../src/main/projects/channel-store.ts'
 import { PRESET_TOKEN_OVERRIDES } from '../src/shared/theme-palette-tokens.ts'
@@ -18,6 +19,53 @@ const PDF_VIEWER_EXTENSION_PREFIX =
 
 const ISSUE_1411_ZH_SUMMARY =
   '这是一段比较长的提议摘要，用来检查中文界面下标题是否被挤成竖排，以及展开和收起按钮是否显示为展开与收起。后面还有更多说明文字，确保超过一行的长度阈值，这样 More 按钮会出现。'
+
+function pngChunk(type: string, data: Buffer): Buffer {
+  const len = Buffer.alloc(4)
+  len.writeUInt32BE(data.length, 0)
+  const tag = Buffer.from(type, 'ascii')
+  let crc = 0xffffffff
+  for (const buf of [tag, data]) {
+    for (const byte of buf) {
+      crc ^= byte
+      for (let i = 0; i < 8; i++) {
+        crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1
+      }
+    }
+  }
+  const crcBuf = Buffer.alloc(4)
+  crcBuf.writeUInt32BE((crc ^ 0xffffffff) >>> 0, 0)
+  return Buffer.concat([len, tag, data, crcBuf])
+}
+
+function buildVerifyPngBase64(width: number, height: number): string {
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(width, 0)
+  ihdr.writeUInt32BE(height, 4)
+  ihdr[8] = 8
+  ihdr[9] = 2
+  const rows: Buffer[] = []
+  for (let y = 0; y < height; y++) {
+    const row = Buffer.alloc(1 + width * 3)
+    row[0] = 0
+    for (let x = 0; x < width; x++) {
+      const border = x < 3 || y < 3 || x >= width - 3 || y >= height - 3
+      const band = y >= 22 && y <= 46 && x >= 14 && x <= width - 14
+      const idx = 1 + x * 3
+      row[idx] = border ? 45 : band ? 31 : 244
+      row[idx + 1] = border ? 45 : band ? 122 : 241
+      row[idx + 2] = border ? 48 : band ? 83 : 235
+    }
+    rows.push(row)
+  }
+  const idat = deflateSync(Buffer.concat(rows))
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', idat),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]).toString('base64')
+}
 
 function buildVerifyPdfBytes(text: string): Buffer {
   const objects: string[] = [
@@ -447,6 +495,7 @@ async function proposalChipsAndSummary(
   page: Page,
   core: NonNullable<ReturnType<typeof startCore>>,
   scratch: string,
+  evidence: string,
   env: Record<string, string>,
   report: LiveRun['report'],
   snapshot: LiveRun['snapshot'],
@@ -637,6 +686,255 @@ async function proposalChipsAndSummary(
       'Expected ThreadDrilldown for clicked settled chip "Open Me"',
     )
 
+    // 4. Verify Issue #1440 (1A + 2A + 3A): real human image upload -> Lightbox, bold/bullet inline Thread Pill
+    //    optical vertical alignment (`<= 1.5px` delta vs adjacent CJK/`→`), consecutive Coordinator divider,
+    //    Silent badge, hover 3A output chip tooltip, and hover MessageActionBar Reply/Quote.
+    const verifyPngBase64 = buildVerifyPngBase64(180, 112)
+    const verifyPngSize = Buffer.from(verifyPngBase64, 'base64').byteLength
+    const humanSendRes = await page.evaluate(
+      async ({ slug, dataBase64, size }) =>
+        window.vela.projects.sendMessage({
+          projectSlug: slug,
+          target: 'channel',
+          content: '这里也太丑了吧？看看图片和行内 pill 的对齐效果',
+          attachments: [
+            {
+              name: 'image-6.png',
+              mimeType: 'image/png',
+              isImage: true,
+              size,
+              dataBase64,
+            },
+          ],
+        }),
+      { slug: proj.slug, dataBase64: verifyPngBase64, size: verifyPngSize },
+    )
+    const humanImageMsg = humanSendRes.message
+    const verifyChannelStore = new ProjectChannelStore({
+      agentDir: env.VELA_DIR!,
+    })
+    const coordPillMsg = await verifyChannelStore.appendMessage(proj.slug, {
+      target: 'channel',
+      author: { kind: 'coordinator' },
+      content: [
+        '已收到截图，按 `1A + 2A + 3A` 并行推进：',
+        '',
+        `- **已立刻建单**：#1433 → **[[thread:${firstThreadId}|Open Me]]**（与手上 3 条线程零文件冲突）`,
+        `- **并行线程**：[[thread:${secondThreadId}|Immediate Alpha]] 正在处理测试，反引号 \`[[thread:not-a-pill]]\` 保持原文。`,
+      ].join('\n'),
+      attachedOutputs: [
+        {
+          kind: 'url',
+          label: 'PR #1437 · Effort Popover',
+          pathOrUrl: 'https://github.com/glows777/Vela/pull/1437',
+          description:
+            'Adapts effort quick-popover width and prevents label overlap',
+        },
+        {
+          kind: 'file',
+          label: 'README.md',
+          pathOrUrl: join(gitRepoDir, 'README.md'),
+          description: 'Primary repository readme file',
+        },
+      ],
+    })
+    const coordSilentMsg = await verifyChannelStore.appendMessage(proj.slug, {
+      target: 'channel',
+      author: { kind: 'coordinator' },
+      content: 'PR #1432 已合入，状态同步完成。',
+      notify: false,
+    })
+    const coordConsecutiveMsg = await verifyChannelStore.appendMessage(
+      proj.slug,
+      {
+        target: 'channel',
+        author: { kind: 'coordinator' },
+        content:
+          '连续两条 Coordinator 回复之间用极细 hairline 分隔，层次清晰。',
+      },
+    )
+
+    // Re-enter the project so ProjectRuntime reloads and projects channel/messages.jsonl cleanly
+    await page.getByRole('button', { name: '首页', exact: true }).click()
+    await page.locator(`[data-sidebar-project="${proj.slug}"]`).click()
+    const streamPane = page.locator(
+      `[data-project-main-pane="${proj.slug}"][data-project-main-mode="messages"]`,
+    )
+    await streamPane.waitFor()
+
+    const coordPillRow = streamPane.locator(
+      `[data-project-message="${coordPillMsg.id}"]`,
+    )
+    await coordPillRow.waitFor({ timeout: 8_000 })
+    const coordPillText = await coordPillRow.innerText()
+    assert(
+      !coordPillText.includes('→ **') && !coordPillText.includes('**（与手上'),
+      `Expected zero stray ** around bold inline thread pill, got: ${coordPillText}`,
+    )
+
+    // Measure real Electron Chromium optical vertical alignment of 2A Thread Pill vs adjacent `→` / `（与手上`
+    const firstBulletPill = coordPillRow.locator(
+      `[data-project-thread-pill="${firstThreadId}"]`,
+    )
+    await firstBulletPill.waitFor()
+    const pillAlignment = await coordPillRow.evaluate((row, threadId) => {
+      const pill = row.querySelector<HTMLElement>(
+        `[data-project-thread-pill="${threadId}"]`,
+      )
+      const li = pill?.closest('li')
+      if (!pill || !li) return null
+      const pillRect = pill.getBoundingClientRect()
+      const pillLabel = pill.querySelector<HTMLElement>('span:last-of-type')
+      const pillLabelRect = pillLabel?.getBoundingClientRect() ?? pillRect
+      const walker = document.createTreeWalker(li, NodeFilter.SHOW_TEXT)
+      let beforeRect: DOMRect | null = null
+      let afterRect: DOMRect | null = null
+      let node = walker.nextNode()
+      while (node) {
+        if (!pill.contains(node) && node.textContent) {
+          const text = node.textContent
+          const arrowIdx = text.indexOf('→')
+          if (arrowIdx >= 0) {
+            const range = document.createRange()
+            range.setStart(node, arrowIdx)
+            range.setEnd(node, arrowIdx + 1)
+            beforeRect = range.getBoundingClientRect()
+          }
+          const cjkIdx = text.indexOf('（与手上')
+          if (cjkIdx >= 0) {
+            const range = document.createRange()
+            range.setStart(node, cjkIdx)
+            range.setEnd(node, cjkIdx + 4)
+            afterRect = range.getBoundingClientRect()
+          }
+        }
+        node = walker.nextNode()
+      }
+      if (!beforeRect || !afterRect) return null
+      const pillCenterY = (pillRect.top + pillRect.bottom) / 2
+      const pillLabelCenterY = (pillLabelRect.top + pillLabelRect.bottom) / 2
+      const textCenterY =
+        ((beforeRect.top + beforeRect.bottom) / 2 +
+          (afterRect.top + afterRect.bottom) / 2) /
+        2
+      return {
+        pillTop: Number(pillRect.top.toFixed(2)),
+        pillBottom: Number(pillRect.bottom.toFixed(2)),
+        pillHeight: Number(pillRect.height.toFixed(2)),
+        pillCenterY: Number(pillCenterY.toFixed(2)),
+        pillLabelCenterY: Number(pillLabelCenterY.toFixed(2)),
+        beforeCenterY: Number(
+          ((beforeRect.top + beforeRect.bottom) / 2).toFixed(2),
+        ),
+        afterCenterY: Number(
+          ((afterRect.top + afterRect.bottom) / 2).toFixed(2),
+        ),
+        textCenterY: Number(textCenterY.toFixed(2)),
+        deltaY: Number((pillCenterY - textCenterY).toFixed(2)),
+        labelDeltaY: Number((pillLabelCenterY - textCenterY).toFixed(2)),
+        sameLine:
+          Math.abs(pillCenterY - (beforeRect.top + beforeRect.bottom) / 2) <
+            8 &&
+          Math.abs(pillCenterY - (afterRect.top + afterRect.bottom) / 2) < 8,
+      }
+    }, firstThreadId)
+    assert(
+      pillAlignment,
+      'Expected inline bullet 2A thread pill and adjacent CJK/arrow text nodes inside <li>',
+    )
+    assert(
+      pillAlignment.sameLine,
+      `2A thread pill broke onto a separate line: ${JSON.stringify(pillAlignment)}`,
+    )
+    assert(
+      Math.abs(pillAlignment.deltaY) <= 1.0,
+      `2A thread pill vertical center offset (${pillAlignment.deltaY}px) exceeded 1.0px bar: ${JSON.stringify(pillAlignment)}`,
+    )
+
+    // Verify 1A Silent badge + consecutive-agent hairline divider strictly between consecutive Coordinator turns
+    const silentRow = streamPane.locator(
+      `[data-project-message="${coordSilentMsg.id}"]`,
+    )
+    const consecutiveRow = streamPane.locator(
+      `[data-project-message="${coordConsecutiveMsg.id}"]`,
+    )
+    await silentRow.locator('[data-project-message-silent="true"]').waitFor()
+    assert.equal(
+      await coordPillRow.getAttribute('data-consecutive-agent'),
+      null,
+      'Coordinator row after human message must not have consecutive divider',
+    )
+    assert.equal(
+      await silentRow.getAttribute('data-consecutive-agent'),
+      'true',
+      'Second consecutive Coordinator turn must carry data-consecutive-agent="true"',
+    )
+    assert.equal(
+      await consecutiveRow.getAttribute('data-consecutive-agent'),
+      'true',
+      'Third consecutive Coordinator turn must carry data-consecutive-agent="true"',
+    )
+
+    // Verify human uploaded raster image renders real <ImagePreview> thumbnail + click-to-Lightbox
+    const humanRow = streamPane.locator(
+      `[data-project-message="${humanImageMsg.id}"]`,
+    )
+    const imageBtn = humanRow.locator('[data-project-image-preview="true"]')
+    await imageBtn.waitFor({ timeout: 8_000 })
+    const thumbImg = imageBtn.locator('img').first()
+    await thumbImg.waitFor({ timeout: 8_000 })
+    await page.waitForFunction(
+      (msgId) => {
+        const img = document.querySelector<HTMLImageElement>(
+          `[data-project-message="${msgId}"] [data-project-image-preview="true"] img`,
+        )
+        return Boolean(img?.complete && img.naturalWidth > 0)
+      },
+      humanImageMsg.id,
+      { timeout: 8_000 },
+    )
+    await imageBtn.click()
+    const lightboxDialog = page.getByRole('dialog').last()
+    await lightboxDialog.waitFor({ timeout: 5_000 })
+    await lightboxDialog.locator('img').first().waitFor({ timeout: 5_000 })
+    await page.keyboard.press('Escape')
+    await lightboxDialog.waitFor({ state: 'hidden', timeout: 5_000 })
+
+    // Verify 3A compact output chip hover description tooltip
+    const urlChip = coordPillRow.locator('[data-attached-output-kind="url"]')
+    await urlChip.hover()
+    const tooltip = page.locator('[data-attached-output-tooltip="true"]')
+    await tooltip.waitFor({ timeout: 5_000 })
+    assert(
+      (await tooltip.innerText()).includes('Adapts effort quick-popover width'),
+      'Expected 3A hover popover to render attached_outputs description',
+    )
+    await page.mouse.move(0, 0)
+
+    // Capture full Light & Dark Mono screenshots + tight 2A pill close-up crop (Light)
+    await snapshot('project-stream-1a2a3a')
+    await page.emulateMedia({ colorScheme: 'light' })
+    await coordPillRow
+      .locator('li')
+      .first()
+      .screenshot({
+        path: join(evidence, 'project-stream-pill-closeup-light.png'),
+        animations: 'disabled',
+      })
+    await page.emulateMedia({ colorScheme: null })
+
+    // Verify 1A hover MessageActionBar Reply/Quote populates ProjectMessageComposer reply quote chip
+    await coordPillRow.hover()
+    await coordPillRow
+      .locator('.vela-action-row')
+      .getByRole('button', { name: /回复|Reply/i })
+      .click()
+    await streamPane
+      .locator(
+        `[data-reply-quote="true"][data-reply-quote-id="${coordPillMsg.id}"]`,
+      )
+      .waitFor({ timeout: 5_000 })
+
     // Let stub codex workers finish initial wake delivery before teardown
     const settleDeadline = Date.now() + 5_000
     while (Date.now() < settleDeadline) {
@@ -661,6 +959,13 @@ async function proposalChipsAndSummary(
       collapsedHeight,
       startedThreadIds: [firstThreadId, secondThreadId],
       openedThreadId: firstThreadId,
+      projectStream1A2A3A: {
+        pillAlignment,
+        humanImageMessageId: humanImageMsg.id,
+        coordPillMessageId: coordPillMsg.id,
+        coordSilentMessageId: coordSilentMsg.id,
+        coordConsecutiveMessageId: coordConsecutiveMsg.id,
+      },
     }
   } finally {
     const cleanupFailures: string[] = []
@@ -965,6 +1270,7 @@ async function surfaces(run: LiveRun) {
       page,
       core,
       scratch,
+      run.evidence,
       env,
       report,
       snapshot,

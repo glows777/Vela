@@ -621,6 +621,14 @@ export function ThreadFullscreenDialog({
                     error={threadMessages.feed.error}
                     compact={effectiveSplitOpen}
                     quotedRoot={threadMessages.quotedRoot}
+                    terminalAddress={
+                      activeTerminal?.address ?? activeThread.terminalAddress
+                    }
+                    composerDraftKey={
+                      isRemoteOffline || reopening
+                        ? undefined
+                        : `${projectSlug}:${activeThread.id}`
+                    }
                     onOpenSession={() => setViewMode('session')}
                     onLoadEarlier={threadMessages.loadEarlier}
                     onSendFollowUp={

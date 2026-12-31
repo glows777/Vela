@@ -292,5 +292,172 @@ final class ProjectDisplaySegmentsRenderTests: XCTestCase {
         XCTAssertEqual(ProjectRowIndicator.thinking.statusMarkState, .thinking)
         XCTAssertNil(ProjectRowIndicator.idle.statusMarkState)
     }
+
+    func testProjectMessageRow1A2A3AParityAndImagePreviewRPCInLightAndDark() async throws {
+        let token = "proj-1a2a3a-parity-token"
+        let server = try Slice5LoopbackServer(expectedToken: token)
+        defer { server.stop() }
+
+        // Genuine 24x16 PNG rendered via UIKit so ImageIO decodes the thumbnail cleanly with zero CRC warnings
+        let pngBytes = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 16)).pngData { ctx in
+            UIColor(red: 0.12, green: 0.48, blue: 0.33, alpha: 1).setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 24, height: 16))
+        }
+        let pngDataUrl = "data:image/png;base64,\(pngBytes.base64EncodedString())"
+        let imageCalls = OSAllocatedUnfairLock<Int>(initialState: 0)
+        server.setHandler("readAttachmentImage") { _ in
+            imageCalls.withLock { $0 += 1 }
+            return try! JSONEncoder().encode(pngDataUrl)
+        }
+
+        let session = try await connectSession(port: server.port, token: token)
+        defer { try? session.unpair() }
+
+        let thread = ProjectThreadRef(
+            id: "thr_effort",
+            title: "Fix Effort Popover",
+            terminalAddress: "t-effort",
+            engine: .codex,
+            worktreePath: "/tmp/wt/effort",
+            status: .working,
+            pinned: false,
+            createdAt: 1_798_000_000_000,
+            updatedAt: 1_798_004_000_000
+        )
+
+        let coord1 = ProjectMessage(
+            id: "msg_1a_1",
+            projectSlug: "vela-ios",
+            target: "channel",
+            author: .coordinator(threadId: "main_1"),
+            content: "- **已立刻建单**：#1433 → **[[thread:thr_effort|Fix Effort Popover]]**（与手上 3 条线程零文件冲突）",
+            timestamp: 1_798_004_000_000,
+            attachedOutputs: [
+                ProjectAttachedOutput(
+                    kind: .url,
+                    label: "PR #1437 · Effort Popover",
+                    pathOrUrl: "https://github.com/glows777/Vela/pull/1437",
+                    description: "Adapts effort quick-popover width"
+                ),
+                ProjectAttachedOutput(
+                    kind: .file,
+                    label: "project-message-stream.tsx",
+                    pathOrUrl: "/tmp/wt/effort/project-message-stream.tsx"
+                ),
+            ],
+            displaySegments: [
+                .prose(id: "s1", markdown: "- **已立刻建单**：#1433 → **", hasMath: false),
+                .projectInline(
+                    id: "s2",
+                    inline: .threadPill(
+                        threadId: "thr_effort",
+                        label: "Fix Effort Popover",
+                        status: "working",
+                        raw: "[[thread:thr_effort|Fix Effort Popover]]"
+                    )
+                ),
+                .prose(id: "s3", markdown: "**（与手上 3 条线程零文件冲突）", hasMath: false),
+            ]
+        )
+
+        let humanWithImage = ProjectMessage(
+            id: "msg_1a_human",
+            projectSlug: "vela-ios",
+            target: "channel",
+            author: .human,
+            content: "看看这张截图的对齐效果",
+            timestamp: 1_798_004_020_000,
+            attachedOutputs: [
+                ProjectAttachedOutput(
+                    kind: .file,
+                    label: "image-6.png",
+                    pathOrUrl: "/Users/dev/.local/state/herdr-core/default/files/t1nv/image-6.png"
+                ),
+            ]
+        )
+
+        let coordSilent = ProjectMessage(
+            id: "msg_1a_2",
+            projectSlug: "vela-ios",
+            target: "channel",
+            author: .coordinator(threadId: "main_1"),
+            content: "PR #1432 已合入。",
+            timestamp: 1_798_004_040_000,
+            notify: false
+        )
+
+        let coordConsecutive = ProjectMessage(
+            id: "msg_1a_3",
+            projectSlug: "vela-ios",
+            target: "channel",
+            author: .coordinator(threadId: "main_1"),
+            content: "连续 Coordinator 消息通过细线清晰分隔。",
+            timestamp: 1_798_004_060_000
+        )
+
+        for style in [UIUserInterfaceStyle.light, .dark] {
+            await renderInWindow(
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 22) {
+                        ProjectMessageRowView(
+                            message: coord1,
+                            threads: [thread],
+                            snapshot: nil,
+                            textSize: .default,
+                            session: session,
+                            terminalAddress: "t-main",
+                            isConsecutiveAgent: false,
+                            onOpenThread: { _ in },
+                            onOpenLibraryNode: { _ in }
+                        )
+                        ProjectMessageRowView(
+                            message: humanWithImage,
+                            threads: [thread],
+                            snapshot: nil,
+                            textSize: .default,
+                            session: session,
+                            terminalAddress: "t-main",
+                            isConsecutiveAgent: false,
+                            onOpenThread: { _ in },
+                            onOpenLibraryNode: { _ in }
+                        )
+                        ProjectMessageRowView(
+                            message: coordSilent,
+                            threads: [thread],
+                            snapshot: nil,
+                            textSize: .default,
+                            session: session,
+                            terminalAddress: "t-main",
+                            isConsecutiveAgent: false,
+                            onOpenThread: { _ in },
+                            onOpenLibraryNode: { _ in }
+                        )
+                        ProjectMessageRowView(
+                            message: coordConsecutive,
+                            threads: [thread],
+                            snapshot: nil,
+                            textSize: .default,
+                            session: session,
+                            terminalAddress: "t-main",
+                            isConsecutiveAgent: true,
+                            onOpenThread: { _ in },
+                            onOpenLibraryNode: { _ in }
+                        )
+                    }
+                    .padding(16)
+                },
+                style: style,
+                locale: Locale(identifier: style == .light ? "en" : "zh-Hans"),
+                minPumpSeconds: 0.3,
+                until: { imageCalls.withLock { $0 } >= 1 }
+            )
+        }
+
+        XCTAssertGreaterThanOrEqual(
+            imageCalls.withLock { $0 },
+            1,
+            "Expected human raster image output to request thumbnail via Bridge readAttachmentImage RPC"
+        )
+    }
 }
 #endif

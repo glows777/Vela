@@ -7,15 +7,20 @@
  */
 
 import { memo, useMemo } from 'react'
+import {
+  type CanonicalThreadPillInline,
+  coalesceInlineThreadPillRun,
+  isThreadPillSegment,
+} from '../../shared/display-projection/project-inline.ts'
 import type {
   CanonicalDisplayArtifactCard,
   CanonicalDisplaySegment,
-  CanonicalProjectInline,
 } from '../../shared/display-projection/types.ts'
 import { extractMdxFallbackMarkdown } from '../../shared/intelligent-ui/mdx-scanner.ts'
 import { IntelligentUiBlock } from '../intelligent-ui/index.ts'
 import {
   ProjectInlineSegment,
+  ProjectThreadPillSentinelsContext,
   useProjectInlineContext,
 } from '../projects/project-inline-context.tsx'
 import { ResolvedCodeBlock } from './code-block.tsx'
@@ -79,104 +84,76 @@ export function hasVisibleDisplaySegment(
 
 type RenderGroup =
   | {
-      kind: 'inline_run'
+      kind: 'coalesced_prose'
       id: string
-      segments: Array<
-        | Extract<CanonicalDisplaySegment, { kind: 'prose' }>
-        | {
-            kind: 'project_inline'
-            id: string
-            inline: Extract<CanonicalProjectInline, { kind: 'thread_pill' }>
-          }
-      >
+      markdown: string
+      sentinels: ReadonlyMap<string, CanonicalThreadPillInline>
     }
   | { kind: 'block'; segment: CanonicalDisplaySegment }
 
-function isSimpleInlineProse(markdown: string): boolean {
-  return (
-    !markdown.includes('\n\n') &&
-    !/^\s*(?:#|>|- |\* |\d+\. |\|)/m.test(markdown)
-  )
-}
-
-function expandProseParagraphs(
-  segments: readonly CanonicalDisplaySegment[],
-): CanonicalDisplaySegment[] {
-  const out: CanonicalDisplaySegment[] = []
-  for (const seg of segments) {
-    if (seg.kind !== 'prose' || !seg.markdown.includes('\n\n')) {
-      out.push(seg)
-      continue
-    }
-    const parts = seg.markdown.split(/\n{2,}/)
-    for (let p = 0; p < parts.length; p++) {
-      const part = parts[p]!.trim()
-      if (!part) continue
-      out.push({
-        ...seg,
-        id: p === 0 ? seg.id : `${seg.id}:p${p}`,
-        markdown: part,
-      })
-    }
-  }
-  return out
-}
-
 function groupDisplaySegments(
-  rawSegments: readonly CanonicalDisplaySegment[],
+  segments: readonly CanonicalDisplaySegment[],
   hasProjectCtx: boolean,
 ): RenderGroup[] {
   const hasThreadPill =
-    hasProjectCtx &&
-    rawSegments.some(
-      (seg) =>
-        seg.kind === 'project_inline' && seg.inline.kind === 'thread_pill',
-    )
+    hasProjectCtx && segments.some((seg) => isThreadPillSegment(seg))
   if (!hasThreadPill) {
-    return rawSegments.map((segment) => ({ kind: 'block', segment }))
+    return segments.map((segment) => ({ kind: 'block', segment }))
   }
 
-  const segments = expandProseParagraphs(rawSegments)
   const groups: RenderGroup[] = []
   let i = 0
   while (i < segments.length) {
     const seg = segments[i]!
-    const isThreadPill =
-      seg.kind === 'project_inline' && seg.inline.kind === 'thread_pill'
-    const next = segments[i + 1]
-    const nextIsPill =
-      next?.kind === 'project_inline' && next.inline.kind === 'thread_pill'
-
-    if (
-      isThreadPill ||
-      (seg.kind === 'prose' && nextIsPill && isSimpleInlineProse(seg.markdown))
-    ) {
-      const run: Extract<RenderGroup, { kind: 'inline_run' }>['segments'] = []
-      while (i < segments.length) {
-        const cur = segments[i]!
-        if (
-          cur.kind === 'project_inline' &&
-          cur.inline.kind === 'thread_pill'
-        ) {
-          run.push({ kind: 'project_inline', id: cur.id, inline: cur.inline })
-          i++
-          continue
-        }
-        if (cur.kind === 'prose' && isSimpleInlineProse(cur.markdown)) {
-          const prev = run[run.length - 1]
-          if (prev && prev.kind === 'prose') break
-          run.push(cur)
-          i++
-          continue
-        }
-        break
-      }
-      groups.push({ kind: 'inline_run', id: run[0]!.id, segments: run })
+    if (seg.kind !== 'prose' && !isThreadPillSegment(seg)) {
+      groups.push({ kind: 'block', segment: seg })
+      i++
       continue
     }
 
-    groups.push({ kind: 'block', segment: seg })
-    i++
+    const start = i
+    let containsPill = false
+    const run: Array<
+      | Extract<CanonicalDisplaySegment, { kind: 'prose' }>
+      | (Extract<CanonicalDisplaySegment, { kind: 'project_inline' }> & {
+          inline: Extract<
+            CanonicalDisplaySegment & { kind: 'project_inline' },
+            { kind: 'project_inline' }
+          >['inline'] & { kind: 'thread_pill' }
+        })
+    > = []
+    while (i < segments.length) {
+      const cur = segments[i]!
+      if (cur.kind === 'prose') {
+        run.push(cur)
+        i++
+        continue
+      }
+      if (isThreadPillSegment(cur)) {
+        containsPill = true
+        run.push(cur)
+        i++
+        continue
+      }
+      break
+    }
+
+    if (!containsPill) {
+      for (let j = start; j < i; j++) {
+        groups.push({ kind: 'block', segment: segments[j]! })
+      }
+      continue
+    }
+
+    const coalesced = coalesceInlineThreadPillRun(run)
+    if (coalesced.markdown) {
+      groups.push({
+        kind: 'coalesced_prose',
+        id: run[0]!.id,
+        markdown: coalesced.markdown,
+        sentinels: coalesced.sentinels,
+      })
+    }
   }
   return groups
 }
@@ -239,7 +216,7 @@ export const DisplaySegmentsView = memo(function DisplaySegmentsView({
   const lastProseGroupIdx = useMemo(() => {
     for (let i = groups.length - 1; i >= 0; i--) {
       const g = groups[i]!
-      if (g.kind === 'inline_run' || g.segment.kind === 'prose') return i
+      if (g.kind === 'coalesced_prose' || g.segment.kind === 'prose') return i
     }
     return -1
   }, [groups])
@@ -272,43 +249,25 @@ export const DisplaySegmentsView = memo(function DisplaySegmentsView({
       data-project-display-segments={hasProjectCtx ? 'true' : undefined}
     >
       {groups.map((group, groupIdx) => {
-        if (group.kind === 'inline_run') {
+        if (group.kind === 'coalesced_prose') {
           return (
-            <div
+            <ProjectThreadPillSentinelsContext.Provider
               key={group.id}
-              className={`${msgStyles.text} leading-[1.65]`}
-              data-project-inline-run="true"
+              value={group.sentinels}
             >
-              {group.segments.map((item, itemIdx) => {
-                if (item.kind === 'project_inline') {
-                  return (
-                    <ProjectInlineSegment key={item.id} inline={item.inline} />
-                  )
-                }
-                const isLastInRun =
-                  groupIdx === lastProseGroupIdx &&
-                  itemIdx === group.segments.length - 1
-                return (
-                  <span
-                    key={item.id}
-                    className="inline [&>div]:inline [&>div>p]:inline"
-                  >
-                    <ReplyText
-                      text={item.markdown}
-                      live={live && isLastInRun}
-                      inLiveTurn={inLiveTurn}
-                      sessionId={sessionId}
-                      runId={runId}
-                      messageId={messageId}
-                      blockKey={item.id}
-                      ptySoftWrap={ptySoftWrap}
-                      allowMdx={false}
-                      projectedProse
-                    />
-                  </span>
-                )
-              })}
-            </div>
+              <ReplyText
+                text={group.markdown}
+                live={live && groupIdx === lastProseGroupIdx}
+                inLiveTurn={inLiveTurn}
+                sessionId={sessionId}
+                runId={runId}
+                messageId={messageId}
+                blockKey={group.id}
+                ptySoftWrap={ptySoftWrap}
+                allowMdx={false}
+                projectedProse
+              />
+            </ProjectThreadPillSentinelsContext.Provider>
           )
         }
 

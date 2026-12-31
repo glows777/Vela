@@ -465,6 +465,7 @@
   "projects.v3.messages.sendAria": "发送消息",
   "projects.v3.messages.sendPlaceholderChannel": "给 Coordinator 发消息…",
   "projects.v3.messages.sendPlaceholderThread": "给此 Thread 发消息…",
+  "projects.v3.messages.silentBadge": "静默",
   "projects.v3.mode.aria": "对话视图模式",
   "projects.v3.mode.messages": "消息",
   "projects.v3.mode.session": "会话",

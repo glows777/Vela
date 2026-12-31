@@ -662,6 +662,14 @@ export function ProjectMainPane({
               loadingEarlier={feed.loadingEarlier}
               loaded={feed.loaded}
               error={isRemoteOffline ? null : bannerError || feed.error}
+              terminalAddress={
+                mainTerminal?.address ??
+                project.mainTerminalAddress ??
+                undefined
+              }
+              composerDraftKey={
+                isRemoteOffline ? undefined : `${projectKey}:channel`
+              }
               legacySessionHint={
                 hasLegacyMain && mainTerminal
                   ? t('projects.v3.messages.legacyMainHint')

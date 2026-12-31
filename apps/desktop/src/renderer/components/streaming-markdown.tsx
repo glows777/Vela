@@ -33,6 +33,11 @@ import {
 } from '../../shared/streaming-markdown-heal.ts'
 import { useI18n } from '../i18n.tsx'
 import { IntelligentUiBlock } from '../intelligent-ui/index.ts'
+import {
+  ProjectInlineSegment,
+  useProjectInlineContext,
+  useProjectThreadPillSentinels,
+} from '../projects/project-inline-context.tsx'
 import { vela } from '../vela.ts'
 import { CodeBlock } from './code-block.tsx'
 import {
@@ -247,6 +252,13 @@ function MessageLink({
   const { t } = useI18n()
   const [failed, setFailed] = useState(false)
   const mediaLayout = useContext(InlineMediaLayoutContext)
+  const projectInlineCtx = useProjectInlineContext()
+  const threadPillSentinels = useProjectThreadPillSentinels()
+  const threadPill = href ? threadPillSentinels?.get(href) : undefined
+  if (threadPill) {
+    if (!projectInlineCtx) return <>{children}</>
+    return <ProjectInlineSegment inline={threadPill} />
+  }
   const localImagePath = decodeAssistantImageSentinel(href)
   if (localImagePath) {
     if (containsImageElement(node?.children)) return <>{children}</>
@@ -539,13 +551,27 @@ const MarkdownBlock = memo(function MarkdownBlock({
     [text, isLiveTail],
   )
 
+  const threadPillSentinels = useProjectThreadPillSentinels()
+  const urlTransform = useMemo<UrlTransform>(
+    () =>
+      threadPillSentinels && threadPillSentinels.size > 0
+        ? (href, key, node) =>
+            key === 'href' &&
+            node.tagName === 'a' &&
+            threadPillSentinels.has(href)
+              ? href
+              : markdownUrlTransform(href, key, node)
+        : markdownUrlTransform,
+    [threadPillSentinels],
+  )
+
   const rendered = (
     <MarkdownBlockSourceContext.Provider value={blockSource}>
       <Markdown
         skipHtml
         remarkPlugins={remarkPlugins}
         rehypePlugins={rehypePlugins}
-        urlTransform={markdownUrlTransform}
+        urlTransform={urlTransform}
         components={MARKDOWN_COMPONENTS}
       >
         {shielded.text}

@@ -1,8 +1,11 @@
 /**
- * Inline clickable Thread pill rendered directly from H1's host-projected
- * `CanonicalDisplaySegment` (`project_inline` / `thread_pill`) with Pack A `<StatusMark />`.
+ * Inline clickable Thread pill (Direction 2A) rendered directly from H1's
+ * host-projected `CanonicalDisplaySegment` (`project_inline` / `thread_pill`)
+ * with Pack A `<StatusMark />`, semantic tint/border, trailing `›`, and
+ * restrained active ring.
  */
 
+import { ChevronRight } from 'lucide-react'
 import type { ProjectThreadStatus } from '../../shared/projects.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
@@ -58,14 +61,19 @@ export function ThreadInlinePill({
     resolvedMark === 'blocked' ||
     status === 'waiting_human' ||
     status === 'waiting'
+  const isLive = resolvedMark === 'working' || resolvedMark === 'thinking'
 
   return (
     <button
       type="button"
       className={cn(
         styles.threadPill,
+        isLive && !isWaiting && styles.threadPillLive,
         isWaiting && styles.threadPillWaiting,
-        active && styles.threadPillActive,
+        active &&
+          (isWaiting
+            ? styles.threadPillWaitingActive
+            : styles.threadPillActive),
       )}
       data-project-thread-pill={threadId}
       data-thread-status={status ?? 'working'}
@@ -82,7 +90,15 @@ export function ThreadInlinePill({
           className="flex-none"
         />
       ) : null}
-      <span>{label}</span>
+      <span className={styles.threadPillLabel}>{label}</span>
+      <ChevronRight
+        size={11}
+        aria-hidden="true"
+        className={cn(
+          styles.threadPillChevron,
+          isWaiting && 'text-accent-ink opacity-85',
+        )}
+      />
     </button>
   )
 }

@@ -414,4 +414,329 @@ public extension ProjectsMessagesHelpers {
         }
         return nil
     }
+
+    // MARK: - Direction 2A / 3A Message Stream Helpers (Inline Thread Pills & Attached Outputs)
+
+    private static let threadPillSentinelScheme = "vela-thread-pill"
+    private static let previewableRasterExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp"]
+    private static let blockStarterAfterPillRegex = try! NSRegularExpression(
+        pattern: #"^(?:[-*+](?:\s|$)|\d+[.)](?:\s|$)|#{1,6}(?:\s|$)|>(?:\s|$)|\|[^\n|]*\|)"#
+    )
+    private static let bareBlockPrefixLineRegex = try! NSRegularExpression(
+        pattern: #"^[ \t]*(?:[-*+]|\d+[.)]|#{1,6}|>)$"#
+    )
+    private static let headingLineRegex = try! NSRegularExpression(
+        pattern: #"^[ \t]*#{1,6}(?:\s|$)"#
+    )
+    private static let tightBeforePillChars: Set<Character> = [
+        "(", "[", "（", "【", "「", "『", "“", "‘", "：", "/", "—"
+    ]
+    private static let tightAfterPillChars: Set<Character> = [
+        ".", ",", ";", ":", "!", "?", ")", "]", "）", "】", "」", "』", "”", "’",
+        "，", "。", "；", "：", "！", "？", "、", " ", "\t", "（"
+    ]
+
+    /// Returns true when a `file` attached output points to a previewable raster image uploaded via Herdr.
+    /// Matches Desktop's `herdr-core/(<session>/)?files/<tid>/<filename>` path shape and checks path segments
+    /// for `..` traversal without falsely rejecting legitimate filenames like `v1..v2.png`.
+    static func isPreviewableRasterImageOutput(_ output: ProjectAttachedOutput) -> Bool {
+        guard output.kind == .file else { return false }
+        let rawPath = output.pathOrUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawPath.isEmpty, !rawPath.contains("\0") else { return false }
+        let normalized = rawPath.replacingOccurrences(of: "\\", with: "/")
+        guard normalized.hasPrefix("/") || normalized.hasPrefix("~/") else { return false }
+        let segments = normalized.split(separator: "/").map(String.init)
+        guard segments.count >= 4, !segments.contains(".."), !segments.contains(".") else {
+            return false
+        }
+        guard let herdrIdx = segments.firstIndex(where: { $0.caseInsensitiveCompare("herdr-core") == .orderedSame }) else {
+            return false
+        }
+        let afterHerdr = segments[(herdrIdx + 1)...]
+        let hasValidFilesShape: Bool
+        if afterHerdr.count == 3, afterHerdr[afterHerdr.startIndex] == "files" {
+            hasValidFilesShape = true
+        } else if afterHerdr.count == 4, afterHerdr[afterHerdr.index(after: afterHerdr.startIndex)] == "files" {
+            hasValidFilesShape = true
+        } else {
+            hasValidFilesShape = false
+        }
+        guard hasValidFilesShape, let fileName = segments.last, !fileName.isEmpty else {
+            return false
+        }
+        let pathExt = (fileName as NSString).pathExtension.lowercased()
+        let labelExt = (output.label.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).pathExtension.lowercased()
+        return previewableRasterExtensions.contains(pathExt) || previewableRasterExtensions.contains(labelExt)
+    }
+
+    /// Compact host label for `.url` chips (`github.com`), returning nil for non-URL outputs.
+    static func compactOutputHostLabel(for output: ProjectAttachedOutput) -> String? {
+        guard output.kind == .url, let url = safeExternalURL(for: output), let host = url.host, !host.isEmpty else {
+            return nil
+        }
+        return host
+    }
+
+    private static func isValidThreadPillId(_ value: String) -> Bool {
+        guard !value.isEmpty, value.count <= 128 else { return false }
+        return value.allSatisfy {
+            $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "_" || $0 == ":" || $0 == "/" || $0 == "-")
+        }
+    }
+
+    private static func escapeMarkdownLinkLabel(_ text: String) -> String {
+        text
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "[", with: "\\[")
+            .replacingOccurrences(of: "]", with: "\\]")
+            .replacingOccurrences(of: "|", with: "\\|")
+            .replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ")
+    }
+
+    private static func lastLine(of text: String) -> String {
+        text.split(separator: "\n", omittingEmptySubsequences: false).last.map(String.init) ?? text
+    }
+
+    private static func trimTrailingHorizontalSpaces(_ text: String) -> String {
+        var end = text.endIndex
+        while end > text.startIndex {
+            let prev = text.index(before: end)
+            if text[prev] == " " || text[prev] == "\t" {
+                end = prev
+            } else {
+                break
+            }
+        }
+        return String(text[..<end])
+    }
+
+    private static func trimLeadingHorizontalSpaces(_ text: String) -> String {
+        var start = text.startIndex
+        while start < text.endIndex && (text[start] == " " || text[start] == "\t") {
+            start = text.index(after: start)
+        }
+        return String(text[start...])
+    }
+
+    private static func countEmphasisOnLine(_ line: String, delimiter: String) -> Int {
+        var count = 0
+        var inCode = false
+        var idx = line.startIndex
+        while idx < line.endIndex {
+            let ch = line[idx]
+            if ch == "\\" {
+                let next = line.index(after: idx)
+                idx = next < line.endIndex ? line.index(after: next) : next
+                continue
+            }
+            if ch == "`" {
+                inCode.toggle()
+                idx = line.index(after: idx)
+                continue
+            }
+            if !inCode, line[idx...].hasPrefix(delimiter) {
+                if delimiter == "*" {
+                    let prevIsStar = idx > line.startIndex && line[line.index(before: idx)] == "*"
+                    let nextIdx = line.index(after: idx)
+                    let nextIsStar = nextIdx < line.endIndex && line[nextIdx] == "*"
+                    if prevIsStar || nextIsStar {
+                        idx = nextIdx
+                        continue
+                    }
+                }
+                count += 1
+                idx = line.index(idx, offsetBy: delimiter.count)
+                continue
+            }
+            idx = line.index(after: idx)
+        }
+        return count
+    }
+
+    private static func unclosedTrailingEmphasis(in markdown: String) -> String? {
+        let lastLine = markdown.split(separator: "\n", omittingEmptySubsequences: false).last.map(String.init) ?? markdown
+        for delim in ["**", "__", "~~", "*"] {
+            if lastLine.hasSuffix(delim) && countEmphasisOnLine(lastLine, delimiter: delim) % 2 == 1 {
+                return delim
+            }
+        }
+        return nil
+    }
+
+    private enum CoalescePiece {
+        case prose(String)
+        case pill(String)
+    }
+
+    private static func joinCoalescedPieces(_ rawPieces: [CoalescePiece]) -> String {
+        var pieces = rawPieces
+        for i in pieces.indices {
+            guard case .pill = pieces[i],
+                  i > 0, i + 1 < pieces.count,
+                  case .prose(let prevText) = pieces[i - 1],
+                  case .prose(let nextText) = pieces[i + 1],
+                  let delim = unclosedTrailingEmphasis(in: prevText),
+                  nextText.hasPrefix(delim)
+            else { continue }
+            let trimmedPrev = trimTrailingHorizontalSpaces(String(prevText.dropLast(delim.count)))
+            let trimmedNext = trimLeadingHorizontalSpaces(String(nextText.dropFirst(delim.count)))
+            pieces[i - 1] = .prose(trimmedPrev)
+            pieces[i + 1] = .prose(trimmedNext)
+        }
+
+        var out = ""
+        var prevWasPill: Bool?
+        for piece in pieces {
+            switch piece {
+            case .prose(let text):
+                guard !text.isEmpty else { continue }
+                if prevWasPill == true {
+                    if text.hasPrefix("\n") {
+                        out += text
+                    } else {
+                        let textRange = NSRange(text.startIndex..<text.endIndex, in: text)
+                        let outLastLine = lastLine(of: out)
+                        let outLineRange = NSRange(outLastLine.startIndex..<outLastLine.endIndex, in: outLastLine)
+                        if blockStarterAfterPillRegex.firstMatch(in: text, range: textRange) != nil
+                            || headingLineRegex.firstMatch(in: outLastLine, range: outLineRange) != nil
+                        {
+                            out += "\n\(text)"
+                        } else if ["**", "__", "~~", "*"].contains(where: { text.hasPrefix($0) })
+                            || (text.first.map { tightAfterPillChars.contains($0) } ?? false)
+                        {
+                            out += text
+                        } else {
+                            out += " \(text)"
+                        }
+                    }
+                } else if prevWasPill == false {
+                    out += text.hasPrefix("\n") ? text : "\n\n\(text)"
+                } else {
+                    out += text
+                }
+                prevWasPill = false
+            case .pill(let md):
+                if prevWasPill == false {
+                    let outLastLine = lastLine(of: out)
+                    let outLineRange = NSRange(outLastLine.startIndex..<outLastLine.endIndex, in: outLastLine)
+                    if unclosedTrailingEmphasis(in: out) != nil {
+                        out += md
+                    } else if bareBlockPrefixLineRegex.firstMatch(in: outLastLine, range: outLineRange) != nil {
+                        out += " \(md)"
+                    } else if let last = outLastLine.last, tightBeforePillChars.contains(last) || last.isWhitespace {
+                        out += md
+                    } else {
+                        out += " \(md)"
+                    }
+                } else if prevWasPill == true {
+                    out += " \(md)"
+                } else {
+                    out += md
+                }
+                prevWasPill = true
+            }
+        }
+        return out
+    }
+
+    /// Result of coalescing inline thread pills into nonce-scoped Markdown links so untrusted raw
+    /// `[Spoofed](vela-thread-pill:...)` links in user/agent prose can never forge thread navigation.
+    struct CoalescedThreadPillResult: Sendable {
+        public let segments: [CanonicalTurnRenderSegment]
+        public let allowedThreadPillTokens: [String: String]
+    }
+
+    /// Coalesces contiguous `.prose` + `.projectInline(.threadPill)` runs that mix prose and inline
+    /// pills into single `.prose` Markdown blocks with nonce-scoped `vela-thread-pill:` links so
+    /// bullets, headings, tables, and bold `**[[thread:...]]**` flow inline cleanly on iOS 26.
+    /// Standalone pill-only runs remain `.projectInline(.threadPill)` for full capsule rendering.
+    static func coalesceInlineThreadPillSegmentsWithTokens(
+        _ segments: [CanonicalTurnRenderSegment],
+        resolvePillPresentation: (String, String?, String?) -> (label: String, glyph: String)
+    ) -> CoalescedThreadPillResult {
+        let hasInlinePill = segments.contains { seg in
+            if case .projectInline(_, .threadPill) = seg { return true }
+            return false
+        }
+        guard hasInlinePill else {
+            return CoalescedThreadPillResult(segments: segments, allowedThreadPillTokens: [:])
+        }
+
+        let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)
+        var tokenIdx = 0
+        var allowedTokens: [String: String] = [:]
+        var result: [CanonicalTurnRenderSegment] = []
+        var i = 0
+        while i < segments.count {
+            let seg = segments[i]
+            let isEligible: Bool = switch seg {
+            case .prose: true
+            case .projectInline(_, .threadPill): true
+            default: false
+            }
+            if !isEligible {
+                result.append(seg)
+                i += 1
+                continue
+            }
+
+            let start = i
+            var hasProse = false
+            var hasPill = false
+            var hasMath = false
+            var pieces: [CoalescePiece] = []
+            var runTokens: [String: String] = [:]
+            while i < segments.count {
+                switch segments[i] {
+                case .prose(_, let text, let segHasMath):
+                    hasProse = true
+                    if segHasMath == true { hasMath = true }
+                    pieces.append(.prose(text))
+                    i += 1
+                case .projectInline(_, .threadPill(let threadId, let label, let status, _)):
+                    hasPill = true
+                    let presentation = resolvePillPresentation(threadId, label, status)
+                    let escaped = escapeMarkdownLinkLabel(presentation.label)
+                    if isValidThreadPillId(threadId) {
+                        let tokenUrl = "\(threadPillSentinelScheme):\(nonce)-\(tokenIdx)"
+                        tokenIdx += 1
+                        runTokens[tokenUrl] = threadId
+                        pieces.append(.pill("[\(presentation.glyph) \(escaped) ›](\(tokenUrl))"))
+                    } else {
+                        pieces.append(.pill(escaped))
+                    }
+                    i += 1
+                default:
+                    break
+                }
+                if i < segments.count {
+                    switch segments[i] {
+                    case .prose, .projectInline(_, .threadPill):
+                        continue
+                    default:
+                        break
+                    }
+                    break
+                }
+            }
+
+            if hasProse && hasPill {
+                let joined = joinCoalescedPieces(pieces)
+                if !joined.isEmpty {
+                    for (k, v) in runTokens { allowedTokens[k] = v }
+                    result.append(
+                        .prose(
+                            id: "\(segments[start].id):inline",
+                            markdown: joined,
+                            hasMath: hasMath ? true : nil
+                        )
+                    )
+                }
+            } else {
+                result.append(contentsOf: segments[start..<i])
+            }
+        }
+        return CoalescedThreadPillResult(segments: result, allowedThreadPillTokens: allowedTokens)
+    }
 }
