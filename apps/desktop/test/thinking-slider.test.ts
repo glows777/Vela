@@ -502,6 +502,7 @@ test('ThinkingSlider quick-popover adapts width to effort labels across 2..7 lev
   }
   page.on('pageerror', recordPageError)
 
+  let primaryError: unknown
   try {
     await page.setViewportSize({ width: 1280, height: 800 })
     await openRenderer()
@@ -665,7 +666,7 @@ test('ThinkingSlider quick-popover adapts width to effort labels across 2..7 lev
     await page.waitForFunction(() => document.documentElement.lang === 'en')
     // Ensure Astra 7-Level is active in narrow viewport (collapse sidebar after selecting)
     const expandBtn = page.getByRole('button', { name: 'Show sidebar' })
-    if (await expandBtn.isVisible().catch(() => false)) {
+    if (await expandBtn.isVisible()) {
       await expandBtn.click()
     }
     const narrowAgents = page
@@ -673,7 +674,7 @@ test('ThinkingSlider quick-popover adapts width to effort labels across 2..7 lev
       .getByRole('region', { name: 'Agents' })
     await narrowAgents.getByRole('button', { name: /Astra 7-Level/ }).click()
     const collapseBtn = page.getByRole('button', { name: 'Hide sidebar' })
-    if (await collapseBtn.isVisible().catch(() => false)) {
+    if (await collapseBtn.isVisible()) {
       await collapseBtn.click()
     }
     await page.waitForFunction(
@@ -715,12 +716,39 @@ test('ThinkingSlider quick-popover adapts width to effort labels across 2..7 lev
     }
 
     expect(uncaughtErrors).toEqual([])
-  } finally {
-    page.off('pageerror', recordPageError)
-    await page
-      .evaluate(() => localStorage.removeItem('vela:test-locale'))
-      .catch(() => {})
-    await page.setViewportSize({ width: 1280, height: 800 }).catch(() => {})
-    await script.dispose()
+  } catch (error) {
+    primaryError = error
   }
+  page.off('pageerror', recordPageError)
+  const cleanupErrors: string[] = []
+  for (const [label, step] of [
+    [
+      'clear test locale',
+      () => page.evaluate(() => localStorage.removeItem('vela:test-locale')),
+    ],
+    [
+      'restore viewport',
+      () => page.setViewportSize({ width: 1280, height: 800 }),
+    ],
+    ['dispose bridge', () => script.dispose()],
+  ] as const) {
+    try {
+      await step()
+    } catch (error) {
+      cleanupErrors.push(`${label}: ${String(error)}`)
+    }
+  }
+  if (cleanupErrors.length > 0) {
+    const cleanupError = new Error(
+      `ThinkingSlider test cleanup failed: ${cleanupErrors.join('; ')}`,
+    )
+    if (primaryError !== undefined) {
+      throw new AggregateError(
+        [primaryError, cleanupError],
+        'ThinkingSlider test failed with cleanup errors',
+      )
+    }
+    throw cleanupError
+  }
+  if (primaryError !== undefined) throw primaryError
 }, 90_000)
