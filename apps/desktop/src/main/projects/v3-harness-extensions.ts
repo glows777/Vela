@@ -184,13 +184,14 @@ export function observeV3HarnessSnapshot(params: {
     if (role === 'thread' && threadId && curState === 'working') {
       stalledThreads.delete(`${slug}:${threadId}`)
     }
+    const isIdleOrDone = curState === 'done' || curState === 'idle'
     const becameIdle =
       prev !== undefined &&
-      (curState === 'done' || curState === 'idle') &&
+      isIdleOrDone &&
       (prev.state === 'working' || term.turn > prev.turn)
-    if (becameIdle && target) {
+    if (isIdleOrDone && target) {
       const inFlight = wakeScheduler.getInFlightWake(slug, target)
-      if (inFlight && !inFlight.turnClosed) {
+      if (becameIdle && inFlight && !inFlight.turnClosed) {
         void wakeScheduler
           .onSessionIdle(slug, target, {
             terminalTurn: term.turn,
@@ -198,6 +199,9 @@ export function observeV3HarnessSnapshot(params: {
             isDone: curState === 'done',
           })
           .catch(params.reportBackgroundError)
+      } else if (!inFlight) {
+        const drain = wakeScheduler.drainPendingIfIdle(slug, target)
+        if (drain) void drain.catch(params.reportBackgroundError)
       }
     }
     if (

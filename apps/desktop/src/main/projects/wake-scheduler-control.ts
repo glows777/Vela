@@ -31,7 +31,6 @@ import {
   buildWakeTurnState,
   COORDINATOR_TARGET,
   clearUnstartedWakeTimer,
-  filterDeliverableWakeItems,
   isFollowUpWakeReason,
   pickPrimaryWakeReason,
   sessionSlotKey,
@@ -155,9 +154,15 @@ export function stopSlotInFlightTurn(params: {
 } {
   const { cfg, turnTracker, slot, projectSlug, target } = params
   const active = slot?.inFlight ?? null
-  const hadInFlightTurn = Boolean(active && !active.turnClosed)
+  const hadInFlightTurn = Boolean(
+    (active && !active.turnClosed) || slot?.draining,
+  )
   const wakeId = active?.wakeId ?? null
   const terminalAddress = active?.terminalAddress ?? null
+
+  if (slot) {
+    slot.stopEpoch += 1
+  }
 
   if (slot && active) {
     active.turnClosed = true
@@ -361,6 +366,7 @@ export async function resetWakeSlotSession(deps: {
   }
 
   const active = slot.inFlight
+  slot.stopEpoch += 1
   clearUnstartedWakeTimer(cfg.timers, active)
   const hadUnclosedInFlight = Boolean(active && !active.turnClosed)
   const wakeId = active?.wakeId ?? null
@@ -456,20 +462,26 @@ export async function runSerializedCoordinatorSlotDelivery<T>(
     return { mode: 'queued' }
   }
   slot.draining = true
+  const epoch = slot.stopEpoch
   let active: ActiveWakeState | null = null
   try {
     const nowMs = cfg.now()
     const presence = await cfg.presence.getPresenceSnapshot(projectSlug, {
       nowMs,
     })
-    if (!deps.isSlotAlive(slot)) {
-      throw new Error(`Project "${projectSlug}" wake slot was cleared.`)
+    if (!deps.isSlotAlive(slot) || slot.stopEpoch !== epoch) {
+      throw new Error(
+        slot.stopEpoch !== epoch
+          ? `Project "${projectSlug}" turn was stopped before delivery.`
+          : `Project "${projectSlug}" wake slot was cleared.`,
+      )
     }
     const turn = deps.buildWakeTurn(slot, [item], item.reason, nowMs, presence)
     const activeWake = turn.active
     active = activeWake
     turn.packet.isCancelled = () =>
       !deps.isSlotAlive(slot) ||
+      slot.stopEpoch !== epoch ||
       slot.inFlight !== activeWake ||
       activeWake.turnClosed
     slot.inFlight = activeWake
@@ -521,6 +533,97 @@ export async function runSerializedCoordinatorSlotDelivery<T>(
   }
 }
 
+function restoreUnpersistedHumanItems(
+  cfg: ResolvedWakeSchedulerConfig,
+  slot: SessionWakeSlot,
+  candidates: readonly QueuedWakeItem[],
+  pause?: { reason: ProjectTargetQueuePauseReason; error?: string },
+): void {
+  const unpersisted = candidates.filter(
+    (it) => Boolean(it.queuedHumanId) && !it.messageId,
+  )
+  if (unpersisted.length > 0) {
+    slot.pending.unshift(...unpersisted)
+  }
+  if (pause && slot.pending.some((it) => Boolean(it.queuedHumanId))) {
+    slot.paused = true
+    slot.pausedReason = pause.reason
+    slot.lastQueueError = pause.error
+  }
+  if (unpersisted.length > 0 || pause) {
+    emitSlotQueueState(cfg, slot)
+  }
+}
+
+async function prepareWakeBatchItems(params: {
+  cfg: ResolvedWakeSchedulerConfig
+  slot: SessionWakeSlot
+  rawItems: readonly QueuedWakeItem[]
+  epoch: number
+  isSlotAlive: (slot: SessionWakeSlot) => boolean
+  reportError: (cause: unknown, slug?: string) => void
+}): Promise<
+  | { status: 'ready'; items: QueuedWakeItem[] }
+  | { status: 'aborted' }
+  | { status: 'paused_error' }
+> {
+  const { cfg, slot, rawItems, epoch, isSlotAlive, reportError } = params
+  const ready: QueuedWakeItem[] = []
+  for (let i = 0; i < rawItems.length; i++) {
+    const candidate = rawItems[i]!
+    if (!isSlotAlive(slot)) return { status: 'aborted' }
+    if (slot.stopEpoch !== epoch) {
+      restoreUnpersistedHumanItems(cfg, slot, rawItems.slice(i), {
+        reason: 'interrupted',
+      })
+      return { status: 'aborted' }
+    }
+    if (slot.paused) {
+      restoreUnpersistedHumanItems(cfg, slot, rawItems.slice(i))
+      return { status: 'aborted' }
+    }
+    if (!candidate.beforeDeliver) {
+      ready.push(candidate)
+      continue
+    }
+    try {
+      const keep = await candidate.beforeDeliver()
+      if (!isSlotAlive(slot)) return { status: 'aborted' }
+      if (slot.stopEpoch !== epoch) {
+        restoreUnpersistedHumanItems(cfg, slot, rawItems.slice(i), {
+          reason: 'interrupted',
+        })
+        return { status: 'aborted' }
+      }
+      if (slot.paused) {
+        restoreUnpersistedHumanItems(cfg, slot, rawItems.slice(i))
+        return { status: 'aborted' }
+      }
+      if (keep) ready.push(candidate)
+    } catch (cause) {
+      const err = cause instanceof Error ? cause : new Error(String(cause))
+      candidate.onDeliveryError?.(err)
+      if (!isSlotAlive(slot)) return { status: 'aborted' }
+      if (slot.stopEpoch !== epoch) {
+        restoreUnpersistedHumanItems(cfg, slot, rawItems.slice(i), {
+          reason: 'interrupted',
+        })
+        return { status: 'aborted' }
+      }
+      if (candidate.queuedHumanId) {
+        restoreUnpersistedHumanItems(cfg, slot, rawItems.slice(i), {
+          reason: 'error',
+          error: err.message,
+        })
+        reportError(err, slot.projectSlug)
+        return { status: 'paused_error' }
+      }
+      reportError(err, slot.projectSlug)
+    }
+  }
+  return { status: 'ready', items: ready }
+}
+
 export async function drainWakeSlot(
   deps: WakeSlotDispatchCallbacks & {
     cfg: ResolvedWakeSchedulerConfig
@@ -540,20 +643,40 @@ export async function drainWakeSlot(
       slot.inFlight === null &&
       slot.pending.length > 0
     ) {
+      const epoch = slot.stopEpoch
       const rawItems = takeNextWakeBatch(slot.pending)
       if (rawItems.some((it) => Boolean(it.queuedHumanId))) {
         emitSlotQueueState(cfg, slot)
       }
-      const items = rawItems.some((it) => it.beforeDeliver)
-        ? await filterDeliverableWakeItems(rawItems)
-        : rawItems
-      if (items.length === 0) continue
       const nowMs = cfg.now()
       const presence = await cfg.presence.getPresenceSnapshot(
         slot.projectSlug,
         { nowMs },
       )
-      if (!deps.isSlotAlive(slot) || slot.paused) return
+      if (!deps.isSlotAlive(slot)) return
+      if (slot.stopEpoch !== epoch) {
+        restoreUnpersistedHumanItems(cfg, slot, rawItems, {
+          reason: 'interrupted',
+        })
+        return
+      }
+      if (slot.paused) {
+        restoreUnpersistedHumanItems(cfg, slot, rawItems)
+        return
+      }
+      const prep = rawItems.some((it) => it.beforeDeliver)
+        ? await prepareWakeBatchItems({
+            cfg,
+            slot,
+            rawItems,
+            epoch,
+            isSlotAlive: deps.isSlotAlive,
+            reportError: deps.reportError,
+          })
+        : { status: 'ready' as const, items: rawItems }
+      if (prep.status !== 'ready') return
+      const items = prep.items
+      if (items.length === 0) continue
       const turn = deps.buildWakeTurn(
         slot,
         items,
@@ -563,6 +686,7 @@ export async function drainWakeSlot(
       )
       turn.packet.isCancelled = () =>
         !deps.isSlotAlive(slot) ||
+        slot.stopEpoch !== epoch ||
         slot.inFlight !== turn.active ||
         turn.active.turnClosed
       slot.inFlight = turn.active

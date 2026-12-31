@@ -1016,4 +1016,180 @@ describe('Projects v3 turn cancellation (stopTurn), mid-turn steer/queue, and hu
     ).rejects.toThrow('output has not settled')
     expect(forcedCalls[forcedCalls.length - 1]).toBe(false)
   })
+
+  test('Codex review regressions: Stop cancels preparing delivery, failed queue prep preserves & pauses item with error, and untracked working -> idle drains queue automatically', async () => {
+    const coordTarget = { role: 'coordinator' as const }
+
+    // 1. Stop requested while presence snapshot preparation is awaiting cancels delivery cleanly
+    const prepCtx = await setupTurnControlProject({
+      prefix: 'prep-stop',
+      name: 'Prep Stop',
+      slug: 'prep-stop',
+      coordinatorEngine: 'claude',
+    })
+    const { presence } = prepCtx.runtime.wakeScheduler
+    const origGetPresence = presence.getPresenceSnapshot.bind(presence)
+    let releasePresence: (() => void) | null = null
+    let presenceCalls = 0
+    presence.getPresenceSnapshot = async (slug, opts) => {
+      if (++presenceCalls === 1) {
+        await new Promise<void>((resolve) => {
+          releasePresence = resolve
+        })
+      }
+      return origGetPresence(slug, opts)
+    }
+
+    const pendingSend = prepCtx.runtime.sendChannelMessage(
+      prepCtx.proj.slug,
+      'Cancel me while preparing',
+    )
+    await pollUntil(() => releasePresence !== null, 'drain preparing presence')
+    const stoppedPreparing = await prepCtx.runtime.stopTurn(
+      prepCtx.proj.slug,
+      'channel',
+    )
+    expect(stoppedPreparing).toMatchObject({
+      stopped: true,
+      hadInFlightTurn: true,
+    })
+    releasePresence!()
+    await pendingSend
+    await Bun.sleep(40)
+    expect(prepCtx.harness.sent).toHaveLength(0)
+    expect(
+      prepCtx.runtime.wakeScheduler.getInFlightWake(
+        prepCtx.proj.slug,
+        coordTarget,
+      ),
+    ).toBeNull()
+    expect(
+      prepCtx.runtime.wakeScheduler.getTurnStatus(
+        prepCtx.proj.slug,
+        coordTarget,
+      )?.phase,
+    ).toBe('stopped')
+
+    // 2. Failed preparation (`beforeDeliver` throws) on auto-drained queued human item restores & pauses with error
+    const failCtx = await setupTurnControlProject({
+      prefix: 'prep-fail',
+      name: 'Prep Fail',
+      slug: 'prep-fail',
+      coordinatorEngine: 'claude',
+    })
+    const { mainAddr: failAddr, mainTok: failTok } =
+      await startInitialCoordinatorTurn({
+        runtime: failCtx.runtime,
+        harness: failCtx.harness,
+        agentDir: failCtx.agentDir,
+        slug: failCtx.proj.slug,
+        prompt: 'Turn 1 before prep failure',
+      })
+    expect(
+      (
+        await failCtx.runtime.sendChannelMessage(
+          failCtx.proj.slug,
+          'Preserve me when upload fails',
+        )
+      ).delivery,
+    ).toBe('queued')
+    const origAppend = failCtx.runtime.channelStore.appendMessage.bind(
+      failCtx.runtime.channelStore,
+    )
+    let failNextHuman = true
+    failCtx.runtime.channelStore.appendMessage = async (slug, input) => {
+      if (failNextHuman && input.author.kind === 'human') {
+        failNextHuman = false
+        throw new Error('Attachment storage quota exceeded')
+      }
+      return origAppend(slug, input)
+    }
+    await invokeProjectMcp(
+      failCtx.runtime.getMcpServerUrl()!,
+      failTok,
+      'post_message',
+      { target: 'channel', content: 'Turn 1 done', last_message: true },
+    )
+    failCtx.harness.updateTerminal(failAddr, {
+      status: { state: 'idle', app: 'claude' },
+    })
+    const getFailQueue = () =>
+      failCtx.runtime.wakeScheduler.getQueueState(
+        failCtx.proj.slug,
+        coordTarget,
+      )
+    await pollUntil(
+      () => getFailQueue().pausedReason === 'error',
+      'failed queued human item restored and paused with error',
+    )
+    const failedQueue = getFailQueue()
+    expect(failedQueue.paused).toBe(true)
+    expect(failedQueue.lastError).toContain('Attachment storage quota exceeded')
+    expect(failedQueue.items.map((it) => it.content)).toEqual([
+      'Preserve me when upload fails',
+    ])
+    expect(
+      failCtx.errors.some((e) =>
+        e.message.includes('Attachment storage quota exceeded'),
+      ),
+    ).toBe(true)
+
+    // 3. Queued message entered after tool turn-close while CLI is still `working` drains automatically on `idle`
+    const idleCtx = await setupTurnControlProject({
+      prefix: 'untracked-idle',
+      name: 'Untracked Idle',
+      slug: 'untracked-idle',
+      coordinatorEngine: 'claude',
+    })
+    const { mainAddr: idleAddr, mainTok: idleTok } =
+      await startInitialCoordinatorTurn({
+        runtime: idleCtx.runtime,
+        harness: idleCtx.harness,
+        agentDir: idleCtx.agentDir,
+        slug: idleCtx.proj.slug,
+        prompt: 'Turn 1 closes MCP before CLI idles',
+      })
+    await invokeProjectMcp(
+      idleCtx.runtime.getMcpServerUrl()!,
+      idleTok,
+      'post_message',
+      { target: 'channel', content: 'Closing MCP early', last_message: true },
+    )
+    expect(
+      idleCtx.runtime.wakeScheduler.getInFlightWake(
+        idleCtx.proj.slug,
+        coordTarget,
+      ),
+    ).toBeNull()
+    expect(idleCtx.harness.terminals.get(idleAddr)?.status?.state).toBe(
+      'working',
+    )
+    const queuedFinishing = await idleCtx.runtime.sendChannelMessage(
+      idleCtx.proj.slug,
+      'Drain me once CLI finishes',
+    )
+    expect(queuedFinishing.delivery).toBe('queued')
+    expect(idleCtx.harness.sent).toHaveLength(1)
+    idleCtx.harness.updateTerminal(idleAddr, {
+      status: { state: 'idle', app: 'claude' },
+      status_ms: Date.now(),
+    })
+    await pollUntil(
+      () =>
+        idleCtx.harness.sent.some((s) =>
+          s.text.includes('Drain me once CLI finishes'),
+        ),
+      'queued human message auto-drained when untracked terminal became idle',
+    )
+    const afterDrain = await idleCtx.runtime.listMessages(
+      idleCtx.proj.slug,
+      'channel',
+    )
+    expect(afterDrain.queue?.items ?? []).toHaveLength(0)
+    expect(
+      afterDrain.messages.some(
+        (m) => m.content === 'Drain me once CLI finishes',
+      ),
+    ).toBe(true)
+  })
 })

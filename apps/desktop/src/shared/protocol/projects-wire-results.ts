@@ -39,8 +39,6 @@ import {
 } from './projects-wire-schemas.ts'
 import {
   PROJECTS_TURN_CONTROL_MODELS,
-  ProjectMessageDeliveryOutcomeSchema,
-  ProjectQueuedMessageSummarySchema,
   ProjectTargetQueueStateSchema,
 } from './projects-wire-turn-controls.ts'
 
@@ -98,27 +96,6 @@ const ProjectSteerThreadResultSchema = z
     wokeThread: z.boolean(),
   })
   .meta({ id: 'ProjectSteerThreadResult' })
-
-const ProjectMessagesPageResultSchema = z
-  .object({
-    projectSlug: z.string(),
-    target: z.string(),
-    messages: z.array(ProjectMessageSchema),
-    hasMore: z.boolean(),
-    turnStatus: ProjectTurnStatusSchema.nullable().optional(),
-    queue: ProjectTargetQueueStateSchema.nullable().optional(),
-  })
-  .meta({ id: 'ProjectMessagesPageResult' })
-
-const ProjectSendMessageResultSchema = z
-  .object({
-    projectSlug: z.string(),
-    target: z.string(),
-    message: ProjectMessageSchema.optional(),
-    delivery: ProjectMessageDeliveryOutcomeSchema.optional(),
-    queuedItem: ProjectQueuedMessageSummarySchema.optional(),
-  })
-  .meta({ id: 'ProjectSendMessageResult' })
 
 const ProjectSubscriptionsListResultSchema = z
   .object({
@@ -533,8 +510,6 @@ export const PROJECTS_PROTOCOL_MODELS = {
   ProjectReadThreadTerminalSummary: ProjectReadThreadTerminalSummarySchema,
   ProjectReadThreadResult: ProjectReadThreadResultSchema,
   ProjectSteerThreadResult: ProjectSteerThreadResultSchema,
-  ProjectMessagesPageResult: ProjectMessagesPageResultSchema,
-  ProjectSendMessageResult: ProjectSendMessageResultSchema,
   ProjectSubscriptionsListResult: ProjectSubscriptionsListResultSchema,
   ProjectPresenceViewResult: ProjectPresenceViewResultSchema,
   ProjectThreadApproval: ProjectThreadApprovalSchema,

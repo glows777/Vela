@@ -263,6 +263,7 @@ export type SessionWakeSlot = {
   paused: boolean
   pausedReason?: ProjectTargetQueuePauseReason
   lastQueueError?: string
+  stopEpoch: number
 }
 
 export type ProjectHoldState = {
@@ -327,26 +328,6 @@ export function takeNextWakeBatch(pending: QueuedWakeItem[]): QueuedWakeItem[] {
   return pending.splice(0, firstSingletonIdx)
 }
 
-export async function filterDeliverableWakeItems(
-  rawItems: readonly QueuedWakeItem[],
-): Promise<QueuedWakeItem[]> {
-  const items: QueuedWakeItem[] = []
-  for (const candidate of rawItems) {
-    if (!candidate.beforeDeliver) {
-      items.push(candidate)
-      continue
-    }
-    try {
-      if (await candidate.beforeDeliver()) items.push(candidate)
-    } catch (cause) {
-      candidate.onDeliveryError?.(
-        cause instanceof Error ? cause : new Error(String(cause)),
-      )
-    }
-  }
-  return items
-}
-
 export function createSessionSlot(
   projectSlug: string,
   target: ProjectWakeTarget,
@@ -358,6 +339,7 @@ export function createSessionSlot(
     pending: [],
     draining: false,
     paused: false,
+    stopEpoch: 0,
   }
 }
 

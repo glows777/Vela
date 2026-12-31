@@ -11,15 +11,20 @@ import {
   HerdrRewindModeSchema,
 } from './herdr-rewind-schemas.ts'
 import {
+  NonEmptyIdentifierSchema,
+  ProjectSlugSchema,
+} from './projects-schemas.ts'
+import {
   ProjectMessageSchema,
   ProjectTurnStatusSchema,
 } from './projects-wire-schemas.ts'
+import { routeByProjectKey } from './routing.ts'
 
 export const ProjectMessageDeliveryModeSchema = z
   .enum(['queue', 'steer'])
   .meta({ id: 'ProjectMessageDeliveryMode' })
 
-export const ProjectMessageDeliveryOutcomeSchema = z
+const ProjectMessageDeliveryOutcomeSchema = z
   .enum(['delivered', 'steered', 'queued'])
   .meta({ id: 'ProjectMessageDeliveryOutcome' })
 
@@ -27,7 +32,7 @@ const ProjectTargetQueuePauseReasonSchema = z
   .enum(['interrupted', 'blocked', 'error'])
   .meta({ id: 'ProjectTargetQueuePauseReason' })
 
-export const ProjectQueuedMessageSummarySchema = z
+const ProjectQueuedMessageSummarySchema = z
   .object({
     id: z.string(),
     content: z.string(),
@@ -128,16 +133,112 @@ const ProjectRewindResultSchema = z
   ])
   .meta({ id: 'ProjectRewindResult' })
 
+const ProjectMessagesPageResultSchema = z
+  .object({
+    projectSlug: z.string(),
+    target: z.string(),
+    messages: z.array(ProjectMessageSchema),
+    hasMore: z.boolean(),
+    turnStatus: ProjectTurnStatusSchema.nullable().optional(),
+    queue: ProjectTargetQueueStateSchema.nullable().optional(),
+  })
+  .meta({ id: 'ProjectMessagesPageResult' })
+
+const ProjectSendMessageResultSchema = z
+  .object({
+    projectSlug: z.string(),
+    target: z.string(),
+    message: ProjectMessageSchema.optional(),
+    delivery: ProjectMessageDeliveryOutcomeSchema.optional(),
+    queuedItem: ProjectQueuedMessageSummarySchema.optional(),
+  })
+  .meta({ id: 'ProjectSendMessageResult' })
+
 export const PROJECTS_TURN_CONTROL_MODELS = {
   ProjectMessageDeliveryMode: ProjectMessageDeliveryModeSchema,
   ProjectMessageDeliveryOutcome: ProjectMessageDeliveryOutcomeSchema,
   ProjectTargetQueuePauseReason: ProjectTargetQueuePauseReasonSchema,
   ProjectQueuedMessageSummary: ProjectQueuedMessageSummarySchema,
   ProjectTargetQueueState: ProjectTargetQueueStateSchema,
+  ProjectMessagesPageResult: ProjectMessagesPageResultSchema,
+  ProjectSendMessageResult: ProjectSendMessageResultSchema,
   ProjectStopTurnResult: ProjectStopTurnResultSchema,
   ProjectPromoteQueuedResult: ProjectPromoteQueuedResultSchema,
   ProjectCancelQueuedResult: ProjectCancelQueuedResultSchema,
   ProjectRewindPoint: ProjectRewindPointSchema,
   ProjectRewindInfo: ProjectRewindInfoSchema,
   ProjectRewindResult: ProjectRewindResultSchema,
+} as const
+
+const LOCAL_AND_BRIDGE = ['local-electron-only', 'bridge'] as const
+
+export const PROJECTS_TURN_CONTROL_METHODS = {
+  stopTurn: {
+    exposure: LOCAL_AND_BRIDGE,
+    routing: routeByProjectKey('terminal-address-field'),
+    params: z.object({
+      method: z.literal('stopTurn'),
+      projectSlug: ProjectSlugSchema,
+      target: NonEmptyIdentifierSchema.optional().default('channel'),
+    }),
+    result: z.unknown(),
+  },
+  promoteQueuedMessage: {
+    exposure: LOCAL_AND_BRIDGE,
+    routing: routeByProjectKey(),
+    params: z.object({
+      method: z.literal('promoteQueuedMessage'),
+      projectSlug: ProjectSlugSchema,
+      target: NonEmptyIdentifierSchema.optional().default('channel'),
+      itemId: NonEmptyIdentifierSchema.optional(),
+    }),
+    result: z.unknown(),
+  },
+  cancelQueuedMessage: {
+    exposure: LOCAL_AND_BRIDGE,
+    routing: routeByProjectKey(),
+    params: z.object({
+      method: z.literal('cancelQueuedMessage'),
+      projectSlug: ProjectSlugSchema,
+      target: NonEmptyIdentifierSchema.optional().default('channel'),
+      itemId: NonEmptyIdentifierSchema.optional(),
+    }),
+    result: z.unknown(),
+  },
+  listRewindPoints: {
+    exposure: LOCAL_AND_BRIDGE,
+    routing: routeByProjectKey('terminal-address-field'),
+    params: z.object({
+      method: z.literal('listRewindPoints'),
+      projectSlug: ProjectSlugSchema,
+      target: NonEmptyIdentifierSchema.optional().default('channel'),
+    }),
+    result: z.unknown(),
+  },
+  previewRewind: {
+    exposure: LOCAL_AND_BRIDGE,
+    routing: routeByProjectKey(),
+    params: z.object({
+      method: z.literal('previewRewind'),
+      projectSlug: ProjectSlugSchema,
+      target: NonEmptyIdentifierSchema.optional().default('channel'),
+      messageId: NonEmptyIdentifierSchema,
+    }),
+    result: z.unknown(),
+  },
+  rewindMessage: {
+    exposure: LOCAL_AND_BRIDGE,
+    routing: routeByProjectKey('rewind-message'),
+    params: z.object({
+      method: z.literal('rewindMessage'),
+      projectSlug: ProjectSlugSchema,
+      target: NonEmptyIdentifierSchema.optional().default('channel'),
+      messageId: NonEmptyIdentifierSchema,
+      mode: z
+        .enum(['both', 'conversation', 'code'])
+        .optional()
+        .default('conversation'),
+    }),
+    result: z.unknown(),
+  },
 } as const

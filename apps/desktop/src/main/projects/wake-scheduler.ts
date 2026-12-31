@@ -262,6 +262,24 @@ export class ProjectWakeScheduler {
     return restoreSlotQueuedHumanItem(this.cfg, slot, item, pause)
   }
 
+  drainPendingIfIdle(
+    projectSlug: string,
+    target: H.ProjectWakeTarget,
+  ): Promise<void> | undefined {
+    if (this.disposed) return undefined
+    const slot = this.slots.get(H.sessionSlotKey(projectSlug, target))
+    if (
+      !slot ||
+      slot.paused ||
+      slot.draining ||
+      slot.inFlight !== null ||
+      slot.pending.length === 0
+    ) {
+      return undefined
+    }
+    return this.drainSlot(slot)
+  }
+
   async unpauseAndDrainSlot(
     projectSlug: string,
     target: H.ProjectWakeTarget,
@@ -284,11 +302,15 @@ export class ProjectWakeScheduler {
   }): Promise<{ active: H.ActiveWakeState; packet: H.ProjectWakePacket }> {
     this.assertUsable()
     const slot = this.slotFor(params.projectSlug, params.target)
+    const epoch = slot.stopEpoch
     const nowMs = this.cfg.now()
     const presence = await this.presence.getPresenceSnapshot(
       params.projectSlug,
       { nowMs },
     )
+    if (!this.isSlotAlive(slot) || slot.stopEpoch !== epoch) {
+      throw new Error('Turn was stopped before steer could be delivered.')
+    }
     const hold =
       params.target.role === 'coordinator'
         ? this.holdMgr.getHold(params.projectSlug)
