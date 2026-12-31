@@ -356,6 +356,7 @@ export function RemoteHostsSection({
   }
 
   const handleToggleReauth = (hostId: RemoteHostId) => {
+    if (reauthSubmitting) return
     setReauthError(null)
     setReauthInput('')
     setReauthHostId((current) => (current === hostId ? null : hostId))
@@ -484,12 +485,14 @@ export function RemoteHostsSection({
         {hosts.map((host) => {
           const isReconnecting = reconnectingIds.has(host.id)
           const isReimporting = reimportingIds.has(host.id)
+          const isReauthOpen =
+            reauthHostId === host.id && host.status.state === 'auth_required'
           const hostBusy =
             !canMutate ||
             isReconnecting ||
             isReimporting ||
             removingIds.has(host.id) ||
-            (reauthHostId === host.id && reauthSubmitting)
+            (isReauthOpen && reauthSubmitting)
           return (
             <RemoteHostRow
               key={host.id}
@@ -500,13 +503,10 @@ export function RemoteHostsSection({
               busy={hostBusy}
               reconnecting={isReconnecting}
               reimporting={isReimporting}
-              reauthOpen={
-                reauthHostId === host.id &&
-                host.status.state === 'auth_required'
-              }
-              reauthInput={reauthHostId === host.id ? reauthInput : ''}
-              reauthSubmitting={reauthHostId === host.id && reauthSubmitting}
-              reauthError={reauthHostId === host.id ? reauthError : null}
+              reauthOpen={isReauthOpen}
+              reauthInput={isReauthOpen ? reauthInput : ''}
+              reauthSubmitting={isReauthOpen && reauthSubmitting}
+              reauthError={isReauthOpen ? reauthError : null}
               onReconnect={() => void handleReconnect(host)}
               onReimportFromHc={() => void handleReimportFromHc(host)}
               onToggleReauth={() => handleToggleReauth(host.id)}

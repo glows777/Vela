@@ -11,43 +11,14 @@ import {
 } from '../src/renderer/settings/remote-hosts-rows.tsx'
 import { SettingsDevices } from '../src/renderer/settings/settings-devices.tsx'
 import { filterSettingsSearchEntries } from '../src/renderer/settings/settings-search.ts'
-import type { DesktopBridge, SettingsState } from '../src/shared/bridge.ts'
 import type { HerdrSnapshot } from '../src/shared/herdr.ts'
 import { createTranslator } from '../src/shared/i18n/index.ts'
-import type { MobileBridgeState } from '../src/shared/mobile-bridge.ts'
-import type {
-  RemoteHostHcProbeResult,
-  RemoteHostSummary,
-  RemoteHostsEvent,
-  RemoteHostUpdateTokenInput,
-} from '../src/shared/remote-hosts.ts'
 import {
-  initialSettings,
-  setupRendererHarness,
-} from './renderer-test-harness.ts'
-
-declare global {
-  interface Window {
-    __remoteHostsSettingsTest?: {
-      copied: string[]
-      discoverCalls: string[]
-      importCalls: Array<{ machine: string; name?: string }>
-      addUriCalls: Array<{ uri: string; name?: string }>
-      reconnectCalls: string[]
-      updateTokenCalls: Array<{
-        hostId: string
-        input: RemoteHostUpdateTokenInput
-      }>
-      removeCalls: string[]
-      setHerdrMachines: (machines: HerdrSnapshot['machines']) => void
-      emitHosts: (hosts: RemoteHostSummary[]) => void
-      holdReconnect: (hostId: string) => void
-      releaseReconnect: (hostId: string) => void
-      holdOp: (key: string) => void
-      releaseOp: (key: string) => void
-    }
-  }
-}
+  installRemoteHostsSettingsBridge,
+  makeHost,
+  makeMachine,
+} from './fixtures/remote-hosts-settings-bridge.ts'
+import { setupRendererHarness } from './renderer-test-harness.ts'
 
 let page: Page
 const { openRenderer } = setupRendererHarness((p) => {
@@ -57,52 +28,6 @@ const { openRenderer } = setupRendererHarness((p) => {
 afterEach(() => {
   applyLocalePreference('en', 'en', false)
 })
-
-function makeMachine(
-  name: string,
-  overrides: Partial<HerdrSnapshot['machines'][number]> = {},
-): HerdrSnapshot['machines'][number] {
-  const host = overrides.host ?? '100.75.47.115'
-  return {
-    name,
-    target: `dev@${host}`,
-    id: `m-${name}`,
-    host,
-    version: '0.2.0',
-    state: 'connected',
-    session: 'default',
-    temporary: false,
-    via: false,
-    since_ms: 1000,
-    why: null,
-    ...overrides,
-  }
-}
-
-function makeHost(
-  overrides: Partial<RemoteHostSummary> & { id: string; name: string },
-): RemoteHostSummary {
-  const { id, name, ...rest } = overrides
-  return {
-    id,
-    name,
-    baseUrl: 'https://studio-mac.ts.net:8443',
-    serverId: `srv-${id}`,
-    source: 'pair_uri',
-    addedAt: 1_000,
-    updatedAt: 1_000,
-    hasToken: true,
-    tokenStorage: 'safeStorage',
-    status: {
-      state: 'connected',
-      latencyMs: 18,
-      lastConnectedAt: 1_000,
-      bridgeVersion: '0.17.0',
-      coreVersion: '0.17.0',
-    },
-    ...rest,
-  }
-}
 
 describe('Remote Hosts Settings helpers, SSR & bilingual search', () => {
   test('filterSettingsSearchEntries matches row-remote-hosts in EN and zh-Hans', () => {
@@ -238,447 +163,6 @@ describe('Remote Hosts Settings helpers, SSR & bilingual search', () => {
     expect(zhHtml).toContain('尚未连接远端主机')
   })
 })
-
-async function installRemoteHostsSettingsBridge(
-  target: Page,
-  options?: {
-    failInitialListOnce?: boolean
-    seedAuthRequiredProject?: boolean
-    platformOverride?: string
-    failDiscoverOnce?: string
-  },
-) {
-  const seed: SettingsState = {
-    ...initialSettings,
-    theme: 'light',
-    themePreset: 'mono',
-  }
-
-  return await target.addInitScript(
-    ({
-      initSettings,
-      setupCmd,
-      failInitialListOnce,
-      seedAuthRequiredProject,
-      initialHosts,
-      platformOverride,
-      failDiscoverOnce,
-    }: {
-      initSettings: SettingsState
-      setupCmd: string
-      failInitialListOnce: boolean
-      seedAuthRequiredProject: boolean
-      initialHosts: RemoteHostSummary[]
-      platformOverride?: string
-      failDiscoverOnce?: string
-    }) => {
-      if (platformOverride) {
-        Object.defineProperty(navigator, 'platform', {
-          configurable: true,
-          value: platformOverride,
-        })
-      }
-      const copied: string[] = []
-      const discoverCalls: string[] = []
-      const importCalls: Array<{ machine: string; name?: string }> = []
-      const addUriCalls: Array<{ uri: string; name?: string }> = []
-      const reconnectCalls: string[] = []
-      const updateTokenCalls: Array<{
-        hostId: string
-        input: RemoteHostUpdateTokenInput
-      }> = []
-      const removeCalls: string[] = []
-      const herdrListeners = new Set<(snap: HerdrSnapshot) => void>()
-      const remoteHostListeners = new Set<(event: RemoteHostsEvent) => void>()
-      const heldOps = new Map<
-        string,
-        { promise: Promise<void>; resolve: () => void }
-      >()
-      let failList = failInitialListOnce
-      let pendingFailDiscover = failDiscoverOnce
-
-      let herdrSnapshot: HerdrSnapshot = {
-        connection: 'connected',
-        version: '0.2.0',
-        coreName: 'default',
-        socketPath: '/tmp/herdr-remote-hosts.sock',
-        features: [],
-        machines: [],
-        terminals: [],
-        docs: {},
-        templates: [],
-        herdrAppAvailable: false,
-        sessionTitles: {},
-      }
-
-      let hosts: RemoteHostSummary[] = structuredClone(initialHosts)
-
-      const emitHosts = (next: RemoteHostSummary[]) => {
-        failList = false
-        hosts = structuredClone(next)
-        const payload: RemoteHostsEvent = {
-          type: 'hosts_updated',
-          hosts: structuredClone(hosts),
-        }
-        for (const listener of remoteHostListeners) listener(payload)
-      }
-
-      const mobileState: MobileBridgeState = {
-        enabled: false,
-        status: 'stopped',
-        localBindAddress: '127.0.0.1:4747',
-        port: 4747,
-        serverId: 'srv-local',
-        serverName: 'Local Mac',
-        connectedClients: 0,
-        endpoint: null,
-        endpointVia: null,
-        pairingUri: null,
-        qrMatrix: null,
-        token: 'local-token-1234',
-        tailscale: {
-          status: 'not_configured',
-          httpsUrl: null,
-          httpsPort: 8443,
-          canDisable: false,
-        },
-        notifications: {
-          barkEnabled: false,
-          barkUrl: '',
-          barkGroup: 'Vela',
-          larkEnabled: false,
-          larkWebhookUrl: '',
-          larkHasSecret: false,
-          notifyOnBlocked: true,
-          notifyOnTurnComplete: true,
-        },
-      }
-
-      window.__remoteHostsSettingsTest = {
-        copied,
-        discoverCalls,
-        importCalls,
-        addUriCalls,
-        reconnectCalls,
-        updateTokenCalls,
-        removeCalls,
-        setHerdrMachines: (machines) => {
-          herdrSnapshot = {
-            ...herdrSnapshot,
-            machines: structuredClone(machines),
-          }
-          const copy = structuredClone(herdrSnapshot)
-          for (const listener of herdrListeners) listener(copy)
-        },
-        emitHosts,
-        holdReconnect: (hostId) =>
-          window.__remoteHostsSettingsTest?.holdOp(`reconnect:${hostId}`),
-        releaseReconnect: (hostId) =>
-          window.__remoteHostsSettingsTest?.releaseOp(`reconnect:${hostId}`),
-        holdOp: (key) => {
-          let resolve!: () => void
-          const promise = new Promise<void>((res) => {
-            resolve = res
-          })
-          heldOps.set(key, { promise, resolve })
-        },
-        releaseOp: (key) => {
-          const entry = heldOps.get(key)
-          if (!entry) return
-          heldOps.delete(key)
-          entry.resolve()
-        },
-      }
-
-      const bridge: Partial<DesktopBridge> = {
-        settings: async () => structuredClone(initSettings),
-        channels: async () => [{ name: 'local', description: 'Local' }],
-        connection: async () => ({ connected: true }),
-        legacyProjects: async () => [],
-        sessions: async () => [],
-        messages: async () => ({ messages: [] }),
-        listApprovals: async () => [],
-        listEnvironments: async () => [],
-        listDrivers: async () => [{ id: 'vela', available: true }],
-        driverModels: async () => ({
-          models: [{ id: 'test-provider/original', name: 'Original' }],
-          thinkingLevels: ['off', 'low', 'medium', 'high'],
-        }),
-        restoreUpdate: async () => null,
-        terminal: async () => ({ installed: false, running: false }),
-        savePreferences: async () => structuredClone(initSettings),
-        copyMessageCode: async (text) => {
-          copied.push(text)
-        },
-        onEvent: () => () => {},
-        herdr: {
-          getSnapshot: async () => structuredClone(herdrSnapshot),
-          onSnapshot: (listener) => {
-            herdrListeners.add(listener)
-            return () => {
-              herdrListeners.delete(listener)
-            }
-          },
-          onNavigateTerminal: () => () => {},
-          reconnect: async () => {},
-          markSeen: async () => {},
-          setActiveTerminal: async () => {},
-          getSettings: async () => ({
-            defaultAgent: 'claude',
-            autoSleepMinutes: 0,
-            bypassPermissionsByDefault: false,
-            notifyOnTurnComplete: true,
-            suppressWhenHerdrFrontmost: true,
-            mutedTerminals: [],
-            mutedSpaces: [],
-          }),
-          onTranscriptUpdate: () => () => {},
-          onLivePreview: () => () => {},
-          onReplySuggestions: () => () => {},
-          onStepSummary: () => () => {},
-          onQueueUpdate: () => () => {},
-          listArchivedChats: async () => [],
-          listWorktrees: async () => ({ isGitRepo: false, worktrees: [] }),
-        } as unknown as DesktopBridge['herdr'],
-        mobileBridge: {
-          getState: async () => structuredClone(mobileState),
-          refresh: async () => structuredClone(mobileState),
-          setEnabled: async () => structuredClone(mobileState),
-          enableTailscale: async () => structuredClone(mobileState),
-          disableTailscale: async () => structuredClone(mobileState),
-          rotateToken: async () => structuredClone(mobileState),
-          saveNotifications: async () => structuredClone(mobileState),
-          testNotification: async () => ({ ok: true }),
-          onState: () => () => {},
-        },
-        ...(seedAuthRequiredProject
-          ? (() => {
-              const alphaProject = {
-                schemaVersion: 1,
-                id: 'proj-alpha',
-                slug: 'alpha',
-                hostId: 'studio',
-                hostName: 'Studio Mac',
-                name: 'Alpha Remote',
-                goal: '',
-                repos: [],
-                engineDefaults: {
-                  coordinator: { engine: 'claude' },
-                  defaultThread: { engine: 'claude' },
-                },
-                useAccountMemory: true,
-                p2pEnabled: false,
-                autoSleepIdleThreads: false,
-                worktreeSetupScript: '',
-                pinned: false,
-                archived: false,
-                mainTerminalAddress: null,
-                createdAt: 1_000,
-                updatedAt: 1_000,
-              }
-              return {
-                projects: {
-                  listProjects: async () => [alphaProject],
-                  info: async () => ({
-                    project: alphaProject,
-                    instructions: '',
-                    threads: [],
-                    pendingProposals: [],
-                    pendingP2PApprovals: [],
-                    p2pGrants: [],
-                    memoryFiles: [],
-                  }),
-                  routines: async () => [],
-                  listMessages: async () => ({
-                    projectSlug: 'alpha',
-                    target: 'channel',
-                    messages: [],
-                    hasMore: false,
-                  }),
-                  listSubscriptions: async () => ({
-                    projectSlug: 'alpha',
-                    subscriptions: [],
-                  }),
-                  setPresenceView: async () => ({ ok: true }),
-                  onEvent: () => () => {},
-                } as unknown as DesktopBridge['projects'],
-              }
-            })()
-          : {}),
-        remoteHosts: {
-          list: async () => {
-            if (failList) {
-              throw new Error(
-                'Remote hosts registry failed to load: corrupt remote-hosts.json',
-              )
-            }
-            return structuredClone(hosts)
-          },
-          addPairingUri: async (uri, name) => {
-            addUriCalls.push({ uri, name })
-            const addGate = heldOps.get('addUri')
-            if (addGate) await addGate.promise
-            if (uri.includes('bad-host')) {
-              throw new Error(
-                `Refusing plaintext http://bad-host for ${uri} (token=super-secret-token-xyz987)`,
-              )
-            }
-            const created: RemoteHostSummary = {
-              id: 'studio',
-              name: name || 'Studio Mac',
-              baseUrl: 'https://studio-mac.ts.net:8443',
-              serverId: 'srv-studio',
-              source: 'pair_uri',
-              addedAt: Date.now(),
-              updatedAt: Date.now(),
-              hasToken: true,
-              tokenStorage: 'safeStorage',
-              status: {
-                state: 'connected',
-                latencyMs: 18,
-                lastConnectedAt: Date.now(),
-                bridgeVersion: '0.17.0',
-                coreVersion: '0.17.0',
-              },
-            }
-            emitHosts([...hosts.filter((h) => h.id !== created.id), created])
-            return structuredClone(created)
-          },
-          discoverFromHc: async (machine): Promise<RemoteHostHcProbeResult> => {
-            discoverCalls.push(machine)
-            const gate = heldOps.get(`discover:${machine}`)
-            if (gate) await gate.promise
-            if (machine === 'linux-box' || pendingFailDiscover === machine) {
-              if (pendingFailDiscover === machine) {
-                pendingFailDiscover = undefined
-              }
-              return {
-                ok: false,
-                machine,
-                code:
-                  machine === 'linux-box'
-                    ? 'bridge_not_configured'
-                    : 'bridge_unreachable',
-                message: `Remote machine "${machine}" has no ~/.vela/mobile-bridge.json config.`,
-                setupHint: setupCmd,
-              }
-            }
-            return {
-              ok: true,
-              machine,
-              baseUrl: 'http://100.75.47.115:4747',
-              via: 'tailscale-ip',
-              serverId: 'srv-mac-mini',
-              serverName: 'Mac Mini',
-              bridgeVersion: '0.17.0',
-              coreVersion: '0.17.0',
-            }
-          },
-          importFromHc: async (machine, options) => {
-            importCalls.push({ machine, name: options?.name })
-            const importGate = heldOps.get(`import:${machine}`)
-            if (importGate) await importGate.promise
-            const imported: RemoteHostSummary = {
-              id: 'macmini',
-              name: options?.name || 'Mac Mini',
-              baseUrl: 'http://100.75.47.115:4747',
-              serverId: 'srv-mac-mini',
-              source: 'hc_import',
-              hcMachine: machine,
-              addedAt: Date.now(),
-              updatedAt: Date.now(),
-              hasToken: true,
-              tokenStorage: 'safeStorage',
-              status: {
-                state: 'connected',
-                latencyMs: 12,
-                lastConnectedAt: Date.now(),
-                bridgeVersion: '0.17.0',
-                coreVersion: '0.17.0',
-              },
-            }
-            emitHosts([...hosts.filter((h) => h.id !== imported.id), imported])
-            return structuredClone(imported)
-          },
-          reconnect: async (hostId) => {
-            reconnectCalls.push(hostId)
-            const gate = heldOps.get(`reconnect:${hostId}`)
-            if (gate) await gate.promise
-            const target = hosts.find((h) => h.id === hostId)
-            if (!target) throw new Error(`Unknown remote host "${hostId}".`)
-            const updated: RemoteHostSummary = {
-              ...target,
-              status: {
-                ...target.status,
-                state: 'connected',
-                latencyMs: hostId === 'studio' ? 21 : 16,
-                error: undefined,
-              },
-            }
-            emitHosts(hosts.map((h) => (h.id === hostId ? updated : h)))
-            return structuredClone(updated)
-          },
-          updateToken: async (hostId, input) => {
-            updateTokenCalls.push({ hostId, input })
-            const gate = heldOps.get(`updateToken:${hostId}`)
-            if (gate) await gate.promise
-            if (input.token === 'bad-tok-secret-42') {
-              throw new Error(
-                'Authentication failed (HTTP 401) for Bearer bad-tok-secret-42',
-              )
-            }
-            const target = hosts.find((h) => h.id === hostId)
-            if (!target) throw new Error(`Unknown remote host "${hostId}".`)
-            const updated: RemoteHostSummary = {
-              ...target,
-              status: {
-                ...target.status,
-                state: 'connected',
-                latencyMs: 14,
-                error: undefined,
-              },
-            }
-            emitHosts(hosts.map((h) => (h.id === hostId ? updated : h)))
-            return structuredClone(updated)
-          },
-          remove: async (hostId) => {
-            removeCalls.push(hostId)
-            emitHosts(hosts.filter((h) => h.id !== hostId))
-            return true
-          },
-          onEvent: (listener) => {
-            remoteHostListeners.add(listener)
-            return () => {
-              remoteHostListeners.delete(listener)
-            }
-          },
-        },
-      }
-      window.vela = { ...window.vela, ...bridge } as DesktopBridge
-    },
-    {
-      initSettings: seed,
-      setupCmd: HEADLESS_BRIDGE_COMMAND,
-      failInitialListOnce: options?.failInitialListOnce === true,
-      seedAuthRequiredProject: options?.seedAuthRequiredProject === true,
-      initialHosts: options?.seedAuthRequiredProject
-        ? [
-            makeHost({
-              id: 'studio',
-              name: 'Studio Mac',
-              status: {
-                state: 'auth_required',
-                latencyMs: null,
-                lastConnectedAt: 1_000,
-              },
-            }),
-          ]
-        : [],
-      platformOverride: options?.platformOverride,
-      failDiscoverOnce: options?.failDiscoverOnce,
-    },
-  )
-}
 
 describe('Settings › Devices & Mobile › Remote Hosts (Electron Renderer UI)', () => {
   test('supports empty state, pairing URI paste with token redaction, hc one-click import + bridge_not_configured hint, auth_required re-auth, reconnect, remove, live events, and search jump', async () => {
@@ -1059,10 +543,15 @@ describe('Settings › Devices & Mobile › Remote Hosts (Electron Renderer UI)'
     const keychainDelayMs = 2_500
     const macMachine = makeMachine('mac-mini', { id: 'm1' })
     const anyHint = page.locator('[data-remote-host-keychain-hint]')
-    const hold = (key: string) =>
-      page.evaluate((k) => window.__remoteHostsSettingsTest?.holdOp(k), key)
-    const release = (key: string) =>
-      page.evaluate((k) => window.__remoteHostsSettingsTest?.releaseOp(k), key)
+    const hold = (k: string) =>
+      page.evaluate((x) => window.__remoteHostsSettingsTest?.holdOp(x), k)
+    const release = (k: string) =>
+      page.evaluate((x) => window.__remoteHostsSettingsTest?.releaseOp(x), k)
+    const advance = (ms: number) =>
+      page.evaluate(
+        (x) => window.__remoteHostsSettingsTest?.advanceTimers(x),
+        ms,
+      )
     const openDevices = async () => {
       await openRenderer()
       await page.getByRole('button', { name: 'Settings' }).click()
@@ -1076,9 +565,9 @@ describe('Settings › Devices & Mobile › Remote Hosts (Electron Renderer UI)'
     const initMac = await installRemoteHostsSettingsBridge(page, {
       platformOverride: 'MacIntel',
       failDiscoverOnce: 'mac-mini',
+      virtualLongTimers: true,
     })
     try {
-      await page.clock.install()
       await openDevices()
       const importBtn = page
         .locator('[data-remote-host-hc-candidate="mac-mini"]')
@@ -1090,14 +579,14 @@ describe('Settings › Devices & Mobile › Remote Hosts (Electron Renderer UI)'
       await hold('discover:mac-mini')
       await hold('import:mac-mini')
       await importBtn.click()
-      await page.clock.runFor(keychainDelayMs + 500)
+      await advance(keychainDelayMs + 500)
       expect(await anyHint.count()).toBe(0)
 
       await release('discover:mac-mini')
       await setupHint.waitFor({ state: 'hidden' })
-      await page.clock.runFor(keychainDelayMs - 1_000)
+      await advance(keychainDelayMs - 100)
       expect(await anyHint.count()).toBe(0)
-      await page.clock.runFor(1_100)
+      await advance(100)
       const hcHint = page.locator('[data-remote-host-keychain-hint="mac-mini"]')
       await hcHint.waitFor()
       expect(await hcHint.innerText()).toContain(
@@ -1108,22 +597,29 @@ describe('Settings › Devices & Mobile › Remote Hosts (Electron Renderer UI)'
       await miniRow.waitFor()
       expect(await hcHint.count()).toBe(0)
 
-      // Add remote host form also surfaces and clears the delayed macOS Keychain hint.
-      await page
-        .getByRole('button', { name: 'Add remote host', exact: true })
-        .click()
-      await hold('addUri')
+      // Add remote host: clears hint on rejection AND on success.
+      await page.getByRole('button', { name: 'Add remote host' }).click()
       const addForm = page.locator('[data-remote-host-add-form="true"]')
+      const addHint = page.locator('[data-remote-host-keychain-hint="add"]')
+      await hold('addUri')
+      await addForm
+        .getByLabel('Pairing URI')
+        .fill('vela://pair?url=http%3A%2F%2Fbad-host%3A4747&token=secret-1')
+      await addForm.getByRole('button', { name: 'Connect' }).click()
+      await advance(keychainDelayMs)
+      await addHint.waitFor()
+      await release('addUri')
+      await addForm.locator('[role="alert"]').waitFor()
+      expect(await addHint.count()).toBe(0)
+
+      await hold('addUri')
       await addForm
         .getByLabel('Pairing URI')
         .fill(
-          'vela://pair?url=https%3A%2F%2Fstudio-mac.ts.net%3A8443&token=ok-123456',
+          'vela://pair?url=https%3A%2F%2Fstudio-mac.ts.net%3A8443&token=ok-123',
         )
-      await addForm
-        .getByRole('button', { name: 'Connect', exact: true })
-        .click()
-      await page.clock.runFor(keychainDelayMs + 100)
-      const addHint = page.locator('[data-remote-host-keychain-hint="add"]')
+      await addForm.getByRole('button', { name: 'Connect' }).click()
+      await advance(keychainDelayMs)
       await addHint.waitFor()
       await release('addUri')
       await page.locator('[data-remote-host-row="studio"]').waitFor()
@@ -1156,7 +652,7 @@ describe('Settings › Devices & Mobile › Remote Hosts (Electron Renderer UI)'
           .waitFor()
       await hold('import:mac-mini')
       await miniRow.getByRole('button', { name: 'Re-import from hc' }).click()
-      await page.clock.runFor(keychainDelayMs + 100)
+      await advance(keychainDelayMs)
       await page.locator('[data-remote-host-keychain-hint="macmini"]').waitFor()
       await release('import:mac-mini')
       await waitConnected('macmini')
@@ -1167,7 +663,7 @@ describe('Settings › Devices & Mobile › Remote Hosts (Electron Renderer UI)'
       await reauthForm.getByLabel(/pairing URI or bearer token/i).fill('tok-1')
       await hold('updateToken:studio')
       await reauthForm.getByRole('button', { name: 'Save' }).click()
-      await page.clock.runFor(keychainDelayMs + 100)
+      await advance(keychainDelayMs)
       await page
         .locator('[data-remote-host-keychain-hint="reauth:studio"]')
         .waitFor()
@@ -1180,6 +676,7 @@ describe('Settings › Devices & Mobile › Remote Hosts (Electron Renderer UI)'
 
     const initLinux = await installRemoteHostsSettingsBridge(page, {
       platformOverride: 'Linux x86_64',
+      virtualLongTimers: true,
     })
     try {
       await openDevices()
@@ -1188,7 +685,7 @@ describe('Settings › Devices & Mobile › Remote Hosts (Electron Renderer UI)'
         .locator('[data-remote-host-hc-candidate="mac-mini"]')
         .getByRole('button', { name: 'Import' })
         .click()
-      await page.clock.runFor(keychainDelayMs + 500)
+      await advance(keychainDelayMs + 500)
       expect(await anyHint.count()).toBe(0)
       await release('import:mac-mini')
       await page.locator('[data-remote-host-row="macmini"]').waitFor()
