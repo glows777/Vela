@@ -1,12 +1,45 @@
 /**
- * Generic declarative contract method proxy for Electron preload bridges.
- * Builds plain `contextBridge`-safe method tables (no JS `Proxy`, no runtime
- * `zod` imports, and zero direct `electron` dependency for direct unit testing).
+ * Generic declarative contract method proxy and IPC event subscriber for
+ * Electron preload bridges. Builds plain `contextBridge`-safe method tables
+ * (no JS `Proxy`, no runtime `zod` imports, and zero direct `electron`
+ * dependency for direct unit testing).
  */
 
 import type { ContractMethodSpec } from '../shared/protocol/preload-specs.ts'
 
 export type { ContractMethodSpec }
+
+/** Forwards a single plain-object parameter argument directly onto the IPC request payload. */
+export const forwardParamsObject: ContractMethodSpec = (params) =>
+  params && typeof params === 'object' && !Array.isArray(params)
+    ? (params as Record<string, unknown>)
+    : {}
+
+type IpcEventSource = {
+  on(
+    channel: string,
+    listener: (_event: unknown, ...args: unknown[]) => void,
+  ): unknown
+  off(
+    channel: string,
+    listener: (_event: unknown, ...args: unknown[]) => void,
+  ): unknown
+}
+
+export function createIpcEventSubscriber<TPayload>(
+  ipc: IpcEventSource,
+  channel: string,
+): (listener: (payload: TPayload) => void) => () => void {
+  return (listener) => {
+    const wrapped = (_event: unknown, payload: unknown) => {
+      listener(payload as TPayload)
+    }
+    ipc.on(channel, wrapped)
+    return () => {
+      ipc.off(channel, wrapped)
+    }
+  }
+}
 
 export function createContractMethodProxy<
   TProxy extends object,

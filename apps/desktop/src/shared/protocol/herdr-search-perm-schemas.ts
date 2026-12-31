@@ -18,7 +18,7 @@ import {
 const MAX_SEARCH_QUERY_LENGTH = 200
 const MAX_SEARCH_LIMIT = 60
 
-export const HerdrTranscriptSearchInputSchema = z
+const HerdrTranscriptSearchInputSchema = z
   .object({
     query: boundedString('query', MAX_SEARCH_QUERY_LENGTH).refine(
       (value) => value.trim().length > 0,
@@ -102,7 +102,7 @@ const HerdrPermissionStateSchema = z
   })
   .meta({ id: 'HerdrPermissionState' })
 
-export const HerdrSetPermissionModeInputSchema = z
+const HerdrSetPermissionModeInputSchema = z
   .object({
     terminal: terminalSchema,
     tier: HerdrPermissionTierSchema,

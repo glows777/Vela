@@ -2,8 +2,6 @@
  * Zod v4 RPC contract for Open Artifacts (`scope: "openArtifacts"`,
  * `window.vela.openArtifacts`):
  * - Electron-free client/session/catalog/daemon methods have `exposure: 'bridge'`.
- * - Host-local agent installer mutations (`listAgentIntegrations`,
- *   `manageAgentIntegration`) are strictly `exposure: 'local-electron-only'`.
  */
 
 import { z } from 'zod'
@@ -11,7 +9,6 @@ import {
   isValidOpenArtifactsThemeAccent,
   OPEN_ARTIFACTS_EXTERNAL_HARNESSES,
   OPEN_ARTIFACTS_HARNESS_NAME,
-  OPEN_ARTIFACTS_INSTALLABLE_AGENTS,
   type OpenArtifactsSessionCaller,
 } from '../open-artifacts.ts'
 import {
@@ -238,11 +235,6 @@ const OpenArtifactsSessionMetaSchema = z.object(
   { error: 'meta must be an object' },
 )
 
-const OpenArtifactsInstallableAgentSchema = z.enum(
-  OPEN_ARTIFACTS_INSTALLABLE_AGENTS,
-  { error: 'agent id is not allowlisted' },
-)
-
 export const openArtifactsRpcContract = defineRpcContract({
   scope: 'openArtifacts',
   channel: OPEN_ARTIFACTS_REQUEST,
@@ -328,22 +320,6 @@ export const openArtifactsRpcContract = defineRpcContract({
         theme: OpenArtifactsThemeSchema,
       }),
       result: z.void(),
-    },
-    listAgentIntegrations: {
-      exposure: 'local-electron-only' as const,
-      params: z.object({ method: z.literal('listAgentIntegrations') }),
-      result: z.unknown(),
-    },
-    manageAgentIntegration: {
-      exposure: 'local-electron-only' as const,
-      params: z.object({
-        method: z.literal('manageAgentIntegration'),
-        id: OpenArtifactsInstallableAgentSchema,
-        action: z.enum(['install', 'update', 'uninstall'], {
-          error: 'agent action must be install, update, or uninstall',
-        }),
-      }),
-      result: z.unknown(),
     },
   },
 })

@@ -12,6 +12,7 @@ import type {
   HerdrWorktreePrInfo,
 } from '../../shared/herdr-worktree.ts'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
+import { isEqualJson } from '../../shared/structural-reconcile.ts'
 import { getHerdrBridge } from './herdr-store.ts'
 import { classifyHerdrTerminal } from './view-helpers.ts'
 import { recordWorktreeKnowledge } from './worktree-history.ts'
@@ -86,30 +87,6 @@ type CachedWorkspaceEntry = {
   status: SidebarWorktreeRowStatus | null
 }
 
-function sameStatus(
-  a: SidebarWorktreeRowStatus | undefined,
-  b: SidebarWorktreeRowStatus | undefined,
-): boolean {
-  if (a === b) return true
-  if (!a || !b) return false
-  return (
-    a.isGitRepo === b.isGitRepo &&
-    a.isWorktree === b.isWorktree &&
-    a.branchName === b.branchName &&
-    a.defaultBranch === b.defaultBranch &&
-    a.dirty === b.dirty &&
-    a.dirtyCount === b.dirtyCount &&
-    a.unpushedCount === b.unpushedCount &&
-    a.aheadOfDefaultCount === b.aheadOfDefaultCount &&
-    a.landed === b.landed &&
-    a.pr?.number === b.pr?.number &&
-    a.pr?.state === b.pr?.state &&
-    a.pr?.ci === b.pr?.ci &&
-    a.pr?.url === b.pr?.url &&
-    a.pr?.isDraft === b.pr?.isDraft
-  )
-}
-
 function collectProbeTargets(snapshot: HerdrSnapshot): ProbeTarget[] {
   if (snapshot.connection !== 'connected') return []
   const byKey = new Map<string, ProbeTarget>()
@@ -161,7 +138,7 @@ function sameAddressMap(
 ): boolean {
   if (a.size !== b.size) return false
   for (const [key, val] of a) {
-    if (!sameStatus(val, b.get(key))) return false
+    if (!isEqualJson(val, b.get(key))) return false
   }
   return true
 }

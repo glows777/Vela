@@ -1,113 +1,85 @@
 /**
- * Incremental topology delta diffing, application, and per-client sender
- * for `HerdrSnapshot` (shared by Desktop IPC, Renderer preload, and Mobile Bridge).
+ * Structural-sharing reconciliation, incremental topology delta diffing/application,
+ * and per-client sender/receiver for `HerdrSnapshot` (shared by Desktop IPC,
+ * Renderer preload/store, and Mobile Bridge).
  */
 
 import type {
-  HerdrActiveSubagentsState,
-  HerdrAppDoc,
   HerdrArchivedChat,
-  HerdrDisconnectedInfo,
   HerdrMachine,
-  HerdrOngoingState,
-  HerdrScheduledSend,
   HerdrSnapshot,
-  HerdrSnoozeState,
   HerdrTemplate,
   HerdrTerminal,
-  HerdrTerminalQueueState,
 } from './herdr.ts'
 import type {
   HerdrSidebarTree,
   HerdrSidebarTreeItem,
+  HerdrSidebarTreeMachineGroup,
+  HerdrSidebarTreeSpace,
 } from './herdr-canonical.ts'
-import type {
-  HerdrSleepState,
-  HerdrTransportRetryState,
-} from './herdr-ops-types.ts'
 import {
-  reconcileHerdrSidebarTree,
-  reconcileHerdrSnapshot,
-  sameHerdrActiveSubagentsState,
-  sameHerdrAppDoc,
-  sameHerdrArchivedChat,
-  sameHerdrDisconnectedInfo,
-  sameHerdrMachine,
-  sameHerdrOngoingState,
-  sameHerdrPtyHeadroom,
-  sameHerdrQueueState,
-  sameHerdrScheduledSend,
-  sameHerdrSleepState,
-  sameHerdrSnoozeState,
-  sameHerdrTemplate,
-  sameHerdrTerminal,
-  sameHerdrTransportRetryState,
+  hasOwnKeys,
+  isEqualJson,
+  reconcileKeyedArray,
+  reconcileRecord,
+  reconcileValue,
   sameStringArray,
-} from './herdr-snapshot-equal.ts'
+} from './structural-reconcile.ts'
 
-export { reconcileHerdrSnapshot }
+type ListDelta<T> = { upsert?: T[]; remove?: string[]; order?: string[] }
+type RecordDelta<T> = { set?: Record<string, T>; remove?: string[] }
 
-type HerdrSnapshotListDelta<T> = {
-  upsert?: T[]
-  remove?: string[]
-  order?: string[]
-}
+const REQUIRED_SCALARS = [
+  'connection',
+  'socketPath',
+  'version',
+  'coreName',
+  'herdrAppAvailable',
+] as const
+const REQUIRED_RECORDS = ['docs', 'sessionTitles'] as const
+const OPTIONAL_RECORDS = [
+  'queues',
+  'sleeping',
+  'transportRetries',
+  'scheduledSends',
+  'snoozed',
+  'ongoing',
+  'activeSubagents',
+  'disconnected',
+] as const
 
-type HerdrSnapshotRecordDelta<T> = {
-  set?: Record<string, T>
-  remove?: string[]
-}
-
-type HerdrSnapshotScalarPatch = Partial<
-  Pick<
-    HerdrSnapshot,
-    | 'connection'
-    | 'socketPath'
-    | 'version'
-    | 'coreName'
-    | 'features'
-    | 'herdrAppAvailable'
-    | 'ptyHeadroom'
-    | 'pastChatsCount'
-    | 'error'
-  >
->
+type RequiredScalarKey = (typeof REQUIRED_SCALARS)[number]
+type OptionalRecordKey = (typeof OPTIONAL_RECORDS)[number]
+type SnapshotListKey = 'terminals' | 'machines' | 'templates' | 'archivedChats'
+type SnapshotRecordKey = (typeof REQUIRED_RECORDS)[number] | OptionalRecordKey
 
 export type HerdrSnapshotDelta = {
   seq?: number
-  set?: HerdrSnapshotScalarPatch
+  set?: Partial<
+    Pick<
+      HerdrSnapshot,
+      | RequiredScalarKey
+      | 'features'
+      | 'ptyHeadroom'
+      | 'pastChatsCount'
+      | 'error'
+    >
+  >
   unset?: Array<
     | 'error'
-    | 'queues'
-    | 'sleeping'
-    | 'transportRetries'
     | 'ptyHeadroom'
-    | 'scheduledSends'
-    | 'snoozed'
-    | 'ongoing'
-    | 'activeSubagents'
-    | 'disconnected'
     | 'archivedChats'
     | 'pastChatsCount'
     | 'sidebarTree'
+    | OptionalRecordKey
   >
   lists?: {
-    terminals?: HerdrSnapshotListDelta<HerdrTerminal>
-    machines?: HerdrSnapshotListDelta<HerdrMachine>
-    templates?: HerdrSnapshotListDelta<HerdrTemplate>
-    archivedChats?: HerdrSnapshotListDelta<HerdrArchivedChat>
+    [K in SnapshotListKey]?: ListDelta<NonNullable<HerdrSnapshot[K]>[number]>
   }
   records?: {
-    docs?: HerdrSnapshotRecordDelta<HerdrAppDoc>
-    sessionTitles?: HerdrSnapshotRecordDelta<string>
-    queues?: HerdrSnapshotRecordDelta<HerdrTerminalQueueState>
-    sleeping?: HerdrSnapshotRecordDelta<HerdrSleepState>
-    transportRetries?: HerdrSnapshotRecordDelta<HerdrTransportRetryState>
-    scheduledSends?: HerdrSnapshotRecordDelta<HerdrScheduledSend>
-    snoozed?: HerdrSnapshotRecordDelta<HerdrSnoozeState>
-    ongoing?: HerdrSnapshotRecordDelta<HerdrOngoingState>
-    activeSubagents?: HerdrSnapshotRecordDelta<HerdrActiveSubagentsState>
-    disconnected?: HerdrSnapshotRecordDelta<HerdrDisconnectedInfo>
+    [K in SnapshotRecordKey]?: RecordDelta<
+      NonNullable<HerdrSnapshot[K]>[string]
+    >
   }
   sidebarTree?: HerdrSidebarTree<HerdrTerminal>
 }
@@ -119,66 +91,372 @@ export type HerdrSnapshotDeltaFrame = {
   delta?: HerdrSnapshotDelta
 }
 
+const terminalKey = (t: HerdrTerminal) => t.address
+const machineKey = (m: HerdrMachine) => m.name
+const templateKey = (t: HerdrTemplate) => t.name
+const archivedChatKey = (c: HerdrArchivedChat) => c.id
+const sidebarItemKey = (item: HerdrSidebarTreeItem<HerdrTerminal>) =>
+  item.terminal.address
+const sidebarSpaceKey = (s: HerdrSidebarTreeSpace<HerdrTerminal>) => s.key
+const sidebarGroupKey = (g: HerdrSidebarTreeMachineGroup<HerdrTerminal>) =>
+  g.machine ?? ''
+
+const REQUIRED_LISTS: ReadonlyArray<
+  readonly ['terminals' | 'machines' | 'templates', (item: unknown) => string]
+> = [
+  ['terminals', (t) => (t as HerdrTerminal).address],
+  ['machines', (m) => (m as HerdrMachine).name],
+  ['templates', (t) => (t as HerdrTemplate).name],
+]
+
+function indexTerminals(
+  terminals: readonly HerdrTerminal[],
+): Map<string, HerdrTerminal> {
+  const map = new Map<string, HerdrTerminal>()
+  for (let i = 0; i < terminals.length; i++) {
+    map.set(terminals[i]!.address, terminals[i]!)
+  }
+  return map
+}
+
+function reconcileSidebarItem(
+  prevItem: HerdrSidebarTreeItem<HerdrTerminal> | undefined,
+  candidate: HerdrSidebarTreeItem<HerdrTerminal>,
+  terminalsByAddress: ReadonlyMap<string, HerdrTerminal> | undefined,
+): HerdrSidebarTreeItem<HerdrTerminal> {
+  const sharedTerm = terminalsByAddress?.get(candidate.terminal.address)
+  if (
+    prevItem !== undefined &&
+    prevItem.kind === candidate.kind &&
+    prevItem.title === candidate.title &&
+    prevItem.engineTag === candidate.engineTag &&
+    prevItem.tone === candidate.tone &&
+    prevItem.statusMark === candidate.statusMark &&
+    prevItem.pinned === candidate.pinned &&
+    prevItem.depth === candidate.depth &&
+    prevItem.tabKey === candidate.tabKey &&
+    prevItem.paneDepth === candidate.paneDepth &&
+    prevItem.activityMs === candidate.activityMs &&
+    prevItem.attentionRank === candidate.attentionRank &&
+    (prevItem.terminal === candidate.terminal ||
+      (sharedTerm !== undefined
+        ? prevItem.terminal === sharedTerm
+        : isEqualJson(prevItem.terminal, candidate.terminal)))
+  ) {
+    return prevItem
+  }
+  return sharedTerm && sharedTerm !== candidate.terminal
+    ? { ...candidate, terminal: sharedTerm }
+    : candidate
+}
+
+function reconcileSidebarSpace(
+  prev: HerdrSidebarTreeSpace<HerdrTerminal> | undefined,
+  next: HerdrSidebarTreeSpace<HerdrTerminal>,
+  terminalsByAddress?: ReadonlyMap<string, HerdrTerminal>,
+): HerdrSidebarTreeSpace<HerdrTerminal> {
+  if (!prev && !terminalsByAddress) return next
+  const items = reconcileKeyedArray(
+    prev?.items ?? [],
+    next.items,
+    sidebarItemKey,
+    reconcileSidebarItem,
+    terminalsByAddress,
+  )
+  const terminals = reconcileKeyedArray(
+    prev?.terminals ?? [],
+    next.terminals,
+    sidebarItemKey,
+    reconcileSidebarItem,
+    terminalsByAddress,
+  )
+  if (
+    prev &&
+    items === prev.items &&
+    terminals === prev.terminals &&
+    prev.key === next.key &&
+    prev.spaceId === next.spaceId &&
+    prev.realSpaceId === next.realSpaceId &&
+    prev.name === next.name &&
+    prev.folder === next.folder &&
+    prev.machine === next.machine &&
+    prev.inHerdrDoc === next.inHerdrDoc
+  ) {
+    return prev
+  }
+  return items === next.items && terminals === next.terminals
+    ? next
+    : { ...next, items, terminals }
+}
+
+function reconcileSidebarGroup(
+  prev: HerdrSidebarTreeMachineGroup<HerdrTerminal> | undefined,
+  next: HerdrSidebarTreeMachineGroup<HerdrTerminal>,
+  terminalsByAddress?: ReadonlyMap<string, HerdrTerminal>,
+): HerdrSidebarTreeMachineGroup<HerdrTerminal> {
+  const spaces = reconcileKeyedArray(
+    prev?.spaces ?? [],
+    next.spaces,
+    sidebarSpaceKey,
+    reconcileSidebarSpace,
+    terminalsByAddress,
+  )
+  if (
+    prev &&
+    spaces === prev.spaces &&
+    prev.machine === next.machine &&
+    prev.isLocal === next.isLocal &&
+    prev.state === next.state &&
+    prev.host === next.host
+  ) {
+    return prev
+  }
+  return spaces === next.spaces ? next : { ...next, spaces }
+}
+
+function reconcileSidebarTree(
+  prev: HerdrSidebarTree<HerdrTerminal> | undefined,
+  next: HerdrSidebarTree<HerdrTerminal> | undefined,
+  terminalsByAddress?: ReadonlyMap<string, HerdrTerminal>,
+): HerdrSidebarTree<HerdrTerminal> | undefined {
+  if (!next || prev === next || (!prev && !terminalsByAddress)) return next
+  const machines = reconcileKeyedArray(
+    prev?.machines ?? [],
+    next.machines,
+    sidebarGroupKey,
+    reconcileSidebarGroup,
+    terminalsByAddress,
+  )
+  const other = reconcileKeyedArray(
+    prev?.other ?? [],
+    next.other,
+    sidebarItemKey,
+    reconcileSidebarItem,
+    terminalsByAddress,
+  )
+  if (!prev) {
+    return machines === next.machines && other === next.other
+      ? next
+      : { ...next, machines, other }
+  }
+  const attentionAddresses = sameStringArray(
+    prev.attentionAddresses,
+    next.attentionAddresses,
+  )
+    ? prev.attentionAddresses
+    : next.attentionAddresses
+  const tabPanesByAddress =
+    reconcileRecord(prev.tabPanesByAddress, next.tabPanesByAddress) ?? {}
+  if (
+    machines === prev.machines &&
+    other === prev.other &&
+    prev.totalLive === next.totalLive &&
+    attentionAddresses === prev.attentionAddresses &&
+    tabPanesByAddress === prev.tabPanesByAddress
+  ) {
+    return prev
+  }
+  return {
+    machines,
+    other,
+    totalLive: next.totalLive,
+    attentionAddresses,
+    tabPanesByAddress,
+  }
+}
+
+/** Returns `prev` itself if unchanged, or a structurally shared `HerdrSnapshot`. */
+export function reconcileHerdrSnapshot(
+  prev: HerdrSnapshot | null,
+  next: HerdrSnapshot,
+  forceRebindSidebar = false,
+): HerdrSnapshot {
+  if (!prev || prev === next) return next
+
+  const features = sameStringArray(prev.features, next.features)
+    ? prev.features
+    : next.features
+  const terminals = reconcileKeyedArray(
+    prev.terminals,
+    next.terminals,
+    terminalKey,
+  )
+  const machines = reconcileKeyedArray(prev.machines, next.machines, machineKey)
+  const templates = reconcileKeyedArray(
+    prev.templates,
+    next.templates,
+    templateKey,
+  )
+  const docs = reconcileRecord(prev.docs, next.docs) ?? {}
+  const sessionTitles =
+    reconcileRecord(prev.sessionTitles, next.sessionTitles) ?? {}
+  const ptyHeadroom = reconcileValue(prev.ptyHeadroom, next.ptyHeadroom)
+  const nextArchived = next.archivedChats?.length
+    ? next.archivedChats
+    : undefined
+  const archivedChats =
+    nextArchived && prev.archivedChats
+      ? reconcileKeyedArray(prev.archivedChats, nextArchived, archivedChatKey)
+      : nextArchived
+  const nextError = next.error || undefined
+
+  let changed =
+    prev.connection !== next.connection ||
+    prev.socketPath !== next.socketPath ||
+    prev.version !== next.version ||
+    prev.coreName !== next.coreName ||
+    prev.herdrAppAvailable !== next.herdrAppAvailable ||
+    features !== prev.features ||
+    terminals !== prev.terminals ||
+    machines !== prev.machines ||
+    templates !== prev.templates ||
+    docs !== prev.docs ||
+    sessionTitles !== prev.sessionTitles ||
+    ptyHeadroom !== prev.ptyHeadroom ||
+    archivedChats !== prev.archivedChats ||
+    prev.pastChatsCount !== next.pastChatsCount ||
+    (prev.error || undefined) !== nextError
+
+  let optionalOut: Record<string, unknown> | undefined
+  for (const key of OPTIONAL_RECORDS) {
+    const p = prev[key] as Record<string, unknown> | undefined
+    const n = next[key] as Record<string, unknown> | undefined
+    if (p === undefined && n === undefined) continue
+    const merged = reconcileRecord(p, n, true)
+    if (merged !== p) changed = true
+    if (merged) {
+      if (!optionalOut) optionalOut = {}
+      optionalOut[key] = merged
+    }
+  }
+
+  const sidebarTree = next.sidebarTree
+    ? prev.sidebarTree === next.sidebarTree
+      ? prev.sidebarTree
+      : reconcileSidebarTree(
+          prev.sidebarTree,
+          next.sidebarTree,
+          forceRebindSidebar || terminals !== next.terminals
+            ? indexTerminals(terminals)
+            : undefined,
+        )
+    : undefined
+  if (sidebarTree !== prev.sidebarTree) changed = true
+
+  if (!changed) return prev
+  return {
+    connection: next.connection,
+    socketPath: next.socketPath,
+    version: next.version,
+    coreName: next.coreName,
+    herdrAppAvailable: next.herdrAppAvailable,
+    features,
+    terminals,
+    machines,
+    templates,
+    docs,
+    sessionTitles,
+    ...optionalOut,
+    ...(ptyHeadroom ? { ptyHeadroom } : {}),
+    ...(archivedChats ? { archivedChats } : {}),
+    ...(next.pastChatsCount !== undefined
+      ? { pastChatsCount: next.pastChatsCount }
+      : {}),
+    ...(nextError ? { error: nextError } : {}),
+    ...(sidebarTree ? { sidebarTree } : {}),
+  } as HerdrSnapshot
+}
+
+function indexKeyedList<T>(
+  items: readonly T[],
+  keyOf: (item: T) => string,
+): { byKey: Map<string, T>; order: string[] } {
+  const byKey = new Map<string, T>()
+  const order = new Array<string>(items.length)
+  for (let i = 0; i < items.length; i++) {
+    const k = keyOf(items[i]!)
+    byKey.set(k, items[i]!)
+    order[i] = k
+  }
+  return { byKey, order }
+}
+
 function diffKeyedList<T>(
   prev: readonly T[],
   next: readonly T[],
   keyOf: (item: T) => string,
-  isEqual: (a: T, b: T) => boolean,
-): HerdrSnapshotListDelta<T> | undefined {
-  if (prev === next) return undefined
-  const prevByKey = new Map<string, T>()
-  const prevOrder: string[] = []
-  for (const item of prev) {
-    const k = keyOf(item)
-    prevByKey.set(k, item)
-    prevOrder.push(k)
+  unchangedOut?: Map<string, T>,
+): ListDelta<T> | undefined {
+  if (prev === next) {
+    if (unchangedOut) {
+      for (let i = 0; i < prev.length; i++) {
+        unchangedOut.set(keyOf(prev[i]!), prev[i]!)
+      }
+    }
+    return undefined
   }
+  const prevLen = prev.length
+  const nextLen = next.length
+  if (prevLen === nextLen) {
+    let sameOrder = true
+    let upsert: T[] | undefined
+    for (let i = 0; i < nextLen; i++) {
+      const pk = keyOf(prev[i]!)
+      if (pk !== keyOf(next[i]!)) {
+        sameOrder = false
+        break
+      }
+      if (isEqualJson(prev[i]!, next[i]!)) unchangedOut?.set(pk, prev[i]!)
+      else {
+        if (!upsert) upsert = []
+        upsert.push(next[i]!)
+      }
+    }
+    if (sameOrder) return upsert ? { upsert } : undefined
+    unchangedOut?.clear()
+  }
+
+  const { byKey: prevByKey, order: prevOrder } = indexKeyedList(prev, keyOf)
   const nextKeys = new Set<string>()
-  const nextOrder: string[] = []
+  const nextOrder = new Array<string>(nextLen)
   const upsert: T[] = []
-  for (const item of next) {
+  for (let i = 0; i < nextLen; i++) {
+    const item = next[i]!
     const k = keyOf(item)
     nextKeys.add(k)
-    nextOrder.push(k)
+    nextOrder[i] = k
     const old = prevByKey.get(k)
-    if (old === undefined || !isEqual(old, item)) upsert.push(item)
+    if (old === undefined || !isEqualJson(old, item)) upsert.push(item)
+    else unchangedOut?.set(k, old)
   }
   const remove = prevOrder.filter((k) => !nextKeys.has(k))
   const orderChanged = !sameStringArray(prevOrder, nextOrder)
-  if (upsert.length === 0 && remove.length === 0 && !orderChanged) {
-    return undefined
-  }
+  if (!upsert.length && !remove.length && !orderChanged) return undefined
   return {
-    ...(upsert.length > 0 ? { upsert } : {}),
-    ...(remove.length > 0 ? { remove } : {}),
+    ...(upsert.length ? { upsert } : {}),
+    ...(remove.length ? { remove } : {}),
     ...(orderChanged ? { order: nextOrder } : {}),
   }
 }
 
 function applyKeyedListDelta<T>(
   prev: readonly T[],
-  delta: HerdrSnapshotListDelta<T>,
+  delta: ListDelta<T>,
   keyOf: (item: T) => string,
 ): T[] | null {
-  const byKey = new Map<string, T>()
-  const prevOrder: string[] = []
-  for (const item of prev) {
-    const k = keyOf(item)
-    byKey.set(k, item)
-    prevOrder.push(k)
-  }
+  const { byKey, order: prevOrder } = indexKeyedList(prev, keyOf)
   for (const key of delta.remove ?? []) byKey.delete(key)
   for (const item of delta.upsert ?? []) byKey.set(keyOf(item), item)
   const order = delta.order ?? prevOrder.filter((key) => byKey.has(key))
   if (order.length !== byKey.size) return null
-  const out: T[] = []
+  const out = new Array<T>(order.length)
   const placed = new Set<string>()
-  for (const key of order) {
-    if (placed.has(key)) return null
+  for (let i = 0; i < order.length; i++) {
+    const key = order[i]!
     const item = byKey.get(key)
-    if (item === undefined) return null
+    if (placed.has(key) || item === undefined) return null
     placed.add(key)
-    out.push(item)
+    out[i] = item
   }
   return out
 }
@@ -186,37 +464,46 @@ function applyKeyedListDelta<T>(
 function diffRecord<T>(
   prev: Readonly<Record<string, T>> | undefined,
   next: Readonly<Record<string, T>> | undefined,
-  isEqual: (a: T, b: T) => boolean,
-): HerdrSnapshotRecordDelta<T> | undefined {
+): RecordDelta<T> | undefined {
   if (prev === next) return undefined
-  const prevMap = prev ?? {}
-  const nextMap = next ?? {}
-  const set: Record<string, T> = {}
-  let hasSet = false
-  for (const [k, v] of Object.entries(nextMap)) {
-    const old = prevMap[k]
-    if (old === undefined || !isEqual(old, v)) {
-      set[k] = v
-      hasSet = true
+  let set: Record<string, T> | undefined
+  let remove: string[] | undefined
+  let nextCount = 0
+  if (next) {
+    for (const k in next) {
+      nextCount++
+      const nv = next[k]!
+      const old = prev ? prev[k] : undefined
+      if (old !== nv && (old === undefined || !isEqualJson(old, nv))) {
+        if (!set) set = {}
+        set[k] = nv
+      }
     }
   }
-  const remove = Object.keys(prevMap).filter((k) => !(k in nextMap))
-  if (!hasSet && remove.length === 0) return undefined
-  return {
-    ...(hasSet ? { set } : {}),
-    ...(remove.length > 0 ? { remove } : {}),
+  if (prev) {
+    let prevCount = 0
+    for (const _ in prev) prevCount++
+    if (!next || prevCount > nextCount || set !== undefined) {
+      for (const k in prev) {
+        if (!(next && Object.hasOwn(next, k))) {
+          if (!remove) remove = []
+          remove.push(k)
+        }
+      }
+    }
   }
+  return set || remove
+    ? { ...(set ? { set } : {}), ...(remove ? { remove } : {}) }
+    : undefined
 }
 
 function applyRecordDelta<T>(
   prev: Readonly<Record<string, T>> | undefined,
-  delta: HerdrSnapshotRecordDelta<T>,
+  delta: RecordDelta<T>,
 ): Record<string, T> {
   const next: Record<string, T> = { ...(prev ?? {}) }
   for (const key of delta.remove ?? []) delete next[key]
-  if (delta.set) {
-    for (const [key, value] of Object.entries(delta.set)) next[key] = value
-  }
+  if (delta.set) Object.assign(next, delta.set)
   return next
 }
 
@@ -226,171 +513,95 @@ export function diffHerdrSnapshot(
   next: HerdrSnapshot,
 ): HerdrSnapshotDelta | null {
   if (prev === next) return null
-
-  const set: HerdrSnapshotScalarPatch = {}
+  const set: Record<string, unknown> = {}
   const unset: NonNullable<HerdrSnapshotDelta['unset']> = []
   let hasSet = false
-
-  if (prev.connection !== next.connection) {
-    set.connection = next.connection
+  const put = (key: string, val: unknown) => {
+    set[key] = val
     hasSet = true
   }
-  if (prev.socketPath !== next.socketPath) {
-    set.socketPath = next.socketPath
-    hasSet = true
-  }
-  if (prev.version !== next.version) {
-    set.version = next.version
-    hasSet = true
-  }
-  if (prev.coreName !== next.coreName) {
-    set.coreName = next.coreName
-    hasSet = true
+  for (const key of REQUIRED_SCALARS) {
+    if (prev[key] !== next[key]) put(key, next[key])
   }
   if (!sameStringArray(prev.features, next.features)) {
-    set.features = next.features
-    hasSet = true
+    put('features', next.features)
   }
-  if (prev.herdrAppAvailable !== next.herdrAppAvailable) {
-    set.herdrAppAvailable = next.herdrAppAvailable
-    hasSet = true
-  }
-  if (!sameHerdrPtyHeadroom(prev.ptyHeadroom, next.ptyHeadroom)) {
-    if (next.ptyHeadroom) {
-      set.ptyHeadroom = next.ptyHeadroom
-      hasSet = true
-    } else if (prev.ptyHeadroom) {
-      unset.push('ptyHeadroom')
-    }
+  if (!isEqualJson(prev.ptyHeadroom, next.ptyHeadroom)) {
+    if (next.ptyHeadroom) put('ptyHeadroom', next.ptyHeadroom)
+    else if (prev.ptyHeadroom) unset.push('ptyHeadroom')
   }
   if (prev.pastChatsCount !== next.pastChatsCount) {
     if (next.pastChatsCount !== undefined) {
-      set.pastChatsCount = next.pastChatsCount
-      hasSet = true
-    } else if (prev.pastChatsCount !== undefined) {
-      unset.push('pastChatsCount')
-    }
+      put('pastChatsCount', next.pastChatsCount)
+    } else if (prev.pastChatsCount !== undefined) unset.push('pastChatsCount')
   }
   if (prev.error !== next.error) {
-    if (next.error) {
-      set.error = next.error
-      hasSet = true
-    } else if (prev.error) {
-      unset.push('error')
-    }
+    if (next.error) put('error', next.error)
+    else if (prev.error) unset.push('error')
   }
 
-  const lists: NonNullable<HerdrSnapshotDelta['lists']> = {}
-  const terminalsDelta = diffKeyedList(
-    prev.terminals,
-    next.terminals,
-    (t) => t.address,
-    sameHerdrTerminal,
-  )
-  if (terminalsDelta) lists.terminals = terminalsDelta
-  const machinesDelta = diffKeyedList(
-    prev.machines,
-    next.machines,
-    (m) => m.name,
-    sameHerdrMachine,
-  )
-  if (machinesDelta) lists.machines = machinesDelta
-  const templatesDelta = diffKeyedList(
-    prev.templates,
-    next.templates,
-    (t) => t.name,
-    sameHerdrTemplate,
-  )
-  if (templatesDelta) lists.templates = templatesDelta
-
-  const records: NonNullable<HerdrSnapshotDelta['records']> = {}
-  const docsDelta = diffRecord(prev.docs, next.docs, sameHerdrAppDoc)
-  if (docsDelta) records.docs = docsDelta
-  const titlesDelta = diffRecord(
-    prev.sessionTitles,
-    next.sessionTitles,
-    (a, b) => a === b,
-  )
-  if (titlesDelta) records.sessionTitles = titlesDelta
-
-  const diffOptRecord = <T>(
-    key:
-      | 'queues'
-      | 'sleeping'
-      | 'transportRetries'
-      | 'scheduledSends'
-      | 'snoozed'
-      | 'ongoing'
-      | 'activeSubagents'
-      | 'disconnected',
-    p: Readonly<Record<string, T>> | undefined,
-    n: Readonly<Record<string, T>> | undefined,
-    eq: (a: T, b: T) => boolean,
-  ) => {
-    const nEmpty = !n || Object.keys(n).length === 0
-    if (nEmpty && p && Object.keys(p).length > 0) {
-      unset.push(key)
-      return
-    }
-    const d = diffRecord(p, n, eq)
-    if (d) {
-      ;(records as Record<string, unknown>)[key] = d
-    }
+  const lists: Record<string, unknown> = {}
+  const unchangedTerminals =
+    prev.sidebarTree &&
+    next.sidebarTree &&
+    prev.sidebarTree !== next.sidebarTree
+      ? new Map<string, HerdrTerminal>()
+      : undefined
+  for (const [key, keyOf] of REQUIRED_LISTS) {
+    const d = diffKeyedList(
+      prev[key],
+      next[key],
+      keyOf,
+      key === 'terminals'
+        ? (unchangedTerminals as Map<string, unknown> | undefined)
+        : undefined,
+    )
+    if (d) lists[key] = d
   }
-  diffOptRecord('queues', prev.queues, next.queues, sameHerdrQueueState)
-  diffOptRecord('sleeping', prev.sleeping, next.sleeping, sameHerdrSleepState)
-  diffOptRecord(
-    'transportRetries',
-    prev.transportRetries,
-    next.transportRetries,
-    sameHerdrTransportRetryState,
-  )
-  diffOptRecord(
-    'scheduledSends',
-    prev.scheduledSends,
-    next.scheduledSends,
-    sameHerdrScheduledSend,
-  )
-  diffOptRecord('snoozed', prev.snoozed, next.snoozed, sameHerdrSnoozeState)
-  diffOptRecord('ongoing', prev.ongoing, next.ongoing, sameHerdrOngoingState)
-  diffOptRecord(
-    'activeSubagents',
-    prev.activeSubagents,
-    next.activeSubagents,
-    sameHerdrActiveSubagentsState,
-  )
-  diffOptRecord(
-    'disconnected',
-    prev.disconnected,
-    next.disconnected,
-    sameHerdrDisconnectedInfo,
-  )
   const prevArchived = prev.archivedChats ?? []
   const nextArchived = next.archivedChats ?? []
   if (prevArchived.length > 0 && nextArchived.length === 0) {
     unset.push('archivedChats')
   } else {
-    const archivedDelta = diffKeyedList(
-      prevArchived,
-      nextArchived,
-      (c) => c.id,
-      sameHerdrArchivedChat,
+    const d = diffKeyedList(prevArchived, nextArchived, archivedChatKey)
+    if (d) lists.archivedChats = d
+  }
+
+  const records: Record<string, unknown> = {}
+  for (const key of REQUIRED_RECORDS) {
+    const d = diffRecord(
+      prev[key] as Record<string, unknown>,
+      next[key] as Record<string, unknown>,
     )
-    if (archivedDelta) lists.archivedChats = archivedDelta
+    if (d) records[key] = d
+  }
+  for (const key of OPTIONAL_RECORDS) {
+    const p = prev[key] as Record<string, unknown> | undefined
+    const n = next[key] as Record<string, unknown> | undefined
+    if (!hasOwnKeys(n)) {
+      if (hasOwnKeys(p)) unset.push(key)
+    } else {
+      const d = diffRecord(p, n)
+      if (d) records[key] = d
+    }
   }
 
   const reconciledTree =
     next.sidebarTree && prev.sidebarTree
-      ? reconcileHerdrSidebarTree(prev.sidebarTree, next.sidebarTree)
+      ? reconcileSidebarTree(
+          prev.sidebarTree,
+          next.sidebarTree,
+          unchangedTerminals,
+        )
       : next.sidebarTree
   const sidebarTreeChanged = reconciledTree !== prev.sidebarTree
   if (!reconciledTree && prev.sidebarTree) unset.push('sidebarTree')
 
-  const hasLists = Object.keys(lists).length > 0
-  const hasRecords = Object.keys(records).length > 0
+  const hasLists = hasOwnKeys(lists)
+  const hasRecords = hasOwnKeys(records)
   if (
     !hasSet &&
-    unset.length === 0 &&
+    !unset.length &&
     !hasLists &&
     !hasRecords &&
     !sidebarTreeChanged
@@ -398,156 +609,75 @@ export function diffHerdrSnapshot(
     return null
   }
   return {
-    ...(hasSet ? { set } : {}),
-    ...(unset.length > 0 ? { unset } : {}),
-    ...(hasLists ? { lists } : {}),
-    ...(hasRecords ? { records } : {}),
+    ...(hasSet ? { set: set as HerdrSnapshotDelta['set'] } : {}),
+    ...(unset.length ? { unset } : {}),
+    ...(hasLists ? { lists: lists as HerdrSnapshotDelta['lists'] } : {}),
+    ...(hasRecords
+      ? { records: records as HerdrSnapshotDelta['records'] }
+      : {}),
     ...(sidebarTreeChanged && reconciledTree
       ? { sidebarTree: reconciledTree }
       : {}),
   }
 }
 
-/**
- * Applies `delta` onto `prev`, preserving object references for all untouched
- * terminals, machines, docs, queues, and `sidebarTree` subtrees.
- */
+/** Applies `delta` onto `prev`, preserving references for all untouched subtrees. */
 export function applyHerdrSnapshotDelta(
   prev: HerdrSnapshot,
   delta: HerdrSnapshotDelta,
 ): HerdrSnapshot | null {
   const next: HerdrSnapshot = { ...prev }
+  const nextRec = next as Record<string, unknown>
   for (const key of delta.unset ?? []) delete next[key]
   if (delta.set) Object.assign(next, delta.set)
 
-  if (delta.lists?.terminals) {
-    const applied = applyKeyedListDelta(
-      prev.terminals,
-      delta.lists.terminals,
-      (t) => t.address,
-    )
-    if (!applied) return null
-    next.terminals = applied
-  }
-  if (delta.lists?.machines) {
-    const applied = applyKeyedListDelta(
-      prev.machines,
-      delta.lists.machines,
-      (m) => m.name,
-    )
-    if (!applied) return null
-    next.machines = applied
-  }
-  if (delta.lists?.templates) {
-    const applied = applyKeyedListDelta(
-      prev.templates,
-      delta.lists.templates,
-      (t) => t.name,
-    )
-    if (!applied) return null
-    next.templates = applied
-  }
-  if (delta.lists?.archivedChats) {
-    const applied = applyKeyedListDelta(
-      prev.archivedChats ?? [],
-      delta.lists.archivedChats,
-      (c) => c.id,
-    )
-    if (!applied) return null
-    if (applied.length > 0) next.archivedChats = applied
-    else delete next.archivedChats
-  }
-  if (delta.records?.docs) {
-    next.docs = applyRecordDelta(prev.docs, delta.records.docs)
-  }
-  if (delta.records?.sessionTitles) {
-    next.sessionTitles = applyRecordDelta(
-      prev.sessionTitles,
-      delta.records.sessionTitles,
-    )
-  }
-  if (delta.records?.queues) {
-    const merged = applyRecordDelta(prev.queues, delta.records.queues)
-    if (Object.keys(merged).length > 0) next.queues = merged
-    else delete next.queues
-  }
-  if (delta.records?.sleeping) {
-    const merged = applyRecordDelta(prev.sleeping, delta.records.sleeping)
-    if (Object.keys(merged).length > 0) next.sleeping = merged
-    else delete next.sleeping
-  }
-  if (delta.records?.transportRetries) {
-    const merged = applyRecordDelta(
-      prev.transportRetries,
-      delta.records.transportRetries,
-    )
-    if (Object.keys(merged).length > 0) next.transportRetries = merged
-    else delete next.transportRetries
-  }
-  if (delta.records?.scheduledSends) {
-    const merged = applyRecordDelta(
-      prev.scheduledSends,
-      delta.records.scheduledSends,
-    )
-    if (Object.keys(merged).length > 0) next.scheduledSends = merged
-    else delete next.scheduledSends
-  }
-  if (delta.records?.snoozed) {
-    const merged = applyRecordDelta(prev.snoozed, delta.records.snoozed)
-    if (Object.keys(merged).length > 0) next.snoozed = merged
-    else delete next.snoozed
-  }
-  if (delta.records?.ongoing) {
-    const merged = applyRecordDelta(prev.ongoing, delta.records.ongoing)
-    if (Object.keys(merged).length > 0) next.ongoing = merged
-    else delete next.ongoing
-  }
-  if (delta.records?.activeSubagents) {
-    const merged = applyRecordDelta(
-      prev.activeSubagents,
-      delta.records.activeSubagents,
-    )
-    if (Object.keys(merged).length > 0) next.activeSubagents = merged
-    else delete next.activeSubagents
-  }
-  if (delta.records?.disconnected) {
-    const merged = applyRecordDelta(
-      prev.disconnected,
-      delta.records.disconnected,
-    )
-    if (Object.keys(merged).length > 0) next.disconnected = merged
-    else delete next.disconnected
-  }
-  if (delta.sidebarTree) {
-    const byAddr = new Map(next.terminals.map((t) => [t.address, t]))
-    const rebindItems = (
-      items: readonly HerdrSidebarTreeItem<HerdrTerminal>[],
-    ): HerdrSidebarTreeItem<HerdrTerminal>[] =>
-      items.map((item) => {
-        const ref = byAddr.get(item.terminal.address)
-        return ref && ref !== item.terminal ? { ...item, terminal: ref } : item
-      })
-    const reboundTree: HerdrSidebarTree<HerdrTerminal> = {
-      ...delta.sidebarTree,
-      machines: delta.sidebarTree.machines.map((g) => ({
-        ...g,
-        spaces: g.spaces.map((s) => ({
-          ...s,
-          items: rebindItems(s.items),
-          terminals: rebindItems(s.terminals),
-        })),
-      })),
-      other: rebindItems(delta.sidebarTree.other),
+  if (delta.lists) {
+    for (const [key, keyOf] of REQUIRED_LISTS) {
+      const d = delta.lists[key]
+      if (!d) continue
+      const applied = applyKeyedListDelta(
+        prev[key],
+        d as ListDelta<unknown>,
+        keyOf,
+      )
+      if (!applied) return null
+      nextRec[key] = applied
     }
-    next.sidebarTree = reconcileHerdrSidebarTree(prev.sidebarTree, reboundTree)
+    if (delta.lists.archivedChats) {
+      const applied = applyKeyedListDelta(
+        prev.archivedChats ?? [],
+        delta.lists.archivedChats,
+        archivedChatKey,
+      )
+      if (!applied) return null
+      if (applied.length > 0) next.archivedChats = applied
+      else delete next.archivedChats
+    }
   }
-  return reconcileHerdrSnapshot(prev, next)
+
+  if (delta.records) {
+    for (const key of REQUIRED_RECORDS) {
+      const d = delta.records[key] as RecordDelta<unknown> | undefined
+      if (d)
+        nextRec[key] = applyRecordDelta(prev[key] as Record<string, unknown>, d)
+    }
+    for (const key of OPTIONAL_RECORDS) {
+      const d = delta.records[key] as RecordDelta<unknown> | undefined
+      if (!d) continue
+      const merged = applyRecordDelta(
+        prev[key] as Record<string, unknown> | undefined,
+        d,
+      )
+      if (hasOwnKeys(merged)) nextRec[key] = merged
+      else delete next[key]
+    }
+  }
+
+  if (delta.sidebarTree) next.sidebarTree = delta.sidebarTree
+  return reconcileHerdrSnapshot(prev, next, Boolean(delta.sidebarTree))
 }
 
-/**
- * Per-client/per-socket snapshot sender: emits a full snapshot on initial connect
- * or reconnect/failure, suppresses no-ops, and sends incremental deltas in steady state.
- */
+/** Per-client snapshot sender emitting full frames on connect/reconnect and deltas in steady state. */
 export function createSnapshotDeltaSender(
   send: (frame: HerdrSnapshotDeltaFrame) => boolean,
 ): {
@@ -557,7 +687,6 @@ export function createSnapshotDeltaSender(
 } {
   let lastSent: HerdrSnapshot | null = null
   let seq = 0
-
   return {
     get lastSeq() {
       return seq
@@ -567,34 +696,23 @@ export function createSnapshotDeltaSender(
     },
     push(snapshot: HerdrSnapshot): boolean {
       const mustSendFull =
-        lastSent === null ||
+        !lastSent ||
         lastSent.connection !== snapshot.connection ||
         snapshot.connection !== 'connected'
-      if (!mustSendFull && lastSent !== null) {
-        const delta = diffHerdrSnapshot(lastSent, snapshot)
-        if (!delta) return false
-        seq += 1
-        const ok = send({ seq, kind: 'delta', delta: { ...delta, seq } })
-        lastSent = ok ? snapshot : null
-        return ok
-      }
-      if (lastSent !== null && diffHerdrSnapshot(lastSent, snapshot) === null) {
-        return false
-      }
-      seq += 1
-      const ok = send({ seq, kind: 'full', snapshot })
+      const delta = lastSent ? diffHerdrSnapshot(lastSent, snapshot) : null
+      if (lastSent && !delta) return false
+      const frame: HerdrSnapshotDeltaFrame =
+        !mustSendFull && delta
+          ? { seq: ++seq, kind: 'delta', delta: { ...delta, seq } }
+          : { seq: ++seq, kind: 'full', snapshot }
+      const ok = send(frame)
       lastSent = ok ? snapshot : null
       return ok
     },
   }
 }
 
-/**
- * Renderer/client-side receiver paired with `createSnapshotDeltaSender`.
- * Enforces strict `seq === lastSeq + 1` continuity (never applying deltas onto
- * unanchored `getSnapshot()` bases) and guards async resyncs with a monotonic
- * generation counter so stale full snapshots never overwrite newer pushed frames.
- */
+/** Renderer/client receiver enforcing strict `seq === lastSeq + 1` continuity and monotonic resync guards. */
 export function createSnapshotDeltaReceiver(options: {
   fetchFull: () => Promise<HerdrSnapshot>
   onSnapshot: (snapshot: HerdrSnapshot) => void
@@ -610,17 +728,21 @@ export function createSnapshotDeltaReceiver(options: {
   let generation = 0
   let resyncTask: Promise<void> | null = null
 
+  const apply = (snap: HerdrSnapshot, seq: number | null) => {
+    resyncTask = null
+    generation += 1
+    lastSnapshot = snap
+    lastSeq = seq
+    options.onSnapshot(snap)
+  }
+
   const requestResync = () => {
     if (resyncTask) return
     const reqGen = generation
     const task = options
       .fetchFull()
       .then((full) => {
-        if (generation !== reqGen) return
-        generation += 1
-        lastSnapshot = full
-        lastSeq = null
-        options.onSnapshot(full)
+        if (generation === reqGen) apply(full, null)
       })
       .catch(() => {})
       .finally(() => {
@@ -633,13 +755,9 @@ export function createSnapshotDeltaReceiver(options: {
     get lastSeq() {
       return lastSeq
     },
-    onFrame(frame: HerdrSnapshotDeltaFrame) {
+    onFrame(frame) {
       if (frame.kind === 'full' && frame.snapshot) {
-        resyncTask = null
-        generation += 1
-        lastSnapshot = frame.snapshot
-        lastSeq = frame.seq
-        options.onSnapshot(frame.snapshot)
+        apply(frame.snapshot, frame.seq)
         return
       }
       if (
@@ -651,30 +769,18 @@ export function createSnapshotDeltaReceiver(options: {
       ) {
         const next = applyHerdrSnapshotDelta(lastSnapshot, frame.delta)
         if (next) {
-          generation += 1
-          lastSnapshot = next
-          lastSeq = frame.seq
-          options.onSnapshot(next)
+          apply(next, frame.seq)
           return
         }
       }
-      // Sequence gap, missing base, unanchored resync base, or invalid delta: resync cleanly.
       lastSeq = null
       requestResync()
     },
-    onLegacyFullSnapshot(snapshot: HerdrSnapshot) {
-      resyncTask = null
-      generation += 1
-      lastSnapshot = snapshot
-      lastSeq = null
-      options.onSnapshot(snapshot)
-    },
-    async getSnapshot(): Promise<HerdrSnapshot> {
+    onLegacyFullSnapshot: (snapshot) => apply(snapshot, null),
+    async getSnapshot() {
       const reqGen = generation
       const full = await options.fetchFull()
-      if (generation !== reqGen && lastSnapshot !== null) {
-        return lastSnapshot
-      }
+      if (generation !== reqGen && lastSnapshot !== null) return lastSnapshot
       generation += 1
       lastSnapshot = full
       lastSeq = null

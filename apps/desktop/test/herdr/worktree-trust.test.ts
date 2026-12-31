@@ -21,7 +21,8 @@ import { markPrWorktreeUntrusted } from '../../src/main/herdr/worktree-pr.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import { applyManagedDirectoryTrustToArgv } from '../../src/main/herdr/worktree-trust.ts'
 import {
-  applyManagedTrustArgv,
+  applyAgySettingsTrustArgv,
+  applyApproveTrustArgv,
   isCodexProjectTrustedInToml,
   removeCodexProjectTrustInToml,
   upsertCodexProjectTrustInToml,
@@ -216,8 +217,7 @@ describe('worktree-trust TOML & argv helpers', () => {
 
   test('applies trust flags cleanly before -- and respects explicit overrides', () => {
     expect(
-      applyManagedTrustArgv(
-        'agy',
+      applyAgySettingsTrustArgv(
         ['agy', '--dangerously-skip-permissions', '--prompt-interactive=hi'],
         ['--settings', JSON.stringify({ trustedWorkspaces: ['/wt/a'] })],
       ),
@@ -231,8 +231,7 @@ describe('worktree-trust TOML & argv helpers', () => {
 
     // Merges into existing JSON --settings instead of clobbering.
     expect(
-      applyManagedTrustArgv(
-        'agy',
+      applyAgySettingsTrustArgv(
         ['agy', '--settings', '{"mode":"auto"}'],
         ['--settings', JSON.stringify({ trustedWorkspaces: ['/wt/a'] })],
       ),
@@ -244,10 +243,18 @@ describe('worktree-trust TOML & argv helpers', () => {
 
     // Respects explicit --no-approve on pi/vela.
     expect(
-      applyManagedTrustArgv('pi', ['pi', '--no-approve'], ['--approve']),
+      applyApproveTrustArgv(
+        ['pi', '--no-approve'],
+        ['--approve'],
+        new Set(['--approve', '-a', '--no-approve', '-na']),
+      ),
     ).toEqual(['pi', '--no-approve'])
     expect(
-      applyManagedTrustArgv('vela', ['vela', '--no-approve'], ['--approve']),
+      applyApproveTrustArgv(
+        ['vela', '--no-approve'],
+        ['--approve'],
+        new Set(['--approve', '--no-approve']),
+      ),
     ).toEqual(['vela', '--no-approve'])
 
     // Vela allowlist preserves --approve across sleep/wake.

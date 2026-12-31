@@ -80,11 +80,6 @@ export type HerdrSnoozeServiceOptions = {
   sleep?: (ms: number) => Promise<void>
 }
 
-export type HerdrSnoozeServiceLike = Pick<
-  HerdrSnoozeService,
-  'snoozeTerminal' | 'resumeSnoozedNow' | 'cancelSnooze'
->
-
 export class HerdrSnoozeService {
   private readonly client: HerdrSnoozeClient
   private readonly filePath: string

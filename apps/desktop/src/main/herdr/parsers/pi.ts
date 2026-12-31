@@ -12,8 +12,7 @@ import {
   sanitizeText,
 } from './normalize.ts'
 import {
-  appendAssistantText,
-  appendAssistantThinking,
+  appendAssistantContentBlocks,
   appendAssistantToolCall,
   computeAdditiveContextUsage,
   createAssistantDraft,
@@ -262,42 +261,27 @@ export function parsePiTranscript(
       msgTs,
     )
 
-    if (typeof content === 'string') {
-      appendAssistantText(draft, sanitizeText(content))
-    } else if (Array.isArray(content)) {
-      for (let idx = 0; idx < content.length; idx++) {
-        const block = asRecord(content[idx])
-        if (!block) continue
-        if (block.type === 'thinking') {
-          const rawThinking =
-            typeof block.thinking === 'string'
-              ? block.thinking
-              : typeof block.text === 'string'
-                ? block.text
-                : ''
-          appendAssistantThinking(draft, sanitizeText(rawThinking))
-        } else if (block.type === 'text' && typeof block.text === 'string') {
-          appendAssistantText(draft, sanitizeText(block.text))
-        } else if (
-          (block.type === 'toolCall' || block.type === 'tool_use') &&
-          typeof block.name === 'string' &&
-          block.name
-        ) {
-          const id =
-            typeof block.id === 'string' && block.id
-              ? block.id
-              : `pi:${sessionId}:L${entry.lineNumber}:t${idx}`
-          const call: MessageToolCall = {
-            id,
-            name: block.name,
-            input: sanitizeInput(block.arguments ?? block.input),
-            status: 'pending',
-          }
-          appendAssistantToolCall(draft, call)
-          pendingTools.register(call)
-        }
+    appendAssistantContentBlocks(draft, content, (block, idx) => {
+      if (
+        (block.type !== 'toolCall' && block.type !== 'tool_use') ||
+        typeof block.name !== 'string' ||
+        !block.name
+      ) {
+        return
       }
-    }
+      const id =
+        typeof block.id === 'string' && block.id
+          ? block.id
+          : `pi:${sessionId}:L${entry.lineNumber}:t${idx}`
+      const call: MessageToolCall = {
+        id,
+        name: block.name,
+        input: sanitizeInput(block.arguments ?? block.input),
+        status: 'pending',
+      }
+      appendAssistantToolCall(draft, call)
+      pendingTools.register(call)
+    })
 
     syncAssistantDraft(draft)
     if (hasAssistantBody(draft)) {

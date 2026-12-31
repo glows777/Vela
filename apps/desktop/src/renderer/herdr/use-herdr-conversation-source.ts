@@ -19,7 +19,6 @@ import type {
 } from '../../shared/herdr-canonical.ts'
 import { parseCompactedMessage } from '../../shared/herdr-compaction.ts'
 import { parseSlashEchoMessage } from '../../shared/herdr-slash-echo.ts'
-import { sameStringArray } from '../../shared/herdr-snapshot-equal.ts'
 import { messagesStructurallyEqual } from '../../shared/message-equal.ts'
 import {
   classifyLeadingThreadForwardedMessage,
@@ -27,6 +26,7 @@ import {
   resolveFoldLeadingForwardedPrompt,
 } from '../../shared/projects-forwarded.ts'
 import { isBridgeTerminalAddress } from '../../shared/remote-hosts.ts'
+import { sameStringArray } from '../../shared/structural-reconcile.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import type { HerdrConversationSource } from '../components/conversation-stage.tsx'
 import { useI18n } from '../i18n.tsx'

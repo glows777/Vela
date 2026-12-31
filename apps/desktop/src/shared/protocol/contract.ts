@@ -70,20 +70,30 @@ export type InferContractParamsUnion<TMethods extends RpcMethodMap> = {
   [K in keyof TMethods]: z.infer<TMethods[K]['params']>
 }[keyof TMethods]
 
-export function defineRpcContract<
+type RpcContractDef<
   TScope extends string,
   TChannel extends string,
   TMethods extends RpcMethodMap,
   TEvents extends RpcEventMap = Record<never, z.ZodType>,
   TModels extends RpcModelMap = Record<never, z.ZodType>,
->(def: {
+> = {
   scope: TScope
   channel: TChannel
   label: string
   methods: TMethods
   events?: TEvents
   models?: TModels
-}): RpcContract<TScope, TChannel, TMethods, TEvents, TModels> {
+}
+
+export function defineRpcContract<
+  TScope extends string,
+  TChannel extends string,
+  TMethods extends RpcMethodMap,
+  TEvents extends RpcEventMap = Record<never, z.ZodType>,
+  TModels extends RpcModelMap = Record<never, z.ZodType>,
+>(
+  def: RpcContractDef<TScope, TChannel, TMethods, TEvents, TModels>,
+): RpcContract<TScope, TChannel, TMethods, TEvents, TModels> {
   return {
     scope: def.scope,
     channel: def.channel,
@@ -105,14 +115,9 @@ export function defineRoutedRpcContract<TRouting extends RpcRoutingPolicy>() {
     TMethods extends RoutedRpcMethodMap<TRouting>,
     TEvents extends RpcEventMap = Record<never, z.ZodType>,
     TModels extends RpcModelMap = Record<never, z.ZodType>,
-  >(def: {
-    scope: TScope
-    channel: TChannel
-    label: string
-    methods: TMethods
-    events?: TEvents
-    models?: TModels
-  }): RpcContract<TScope, TChannel, TMethods, TEvents, TModels> =>
+  >(
+    def: RpcContractDef<TScope, TChannel, TMethods, TEvents, TModels>,
+  ): RpcContract<TScope, TChannel, TMethods, TEvents, TModels> =>
     defineRpcContract(def)
 }
 

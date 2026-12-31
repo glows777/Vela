@@ -7,7 +7,6 @@
 
 import type { Harness } from '@openartifactsai/harness-kit'
 import type {
-  OpenArtifactsAgentBridge,
   OpenArtifactsClientBridge,
   OpenArtifactsRequest,
 } from '../../shared/open-artifacts.ts'
@@ -308,13 +307,15 @@ export function validateOpenArtifactsRequest(
   }
 }
 
-/** Validates and dispatches an IPC request against an `OpenArtifactsClientBridge` (+ optional `OpenArtifactsAgentBridge`). */
+/** Validates (unless `validated` is true) and dispatches an IPC request against an `OpenArtifactsClientBridge`. */
 export async function dispatchOpenArtifactsRequest(
   client: OpenArtifactsClientBridge,
   request: unknown,
-  agents?: OpenArtifactsAgentBridge,
+  validated = false,
 ): Promise<unknown> {
-  const valid = validateOpenArtifactsRequest(request)
+  const valid = validated
+    ? (request as OpenArtifactsRequest)
+    : validateOpenArtifactsRequest(request)
   switch (valid.method) {
     case 'getStatus':
       return client.getStatus()
@@ -336,15 +337,5 @@ export async function dispatchOpenArtifactsRequest(
       return client.setSessionStatus(valid.caller, valid.status)
     case 'setTheme':
       return client.setTheme(valid.theme)
-    case 'listAgentIntegrations':
-      if (!agents) {
-        return { runtimeVersion: null, available: false, agents: [] }
-      }
-      return agents.listAgentIntegrations()
-    case 'manageAgentIntegration':
-      if (!agents) {
-        throw new Error('Agent integrations manager is not configured')
-      }
-      return agents.manageAgentIntegration(valid.id, valid.action)
   }
 }

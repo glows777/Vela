@@ -191,6 +191,32 @@ export async function inspectTailscaleServe(
   }
 }
 
+async function runTailscaleServeCommand(
+  port: number,
+  httpsPort: number,
+  options: Omit<TailscaleServeOptions, 'httpsPort'>,
+  buildArgs: (validPort: number, validHttpsPort: number) => readonly string[],
+  errorLabel: string,
+): Promise<MobileBridgeTailscaleState> {
+  const validPort = assertValidPort(port, 'bridge port')
+  const validHttpsPort = assertPrivateHttpsPort(httpsPort)
+  const exec = options.exec ?? defaultTailscaleExec
+
+  try {
+    await exec('tailscale', buildArgs(validPort, validHttpsPort), {
+      timeoutMs: MUTATE_TIMEOUT_MS,
+    })
+  } catch (error) {
+    const formatted = formatTailscaleError(error)
+    throw new Error(
+      `Failed to ${errorLabel} on :${validHttpsPort}: ${formatted.message}`,
+      { cause: error },
+    )
+  }
+
+  return inspectTailscaleServe(validPort, { httpsPort: validHttpsPort, exec })
+}
+
 /**
  * Configures a strictly private Tailscale Serve HTTPS proxy on `httpsPort`
  * (default `8443`) forwarding to `http://127.0.0.1:<port>`, then re-inspects
@@ -201,37 +227,22 @@ export async function enableTailscaleServe(
   httpsPort = DEFAULT_TAILSCALE_HTTPS_PORT,
   options: Omit<TailscaleServeOptions, 'httpsPort'> = {},
 ): Promise<MobileBridgeTailscaleState> {
-  const validPort = assertValidPort(port, 'bridge port')
-  const validHttpsPort = assertPrivateHttpsPort(httpsPort)
-  const exec = options.exec ?? defaultTailscaleExec
-
-  try {
-    await exec(
-      'tailscale',
-      [
-        'serve',
-        '--bg',
-        `--https=${validHttpsPort}`,
-        `http://127.0.0.1:${validPort}`,
-      ],
-      { timeoutMs: MUTATE_TIMEOUT_MS },
-    )
-  } catch (error) {
-    const formatted = formatTailscaleError(error)
-    throw new Error(
-      `Failed to enable private Tailscale HTTPS on :${validHttpsPort}: ${formatted.message}`,
-      { cause: error },
-    )
-  }
-
-  const verified = await inspectTailscaleServe(validPort, {
-    httpsPort: validHttpsPort,
-    exec,
-  })
+  const verified = await runTailscaleServeCommand(
+    port,
+    httpsPort,
+    options,
+    (validPort, validHttpsPort) => [
+      'serve',
+      '--bg',
+      `--https=${validHttpsPort}`,
+      `http://127.0.0.1:${validPort}`,
+    ],
+    'enable private Tailscale HTTPS',
+  )
   if (verified.status !== 'connected' || !verified.httpsUrl) {
     throw new Error(
       verified.error ||
-        `Tailscale Serve finished, but no private HTTPS proxy targeting 127.0.0.1:${validPort} was detected.`,
+        `Tailscale Serve finished, but no private HTTPS proxy targeting 127.0.0.1:${port} was detected.`,
     )
   }
   return verified
@@ -246,21 +257,15 @@ export async function disableTailscaleServe(
   httpsPort = DEFAULT_TAILSCALE_HTTPS_PORT,
   options: Omit<TailscaleServeOptions, 'httpsPort'> = {},
 ): Promise<MobileBridgeTailscaleState> {
-  const validPort = assertValidPort(port, 'bridge port')
-  const validHttpsPort = assertPrivateHttpsPort(httpsPort)
-  const exec = options.exec ?? defaultTailscaleExec
-
-  try {
-    await exec('tailscale', ['serve', `--https=${validHttpsPort}`, 'off'], {
-      timeoutMs: MUTATE_TIMEOUT_MS,
-    })
-  } catch (error) {
-    const formatted = formatTailscaleError(error)
-    throw new Error(
-      `Failed to disable Tailscale Serve on :${validHttpsPort}: ${formatted.message}`,
-      { cause: error },
-    )
-  }
-
-  return inspectTailscaleServe(validPort, { httpsPort: validHttpsPort, exec })
+  return runTailscaleServeCommand(
+    port,
+    httpsPort,
+    options,
+    (_validPort, validHttpsPort) => [
+      'serve',
+      `--https=${validHttpsPort}`,
+      'off',
+    ],
+    'disable Tailscale Serve',
+  )
 }

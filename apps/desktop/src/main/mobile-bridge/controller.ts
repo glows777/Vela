@@ -12,7 +12,10 @@ import {
   readBridgeConfigIfPresent,
   rotateBridgeToken,
 } from '../../bridge/auth.ts'
-import { sendBridgeTestNotification } from '../../bridge/notify-webhook.ts'
+import {
+  runBridgeTestNotificationCall,
+  sendBridgeTestNotification,
+} from '../../bridge/notify-webhook.ts'
 import { buildPairingUri } from '../../bridge/pair-model.ts'
 import {
   BRIDGE_DEFAULT_HOST,
@@ -30,6 +33,7 @@ import {
 } from '../../bridge/server.ts'
 import type { DesktopPreferences } from '../../shared/bridge.ts'
 import type {
+  MobileBridgeApi,
   MobileBridgeErrorCode,
   MobileBridgeNotificationPatch,
   MobileBridgeNotificationState,
@@ -88,20 +92,8 @@ export type MobileBridgeControllerOptions = {
   notificationEnv?: Record<string, string | undefined>
 }
 
-export type MobileBridgeController = {
+export type MobileBridgeController = Omit<MobileBridgeApi, 'onState'> & {
   startIfEnabled(): Promise<void>
-  getState(): Promise<MobileBridgeState>
-  refresh(): Promise<MobileBridgeState>
-  setEnabled(enabled: boolean): Promise<MobileBridgeState>
-  enableTailscale(): Promise<MobileBridgeState>
-  disableTailscale(): Promise<MobileBridgeState>
-  rotateToken(): Promise<MobileBridgeState>
-  saveNotifications(
-    patch: MobileBridgeNotificationPatch,
-  ): Promise<MobileBridgeState>
-  testNotification(
-    target: BridgeNotificationChannel,
-  ): Promise<MobileBridgeTestResult>
   subscribe(listener: (state: MobileBridgeState) => void): () => void
   dispose(): Promise<void>
 }
@@ -539,26 +531,14 @@ export function createMobileBridgeController(
           return server.sendTestNotification(target)
         }
         const summary = readConfigSummary()
-        try {
-          const result = await sendBridgeTestNotification(
+        return runBridgeTestNotificationCall(() =>
+          sendBridgeTestNotification(
             target,
             summary.notifications,
             summary.serverName,
             { fetchFn: options.fetchFn },
-          )
-          if (result.ok) return { ok: true }
-          return {
-            ok: false,
-            error:
-              result.errors.map((entry) => entry.message).join('; ') ||
-              'Test notification failed.',
-          }
-        } catch (error) {
-          return {
-            ok: false,
-            error: error instanceof Error ? error.message : String(error),
-          }
-        }
+          ),
+        )
       })
     },
 

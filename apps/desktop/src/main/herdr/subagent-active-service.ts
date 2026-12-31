@@ -24,7 +24,7 @@ import {
   type HerdrTerminal,
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
-import { sameHerdrActiveSubagentsState } from '../../shared/herdr-subagent.ts'
+import { isEqualJson } from '../../shared/structural-reconcile.ts'
 import type { HerdrClient } from './client.ts'
 import { isTranscriptEngine } from './parsers/normalize.ts'
 import type { SessionBinding, TranscriptEngine } from './parsers/types.ts'
@@ -462,7 +462,7 @@ export class HerdrActiveSubagentsService {
   ): void {
     const prev = this.current.get(address)
     if (!next && !prev) return
-    if (next && prev && sameHerdrActiveSubagentsState(prev, next)) return
+    if (next && prev && isEqualJson(prev, next)) return
     if (next) this.current.set(address, next)
     else this.current.delete(address)
     this.publish()

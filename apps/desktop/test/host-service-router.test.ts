@@ -971,25 +971,25 @@ describe('Single IntelligentUiPool + Electron-free models/artifacts/openArtifact
     )) as { state: string }
     expect(oaStatus.state).toBe('disabled')
 
-    for (const localMethod of [
+    for (const removedMethod of [
       'listAgentIntegrations',
       'manageAgentIntegration',
     ]) {
       await expect(
         router.dispatch(
           'openArtifacts',
-          { method: localMethod },
+          { method: removedMethod },
           { caller: 'bridge' },
         ),
-      ).rejects.toMatchObject({ code: 'unauthorized' })
+      ).rejects.toMatchObject({ code: 'invalid_request' })
+      await expect(
+        router.dispatch(
+          'openArtifacts',
+          { method: removedMethod },
+          { caller: 'local-electron-only' },
+        ),
+      ).rejects.toThrow(/Unsupported Open Artifacts IPC method/)
     }
-
-    const localIntegrations = (await router.dispatch(
-      'openArtifacts',
-      { method: 'listAgentIntegrations' },
-      { caller: 'local-electron-only' },
-    )) as { available: boolean; agents: unknown[] }
-    expect(localIntegrations.available).toBe(false)
 
     oaHandle.dispose()
     artifactsHandle.dispose()

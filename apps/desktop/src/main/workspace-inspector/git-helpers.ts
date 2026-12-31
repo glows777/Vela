@@ -423,20 +423,20 @@ export function parsePorcelainV2Status(
       continue
     }
 
-    if (token.startsWith('1 ')) {
-      const match = /^1 (.)(.) \S+ \S+ \S+ \S+ \S+ \S+ (.*)$/.exec(token)
-      if (!match) continue
-      const x = match[1]!
-      const y = match[2]!
-      const filePath = detachSlicedString(match[3]!, shouldDetach)
+    const pushXy = (
+      x: string,
+      y: string,
+      filePath: string,
+      origPath?: string,
+    ) => {
+      const base = { additions: null, deletions: null, binary: false } as const
       if (x !== '.') {
         files.push({
           path: filePath,
+          ...(origPath ? { origPath } : {}),
           status: mapStatusChar(x),
           staged: true,
-          additions: null,
-          deletions: null,
-          binary: false,
+          ...base,
         })
       }
       if (y !== '.') {
@@ -444,11 +444,15 @@ export function parsePorcelainV2Status(
           path: filePath,
           status: mapStatusChar(y),
           staged: false,
-          additions: null,
-          deletions: null,
-          binary: false,
+          ...base,
         })
       }
+    }
+
+    if (token.startsWith('1 ')) {
+      const match = /^1 (.)(.) \S+ \S+ \S+ \S+ \S+ \S+ (.*)$/.exec(token)
+      if (!match) continue
+      pushXy(match[1]!, match[2]!, detachSlicedString(match[3]!, shouldDetach))
       continue
     }
 
@@ -458,33 +462,12 @@ export function parsePorcelainV2Status(
       if (origPath === undefined) continue
       const match = /^2 (.)(.) \S+ \S+ \S+ \S+ \S+ \S+ \S+ (.*)$/.exec(token)
       if (!match) continue
-      const x = match[1]!
-      const y = match[2]!
-      const filePath = detachSlicedString(match[3]!, shouldDetach)
-      const detachedOrig = origPath
-        ? detachSlicedString(origPath, shouldDetach)
-        : undefined
-      if (x !== '.') {
-        files.push({
-          path: filePath,
-          ...(detachedOrig ? { origPath: detachedOrig } : {}),
-          status: mapStatusChar(x),
-          staged: true,
-          additions: null,
-          deletions: null,
-          binary: false,
-        })
-      }
-      if (y !== '.') {
-        files.push({
-          path: filePath,
-          status: mapStatusChar(y),
-          staged: false,
-          additions: null,
-          deletions: null,
-          binary: false,
-        })
-      }
+      pushXy(
+        match[1]!,
+        match[2]!,
+        detachSlicedString(match[3]!, shouldDetach),
+        origPath ? detachSlicedString(origPath, shouldDetach) : undefined,
+      )
       continue
     }
 

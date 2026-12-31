@@ -17,6 +17,8 @@ import {
   buildSideQuestionPrompt,
   buildSummarySideQuestionPrompt,
   clampSideAnswer,
+  formatTranscriptSummaryTurns,
+  parseNdjsonRecords,
   type SideChatExchangeSummary,
 } from './side-chat-engines.ts'
 import {
@@ -122,25 +124,13 @@ export function formatVelaTranscriptSummary(
   messages: readonly { role: string; text: string }[],
   priorExchanges?: readonly SideChatExchangeSummary[],
 ): string {
-  const turns = messages
-    .filter(
-      (msg) =>
-        (msg.role === 'user' || msg.role === 'assistant') &&
-        msg.text.trim().length > 0,
-    )
-    .slice(-VELA_SUMMARY_TURNS)
-    .map((msg) => {
-      const speaker = msg.role === 'user' ? 'User' : 'Assistant'
-      return `${speaker}: ${msg.text.trim()}`
-    })
-
-  if (priorExchanges?.length) {
-    for (const ex of priorExchanges) {
-      turns.push(`Prior side Q: ${ex.question.trim()}`)
-      turns.push(`Prior side A: ${ex.answer.trim()}`)
-    }
-  }
-  return clampVelaSummary(turns.join('\n\n'))
+  return clampVelaSummary(
+    formatTranscriptSummaryTurns(
+      messages,
+      VELA_SUMMARY_TURNS,
+      priorExchanges,
+    ).join('\n\n'),
+  )
 }
 
 function appendSummaryExchanges(
@@ -222,17 +212,8 @@ export function parseVelaSideOutput(
   let failureMessage: string | null = null
   const parentLower = parentSessionId.toLowerCase()
 
-  for (const rawLine of stdout.split('\n')) {
-    const trimmed = rawLine.trim()
-    if (!trimmed) continue
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(trimmed)
-    } catch {
-      continue
-    }
-    const rec = asRecord(parsed)
-    if (!rec || typeof rec.type !== 'string') continue
+  for (const rec of parseNdjsonRecords(stdout)) {
+    if (typeof rec.type !== 'string') continue
 
     if (
       rec.type === 'session' &&

@@ -6,6 +6,9 @@
 
 import type { Message } from '../../shared/bridge.ts'
 import type {
+  HerdrModelChangeInput,
+  HerdrModelChangeResult,
+  HerdrModelState,
   HerdrRunInput,
   HerdrSettings,
   HerdrTerminal,
@@ -18,7 +21,6 @@ import type { HerdrBranchServiceLike } from './branch.ts'
 import type { HerdrDisconnectedServiceLike } from './disconnected-service.ts'
 import type { HerdrIntelligenceService } from './intelligence-wiring.ts'
 import type { HerdrLaunchOptions } from './launch.ts'
-import type { HerdrModelServiceLike } from './model-ipc.ts'
 import type { HerdrPermissionServiceLike } from './permission-service.ts'
 import type { HerdrProjectTerminalReplacer } from './project-relaunch.ts'
 import type { HerdrQueueServiceLike } from './queue-service.ts'
@@ -31,7 +33,22 @@ import type { HerdrSnoozeService } from './snooze-service.ts'
 import type { HerdrSubagentTranscriptServiceLike } from './subagent-transcript.ts'
 import type { HerdrTranscriptSearchServiceLike } from './transcript-search.ts'
 import type { HerdrTransportRetryService } from './transport-retry.ts'
-import type { HerdrWorktreeServiceLike } from './worktree-ipc.ts'
+import type { GitWorktreeService } from './worktree-service.ts'
+
+type HerdrModelServiceLike = {
+  read(terminal: string, refresh?: boolean): Promise<HerdrModelState | null>
+  apply(input: HerdrModelChangeInput): Promise<HerdrModelChangeResult>
+}
+
+type HerdrWorktreeServiceLike = Pick<
+  GitWorktreeService,
+  | 'listBranches'
+  | 'inspectWorktree'
+  | 'removeWorktree'
+  | 'getPrStatus'
+  | 'lookupPr'
+  | 'checkoutPrWorktree'
+>
 
 export type HerdrDispatchExtras = {
   setActiveTerminal?: (terminal: string | null, senderId: number) => void
@@ -85,4 +102,12 @@ export type HerdrDispatchExtras = {
   withPtyReclamation?: <T>(action: () => Promise<T>) => Promise<T>
   replaceProjectTerminal?: HerdrProjectTerminalReplacer
   onTerminalRelaunched?: (oldAddress: string, newAddress: string) => void
+}
+
+export function requireHerdrService<T>(
+  service: T | undefined,
+  label: string,
+): T {
+  if (!service) throw new Error(`Herdr ${label} service is unavailable`)
+  return service
 }

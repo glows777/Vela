@@ -299,32 +299,23 @@ function parseAdaptiveAppearanceSchemes(
     if (!best || candidate.endIndex >= best.endIndex) best = candidate
   }
 
-  // Pattern 1: `appearance:find('Dark'|'Light') and 'SchemeA' or 'SchemeB'`
-  const ternaryRe =
-    /find\s*\(\s*['"](Dark|Light)['"][^)]*\)\s+and\s+(['"])([^'"]+)\2\s+or\s+(['"])([^'"]+)\4/g
-  for (const match of code.matchAll(ternaryRe)) {
-    if (match.index === undefined) continue
-    const isDarkFirst = match[1] === 'Dark'
-    record({
-      dark: isDarkFirst ? match[3]! : match[5]!,
-      light: isDarkFirst ? match[5]! : match[3]!,
-      startIndex: match.index,
-      endIndex: match.index + match[0].length,
-    })
-  }
-
+  // Pattern 1: ternary `find('Dark'|'Light') and 'A' or 'B'`
   // Pattern 2: `if ...:find('Dark'|'Light') then (return | config.color_scheme =) 'A' else ... 'B' end`
-  const ifBranchRe =
-    /find\s*\(?\s*['"](Dark|Light)['"][^)\n]*\)?[\s\S]{0,160}?then[\s\S]{0,120}?(?:return|(?:config\.)?color_scheme\s*=)\s*(['"])([^'"]+)\2[\s\S]{0,120}?else[\s\S]{0,120}?(?:return|(?:config\.)?color_scheme\s*=)\s*(['"])([^'"]+)\4[\s\S]{0,40}?\bend\b/g
-  for (const match of code.matchAll(ifBranchRe)) {
-    if (match.index === undefined) continue
-    const isDarkFirst = match[1] === 'Dark'
-    record({
-      dark: isDarkFirst ? match[3]! : match[5]!,
-      light: isDarkFirst ? match[5]! : match[3]!,
-      startIndex: match.index,
-      endIndex: match.index + match[0].length,
-    })
+  const patterns = [
+    /find\s*\(\s*['"](Dark|Light)['"][^)]*\)\s+and\s+(['"])([^'"]+)\2\s+or\s+(['"])([^'"]+)\4/g,
+    /find\s*\(?\s*['"](Dark|Light)['"][^)\n]*\)?[\s\S]{0,160}?then[\s\S]{0,120}?(?:return|(?:config\.)?color_scheme\s*=)\s*(['"])([^'"]+)\2[\s\S]{0,120}?else[\s\S]{0,120}?(?:return|(?:config\.)?color_scheme\s*=)\s*(['"])([^'"]+)\4[\s\S]{0,40}?\bend\b/g,
+  ]
+  for (const re of patterns) {
+    for (const match of code.matchAll(re)) {
+      if (match.index === undefined) continue
+      const isDarkFirst = match[1] === 'Dark'
+      record({
+        dark: isDarkFirst ? match[3]! : match[5]!,
+        light: isDarkFirst ? match[5]! : match[3]!,
+        startIndex: match.index,
+        endIndex: match.index + match[0].length,
+      })
+    }
   }
 
   return best
@@ -467,6 +458,16 @@ function resolveSchemePalette(
   return lookupBuiltinNamedPalette(name)
 }
 
+function buildLuaTerminalProfile(
+  fields: Record<string, unknown>,
+): InheritedTerminalProfile {
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(fields)) {
+    if (value !== undefined) out[key] = value
+  }
+  return out as InheritedTerminalProfile
+}
+
 /**
  * Parses Kaku configuration statically, layering user `~/.config/kaku/kaku.lua`
  * on top of bundled Kaku defaults.
@@ -576,29 +577,29 @@ export function parseKakuConfig(options: {
     )
   }
 
-  return {
+  return buildLuaTerminalProfile({
     sourceAppId: 'kaku',
     sourceAppName: 'Kaku',
     configPaths,
     fontFamilies,
-    ...(fontSize !== undefined ? { fontSize } : {}),
-    ...(fontWeight !== undefined ? { fontWeight } : {}),
-    ...(fontWeightBold !== undefined ? { fontWeightBold } : {}),
-    ...(lightFontWeight !== undefined ? { lightFontWeight } : {}),
-    ...(lightFontWeightBold !== undefined ? { lightFontWeightBold } : {}),
-    ...(darkFontWeight !== undefined ? { darkFontWeight } : {}),
-    ...(darkFontWeightBold !== undefined ? { darkFontWeightBold } : {}),
+    fontSize,
+    fontWeight,
+    fontWeightBold,
+    lightFontWeight,
+    lightFontWeightBold,
+    darkFontWeight,
+    darkFontWeightBold,
     fontLigatures,
     lineHeight,
     cursorStyle,
     cursorBlink,
     scrollback,
     optionAsMeta,
-    ...(colorSchemeName ? { colorSchemeName } : {}),
-    ...(palette ? { palette } : {}),
-    ...(lightPalette ? { lightPalette } : {}),
-    ...(darkPalette ? { darkPalette } : {}),
-  }
+    colorSchemeName,
+    palette,
+    lightPalette,
+    darkPalette,
+  })
 }
 
 /** Parses WezTerm Lua configuration statically (never executing Lua). */
@@ -639,56 +640,34 @@ export function parseWezTermConfig(options: {
     parsed.leftAltComposed !== undefined ||
     parsed.rightAltComposed !== undefined
 
-  return {
+  return buildLuaTerminalProfile({
     sourceAppId: 'wezterm',
     sourceAppName: 'WezTerm',
     configPaths: [options.path],
     fontFamilies: parsed.fontFamilies,
-    ...(parsed.fontSize !== undefined ? { fontSize: parsed.fontSize } : {}),
-    ...(parsed.fontWeight !== undefined
-      ? { fontWeight: parsed.fontWeight }
-      : {}),
-    ...(parsed.fontWeightBold !== undefined
-      ? { fontWeightBold: parsed.fontWeightBold }
-      : {}),
-    ...(parsed.lightFontWeight !== undefined
-      ? { lightFontWeight: parsed.lightFontWeight }
-      : {}),
-    ...(parsed.lightFontWeightBold !== undefined
-      ? { lightFontWeightBold: parsed.lightFontWeightBold }
-      : {}),
-    ...(parsed.darkFontWeight !== undefined
-      ? { darkFontWeight: parsed.darkFontWeight }
-      : {}),
-    ...(parsed.darkFontWeightBold !== undefined
-      ? { darkFontWeightBold: parsed.darkFontWeightBold }
-      : {}),
-    ...(parsed.fontLigatures !== undefined
-      ? { fontLigatures: parsed.fontLigatures }
-      : {}),
-    ...(parsed.lineHeight !== undefined
-      ? { lineHeight: parsed.lineHeight }
-      : {}),
-    ...(parsed.cursorStyle ? { cursorStyle: parsed.cursorStyle } : {}),
-    ...(parsed.cursorBlink !== undefined
-      ? { cursorBlink: parsed.cursorBlink }
-      : {}),
-    ...(parsed.scrollback !== undefined
-      ? { scrollback: parsed.scrollback }
-      : {}),
-    ...(hasExplicitAlt
-      ? {
-          optionAsMeta: optionAsMetaFromAltFlags(
-            parsed.leftAltComposed,
-            parsed.rightAltComposed,
-            false,
-            true,
-          ),
-        }
-      : {}),
-    ...(colorSchemeName ? { colorSchemeName } : {}),
-    ...(palette ? { palette } : {}),
-    ...(lightPalette ? { lightPalette } : {}),
-    ...(darkPalette ? { darkPalette } : {}),
-  }
+    fontSize: parsed.fontSize,
+    fontWeight: parsed.fontWeight,
+    fontWeightBold: parsed.fontWeightBold,
+    lightFontWeight: parsed.lightFontWeight,
+    lightFontWeightBold: parsed.lightFontWeightBold,
+    darkFontWeight: parsed.darkFontWeight,
+    darkFontWeightBold: parsed.darkFontWeightBold,
+    fontLigatures: parsed.fontLigatures,
+    lineHeight: parsed.lineHeight,
+    cursorStyle: parsed.cursorStyle,
+    cursorBlink: parsed.cursorBlink,
+    scrollback: parsed.scrollback,
+    optionAsMeta: hasExplicitAlt
+      ? optionAsMetaFromAltFlags(
+          parsed.leftAltComposed,
+          parsed.rightAltComposed,
+          false,
+          true,
+        )
+      : undefined,
+    colorSchemeName,
+    palette,
+    lightPalette,
+    darkPalette,
+  })
 }

@@ -36,7 +36,7 @@ export const HerdrSnoozeStateSchema = z
   })
   .meta({ id: 'HerdrSnoozeState' })
 
-export const HerdrSnoozeTerminalInputSchema = z
+const HerdrSnoozeTerminalInputSchema = z
   .object({
     terminal: terminalSchema,
     untilMs: z

@@ -25,8 +25,10 @@ import {
 import { LOCAL_PROJECT_HOST_ID } from '../../shared/remote-hosts.ts'
 import { resolveAppIconPath } from '../app-identity.ts'
 import {
+  broadcastToMainWindows,
   isAuthorizedMainFrameSender,
   registerContractIpcHandler,
+  sendToWindowOrMainWindows,
 } from '../contract-ipc.ts'
 import {
   attachFileDragIpcListener,
@@ -147,35 +149,12 @@ function setupProjectsIpc(options: {
       ...(threadId ? { threadId } : {}),
       ...(hostId && hostId !== LOCAL_PROJECT_HOST_ID ? { hostId } : {}),
     }
-    const win = options.onShowWindow?.()
-    if (win && !win.isDestroyed()) {
-      const deliver = () => {
-        if (!win.isDestroyed()) {
-          win.webContents.send(PROJECTS_EVENT, payload)
-        }
-      }
-      if (win.webContents.isLoading()) {
-        win.webContents.once('did-finish-load', deliver)
-      } else {
-        deliver()
-      }
-      return
-    }
-    for (const window of filterMainWindows(BrowserWindow.getAllWindows())) {
-      if (!window.isDestroyed()) {
-        window.webContents.send(PROJECTS_EVENT, payload)
-      }
-    }
+    sendToWindowOrMainWindows(options.onShowWindow?.(), PROJECTS_EVENT, payload)
   }
 
   const broadcast = (event: ProjectsBridgeEvent) => {
     if (disposed) return
-    const windows = filterMainWindows(BrowserWindow.getAllWindows())
-    for (const win of windows) {
-      if (!win.isDestroyed()) {
-        win.webContents.send(PROJECTS_EVENT, event)
-      }
-    }
+    broadcastToMainWindows(PROJECTS_EVENT, event)
     if (event.type === 'project_notification' && options.presentAlert) {
       const effectiveHostId =
         event.hostId && event.hostId !== LOCAL_PROJECT_HOST_ID

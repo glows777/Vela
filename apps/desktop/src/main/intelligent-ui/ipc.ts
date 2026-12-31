@@ -7,7 +7,6 @@
  * and broadcasts timer-driven sandbox updates to live main windows.
  */
 
-import { BrowserWindow, ipcMain } from 'electron'
 import {
   type BridgeUiCompiler,
   createBridgeUiCompiler,
@@ -17,7 +16,10 @@ import {
   INTELLIGENT_UI_REQUEST,
   type VelaUiEvent,
 } from '../../shared/intelligent-ui/types.ts'
-import { filterMainWindows } from '../notification-hud-model.ts'
+import {
+  broadcastToMainWindows,
+  registerContractIpcHandler,
+} from '../contract-ipc.ts'
 import {
   createHostServiceRouter,
   type HostServiceRouter,
@@ -58,29 +60,16 @@ export function setupIntelligentUiIpc(
   )
   let disposed = false
 
-  const broadcast = (event: VelaUiEvent) => {
-    if (disposed) return
-    for (const win of filterMainWindows(BrowserWindow.getAllWindows())) {
-      if (!win.isDestroyed()) {
-        win.webContents.send(INTELLIGENT_UI_EVENT, event)
-      }
-    }
-  }
+  const unsubscribe = pool.subscribe((event: VelaUiEvent) => {
+    if (!disposed) broadcastToMainWindows(INTELLIGENT_UI_EVENT, event)
+  })
 
-  const unsubscribe = pool.subscribe(broadcast)
-
-  ipcMain.handle(INTELLIGENT_UI_REQUEST, (event, request: unknown) => {
-    const win = BrowserWindow.fromWebContents(event.sender)
-    if (
-      !win ||
-      filterMainWindows([win]).length === 0 ||
-      event.senderFrame !== event.sender.mainFrame
-    ) {
-      throw new Error(
-        'Rejected Intelligent UI IPC request from unauthorized frame',
-      )
-    }
-    return router.dispatch('ui', request, { caller: 'local-electron-only' })
+  const handler = registerContractIpcHandler({
+    channel: INTELLIGENT_UI_REQUEST,
+    unauthorizedMessage:
+      'Rejected Intelligent UI IPC request from unauthorized frame',
+    onRequest: (_sender, request) =>
+      router.dispatch('ui', request, { caller: 'local-electron-only' }),
   })
 
   return {
@@ -89,7 +78,7 @@ export function setupIntelligentUiIpc(
       if (disposed) return
       disposed = true
       unsubscribe()
-      ipcMain.removeHandler(INTELLIGENT_UI_REQUEST)
+      handler.dispose()
       uiDomain.dispose()
       if (ownsPool) {
         await pool.dispose()

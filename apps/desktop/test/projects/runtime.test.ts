@@ -28,8 +28,8 @@ import {
   type ProjectRuntimeHerdrHost,
 } from '../../src/main/projects/runtime.ts'
 import {
-  inspectProjectsControllerLock,
   ProjectsControllerLockError,
+  resolveProjectsControllerLockPath,
 } from '../../src/main/projects/socket-lock.ts'
 import type { Message } from '../../src/shared/bridge-messages.ts'
 import type {
@@ -275,8 +275,8 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
     await runtime.start()
     expect(runtime.getState().started).toBe(true)
     expect(runtime.getState().lock?.owner).toBe('desktop')
-    expect((await inspectProjectsControllerLock(runtime.root)).state).toBe(
-      'live',
+    expect(existsSync(resolveProjectsControllerLockPath(runtime.root))).toBe(
+      true,
     )
 
     // Second runtime (e.g. headless `bun run bridge`) targeting same agentDir MUST fail loudly!
@@ -399,8 +399,8 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
     // Dispose releases PID lock cleanly so a subsequent controller can start!
     await runtime.dispose()
     expect(runtime.getState().disposed).toBe(true)
-    expect((await inspectProjectsControllerLock(runtime.root)).state).toBe(
-      'free',
+    expect(existsSync(resolveProjectsControllerLockPath(runtime.root))).toBe(
+      false,
     )
 
     const nextRuntime = new ProjectRuntime({
@@ -596,8 +596,8 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
     await startP
 
     // Immediately after dispose() resolves, lock MUST be unlinked so a fresh controller starts cleanly!
-    expect((await inspectProjectsControllerLock(racingRt.root)).state).toBe(
-      'free',
+    expect(existsSync(resolveProjectsControllerLockPath(racingRt.root))).toBe(
+      false,
     )
     const cleanFollowUp = new ProjectRuntime({
       herdr: controllable.host,

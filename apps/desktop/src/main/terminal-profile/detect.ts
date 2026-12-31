@@ -164,6 +164,24 @@ function parseXdgTerminalsList(
   return undefined
 }
 
+function buildTerminalDetectionResult(
+  installedApps: DetectedTerminalApp[],
+  installedById: ReadonlyMap<KnownTerminalAppId, DetectedTerminalApp>,
+  detectedDefaultApp: DetectedTerminalApp,
+  detectedSource: Exclude<TerminalDetectionSource, 'preference'>,
+  configuredApp: TerminalAppId,
+): TerminalDetectionResult {
+  const preferred =
+    configuredApp !== 'auto' ? installedById.get(configuredApp) : undefined
+  return {
+    installedApps,
+    detectedDefaultApp,
+    detectedSource,
+    resolvedApp: preferred ?? detectedDefaultApp,
+    resolutionSource: preferred ? 'preference' : detectedSource,
+  }
+}
+
 /** Detects installed allowlisted terminals and resolves the active default terminal. */
 export async function detectTerminalApps(
   configuredApp: TerminalAppId = 'auto',
@@ -249,26 +267,13 @@ export async function detectTerminalApps(
     }
 
     // Explicit user preference wins when installed.
-    if (configuredApp !== 'auto') {
-      const preferred = installedById.get(configuredApp)
-      if (preferred) {
-        return {
-          installedApps,
-          detectedDefaultApp,
-          detectedSource,
-          resolvedApp: preferred,
-          resolutionSource: 'preference',
-        }
-      }
-    }
-
-    return {
+    return buildTerminalDetectionResult(
       installedApps,
+      installedById,
       detectedDefaultApp,
       detectedSource,
-      resolvedApp: detectedDefaultApp,
-      resolutionSource: detectedSource,
-    }
+      configuredApp,
+    )
   }
 
   // Linux (and other POSIX fallbacks)
@@ -328,26 +333,13 @@ export async function detectTerminalApps(
     detectedSource = 'fallback'
   }
 
-  if (configuredApp !== 'auto') {
-    const preferred = installedById.get(configuredApp)
-    if (preferred) {
-      return {
-        installedApps,
-        detectedDefaultApp,
-        detectedSource,
-        resolvedApp: preferred,
-        resolutionSource: 'preference',
-      }
-    }
-  }
-
-  return {
+  return buildTerminalDetectionResult(
     installedApps,
+    installedById,
     detectedDefaultApp,
     detectedSource,
-    resolvedApp: detectedDefaultApp,
-    resolutionSource: detectedSource,
-  }
+    configuredApp,
+  )
 }
 
 const NERD_FONT_FILENAME_PATTERNS: readonly [RegExp, string][] = [

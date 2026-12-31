@@ -10,7 +10,11 @@ import type {
   IntegrationsRequest,
 } from '../../shared/integrations.ts'
 import { integrationsRpcContract } from '../../shared/protocol/integrations-contract.ts'
-import type { HostDomainHandle, HostServiceRouter } from './router.ts'
+import {
+  type HostDomainHandle,
+  type HostServiceRouter,
+  mapInvalidRequestToTypeError,
+} from './router.ts'
 
 /** Dispatches an already Zod-validated request against an `IntegrationsBridge`. */
 function dispatchValidatedIntegrationsRequest(
@@ -47,8 +51,7 @@ export function registerIntegrationsDomain(
   return router.registerDomain(
     {
       contract: integrationsRpcContract,
-      mapValidationError: (error) =>
-        error.code === 'invalid_request' ? new TypeError(error.message) : error,
+      mapValidationError: mapInvalidRequestToTypeError,
       handler: (req) => dispatchValidatedIntegrationsRequest(service, req),
     },
     options,

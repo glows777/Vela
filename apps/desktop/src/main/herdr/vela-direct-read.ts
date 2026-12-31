@@ -28,6 +28,7 @@ import type { SessionCandidate } from './parsers/types.ts'
 import { readLocalBoundedNoFollow } from './safe-fs.ts'
 import {
   type BridgedMessage,
+  buildVelaMessageDelivery,
   extractContentText,
   toDesktopMessage,
 } from './vela-message-helpers.ts'
@@ -293,14 +294,7 @@ export function rawRowToBridgedMessage(row: RawMessageRow): BridgedMessage {
     content,
     ...(display !== undefined ? { display } : {}),
     ...(clientMessageIds?.length ? { clientMessageIds } : {}),
-    ...(deliveryRec
-      ? {
-          delivery:
-            typeof deliveryRec.messageId === 'string'
-              ? { messageId: deliveryRec.messageId }
-              : {},
-        }
-      : {}),
+    ...buildVelaMessageDelivery(deliveryRec),
     ...(publicDetails !== undefined ? { details: publicDetails } : {}),
     createdAt: row.created_at,
   }

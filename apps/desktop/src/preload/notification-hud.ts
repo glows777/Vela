@@ -11,24 +11,17 @@ import {
   type NotificationHudBridge,
   type NotificationHudRenderState,
 } from '../shared/notification-hud.ts'
+import { createIpcEventSubscriber } from './contract-proxy.ts'
 
 function sendAction(action: NotificationHudAction): void {
   ipcRenderer.send(NOTIFICATION_HUD_ACTION, action)
 }
 
 const api: NotificationHudBridge = {
-  onState(listener) {
-    const wrapped = (
-      _event: Electron.IpcRendererEvent,
-      state: NotificationHudRenderState,
-    ) => {
-      listener(state)
-    }
-    ipcRenderer.on(NOTIFICATION_HUD_STATE, wrapped)
-    return () => {
-      ipcRenderer.off(NOTIFICATION_HUD_STATE, wrapped)
-    }
-  },
+  onState: createIpcEventSubscriber<NotificationHudRenderState>(
+    ipcRenderer,
+    NOTIFICATION_HUD_STATE,
+  ),
   clickCard(id) {
     sendAction({ type: 'click', id })
   },

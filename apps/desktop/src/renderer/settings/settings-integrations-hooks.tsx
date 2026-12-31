@@ -80,6 +80,35 @@ function renderDiffLines(diff: string) {
   })
 }
 
+function DisclosureTriggerButton({
+  open,
+  onToggle,
+  title,
+  subtitle,
+  trailing,
+}: {
+  open: boolean
+  onToggle: () => void
+  title: string
+  subtitle: string
+  trailing?: React.ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      className={styles.disclosureTrigger}
+      aria-expanded={open}
+      onClick={onToggle}
+    >
+      <div className={styles.cardMain}>
+        <span className={styles.cardTitle}>{title}</span>
+        <span className={styles.cardSub}>{subtitle}</span>
+      </div>
+      {trailing ?? <DisclosureChevron open={open} />}
+    </button>
+  )
+}
+
 /** External terminal status hooks disclosure (Claude Code / Codex CLI with Diff preview + `<Switch />`). */
 export function HostHooksSection({
   hooks,
@@ -124,30 +153,23 @@ export function HostHooksSection({
       data-search-hit={highlighted ? 'true' : undefined}
       className={embedded ? styles.disclosureWrap : styles.card}
     >
-      <button
-        type="button"
-        className={styles.disclosureTrigger}
-        aria-expanded={open}
-        onClick={() => setOpen((cur) => !cur)}
-      >
-        <div className={styles.cardMain}>
-          <span className={styles.cardTitle}>
-            {t('settings.integrations.hooks.extTitle')}
-          </span>
-          <span className={styles.cardSub}>
-            {t('settings.integrations.hooks.extDesc')}
-          </span>
-        </div>
-        <div className={styles.rowActions}>
-          <StatusDotText live={installedCount > 0}>
-            {t('settings.integrations.hooks.extInstalledCount', {
-              installed: installedCount,
-              total: hooks.external.length || 2,
-            })}
-          </StatusDotText>
-          <DisclosureChevron open={open} />
-        </div>
-      </button>
+      <DisclosureTriggerButton
+        open={open}
+        onToggle={() => setOpen((cur) => !cur)}
+        title={t('settings.integrations.hooks.extTitle')}
+        subtitle={t('settings.integrations.hooks.extDesc')}
+        trailing={
+          <div className={styles.rowActions}>
+            <StatusDotText live={installedCount > 0}>
+              {t('settings.integrations.hooks.extInstalledCount', {
+                installed: installedCount,
+                total: hooks.external.length || 2,
+              })}
+            </StatusDotText>
+            <DisclosureChevron open={open} />
+          </div>
+        }
+      />
 
       <Collapsible open={open}>
         <div>
@@ -448,24 +470,14 @@ export function ManagedScriptsSection({
       data-integrations-managed-scripts="true"
       className={embedded ? styles.disclosureWrap : styles.card}
     >
-      <button
-        type="button"
-        className={styles.disclosureTrigger}
-        aria-expanded={open}
-        onClick={() => setOpen((cur) => !cur)}
-      >
-        <div className={styles.cardMain}>
-          <span className={styles.cardTitle}>
-            {t('settings.integrations.scripts.toggle', {
-              count: scripts.length,
-            })}
-          </span>
-          <span className={styles.cardSub}>
-            {t('settings.integrations.scripts.desc')}
-          </span>
-        </div>
-        <DisclosureChevron open={open} />
-      </button>
+      <DisclosureTriggerButton
+        open={open}
+        onToggle={() => setOpen((cur) => !cur)}
+        title={t('settings.integrations.scripts.toggle', {
+          count: scripts.length,
+        })}
+        subtitle={t('settings.integrations.scripts.desc')}
+      />
 
       <Collapsible open={open}>
         <div>

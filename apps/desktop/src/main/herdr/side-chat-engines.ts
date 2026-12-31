@@ -225,6 +225,50 @@ export function buildCodexEnv(codexHome?: string): Record<string, string> {
   return codexHome ? { CODEX_HOME: codexHome } : {}
 }
 
+/** Yields parsed plain-object JSON records from newline-delimited stdout, skipping blank/invalid lines. */
+export function* parseNdjsonRecords(
+  stdout: string,
+): Generator<Record<string, unknown>> {
+  for (const rawLine of stdout.split('\n')) {
+    const trimmed = rawLine.trim()
+    if (!trimmed) continue
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(trimmed)
+    } catch {
+      continue
+    }
+    const rec = asRecord(parsed)
+    if (rec) yield rec
+  }
+}
+
+/** Formats recent user/assistant turns plus optional prior side Q/A into paragraph lines. */
+export function formatTranscriptSummaryTurns(
+  messages: readonly { role: string; text: string }[],
+  maxTurns: number,
+  priorExchanges?: readonly SideChatExchangeSummary[],
+): string[] {
+  const turns = messages
+    .filter(
+      (msg) =>
+        (msg.role === 'user' || msg.role === 'assistant') &&
+        msg.text.trim().length > 0,
+    )
+    .slice(-maxTurns)
+    .map((msg) => {
+      const speaker = msg.role === 'user' ? 'User' : 'Assistant'
+      return `${speaker}: ${msg.text.trim()}`
+    })
+  if (priorExchanges?.length) {
+    for (const ex of priorExchanges) {
+      turns.push(`Prior side Q: ${ex.question.trim()}`)
+      turns.push(`Prior side A: ${ex.answer.trim()}`)
+    }
+  }
+  return turns
+}
+
 export function parseCodexOutput(
   stdout: string,
   parentSessionId: string,
@@ -236,17 +280,8 @@ export function parseCodexOutput(
   let turnCompleted = false
   const parentLower = parentSessionId.toLowerCase()
 
-  for (const rawLine of stdout.split('\n')) {
-    const trimmed = rawLine.trim()
-    if (!trimmed) continue
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(trimmed)
-    } catch {
-      continue
-    }
-    const rec = asRecord(parsed)
-    if (!rec || typeof rec.type !== 'string') continue
+  for (const rec of parseNdjsonRecords(stdout)) {
+    if (typeof rec.type !== 'string') continue
 
     if (
       rec.type === 'thread.started' &&
@@ -363,17 +398,8 @@ export function parsePiOutput(stdout: string): SideChatParseResult {
   let lastAnswer: string | null = null
   let lastError: string | null = null
 
-  for (const rawLine of stdout.split('\n')) {
-    const trimmed = rawLine.trim()
-    if (!trimmed) continue
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(trimmed)
-    } catch {
-      continue
-    }
-    const rec = asRecord(parsed)
-    if (rec?.type !== 'message_end') continue
+  for (const rec of parseNdjsonRecords(stdout)) {
+    if (rec.type !== 'message_end') continue
     const msg = asRecord(rec.message)
     if (msg?.role !== 'assistant') continue
 
@@ -548,28 +574,12 @@ export function buildAgySummaryFromTranscript(
   sessionId: string,
   priorExchanges?: readonly SideChatExchangeSummary[],
 ): string {
-  const lines = toIndexedLines(jsonlText)
-  const parsed = parseAgyTranscript(lines, sessionId)
-  const turns = parsed.messages
-    .filter(
-      (msg) =>
-        (msg.role === 'user' || msg.role === 'assistant') &&
-        msg.text.trim().length > 0,
-    )
-    .slice(-SIDE_CHAT_AGY_SUMMARY_TURNS)
-    .map((msg) => {
-      const speaker = msg.role === 'user' ? 'User' : 'Assistant'
-      return `${speaker}: ${msg.text.trim()}`
-    })
-
-  if (priorExchanges?.length) {
-    for (const ex of priorExchanges) {
-      turns.push(`Prior side Q: ${ex.question.trim()}`)
-      turns.push(`Prior side A: ${ex.answer.trim()}`)
-    }
-  }
-
-  const joined = turns.join('\n\n')
+  const parsed = parseAgyTranscript(toIndexedLines(jsonlText), sessionId)
+  const joined = formatTranscriptSummaryTurns(
+    parsed.messages,
+    SIDE_CHAT_AGY_SUMMARY_TURNS,
+    priorExchanges,
+  ).join('\n\n')
   if (joined.length <= SIDE_CHAT_AGY_SUMMARY_CHARS) return joined
   return `… [earlier turns omitted]\n\n${joined.slice(-SIDE_CHAT_AGY_SUMMARY_CHARS)}`
 }

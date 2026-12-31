@@ -245,22 +245,10 @@ function extractArchivedNSColor(
   const root = resolveKeyedArchiveUid(objects, top.root)
   if (!isPlistDict(root)) return undefined
 
-  const rgbRaw = decodeBase64Ascii(resolveKeyedArchiveUid(objects, root.NSRGB))
-  if (rgbRaw) {
-    const parts = rgbRaw.split(/\s+/).map(Number)
-    if (
-      parts.length >= 3 &&
-      parts.slice(0, 3).every((n) => Number.isFinite(n))
-    ) {
-      return srgbFloatsToHex(parts[0]!, parts[1]!, parts[2]!)
-    }
-  }
-
-  const componentsRaw = decodeBase64Ascii(
-    resolveKeyedArchiveUid(objects, root.NSComponents),
-  )
-  if (componentsRaw) {
-    const parts = componentsRaw.split(/\s+/).map(Number)
+  for (const key of ['NSRGB', 'NSComponents'] as const) {
+    const raw = decodeBase64Ascii(resolveKeyedArchiveUid(objects, root[key]))
+    if (!raw) continue
+    const parts = raw.split(/\s+/).map(Number)
     if (
       parts.length >= 3 &&
       parts.slice(0, 3).every((n) => Number.isFinite(n))

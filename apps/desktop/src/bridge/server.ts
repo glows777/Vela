@@ -23,7 +23,10 @@ import {
   resolveBindHost,
 } from './auth.ts'
 import { createBridgeUiCompiler } from './intelligent-ui.ts'
-import { BridgeWebhookNotifier } from './notify-webhook.ts'
+import {
+  BridgeWebhookNotifier,
+  runBridgeTestNotificationCall,
+} from './notify-webhook.ts'
 import { bootstrapBridgeProjectRuntime } from './projects-bootstrap.ts'
 import {
   BRIDGE_DEFAULT_PORT,
@@ -450,25 +453,11 @@ export async function createBridgeServer(
       const validated = validateNotificationSettingsPatch(patch)
       return configStore.updateNotifications(validated)
     },
-    async sendTestNotification(
+    sendTestNotification(
       target: BridgeNotificationChannel,
     ): Promise<{ ok: boolean; error?: string }> {
       syncConfigFromDisk()
-      try {
-        const result = await notifier.sendTest(target)
-        if (result.ok) return { ok: true }
-        return {
-          ok: false,
-          error:
-            result.errors.map((entry) => entry.message).join('; ') ||
-            'Test notification failed.',
-        }
-      } catch (error) {
-        return {
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        }
-      }
+      return runBridgeTestNotificationCall(() => notifier.sendTest(target))
     },
     async dispose(): Promise<void> {
       if (disposed) return

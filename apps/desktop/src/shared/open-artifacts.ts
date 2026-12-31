@@ -390,12 +390,6 @@ export type OpenArtifactsRequest =
       status: OpenArtifactsSessionStatus
     }
   | { method: 'setTheme'; theme: OpenArtifactsTheme }
-  | { method: 'listAgentIntegrations' }
-  | {
-      method: 'manageAgentIntegration'
-      id: OpenArtifactsInstallableAgentId
-      action: OpenArtifactsAgentAction
-    }
 
 export interface OpenArtifactsAgentBridge {
   listAgentIntegrations(): Promise<OpenArtifactsAgentIntegrationsSnapshot>
@@ -434,9 +428,7 @@ export interface OpenArtifactsClientBridge {
   setTheme(theme: OpenArtifactsTheme): Promise<void>
 }
 
-export interface OpenArtifactsBridge
-  extends OpenArtifactsClientBridge,
-    OpenArtifactsAgentBridge {
+export interface OpenArtifactsBridge extends OpenArtifactsClientBridge {
   onEvent(listener: (event: OpenArtifactsEvent) => void): () => void
 }
 

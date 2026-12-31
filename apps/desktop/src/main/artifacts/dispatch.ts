@@ -191,14 +191,16 @@ function parseArtifactsRequest(request: unknown) {
   }
 }
 
-/** Validates and executes a single Artifacts IPC request. */
+/** Validates (unless `validated` is true) and executes a single Artifacts IPC request. */
 export async function dispatchArtifactsRequest(
   request: unknown,
   deps: ArtifactsDispatchDeps,
   context?: ArtifactsDispatchContext,
+  validated = false,
 ): Promise<unknown> {
-  const valid = parseArtifactsRequest(request)
-
+  const valid = validated
+    ? (request as ReturnType<typeof parseArtifactsRequest>)
+    : parseArtifactsRequest(request)
   switch (valid.method) {
     case 'register': {
       if (valid.input.source.kind === 'workspace') {

@@ -1,13 +1,6 @@
 /** Persistent Herdr-specific desktop preferences (isolated from `shared/bridge.ts`). */
 
-import { randomUUID } from 'node:crypto'
-import {
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import {
   DEFAULT_HERDR_SETTINGS,
@@ -17,6 +10,7 @@ import {
   DEFAULT_AUTO_SLEEP_MINUTES,
   MAX_AUTO_SLEEP_MINUTES,
 } from '../../shared/herdr-ops.ts'
+import { writeJsonFileAtomic } from '../preferences.ts'
 
 export { DEFAULT_HERDR_SETTINGS }
 
@@ -193,14 +187,6 @@ export function saveHerdrSettings(
       sanitizeStringList(patch.mutedTerminals) ?? current.mutedTerminals,
     mutedSpaces: sanitizeStringList(patch.mutedSpaces) ?? current.mutedSpaces,
   }
-  mkdirSync(dirname(filePath), { recursive: true })
-  const tmpPath = `${filePath}.tmp.${process.pid}.${randomUUID()}`
-  try {
-    writeFileSync(tmpPath, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
-    renameSync(tmpPath, filePath)
-  } catch (error) {
-    rmSync(tmpPath, { force: true })
-    throw error
-  }
+  writeJsonFileAtomic(filePath, next)
   return next
 }

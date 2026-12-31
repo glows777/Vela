@@ -10,11 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { OpenArtifactsAgentManager } from '../src/main/artifacts/open-artifacts-agents.ts'
 import { resolveBundledOpenArtifactsRuntime } from '../src/main/artifacts/open-artifacts-runtime.ts'
-import {
-  dispatchOpenArtifactsRequest,
-  validateOpenArtifactsRequest,
-} from '../src/main/artifacts/open-artifacts-security.ts'
-import type { OpenArtifactsClientBridge } from '../src/shared/open-artifacts.ts'
+import { validateOpenArtifactsRequest } from '../src/main/artifacts/open-artifacts-security.ts'
 
 describe('OpenArtifacts opt-in agent integrations manager and IPC validation (#1112)', () => {
   const tempDirs: string[] = []
@@ -30,50 +26,17 @@ describe('OpenArtifacts opt-in agent integrations manager and IPC validation (#1
     }
   })
 
-  test('validates listAgentIntegrations and manageAgentIntegration strictly against allowlists', async () => {
-    expect(
-      validateOpenArtifactsRequest({ method: 'listAgentIntegrations' }),
-    ).toEqual({ method: 'listAgentIntegrations' })
-
-    for (const id of ['vela', 'claude-code', 'codex', 'antigravity', 'pi']) {
-      for (const action of ['install', 'update', 'uninstall']) {
-        expect(
-          validateOpenArtifactsRequest({
-            method: 'manageAgentIntegration',
-            id,
-            action,
-          }),
-        ).toEqual({
-          method: 'manageAgentIntegration',
-          id,
-          action,
-        })
-      }
-    }
-
-    for (const bad of [
+  test('rejects retired listAgentIntegrations and manageAgentIntegration on Open Artifacts IPC', () => {
+    for (const retired of [
+      { method: 'listAgentIntegrations' },
+      { method: 'manageAgentIntegration', id: 'vela', action: 'install' },
       { method: 'manageAgentIntegration', id: 'cursor', action: 'install' },
       { method: 'manageAgentIntegration', id: '../evil', action: 'install' },
-      { method: 'manageAgentIntegration', id: 'vela', action: 'repair' },
-      { method: 'manageAgentIntegration', id: 'codex', action: '--replace' },
-      { method: 'manageAgentIntegration', id: '', action: 'install' },
     ]) {
-      expect(() => validateOpenArtifactsRequest(bad)).toThrow()
+      expect(() => validateOpenArtifactsRequest(retired)).toThrow(
+        /Unsupported Open Artifacts IPC method/,
+      )
     }
-
-    const noopClient = {} as OpenArtifactsClientBridge
-    expect(
-      await dispatchOpenArtifactsRequest(noopClient, {
-        method: 'listAgentIntegrations',
-      }),
-    ).toEqual({ runtimeVersion: null, available: false, agents: [] })
-    await expect(
-      dispatchOpenArtifactsRequest(noopClient, {
-        method: 'manageAgentIntegration',
-        id: 'vela',
-        action: 'install',
-      }),
-    ).rejects.toThrow(/not configured/)
   })
 
   test('fails closed when disabled or when no bundled runtime is available', async () => {

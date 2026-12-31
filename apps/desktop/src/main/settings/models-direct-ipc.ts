@@ -9,7 +9,6 @@ import {
   app,
   BrowserWindow,
   clipboard,
-  ipcMain,
   shell,
   type WebContents,
 } from 'electron'
@@ -35,7 +34,7 @@ import {
   showNativeContextMenu,
 } from '../context-menu.ts'
 import {
-  isAuthorizedMainFrameSender,
+  broadcastToMainWindows,
   registerContractIpcHandler,
 } from '../contract-ipc.ts'
 import * as maintenance from '../desktop-maintenance.ts'
@@ -100,11 +99,7 @@ export function setupModelsConfigIpc(options: {
     const full = toSettingsState(currentOpts(), options.getUserDataDir())
     options.onSettingsUpdated?.(full)
     if (!options.broadcastSettingsEvent) return
-    for (const win of filterMainWindows(BrowserWindow.getAllWindows())) {
-      if (!win.isDestroyed()) {
-        win.webContents.send(EVENT, { type: 'settings', value: full })
-      }
-    }
+    broadcastToMainWindows(EVENT, { type: 'settings', value: full })
   }
 
   const router = options.router ?? createHostServiceRouter()
@@ -176,15 +171,11 @@ export function setupDesktopShellIpc(options: {
       activeResolvedLocale = nextResolved
       setMainLocale(nextResolved)
       options.onLocaleChanged?.(nextResolved)
-      for (const win of windows) {
-        if (!win.isDestroyed()) {
-          win.webContents.send(EVENT, {
-            type: 'locale_changed',
-            locale: nextLocalePref,
-            resolvedLocale: nextResolved,
-          })
-        }
-      }
+      broadcastToMainWindows(EVENT, {
+        type: 'locale_changed',
+        locale: nextLocalePref,
+        resolvedLocale: nextResolved,
+      })
     }
     options.onPreferencesSaved?.(saved)
   }
@@ -249,11 +240,10 @@ export function setupDesktopShellIpc(options: {
     }
   }
 
-  ipcMain.handle(REQUEST, (event, request: Request) => {
-    if (!isAuthorizedMainFrameSender(event.sender, event.senderFrame)) {
-      throw new Error('Rejected desktop IPC request from unauthorized frame')
-    }
-    return handle(request, event.sender)
+  const handler = registerContractIpcHandler({
+    channel: REQUEST,
+    unauthorizedMessage: 'Rejected desktop IPC request from unauthorized frame',
+    onRequest: (sender, request) => handle(request as Request, sender),
   })
 
   return {
@@ -261,7 +251,7 @@ export function setupDesktopShellIpc(options: {
       if (disposed) return
       disposed = true
       outputImageCache.clear()
-      ipcMain.removeHandler(REQUEST)
+      handler.dispose()
     },
   }
 }

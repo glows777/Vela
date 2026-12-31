@@ -34,7 +34,7 @@ function safePathSchema(field: string) {
 
 const optionalMachineSchema = machineNameSchema('machine').nullable().optional()
 
-export const HerdrListWorktreeBranchesInputSchema = z
+const HerdrListWorktreeBranchesInputSchema = z
   .object({
     machine: optionalMachineSchema,
     repoPath: safePathSchema('repoPath'),
@@ -103,7 +103,7 @@ const HerdrWorktreeLandedStateSchema = z
   })
   .meta({ id: 'HerdrWorktreeLandedState' })
 
-export const HerdrInspectWorktreeInputSchema = z
+const HerdrInspectWorktreeInputSchema = z
   .object({
     machine: optionalMachineSchema,
     worktreePath: safePathSchema('worktreePath'),
@@ -136,7 +136,7 @@ export const HerdrWorktreeInspectionSchema = z
   })
   .meta({ id: 'HerdrWorktreeInspection' })
 
-export const HerdrRemoveWorktreeInputSchema = z
+const HerdrRemoveWorktreeInputSchema = z
   .object({
     machine: optionalMachineSchema,
     worktreePath: safePathSchema('worktreePath'),
@@ -190,7 +190,7 @@ const HerdrWorktreePrReasonSchema = z
   ])
   .meta({ id: 'HerdrWorktreePrReason' })
 
-export const HerdrGetWorktreePrStatusInputSchema = z
+const HerdrGetWorktreePrStatusInputSchema = z
   .object({
     machine: optionalMachineSchema,
     repoPath: safePathSchema('repoPath'),
@@ -234,7 +234,7 @@ const safeRemoteNameSchema = z
     { error: 'remoteName is not a valid Git remote name' },
   )
 
-export const HerdrLookupWorktreePrInputSchema = z
+const HerdrLookupWorktreePrInputSchema = z
   .object({
     machine: optionalMachineSchema,
     repoPath: safePathSchema('repoPath'),
@@ -279,7 +279,7 @@ const HerdrLookupWorktreePrResultSchema = z
   })
   .meta({ id: 'HerdrLookupWorktreePrResult' })
 
-export const HerdrCheckoutPrWorktreeInputSchema = z
+const HerdrCheckoutPrWorktreeInputSchema = z
   .object({
     machine: optionalMachineSchema,
     repoPath: safePathSchema('repoPath'),

@@ -64,7 +64,7 @@ const SWIFT_DUPLICATION_IGNORE = [
  */
 const DUPLICATION_CEILINGS: Readonly<Record<string, number>> = {
   'packages/vela/src': 31,
-  'apps/desktop/src': 32,
+  'apps/desktop/src': 4,
   'packages/vela/test': 94,
   'apps/desktop/test': 920,
 }
@@ -144,13 +144,10 @@ async function checkRuntimeDependencies(): Promise<CheckResult> {
 }
 
 /**
- * Desktop production exports temporarily still reachable only from tests while
- * sibling PRs own those files (#1448, #1450). Shrinks strictly toward empty.
+ * Desktop production exports temporarily still reachable only from tests.
+ * Must stay empty (0 entries).
  */
-const DESKTOP_DEAD_PRODUCTION_EXPORT_ALLOWLIST = new Set<string>([
-  'apps/desktop/src/main/herdr/worktree-trust-toml.ts:applyManagedTrustArgv',
-  'apps/desktop/src/main/projects/socket-lock.ts:inspectProjectsControllerLock',
-])
+const DESKTOP_DEAD_PRODUCTION_EXPORT_ALLOWLIST = new Set<string>()
 
 /** Desktop exports used by root `scripts/` (outside `--workspace apps/desktop`). */
 const DESKTOP_ROOT_SCRIPT_EXPORTS = new Set<string>([

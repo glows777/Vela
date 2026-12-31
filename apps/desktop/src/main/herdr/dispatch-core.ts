@@ -21,9 +21,15 @@ import {
 } from './commands.ts'
 import type { HerdrDispatchExtras } from './dispatch-types.ts'
 import type { SeenTracker } from './labels.ts'
-import { launchHerdrTerminal } from './launch.ts'
-import { dispatchHerdrMachineOrSpaceRequest } from './machine-ipc.ts'
-import { openTerminalInHerdr, renameHerdrTerminal } from './open-herdr.ts'
+import {
+  isConnectedToDefaultHerdrSocket,
+  launchHerdrTerminal,
+} from './launch.ts'
+import {
+  openTerminalInHerdr,
+  renameHerdrSpace,
+  renameHerdrTerminal,
+} from './open-herdr.ts'
 import { DEFAULT_HERDR_SETTINGS } from './preferences.ts'
 import { closeMention, shouldCloseMentionForAddress } from './slash-commands.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
@@ -45,6 +51,42 @@ export async function dispatchHerdrCoreRequest(
 ): Promise<unknown> {
   const findTerminal = (address: string) =>
     client.getSnapshot().terminals.find((item) => item.address === address)
+  const forgetTerminal = (address: string, cancelRetry = true) => {
+    registry.evictParked(address)
+    if (cancelRetry) extras?.transportRetryService?.cancel(address)
+    extras?.sleepService?.forgetTerminal(address)
+    extras?.snoozeService?.forgetTerminal(address)
+    extras?.disconnectedService?.forgetTerminal(address)
+    transcriptService?.markTerminalClosed(address)
+  }
+  const launch = (input: HerdrRunInput) =>
+    extras?.launchTerminal
+      ? extras.launchTerminal(input)
+      : launchHerdrTerminal(client, input, extras?.launchOptions)
+  const ensureAwake = (terminal: string) =>
+    extras?.sleepService
+      ? extras.sleepService.ensureAwakeForSend(terminal)
+      : Promise.resolve(terminal)
+  const cancelPendingInput = (terminal: string) => {
+    extras?.transportRetryService?.cancel(terminal)
+    extras?.snoozeService?.cancelOnManualInput(terminal)
+  }
+  const resolveDefaultFlags = (
+    bypassPermissions?: boolean,
+    injectHostContext?: boolean,
+  ) => {
+    const settings = extras?.getSettings?.()
+    return {
+      bypassPermissions:
+        bypassPermissions ??
+        settings?.bypassPermissionsByDefault ??
+        DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault,
+      injectHostContext:
+        injectHostContext ??
+        settings?.injectHostContext ??
+        DEFAULT_HERDR_SETTINGS.injectHostContext,
+    }
+  }
 
   switch (req.method) {
     case 'getSnapshot':
@@ -52,22 +94,14 @@ export async function dispatchHerdrCoreRequest(
     case 'reconnect':
       client.reconnect()
       return
-    case 'run': {
-      const settings = extras?.getSettings?.()
-      const bypassPermissions =
-        req.input.bypassPermissions ??
-        settings?.bypassPermissionsByDefault ??
-        DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault
-      const injectHostContext =
-        req.input.injectHostContext ??
-        settings?.injectHostContext ??
-        DEFAULT_HERDR_SETTINGS.injectHostContext
-      const runLaunch =
-        extras?.launchTerminal ??
-        ((input: HerdrRunInput) =>
-          launchHerdrTerminal(client, input, extras?.launchOptions))
-      return runLaunch({ ...req.input, bypassPermissions, injectHostContext })
-    }
+    case 'run':
+      return launch({
+        ...req.input,
+        ...resolveDefaultFlags(
+          req.input.bypassPermissions,
+          req.input.injectHostContext,
+        ),
+      })
     case 'launchAgent': {
       const intent = req.intent
       const templatePrefix = 'template:'
@@ -95,20 +129,11 @@ export async function dispatchHerdrCoreRequest(
       const trimmedName = intent.name?.trim()
       const trimmedSpaceId = intent.spaceId?.trim()
       const machine = intent.machine?.trim() || undefined
-      const settings = extras?.getSettings?.()
-      const bypassPermissions =
-        intent.bypassPermissions ??
-        settings?.bypassPermissionsByDefault ??
-        DEFAULT_HERDR_SETTINGS.bypassPermissionsByDefault
-      const injectHostContext =
-        intent.injectHostContext ??
-        settings?.injectHostContext ??
-        DEFAULT_HERDR_SETTINGS.injectHostContext
-      const runLaunch =
-        extras?.launchTerminal ??
-        ((input: HerdrRunInput) =>
-          launchHerdrTerminal(client, input, extras?.launchOptions))
-      return runLaunch({
+      const { bypassPermissions, injectHostContext } = resolveDefaultFlags(
+        intent.bypassPermissions,
+        intent.injectHostContext,
+      )
+      return launch({
         argv,
         keep: true,
         ...(machine ? { on: machine } : {}),
@@ -130,20 +155,10 @@ export async function dispatchHerdrCoreRequest(
     case 'get':
       return client.get(req.terminal)
     case 'kill':
-      registry.evictParked(req.terminal)
-      extras?.transportRetryService?.cancel(req.terminal)
-      extras?.sleepService?.forgetTerminal(req.terminal)
-      extras?.snoozeService?.forgetTerminal(req.terminal)
-      extras?.disconnectedService?.forgetTerminal(req.terminal)
-      transcriptService?.markTerminalClosed(req.terminal)
+      forgetTerminal(req.terminal)
       return client.kill(req.terminal)
     case 'rm':
-      registry.evictParked(req.terminal)
-      extras?.transportRetryService?.cancel(req.terminal)
-      extras?.sleepService?.forgetTerminal(req.terminal)
-      extras?.snoozeService?.forgetTerminal(req.terminal)
-      extras?.disconnectedService?.forgetTerminal(req.terminal)
-      transcriptService?.markTerminalClosed(req.terminal)
+      forgetTerminal(req.terminal)
       return client.rm(req.terminal)
     case 'restartTerminal': {
       if (!extras?.permissionService?.restartTerminal) {
@@ -161,11 +176,7 @@ export async function dispatchHerdrCoreRequest(
         req.terminal,
       )
       if (restarted.ok && restarted.terminal.address !== req.terminal) {
-        registry.evictParked(req.terminal)
-        extras?.sleepService?.forgetTerminal(req.terminal)
-        extras?.snoozeService?.forgetTerminal(req.terminal)
-        extras?.disconnectedService?.forgetTerminal(req.terminal)
-        transcriptService?.markTerminalClosed(req.terminal)
+        forgetTerminal(req.terminal, false)
       }
       return restarted
     }
@@ -186,15 +197,9 @@ export async function dispatchHerdrCoreRequest(
     case 'setPinned':
       return seenTracker.setPinned(req.terminal, req.pinned)
     case 'send': {
-      extras?.transportRetryService?.cancel(req.terminal)
-      extras?.snoozeService?.cancelOnManualInput(req.terminal)
-      const targetAddress = extras?.sleepService
-        ? await extras.sleepService.ensureAwakeForSend(req.terminal)
-        : req.terminal
-      if (targetAddress !== req.terminal) {
-        extras?.transportRetryService?.cancel(targetAddress)
-        extras?.snoozeService?.cancelOnManualInput(targetAddress)
-      }
+      cancelPendingInput(req.terminal)
+      const targetAddress = await ensureAwake(req.terminal)
+      if (targetAddress !== req.terminal) cancelPendingInput(targetAddress)
       await extras?.rewindService?.snapshotBeforeSend?.(targetAddress)
       const text = shouldCloseMentionForAddress(client, targetAddress)
         ? closeMention(req.text)
@@ -217,76 +222,81 @@ export async function dispatchHerdrCoreRequest(
       return result
     }
     case 'keys': {
-      const hasStopKey = req.keys.some((k) => STOP_KEYS.has(k.toLowerCase()))
-      if (hasStopKey) {
+      if (req.keys.some((k) => STOP_KEYS.has(k.toLowerCase()))) {
         extras?.transportRetryService?.cancel(req.terminal)
         return client.keys(req.terminal, req.keys)
       }
-      const targetAddress = extras?.sleepService
-        ? await extras.sleepService.ensureAwakeForSend(req.terminal)
-        : req.terminal
-      return client.keys(targetAddress, req.keys)
+      return client.keys(await ensureAwake(req.terminal), req.keys)
     }
     case 'interrupt':
-      extras?.transportRetryService?.cancel(req.terminal)
-      extras?.snoozeService?.cancelOnManualInput(req.terminal)
+      cancelPendingInput(req.terminal)
       extras?.queueService?.pauseOnInterrupt(req.terminal)
       return client.interrupt(req.terminal, req.timeout)
-    case 'put': {
+    case 'put':
       validatePutPayload(req.dataBase64)
-      const targetAddress = extras?.sleepService
-        ? await extras.sleepService.ensureAwakeForSend(req.terminal)
-        : req.terminal
-      return client.put(targetAddress, req.name, req.dataBase64)
-    }
-    case 'readAttachmentImage': {
-      if (extras?.attachmentImageReader) {
-        return extras.attachmentImageReader.read(
-          req.terminal,
-          req.path,
-          req.thumbnail ? { thumbnail: true } : undefined,
-        )
-      }
-      return readHerdrAttachmentImage(client, req.terminal, req.path, {
-        thumbnail: req.thumbnail,
-        home: extras?.launchOptions?.home,
-        env: extras?.launchOptions?.env,
-      })
-    }
-    case 'readAssistantImage': {
-      if (extras?.assistantImageReader) {
-        return extras.assistantImageReader.read(
-          req.terminal,
-          req.path,
-          req.thumbnail ? { thumbnail: true } : undefined,
-        )
-      }
-      return readHerdrAssistantImage(client, req.terminal, req.path, {
-        thumbnail: req.thumbnail,
-        home: extras?.launchOptions?.home,
-        env: extras?.launchOptions?.env,
-        resolveActiveBinding: transcriptService
-          ? (address) => transcriptService.resolveActiveBinding(address)
-          : undefined,
-      })
-    }
+      return client.put(
+        await ensureAwake(req.terminal),
+        req.name,
+        req.dataBase64,
+      )
+    case 'readAttachmentImage':
+      return extras?.attachmentImageReader
+        ? extras.attachmentImageReader.read(
+            req.terminal,
+            req.path,
+            req.thumbnail ? { thumbnail: true } : undefined,
+          )
+        : readHerdrAttachmentImage(client, req.terminal, req.path, {
+            thumbnail: req.thumbnail,
+            home: extras?.launchOptions?.home,
+            env: extras?.launchOptions?.env,
+          })
+    case 'readAssistantImage':
+      return extras?.assistantImageReader
+        ? extras.assistantImageReader.read(
+            req.terminal,
+            req.path,
+            req.thumbnail ? { thumbnail: true } : undefined,
+          )
+        : readHerdrAssistantImage(client, req.terminal, req.path, {
+            thumbnail: req.thumbnail,
+            home: extras?.launchOptions?.home,
+            env: extras?.launchOptions?.env,
+            resolveActiveBinding: transcriptService
+              ? (address) => transcriptService.resolveActiveBinding(address)
+              : undefined,
+          })
     case 'readScreen':
-      if (req.styled) {
-        return readStyledScreenSnapshot(client, req.terminal)
-      }
-      return client.readScreen(req.terminal)
+      return req.styled
+        ? readStyledScreenSnapshot(client, req.terminal)
+        : client.readScreen(req.terminal)
     case 'openInHerdr':
       return openTerminalInHerdr(req.terminal)
-    case 'renameSpace':
     case 'machineAdd':
+      return client.machineAdd(req.input)
     case 'machineRename':
+      return client.machineRename(req.input.machine, req.input.newName)
     case 'machineRm':
-      return dispatchHerdrMachineOrSpaceRequest(
-        client,
-        req.method,
-        req as unknown as Record<string, unknown>,
+      return client.machineRm(req.machine)
+    case 'renameSpace': {
+      const snapshot = client.getSnapshot()
+      if (
+        !isConnectedToDefaultHerdrSocket(
+          snapshot.socketPath,
+          extras?.launchOptions,
+        )
+      ) {
+        throw new Error(
+          'Space rename requires Herdr.app connected to the default herdr-core socket.',
+        )
+      }
+      await renameHerdrSpace(
+        req.input.spaceId,
+        req.input.name,
         extras?.launchOptions,
       )
+      return
+    }
     case 'machineConnect':
       return client.machineConnect(req.machine)
     case 'attach':
