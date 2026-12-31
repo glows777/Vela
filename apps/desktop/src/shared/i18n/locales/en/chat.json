@@ -191,6 +191,7 @@
     "one": "{count} other step",
     "other": "{count} other steps"
   },
+  "chat.tool.outputTruncated": "Showing first {shown} of {total} characters",
   "chat.tool.ranCommands": {
     "one": "Ran {count} command",
     "other": "Ran {count} commands"

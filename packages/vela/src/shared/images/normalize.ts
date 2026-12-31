@@ -20,37 +20,21 @@ const hasTransparency = (image: PhotonImage): boolean => {
 
 let photonPromise: Promise<Photon> | undefined
 
-/** Validate and bound provider image input without exposing decoder errors or data. */
-export async function normalizeImage(image: {
-  type: 'image'
-  data: string
-  mimeType: string
-}): Promise<{ image?: typeof image; reason?: string }> {
-  if (typeof image.data !== 'string' || !image.data.length) {
-    return { reason: 'invalid image data' }
-  }
-  if (image.data.length > MAX_INPUT_LENGTH) {
-    return { reason: 'image exceeds the safe decoding size limit' }
-  }
-  if (
-    image.data.length % 4 === 1 ||
-    !/^[A-Za-z0-9+/]+={0,2}$/.test(image.data)
-  ) {
-    return { reason: 'invalid image base64 data' }
-  }
-  const bytes = Buffer.from(image.data, 'base64')
-  if (
-    bytes.toString('base64').replace(/=+$/, '') !==
-    image.data.replace(/=+$/, '')
-  ) {
-    return { reason: 'invalid image base64 data' }
-  }
+async function normalizeImageBytesInternal(
+  bytes: Buffer,
+  options: {
+    maxDimension: number
+    maxBase64Length: number
+    rawBase64?: string
+  },
+): Promise<{ data?: string; mimeType?: string; reason?: string }> {
   const metadata = imageMetadata(bytes)
   if (!metadata) return { reason: 'unsupported or invalid image format' }
   if (metadata.width * metadata.height > MAX_DECODE_PIXELS) {
     return { reason: 'image exceeds the safe decoding dimension limit' }
   }
 
+  const maxDim = Math.max(1, Math.trunc(options.maxDimension))
   let current: PhotonImage | undefined
   try {
     // The package's Node entry resolves its own adjacent WASM, including from dist/.
@@ -67,14 +51,17 @@ export async function normalizeImage(image: {
     if (width !== metadata.width || height !== metadata.height) {
       return { reason: 'invalid image dimensions' }
     }
+    const estimatedBase64Len =
+      options.rawBase64?.length ?? Math.ceil(bytes.length / 3) * 4
     if (
       metadata.orientation === 1 &&
       metadata.mimeType !== 'image/bmp' &&
-      Math.max(width, height) <= MAX_DIMENSION &&
-      image.data.length <= MAX_BASE64_LENGTH
+      Math.max(width, height) <= maxDim &&
+      estimatedBase64Len <= options.maxBase64Length
     ) {
       return {
-        image: { type: 'image', data: image.data, mimeType: metadata.mimeType },
+        data: options.rawBase64 ?? bytes.toString('base64'),
+        mimeType: metadata.mimeType,
       }
     }
 
@@ -108,7 +95,7 @@ export async function normalizeImage(image: {
     }
     const scale = Math.min(
       1,
-      MAX_DIMENSION / Math.max(current.get_width(), current.get_height()),
+      maxDim / Math.max(current.get_width(), current.get_height()),
     )
     if (scale < 1) {
       replace(
@@ -125,25 +112,22 @@ export async function normalizeImage(image: {
         ? current.get_bytes()
         : current.get_bytes_jpeg(JPEG_QUALITY)
       const data = Buffer.from(encoded).toString('base64')
-      if (data.length <= MAX_BASE64_LENGTH) {
+      if (data.length <= options.maxBase64Length) {
         return {
-          image: {
-            type: 'image',
-            data,
-            mimeType: keepPng ? 'image/png' : 'image/jpeg',
-          },
+          data,
+          mimeType: keepPng ? 'image/png' : 'image/jpeg',
         }
       }
-      const width = current.get_width()
-      const height = current.get_height()
-      if (width === 1 && height === 1) {
+      const nextWidth = current.get_width()
+      const nextHeight = current.get_height()
+      if (nextWidth === 1 && nextHeight === 1) {
         return { reason: 'image could not be reduced below the size limit' }
       }
       replace(
         photon.resize(
           current,
-          Math.max(1, Math.floor(width * 0.85)),
-          Math.max(1, Math.floor(height * 0.85)),
+          Math.max(1, Math.floor(nextWidth * 0.85)),
+          Math.max(1, Math.floor(nextHeight * 0.85)),
           photon.SamplingFilter.Lanczos3,
         ),
       )
@@ -153,4 +137,66 @@ export async function normalizeImage(image: {
   } finally {
     current?.free()
   }
+}
+
+/** Validate and bound provider image input without exposing decoder errors or data. */
+export async function normalizeImage(image: {
+  type: 'image'
+  data: string
+  mimeType: string
+}): Promise<{ image?: typeof image; reason?: string }> {
+  if (typeof image.data !== 'string' || !image.data.length) {
+    return { reason: 'invalid image data' }
+  }
+  if (image.data.length > MAX_INPUT_LENGTH) {
+    return { reason: 'image exceeds the safe decoding size limit' }
+  }
+  if (
+    image.data.length % 4 === 1 ||
+    !/^[A-Za-z0-9+/]+={0,2}$/.test(image.data)
+  ) {
+    return { reason: 'invalid image base64 data' }
+  }
+  const bytes = Buffer.from(image.data, 'base64')
+  if (
+    bytes.toString('base64').replace(/=+$/, '') !==
+    image.data.replace(/=+$/, '')
+  ) {
+    return { reason: 'invalid image base64 data' }
+  }
+  const result = await normalizeImageBytesInternal(bytes, {
+    maxDimension: MAX_DIMENSION,
+    maxBase64Length: MAX_BASE64_LENGTH,
+    rawBase64: image.data,
+  })
+  if (!result.data || !result.mimeType) {
+    return { reason: result.reason ?? 'invalid image or image decoding failed' }
+  }
+  return {
+    image: { type: 'image', data: result.data, mimeType: result.mimeType },
+  }
+}
+
+/**
+ * Electron-free EXIF-aware raster thumbnail generator shared by Desktop main and
+ * headless Mobile Bridge. Applies all 8 EXIF orientations and scales down to `maxEdge`.
+ */
+export async function resizeImageToDataUrl(
+  bytes: Buffer,
+  maxEdge: number,
+): Promise<string | undefined> {
+  if (
+    bytes.length === 0 ||
+    bytes.length > MAX_INPUT_LENGTH ||
+    !Number.isFinite(maxEdge) ||
+    maxEdge <= 0
+  ) {
+    return undefined
+  }
+  const result = await normalizeImageBytesInternal(bytes, {
+    maxDimension: maxEdge,
+    maxBase64Length: MAX_BASE64_LENGTH,
+  })
+  if (!result.data || !result.mimeType) return undefined
+  return `data:${result.mimeType};base64,${result.data}`
 }

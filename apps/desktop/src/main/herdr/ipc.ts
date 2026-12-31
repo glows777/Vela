@@ -5,7 +5,6 @@ import {
   type IpcMainEvent,
   ipcMain,
   Notification,
-  nativeImage,
   type WebContents,
 } from 'electron'
 import type { Message } from '../../shared/bridge.ts'
@@ -32,6 +31,7 @@ import {
   isAuthorizedMainFrameSender,
   registerContractIpcHandler,
 } from '../contract-ipc.ts'
+import { resizeRasterImageThumbnail } from '../image-data.ts'
 import type { DesktopAlertPresenter } from '../notification-hud.ts'
 import { filterMainWindows } from '../notification-hud-model.ts'
 import {
@@ -125,15 +125,7 @@ export function setupHerdrIpc(
     velaAgentDir: extras?.velaAgentDir,
     userDataDir: extras?.userDataDir,
     renderMdxPreview: extras?.renderMdxPreview,
-    resizeAttachmentImage: (bytes, maxEdge) => {
-      const image = nativeImage.createFromBuffer(bytes)
-      if (image.isEmpty()) return undefined
-      const { width, height } = image.getSize()
-      if (width <= 0 || height <= 0) return undefined
-      return image
-        .resize(width >= height ? { width: maxEdge } : { height: maxEdge })
-        .toDataURL()
-    },
+    resizeAttachmentImage: resizeRasterImageThumbnail,
     notifications: {
       present: (payload, { onClick, onClose }) => {
         if (extras?.presentAlert) {

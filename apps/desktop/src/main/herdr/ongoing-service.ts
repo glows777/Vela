@@ -12,7 +12,6 @@
 
 import { closeSync, openSync, readSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { StringDecoder } from 'node:string_decoder'
 import {
   type HerdrOngoingState,
   type HerdrSnapshot,
@@ -20,6 +19,7 @@ import {
   normalizeHerdrEngine,
 } from '../../shared/herdr.ts'
 import type { HerdrClient } from './client.ts'
+import { MAX_ONGOING_LINE_BYTES } from './ongoing-cron.ts'
 import {
   type AgyOngoingFoldState,
   type ClaudeOngoingFoldState,
@@ -41,6 +41,7 @@ import {
   parseAgyScreenCrons,
   readCodexGoalFromSqlite,
   resolveCodexHomeFromRollout,
+  shouldParseClaudeOngoingLine,
 } from './ongoing-detect.ts'
 import type { SessionBinding } from './parsers/types.ts'
 import { withReadonlyVelaDb } from './vela-direct-read.ts'
@@ -53,39 +54,31 @@ const READ_CHUNK_BYTES = 256 * 1024
 
 type ScanKind = 'claude' | 'codex' | 'agy' | 'pi'
 
+type ScanLineBuffer = {
+  offset: number
+  partialChunks: Buffer[]
+  partialBytes: number
+  skippingOversizedLine: boolean
+  lastUsedMs: number
+}
+
 type FileScanEntry =
-  | {
+  | (ScanLineBuffer & {
       kind: 'claude'
-      offset: number
-      partial: string
-      decoder: StringDecoder
       state: ClaudeOngoingFoldState
-      lastUsedMs: number
-    }
-  | {
+    })
+  | (ScanLineBuffer & {
       kind: 'codex'
-      offset: number
-      partial: string
-      decoder: StringDecoder
       state: CodexOngoingFoldState
-      lastUsedMs: number
-    }
-  | {
+    })
+  | (ScanLineBuffer & {
       kind: 'agy'
-      offset: number
-      partial: string
-      decoder: StringDecoder
       state: AgyOngoingFoldState
-      lastUsedMs: number
-    }
-  | {
+    })
+  | (ScanLineBuffer & {
       kind: 'pi'
-      offset: number
-      partial: string
-      decoder: StringDecoder
       state: PiOngoingFoldState
-      lastUsedMs: number
-    }
+    })
 
 type AgyScreenCacheEntry = {
   atMs: number
@@ -112,52 +105,54 @@ export type HerdrOngoingServiceOptions = {
 }
 
 function createFreshScanEntry(kind: ScanKind, nowMs: number): FileScanEntry {
-  const decoder = new StringDecoder('utf8')
+  const base: ScanLineBuffer = {
+    offset: 0,
+    partialChunks: [],
+    partialBytes: 0,
+    skippingOversizedLine: false,
+    lastUsedMs: nowMs,
+  }
   switch (kind) {
     case 'claude':
       return {
+        ...base,
         kind,
-        offset: 0,
-        partial: '',
-        decoder,
         state: createClaudeOngoingFoldState(),
-        lastUsedMs: nowMs,
       }
     case 'codex':
       return {
+        ...base,
         kind,
-        offset: 0,
-        partial: '',
-        decoder,
         state: createCodexOngoingFoldState(),
-        lastUsedMs: nowMs,
       }
     case 'agy':
       return {
+        ...base,
         kind,
-        offset: 0,
-        partial: '',
-        decoder,
         state: createAgyOngoingFoldState(),
-        lastUsedMs: nowMs,
       }
     case 'pi':
       return {
+        ...base,
         kind,
-        offset: 0,
-        partial: '',
-        decoder,
         state: createPiOngoingFoldState(),
-        lastUsedMs: nowMs,
       }
   }
 }
 
-function foldLineForEntry(
+function foldLineBufferForEntry(
   entry: FileScanEntry,
-  line: string,
+  lineBuf: Buffer,
   nowMs: number,
 ): void {
+  if (lineBuf.length === 0 || lineBuf.length > MAX_ONGOING_LINE_BYTES) return
+  if (
+    entry.kind === 'claude' &&
+    !shouldParseClaudeOngoingLine(lineBuf, entry.state.pending)
+  ) {
+    return
+  }
+  const line = lineBuf.toString('utf8')
   if (!line.trim()) return
   switch (entry.kind) {
     case 'claude':
@@ -584,12 +579,46 @@ export class HerdrOngoingService {
           const bytesRead = readSync(fd, buf, 0, toRead, pos)
           if (bytesRead <= 0) break
           pos += bytesRead
-          const chunk =
-            entry.partial + entry.decoder.write(buf.subarray(0, bytesRead))
-          const lines = chunk.split('\n')
-          entry.partial = lines.pop() ?? ''
-          for (let i = 0; i < lines.length; i++) {
-            foldLineForEntry(entry, lines[i]!, nowMs)
+          const slice = buf.subarray(0, bytesRead)
+          let lineStart = 0
+          while (lineStart < slice.length) {
+            const nlIdx = slice.indexOf(0x0a, lineStart)
+            if (entry.skippingOversizedLine) {
+              if (nlIdx < 0) break
+              entry.skippingOversizedLine = false
+              lineStart = nlIdx + 1
+              continue
+            }
+            const segEnd = nlIdx < 0 ? slice.length : nlIdx
+            const segLen = segEnd - lineStart
+            if (entry.partialBytes + segLen > MAX_ONGOING_LINE_BYTES) {
+              entry.partialChunks = []
+              entry.partialBytes = 0
+              if (nlIdx < 0) {
+                entry.skippingOversizedLine = true
+                break
+              }
+              lineStart = nlIdx + 1
+              continue
+            }
+            if (nlIdx < 0) {
+              entry.partialChunks.push(
+                Buffer.from(slice.subarray(lineStart, segEnd)),
+              )
+              entry.partialBytes += segLen
+              break
+            }
+            const lineBuf =
+              entry.partialChunks.length === 0
+                ? slice.subarray(lineStart, nlIdx)
+                : Buffer.concat(
+                    [...entry.partialChunks, slice.subarray(lineStart, nlIdx)],
+                    entry.partialBytes + segLen,
+                  )
+            entry.partialChunks = []
+            entry.partialBytes = 0
+            foldLineBufferForEntry(entry, lineBuf, nowMs)
+            lineStart = nlIdx + 1
           }
         }
         entry.offset = pos

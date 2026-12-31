@@ -54,7 +54,11 @@ interface ImageMetadata {
 }
 
 /** Read only bounded headers before the decoder allocates the bitmap. */
-export function imageMetadata(bytes: Buffer): ImageMetadata | undefined {
+export function imageMetadata(
+  bytes: Buffer,
+  options?: { allowTruncatedPayload?: boolean },
+): ImageMetadata | undefined {
+  const allowTruncated = options?.allowTruncatedPayload === true
   if (bytes.length < 12) return undefined
   const result = { mimeType: '', width: 0, height: 0, orientation: 1 }
   if (
@@ -83,9 +87,16 @@ export function imageMetadata(bytes: Buffer): ImageMetadata | undefined {
       const marker = bytes[offset++]!
       if (marker === 0xda || marker === 0xd9) break
       if (marker === 1 || (marker >= 0xd0 && marker <= 0xd7)) continue
-      if (offset + 2 > bytes.length) return undefined
+      if (offset + 2 > bytes.length) {
+        if (allowTruncated) break
+        return undefined
+      }
       const length = bytes.readUInt16BE(offset)
-      if (length < 2 || length > bytes.length - offset) return undefined
+      if (length < 2) return undefined
+      if (length > bytes.length - offset) {
+        if (allowTruncated) break
+        return undefined
+      }
       if (
         [
           0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd,
@@ -117,8 +128,30 @@ export function imageMetadata(bytes: Buffer): ImageMetadata | undefined {
     for (let offset = 12; offset + 8 <= bytes.length; ) {
       const length = bytes.readUInt32LE(offset + 4)
       const start = offset + 8
-      if (length > bytes.length - start) return undefined
       const kind = bytes.toString('ascii', offset, offset + 4)
+      if (length > bytes.length - start) {
+        if (!allowTruncated) return undefined
+        if (kind === 'VP8X' && bytes.length - start >= 10) {
+          result.width = bytes.readUIntLE(start + 4, 3) + 1
+          result.height = bytes.readUIntLE(start + 7, 3) + 1
+        } else if (
+          kind === 'VP8 ' &&
+          bytes.length - start >= 10 &&
+          !result.width
+        ) {
+          result.width = bytes.readUInt16LE(start + 6) & 0x3fff
+          result.height = bytes.readUInt16LE(start + 8) & 0x3fff
+        } else if (
+          kind === 'VP8L' &&
+          bytes.length - start >= 5 &&
+          !result.width
+        ) {
+          const dimensions = bytes.readUInt32LE(start + 1)
+          result.width = (dimensions & 0x3fff) + 1
+          result.height = ((dimensions >>> 14) & 0x3fff) + 1
+        }
+        break
+      }
       if (kind === 'VP8X' && length >= 10) {
         result.width = bytes.readUIntLE(start + 4, 3) + 1
         result.height = bytes.readUIntLE(start + 7, 3) + 1

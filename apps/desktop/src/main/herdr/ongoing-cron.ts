@@ -13,6 +13,8 @@ export const CRON_ONE_SHOT_MAX_MS = 6 * 60 * 60_000
 export const WAKEUP_MAX_MS = 60 * 60_000
 export const WAKEUP_SLACK_MS = 10 * 60_000
 export const LOOP_ROUND_MAX_MS = 6 * 60 * 60_000
+/** Maximum JSONL line length scanned for `/goal` & `/loop` markers (skip >2 MiB lines cleanly). */
+export const MAX_ONGOING_LINE_BYTES = 2 * 1024 * 1024
 
 const VALID_GOAL_STATUSES = new Set<HerdrOngoingGoalStatus>([
   'active',

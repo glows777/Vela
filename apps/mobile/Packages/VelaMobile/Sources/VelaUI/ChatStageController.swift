@@ -55,6 +55,7 @@ public final class ChatStageController {
     public private(set) var isSending = false
     public var composerError: String?
     public internal(set) var optimisticMessages: [ChatMessage] = []
+    var optimisticAnchors: [String: String?] = [:]
     public internal(set) var isWakingTerminal = false
     public internal(set) var isScheduledActionInFlight = false
     public internal(set) var isQueueActionInFlight = false
@@ -170,6 +171,7 @@ public final class ChatStageController {
         isSending = false
         composerError = nil
         optimisticMessages = []
+        optimisticAnchors = [:]
         isWakingTerminal = false
         isScheduledActionInFlight = false
         isQueueActionInFlight = false
@@ -720,17 +722,7 @@ public final class ChatStageController {
             )
 
             if !isTui && !skipOptimistic {
-                let id = "opt-\(UUID().uuidString)"
-                optimisticId = id
-                optimisticMessages.append(
-                    ChatMessage(
-                        id: id,
-                        sessionId: targetAddress,
-                        role: .user,
-                        text: finalText,
-                        createdAt: ISO8601DateFormatter().string(from: Date())
-                    )
-                )
+                optimisticId = enqueueOptimisticMessage(text: finalText, sessionId: targetAddress)
             }
 
             _ = try await session.sendMessage(terminal: targetAddress, text: finalText)
@@ -759,7 +751,7 @@ public final class ChatStageController {
             let errorText = error.localizedDescription
             noteBlockedSendRefusalIfNeeded(errorText)
             if let optimisticId {
-                optimisticMessages.removeAll { $0.id == optimisticId }
+                removeOptimisticMessage(id: optimisticId)
             }
             if let nextAddress = relaunchedAddress {
                 stageCarryoverForTerminalSwitch(
@@ -774,17 +766,6 @@ public final class ChatStageController {
                 draft = restoredDraft
                 attachments = restoredAttachments
             }
-        }
-    }
-
-    private func pruneConfirmedOptimistic(against incoming: [ChatMessage]) {
-        let recentUsers = Set(
-            incoming.suffix(12)
-                .filter { $0.role == .user }
-                .map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
-        )
-        optimisticMessages.removeAll { opt in
-            recentUsers.contains(opt.text.trimmingCharacters(in: .whitespacesAndNewlines))
         }
     }
 }

@@ -14,6 +14,23 @@ import type { ResolvedWorkspace } from './resolve.ts'
 const MAX_UNTRACKED_COUNT_BYTES = 256 * 1024
 const BINARY_PROBE_BYTES = 8 * 1024
 const DEFAULT_GIT_TIMEOUT_SEC = 30
+/** Default upper bound on buffered Git stdout so massive dirty trees never exhaust memory or IPC frames. */
+const DEFAULT_MAX_STDOUT_BYTES = 4 * 1024 * 1024
+const DETACH_STDOUT_THRESHOLD_CHARS = 64 * 1024
+
+function detachSlicedString(value: string, shouldDetach: boolean): string {
+  if (!shouldDetach || value.length === 0) return value
+  return Buffer.from(value, 'utf8').toString('utf8')
+}
+
+function stripIncompleteTrailingNulRecord(
+  stdout: string,
+  truncated: boolean,
+): string {
+  if (!truncated || !stdout) return stdout
+  const lastNul = stdout.lastIndexOf('\0')
+  return lastNul >= 0 ? stdout.slice(0, lastNul + 1) : ''
+}
 
 export const GIT_READ_PREFIX = [
   '--no-optional-locks',
@@ -112,12 +129,9 @@ export async function execGit(
   },
 ): Promise<GitExecResult> {
   const controller = new AbortController()
-  const maxStdoutBytes = options?.maxStdoutBytes
-  const bounded =
-    maxStdoutBytes !== undefined ? new BoundedTextBuffer(maxStdoutBytes) : null
-  let stdout = ''
+  const maxStdoutBytes = options?.maxStdoutBytes ?? DEFAULT_MAX_STDOUT_BYTES
+  const bounded = new BoundedTextBuffer(maxStdoutBytes)
   let stderr = ''
-  let hasNul = false
 
   const result = await resolved.env.exec(
     ['git', ...args],
@@ -130,13 +144,8 @@ export async function execGit(
           stderr = (stderr + chunk).slice(-8192)
           return
         }
-        if (bounded) {
-          bounded.append(chunk)
-          if (bounded.truncated) controller.abort()
-        } else {
-          if (chunk.includes('\0')) hasNul = true
-          stdout += chunk
-        }
+        bounded.append(chunk)
+        if (bounded.truncated) controller.abort()
       },
     },
     controller.signal,
@@ -146,10 +155,10 @@ export async function execGit(
     if (controller.signal.aborted && result.error.code === 'aborted') {
       return {
         code: 0,
-        stdout: bounded ? bounded.text : stdout,
+        stdout: bounded.text,
         stderr,
-        truncated: bounded ? bounded.truncated : false,
-        hasNul: bounded ? bounded.hasNul : hasNul,
+        truncated: bounded.truncated,
+        hasNul: bounded.hasNul,
       }
     }
     throw result.error
@@ -157,10 +166,10 @@ export async function execGit(
 
   return {
     code: result.value.exitCode,
-    stdout: bounded ? bounded.text : stdout,
+    stdout: bounded.text,
     stderr,
-    truncated: bounded ? bounded.truncated : false,
-    hasNul: bounded ? bounded.hasNul : hasNul,
+    truncated: bounded.truncated,
+    hasNul: bounded.hasNul,
   }
 }
 
@@ -318,10 +327,18 @@ export function isBinaryDiffOutput(text: string, hasNul: boolean): boolean {
   )
 }
 
-export function parseNumstatZ(stdout: string): Map<string, NumstatEntry> {
+export function parseNumstatZ(
+  stdout: string,
+  options?: { truncated?: boolean },
+): Map<string, NumstatEntry> {
   const stats = new Map<string, NumstatEntry>()
-  if (!stdout) return stats
-  const tokens = stdout.split('\0')
+  const safeStdout = stripIncompleteTrailingNulRecord(
+    stdout,
+    options?.truncated === true,
+  )
+  if (!safeStdout) return stats
+  const shouldDetach = safeStdout.length > DETACH_STDOUT_THRESHOLD_CHARS
+  const tokens = safeStdout.split('\0')
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]
     if (!token) continue
@@ -343,7 +360,7 @@ export function parseNumstatZ(stdout: string): Map<string, NumstatEntry> {
     const binary = addedStr === '-' && deletedStr === '-'
     const additions = binary ? null : Number.parseInt(addedStr, 10)
     const deletions = binary ? null : Number.parseInt(deletedStr, 10)
-    stats.set(filePath, {
+    stats.set(detachSlicedString(filePath, shouldDetach), {
       additions: binary || !Number.isFinite(additions) ? null : additions,
       deletions: binary || !Number.isFinite(deletions) ? null : deletions,
       binary,
@@ -352,7 +369,10 @@ export function parseNumstatZ(stdout: string): Map<string, NumstatEntry> {
   return stats
 }
 
-export function parsePorcelainV2Status(stdout: string): {
+export function parsePorcelainV2Status(
+  stdout: string,
+  options?: { truncated?: boolean },
+): {
   branch: string
   upstream?: string
   ahead: number
@@ -366,17 +386,31 @@ export function parsePorcelainV2Status(stdout: string): {
   let behind = 0
   const files: WorkspaceChangedFile[] = []
 
-  const tokens = stdout.split('\0')
+  const safeStdout = stripIncompleteTrailingNulRecord(
+    stdout,
+    options?.truncated === true,
+  )
+  const shouldDetach = safeStdout.length > DETACH_STDOUT_THRESHOLD_CHARS
+  const tokens = safeStdout.split('\0')
   for (let i = 0; i < tokens.length; i++) {
     const token = tokens[i]
     if (!token) continue
     if (token.startsWith('# ')) {
       if (token.startsWith('# branch.oid ')) {
-        branchOid = token.slice('# branch.oid '.length)
+        branchOid = detachSlicedString(
+          token.slice('# branch.oid '.length),
+          shouldDetach,
+        )
       } else if (token.startsWith('# branch.head ')) {
-        branchHead = token.slice('# branch.head '.length)
+        branchHead = detachSlicedString(
+          token.slice('# branch.head '.length),
+          shouldDetach,
+        )
       } else if (token.startsWith('# branch.upstream ')) {
-        upstream = token.slice('# branch.upstream '.length)
+        upstream = detachSlicedString(
+          token.slice('# branch.upstream '.length),
+          shouldDetach,
+        )
       } else if (token.startsWith('# branch.ab ')) {
         const match = /^\+(\d+)\s+-(\d+)$/.exec(
           token.slice('# branch.ab '.length).trim(),
@@ -394,7 +428,7 @@ export function parsePorcelainV2Status(stdout: string): {
       if (!match) continue
       const x = match[1]!
       const y = match[2]!
-      const filePath = match[3]!
+      const filePath = detachSlicedString(match[3]!, shouldDetach)
       if (x !== '.') {
         files.push({
           path: filePath,
@@ -421,15 +455,19 @@ export function parsePorcelainV2Status(stdout: string): {
     if (token.startsWith('2 ')) {
       const origPath = tokens[i + 1]
       i += 1
+      if (origPath === undefined) continue
       const match = /^2 (.)(.) \S+ \S+ \S+ \S+ \S+ \S+ \S+ (.*)$/.exec(token)
       if (!match) continue
       const x = match[1]!
       const y = match[2]!
-      const filePath = match[3]!
+      const filePath = detachSlicedString(match[3]!, shouldDetach)
+      const detachedOrig = origPath
+        ? detachSlicedString(origPath, shouldDetach)
+        : undefined
       if (x !== '.') {
         files.push({
           path: filePath,
-          ...(origPath ? { origPath } : {}),
+          ...(detachedOrig ? { origPath: detachedOrig } : {}),
           status: mapStatusChar(x),
           staged: true,
           additions: null,
@@ -454,7 +492,7 @@ export function parsePorcelainV2Status(stdout: string): {
       const match = /^u .. \S+ \S+ \S+ \S+ \S+ \S+ \S+ \S+ (.*)$/.exec(token)
       if (!match) continue
       files.push({
-        path: match[1]!,
+        path: detachSlicedString(match[1]!, shouldDetach),
         status: 'U',
         staged: false,
         additions: null,
@@ -465,7 +503,7 @@ export function parsePorcelainV2Status(stdout: string): {
     }
 
     if (token.startsWith('? ')) {
-      const filePath = token.slice(2)
+      const filePath = detachSlicedString(token.slice(2), shouldDetach)
       if (filePath && !filePath.endsWith('/')) {
         files.push({
           path: filePath,

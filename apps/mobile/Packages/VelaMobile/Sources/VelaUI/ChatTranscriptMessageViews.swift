@@ -260,7 +260,7 @@ struct ChatAssistantTurnView: View {
             }
 
             if !isLiveTurn {
-                let turnChanges = HerdrTurnChangesExtractor.collect(from: display)
+                let turnChanges = HerdrTurnChangesExtractor.collectCached(from: display)
                 if !turnChanges.isEmpty {
                     ChatTurnChangesPillView(
                         summary: turnChanges,

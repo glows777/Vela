@@ -43,6 +43,26 @@ import {
   inspectorStyles as styles,
 } from './inspector-styles.ts'
 
+/**
+ * Decides whether a commit from `ChangePanel` should pass `stageAll: true`.
+ * Preserves repository-wide staged selections when status rows are capped or truncated,
+ * and fails closed (`false`) if status was truncated without a verified `stagedCount`.
+ */
+export function shouldStageAllOnCommit(
+  status:
+    | Pick<WorkspaceGitStatus, 'truncated' | 'stagedCount'>
+    | null
+    | undefined,
+  visibleStagedCount: number,
+): boolean {
+  if (visibleStagedCount > 0) return false
+  if (typeof status?.stagedCount === 'number') {
+    return status.stagedCount === 0
+  }
+  if (status?.truncated) return false
+  return true
+}
+
 export interface ChangePanelProps {
   target: WorkspaceInspectorTarget
   revision: string
@@ -343,7 +363,14 @@ export function ChangePanel({
     )
   }, [pendingDiscard, runMutation])
 
-  const totalChanges = staged.length + unstaged.length
+  const knownStagedCount = status?.stagedCount
+  const effectiveStagedCount = knownStagedCount ?? staged.length
+  const stageAllOnCommit = shouldStageAllOnCommit(status, staged.length)
+  const totalChanges = Math.max(
+    staged.length + unstaged.length,
+    effectiveStagedCount,
+    status?.totalFiles ?? 0,
+  )
   const canCommit =
     Boolean(status?.isRepo) &&
     totalChanges > 0 &&
@@ -361,7 +388,7 @@ export function ChangePanel({
       const result = await vela.workspaceInspector.commit(
         targetRef.current,
         trimmed,
-        { stageAll: staged.length === 0 },
+        { stageAll: stageAllOnCommit },
       )
       if (!mountedRef.current || activeTargetKeyRef.current !== runTargetKey) {
         return
@@ -386,7 +413,7 @@ export function ChangePanel({
     totalChanges,
     busy,
     committing,
-    staged.length,
+    stageAllOnCommit,
     applyStatus,
   ])
 
@@ -406,11 +433,15 @@ export function ChangePanel({
   const split = inspectorSplitClasses(wide)
   const activeKey = selectedFile ? fileSelectionKey(selectedFile) : undefined
   const commitHint =
-    staged.length > 0
-      ? t('inspector.change.hintStaged', { count: staged.length })
-      : unstaged.length > 0
-        ? t('inspector.change.hintAllChanges', { count: unstaged.length })
-        : t('inspector.change.hintClean')
+    effectiveStagedCount > 0
+      ? t('inspector.change.hintStaged', { count: effectiveStagedCount })
+      : stageAllOnCommit && totalChanges > 0
+        ? t('inspector.change.hintAllChanges', {
+            count: status?.totalFiles ?? unstaged.length,
+          })
+        : totalChanges > 0
+          ? t('inspector.change.hintStaged', { count: staged.length })
+          : t('inspector.change.hintClean')
 
   const handleListScroll = useScrollRestore({
     elementRef: listScrollRef,
@@ -549,6 +580,18 @@ export function ChangePanel({
                   </div>
                 ) : (
                   <>
+                    {status?.truncated ? (
+                      <div
+                        className="border-b border-hairline bg-group/60 px-2.5 py-1.5 text-[11px] text-subtle"
+                        role="status"
+                        data-status-truncated="true"
+                      >
+                        {t('inspector.change.showingFirstFiles', {
+                          shown: status.files.length,
+                          total: status.totalFiles ?? status.files.length,
+                        })}
+                      </div>
+                    ) : null}
                     <ChangedFileGroup
                       label={t('inspector.change.stagedAria')}
                       heading={t('inspector.change.stagedHeading')}

@@ -20,6 +20,8 @@ import {
   inspectorStyles as styles,
 } from './inspector-styles.ts'
 
+const DEFAULT_CHANGED_FILE_PAGE_SIZE = 200
+
 export function fileSelectionKey(
   file: Pick<WorkspaceChangedFile, 'path' | 'staged'>,
 ) {
@@ -39,6 +41,8 @@ export function ChangedFileGroup({
   heading,
   actionLabel,
   files,
+  totalCount,
+  pageSize = DEFAULT_CHANGED_FILE_PAGE_SIZE,
   selectedKey,
   busy,
   onBulkAction,
@@ -51,6 +55,8 @@ export function ChangedFileGroup({
   heading: string
   actionLabel: string
   files: WorkspaceChangedFile[]
+  totalCount?: number
+  pageSize?: number
   selectedKey?: string
   busy: boolean
   onBulkAction: () => void
@@ -63,12 +69,26 @@ export function ChangedFileGroup({
   ) => void
 }) {
   const { t } = useI18n()
+  const safePageSize = Math.max(1, pageSize)
+  const [visibleLimit, setVisibleLimit] = useState(safePageSize)
+  useEffect(() => {
+    setVisibleLimit((cur) =>
+      files.length <= safePageSize ? safePageSize : Math.max(cur, safePageSize),
+    )
+  }, [files.length, safePageSize])
+
   if (files.length === 0) return null
+  const visibleFiles =
+    files.length > visibleLimit ? files.slice(0, visibleLimit) : files
+  const effectiveTotal = Math.max(files.length, totalCount ?? files.length)
+  const hiddenLocalCount = files.length - visibleFiles.length
+  const nextIncrement = Math.min(safePageSize, hiddenLocalCount)
+
   return (
     <section aria-label={label}>
       <div className={styles.sectionHeader}>
         <span>
-          {heading} ({files.length})
+          {heading} ({effectiveTotal})
         </span>
         <button
           type="button"
@@ -80,7 +100,7 @@ export function ChangedFileGroup({
         </button>
       </div>
       <ul className="m-0 list-none p-0">
-        {files.map((file) => {
+        {visibleFiles.map((file) => {
           const key = fileSelectionKey(file)
           const active = key === selectedKey
           const { name, dir } = splitRelPath(file.path)
@@ -169,6 +189,28 @@ export function ChangedFileGroup({
           )
         })}
       </ul>
+      {visibleFiles.length < effectiveTotal ? (
+        <div
+          className="flex items-center justify-between gap-2 border-t border-hairline px-2.5 py-1.5 text-[11px] text-subtle"
+          data-truncated-files="true"
+        >
+          <span>
+            {t('inspector.change.showingFirstFiles', {
+              shown: visibleFiles.length,
+              total: effectiveTotal,
+            })}
+          </span>
+          {hiddenLocalCount > 0 ? (
+            <button
+              type="button"
+              className={styles.sectionAction}
+              onClick={() => setVisibleLimit((cur) => cur + safePageSize)}
+            >
+              {t('inspector.change.showMoreFiles', { count: nextIncrement })}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </section>
   )
 }
@@ -226,6 +268,9 @@ export function BranchDiffView({
     files: SessionDiff['files']
     error?: string
   }>({ loading: true, files: [] })
+  const [visibleLimit, setVisibleLimit] = useState(
+    DEFAULT_CHANGED_FILE_PAGE_SIZE,
+  )
   const [selectedPath, setSelectedPath] = useState<string>()
   const [diff, setDiff] = useState<{
     loading: boolean
@@ -292,7 +337,10 @@ export function BranchDiffView({
             className={`${styles.listScroll} m-0 list-none px-0`}
             aria-label={t('inspector.branch.filesAria')}
           >
-            {list.files.map((item) => {
+            {(list.files.length > visibleLimit
+              ? list.files.slice(0, visibleLimit)
+              : list.files
+            ).map((item) => {
               const active = item.path === selected?.path
               const { name, dir } = splitRelPath(item.path)
               return (
@@ -322,6 +370,35 @@ export function BranchDiffView({
                 </li>
               )
             })}
+            {list.files.length > visibleLimit ? (
+              <li
+                className="flex items-center justify-between gap-2 border-t border-hairline px-2.5 py-1.5 text-[11px] text-subtle"
+                data-truncated-files="true"
+              >
+                <span>
+                  {t('inspector.change.showingFirstFiles', {
+                    shown: visibleLimit,
+                    total: list.files.length,
+                  })}
+                </span>
+                <button
+                  type="button"
+                  className={styles.sectionAction}
+                  onClick={() =>
+                    setVisibleLimit(
+                      (cur) => cur + DEFAULT_CHANGED_FILE_PAGE_SIZE,
+                    )
+                  }
+                >
+                  {t('inspector.change.showMoreFiles', {
+                    count: Math.min(
+                      DEFAULT_CHANGED_FILE_PAGE_SIZE,
+                      list.files.length - visibleLimit,
+                    ),
+                  })}
+                </button>
+              </li>
+            ) : null}
           </ul>
         )}
       </div>

@@ -71,7 +71,7 @@ export function createHerdrAttachmentImageReader(
     socketPath: string | null,
     parsed: ParsedHerdrAttachmentPath,
     thumbnail: boolean,
-  ): string | undefined => {
+  ): Promise<string | undefined> => {
     const targetPath = resolveLocalHerdrAttachmentTarget(
       socketPath,
       parsed,
@@ -80,7 +80,7 @@ export function createHerdrAttachmentImageReader(
     )
     return targetPath
       ? imageCache.readLocalFile(targetPath, thumbnail)
-      : undefined
+      : Promise.resolve(undefined)
   }
 
   const readRemote = (
@@ -110,7 +110,7 @@ export function createHerdrAttachmentImageReader(
       const flightKey = `${terminalAddress}\0${parsed.path}\0${thumbnail ? '1' : '0'}`
       return imageCache.dedupeInFlight(flightKey, () =>
         terminal.machine === null
-          ? Promise.resolve(readLocal(snapshot.socketPath, parsed, thumbnail))
+          ? readLocal(snapshot.socketPath, parsed, thumbnail)
           : readRemote(terminal.machine, parsed, thumbnail),
       )
     },

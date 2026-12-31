@@ -36,6 +36,8 @@ export interface ParameterizedMessageParams {
   readonly "inspector.change.discardUntrackedDesc": { readonly path: string | number }
   readonly "inspector.change.hintAllChanges": { readonly count: number }
   readonly "inspector.change.hintStaged": { readonly count: number }
+  readonly "inspector.change.showingFirstFiles": { readonly shown: string | number; readonly total: string | number }
+  readonly "inspector.change.showMoreFiles": { readonly count: string | number }
   readonly "inspector.change.stageFileAria": { readonly path: string | number }
   readonly "inspector.change.unstageFileAria": { readonly path: string | number }
   readonly "inspector.commit.aheadBadge": { readonly count: string | number }

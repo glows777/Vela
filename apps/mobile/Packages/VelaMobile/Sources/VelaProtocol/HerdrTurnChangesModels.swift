@@ -94,13 +94,102 @@ public enum HerdrTurnChangesExtractor {
     private static let filePathKeys = ["file_path", "path", "Path", "AbsolutePath", "TargetFile"]
     private static let contentKeys = ["content", "Content", "CodeContent"]
 
+    private final class TurnChangesCacheBox: @unchecked Sendable {
+        struct Entry {
+            let tools: [MessageToolCall]
+            let summary: TurnChangesSummary
+        }
+
+        private let lock = NSLock()
+        private let maxEntries = 256
+        private var entries: [String: Entry] = [:]
+        private var order: [String] = []
+        private var computeCount = 0
+
+        func getOrCompute(
+            turnId: String,
+            tools: [MessageToolCall],
+            compute: () -> TurnChangesSummary
+        ) -> TurnChangesSummary {
+            lock.lock()
+            if let hit = entries[turnId], hit.tools == tools {
+                lock.unlock()
+                return hit.summary
+            }
+            lock.unlock()
+
+            let summary = compute()
+
+            lock.lock()
+            computeCount += 1
+            if entries[turnId] == nil {
+                order.append(turnId)
+            }
+            entries[turnId] = Entry(tools: tools, summary: summary)
+            while order.count > maxEntries {
+                let oldest = order.removeFirst()
+                entries.removeValue(forKey: oldest)
+            }
+            lock.unlock()
+            return summary
+        }
+
+        func clear() {
+            lock.lock()
+            entries.removeAll(keepingCapacity: false)
+            order.removeAll(keepingCapacity: false)
+            computeCount = 0
+            lock.unlock()
+        }
+
+        var debugComputeCount: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return computeCount
+        }
+    }
+
+    private static let cache = TurnChangesCacheBox()
+
+    /// Clears the bounded per-turn changes cache (intended for tests or session teardown).
+    public static func clearCache() {
+        cache.clear()
+    }
+
+    /// Exposes cache miss computation count for deterministic regression tests.
+    package static var cacheComputeCountForTesting: Int {
+        cache.debugComputeCount
+    }
+
+    /// Cached counterpart to `collect(from:)` so SwiftUI `body` passes do not
+    /// re-parse edit patches or re-diff unchanged historical turns.
+    public static func collectCached(from turn: CanonicalTurn) -> TurnChangesSummary {
+        guard turn.message.role == .assistant else { return TurnChangesSummary() }
+        let relevantTools = collectRelevantEditWriteTools(from: turn)
+        guard !relevantTools.isEmpty else { return TurnChangesSummary() }
+        return cache.getOrCompute(turnId: turn.id, tools: relevantTools) {
+            collect(fromRelevantTools: relevantTools)
+        }
+    }
+
     /// Collects deduplicated per-file `+added -removed` summaries across all successful edit/write
     /// tool calls in a `CanonicalTurn`.
     public static func collect(from turn: CanonicalTurn) -> TurnChangesSummary {
         guard turn.message.role == .assistant else { return TurnChangesSummary() }
-        let tools = collectTools(from: turn)
-        guard !tools.isEmpty else { return TurnChangesSummary() }
+        let relevantTools = collectRelevantEditWriteTools(from: turn)
+        guard !relevantTools.isEmpty else { return TurnChangesSummary() }
+        return collect(fromRelevantTools: relevantTools)
+    }
 
+    private static func collectRelevantEditWriteTools(from turn: CanonicalTurn) -> [MessageToolCall] {
+        collectTools(from: turn).filter { tool in
+            guard tool.isError != true && tool.status != .error else { return false }
+            let lower = tool.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return editToolNames.contains(lower) || writeToolNames.contains(lower)
+        }
+    }
+
+    private static func collect(fromRelevantTools tools: [MessageToolCall]) -> TurnChangesSummary {
         var byPath: [String: Int] = [:]
         var files: [TurnChangedFile] = []
 
@@ -113,7 +202,6 @@ public enum HerdrTurnChangesExtractor {
         }
 
         for tool in tools {
-            guard tool.isError != true && tool.status != .error else { continue }
             let lower = tool.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
             if editToolNames.contains(lower) {

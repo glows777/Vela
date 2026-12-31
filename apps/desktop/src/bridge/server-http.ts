@@ -18,6 +18,7 @@ import type { WebSocketServer } from 'ws'
 import type { HerdrClientOptions } from '../main/herdr/client.ts'
 import { createHerdrRuntime, type HerdrRuntime } from '../main/herdr/runtime.ts'
 import { createDirectHerdrVelaAdapters } from '../main/herdr/vela-direct-read.ts'
+import { resizeRasterImageThumbnail } from '../main/image-data.ts'
 import {
   handleProjectsMcpBridgeHttpRequest,
   type ProjectMcpRuntimePorts,
@@ -84,6 +85,7 @@ export async function bootstrapBridgeRuntime(options: {
     ...adapters,
     userDataDir: options.userDataDir,
     velaAgentDir: agentDir,
+    resizeAttachmentImage: resizeRasterImageThumbnail,
   })
   return { runtime, ownsRuntime: true }
 }

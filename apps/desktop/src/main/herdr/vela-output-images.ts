@@ -117,19 +117,11 @@ function readContainedBlobBytes(
   }
 }
 
-function encodeBytes(
-  bytes: Buffer,
-  thumbnail: boolean,
-  cacheKey: string | null,
-  imageCache?: ImageThumbnailCache,
-): string | undefined {
-  if (imageCache) {
-    return imageCache.encodeAndCache(bytes, thumbnail, cacheKey)
-  }
-  return rasterDataUrl(bytes)
-}
+type ResolvedVelaImagePayload =
+  | { kind: 'cached'; url: string }
+  | { kind: 'raw'; bytes: Buffer; cacheKey: string | null }
 
-function readOutboundBlobUrl(
+function readOutboundBlobPayload(
   db: DatabaseSync,
   agentDir: string,
   sessionId: string,
@@ -137,7 +129,7 @@ function readOutboundBlobUrl(
   messageId: string | undefined,
   thumbnail: boolean,
   imageCache?: ImageThumbnailCache,
-): string | undefined {
+): ResolvedVelaImagePayload | undefined {
   const blob = db
     .prepare(
       `SELECT id, session_id, message_id, direction, size_bytes, sha256, storage_path
@@ -159,7 +151,7 @@ function readOutboundBlobUrl(
     ? `vela-out-blob\0${sessionId}\0${blob.id}\0${blob.sha256}`
     : null
   const cached = imageCache?.get(cacheKey)
-  if (cached) return cached
+  if (cached) return { kind: 'cached', url: cached }
 
   const bytes = readContainedBlobBytes(
     agentDir,
@@ -168,10 +160,10 @@ function readOutboundBlobUrl(
     blob.sha256,
   )
   if (!bytes) return undefined
-  return encodeBytes(bytes, thumbnail, cacheKey, imageCache)
+  return { kind: 'raw', bytes, cacheKey }
 }
 
-function resolveImagePartUrl(
+function resolveImagePartPayload(
   db: DatabaseSync,
   agentDir: string,
   sessionId: string,
@@ -179,12 +171,12 @@ function resolveImagePartUrl(
   messageId: string | undefined,
   thumbnail: boolean,
   imageCache?: ImageThumbnailCache,
-): string | undefined {
+): ResolvedVelaImagePayload | undefined {
   if (!isOutputImagePart(part)) return undefined
   const entry = record(part)
   if (entry?.type === 'image-ref') {
     if (typeof entry.blobId !== 'string' || !entry.blobId) return undefined
-    return readOutboundBlobUrl(
+    return readOutboundBlobPayload(
       db,
       agentDir,
       sessionId,
@@ -200,16 +192,16 @@ function resolveImagePartUrl(
     ? `vela-out-inline\0${createHash('sha256').update(bytes).digest('hex')}\0${bytes.length}`
     : null
   const cached = imageCache?.get(cacheKey)
-  if (cached) return cached
-  return encodeBytes(bytes, thumbnail, cacheKey, imageCache)
+  if (cached) return { kind: 'cached', url: cached }
+  return { kind: 'raw', bytes, cacheKey }
 }
 
 /** Reads an authorized local `vela` transcript output image directly from `vela.db` / `blobs/`. */
-export function readLocalVelaOutputImage(
+export async function readLocalVelaOutputImage(
   agentDir: string,
   input: ReadOutputImageInput,
   imageCache?: ImageThumbnailCache,
-): string | undefined {
+): Promise<string | undefined> {
   if (
     !input ||
     typeof input.sessionId !== 'string' ||
@@ -221,8 +213,9 @@ export function readLocalVelaOutputImage(
   const { sessionId, ref } = input
   const thumbnail = input.thumbnail === true
 
+  let resolved: ResolvedVelaImagePayload | undefined
   try {
-    return withReadonlyVelaDb(agentDir, (db) => {
+    resolved = withReadonlyVelaDb(agentDir, (db) => {
       if (ref.kind === 'delivered') {
         if (
           typeof ref.messageId !== 'string' ||
@@ -234,7 +227,7 @@ export function readLocalVelaOutputImage(
         ) {
           return undefined
         }
-        return readOutboundBlobUrl(
+        return readOutboundBlobPayload(
           db,
           agentDir,
           sessionId,
@@ -269,7 +262,7 @@ export function readLocalVelaOutputImage(
         }
         const toolName =
           typeof payload.toolName === 'string' ? payload.toolName : undefined
-        return resolveImagePartUrl(
+        return resolveImagePartPayload(
           db,
           agentDir,
           sessionId,
@@ -315,7 +308,7 @@ export function readLocalVelaOutputImage(
         const toolRec = record(tool)
         if (!toolRec) return undefined
         const name = typeof toolRec.name === 'string' ? toolRec.name : undefined
-        return resolveImagePartUrl(
+        return resolveImagePartPayload(
           db,
           agentDir,
           sessionId,
@@ -332,7 +325,7 @@ export function readLocalVelaOutputImage(
       const part = record(msg.content[ref.part])
       if (!part) return undefined
       if (ref.item === undefined && msg.role === 'assistant') {
-        return resolveImagePartUrl(
+        return resolveImagePartPayload(
           db,
           agentDir,
           sessionId,
@@ -348,7 +341,7 @@ export function readLocalVelaOutputImage(
         part.type === 'tool_result' &&
         part.toolCallId === ref.callId
       ) {
-        return resolveImagePartUrl(
+        return resolveImagePartPayload(
           db,
           agentDir,
           sessionId,
@@ -363,4 +356,15 @@ export function readLocalVelaOutputImage(
   } catch {
     return undefined
   }
+
+  if (!resolved) return undefined
+  if (resolved.kind === 'cached') return resolved.url
+  if (imageCache) {
+    return await imageCache.encodeAndCache(
+      resolved.bytes,
+      thumbnail,
+      resolved.cacheKey,
+    )
+  }
+  return rasterDataUrl(resolved.bytes)
 }

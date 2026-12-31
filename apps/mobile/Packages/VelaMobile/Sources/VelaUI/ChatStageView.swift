@@ -23,23 +23,12 @@ public struct ChatStageView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var controller = ChatStageController()
-    @State private var showModelSheet = false
-    @State private var showSubagentSheet = false
-    @State private var rewindTargetMessageId: String?
+    @State private var sheetCoordinator = ChatStageSheetCoordinator()
     @State private var findQuery = ""
     @State private var activeMatchIndex = 0
     @State private var didApplyInitialSearch = false
-    @State private var scrollPhase: ScrollPhase = .idle
     @State private var isPinnedToBottom = true
     @State private var hasUserScrolled = false
-    @State private var lastDistanceFromBottom: CGFloat = 0
-    @State private var bottomPinTask: Task<Void, Never>?
-
-    private struct ScrollViewportMetrics: Equatable {
-        let distanceFromBottom: CGFloat
-        let containerHeight: CGFloat
-        let contentHeight: CGFloat
-    }
 
     public init(
         session: BridgeSessionModel,
@@ -250,11 +239,8 @@ public struct ChatStageView: View {
             await controller.loadReplySuggestions(terminal: terminal, session: session)
         }
         .onChange(of: terminal.address) { _, newAddress in
-            bottomPinTask?.cancel()
-            scrollPhase = .idle
             isPinnedToBottom = true
             hasUserScrolled = false
-            lastDistanceFromBottom = 0
             controller.syncActiveTerminal(to: newAddress, session: session)
         }
         .onChange(of: inlineProjectCardIds, initial: true) { _, ids in
@@ -266,89 +252,20 @@ public struct ChatStageView: View {
             pendingDraftInsertion = nil
         }
         .onDisappear {
-            bottomPinTask?.cancel()
             controller.teardown(address: terminal.address, session: session)
         }
-        .sheet(isPresented: $showModelSheet) {
-            ChatModelSheetView(
-                modelState: controller.modelState,
-                currentModel: controller.modelState?.current.model ?? controller.transcriptState?.model,
-                currentEffort: controller.resolvedEffortLabel,
-                currentMode: controller.modelState?.current.mode ?? controller.transcriptState?.permissionMode,
-                isLoading: controller.isLoadingModel,
-                isApplying: controller.isApplyingModel,
-                errorMessage: controller.modelError,
-                onApply: { change in
-                    Task { await controller.applyModelChange(change, terminal: terminal, session: session) }
-                },
-                onRefresh: {
-                    Task { await controller.loadModelControl(terminal: terminal, refresh: true, session: session) }
-                },
-                onSwitchInTerminal: onSwitchToTerminal
-            )
-        }
-        .sheet(isPresented: $showBindSheet) {
-            BindTranscriptSheetView(
-                candidates: controller.candidates,
-                isLoading: controller.isLoadingCandidates,
-                errorMessage: controller.candidatesError,
-                onBind: { candidate in
-                    Task { await controller.bindTranscriptCandidate(candidate, terminal: terminal, session: session) }
-                },
-                onRefresh: {
-                    Task { await controller.loadCandidates(terminal: terminal, session: session) }
-                },
-                onOpenTerminal: onSwitchToTerminal
-            )
-            .task {
-                await controller.loadCandidates(terminal: terminal, session: session)
-            }
-        }
-        .sheet(isPresented: $showRewindSheet, onDismiss: { rewindTargetMessageId = nil }) {
-            ChatRewindSheetView(
+        .background {
+            ChatStageSheetHost(
+                coordinator: sheetCoordinator,
                 session: session,
-                terminalAddress: terminal.address,
-                initialMessageId: rewindTargetMessageId,
-                onRewound: { nextTerminal, _, restoredDraft in
-                    if nextTerminal.address != terminal.address {
-                        if let restoredDraft, !restoredDraft.isEmpty {
-                            controller.stageDraftForTerminalSwitch(restoredDraft, targetAddress: nextTerminal.address)
-                        }
-                        onJumpToTerminal(nextTerminal.address)
-                    } else {
-                        if let restoredDraft, !restoredDraft.isEmpty {
-                            controller.draft = restoredDraft
-                        }
-                        Task { await controller.loadTranscriptSnapshot(terminal: terminal, session: session) }
-                    }
-                },
-                onBranched: { branched in
-                    onJumpToTerminal(branched.address)
-                }
-            )
-        }
-        .sheet(isPresented: $showScheduleSheet) {
-            ChatScheduledSendSheetView(
-                session: session,
-                terminalAddress: terminal.address,
-                existing: controller.activeScheduledSend(for: terminal.address, session: session),
-                initialDraft: controller.draft,
-                onSaved: { _, consumedDraft in
-                    if consumedDraft {
-                        controller.draft = ""
-                    }
-                }
-            )
-        }
-        .sheet(isPresented: $showSubagentSheet) {
-            ChatSubagentSheetView(
-                subagents: activeSubagents,
-                terminalAddress: terminal.address,
-                session: session,
-                onRefreshTranscript: {
-                    Task { await controller.loadTranscriptSnapshot(terminal: terminal, session: session) }
-                },
-                onOpenTerminal: onJumpToTerminal
+                controller: controller,
+                terminal: terminal,
+                showBindSheet: $showBindSheet,
+                showRewindSheet: $showRewindSheet,
+                showScheduleSheet: $showScheduleSheet,
+                activeSubagents: { activeSubagents },
+                onSwitchToTerminal: onSwitchToTerminal,
+                onJumpToTerminal: onJumpToTerminal
             )
         }
     }
@@ -411,69 +328,24 @@ public struct ChatStageView: View {
             .padding(.bottom, 16)
         }
         .id(scrollIdentity)
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .scrollDismissesKeyboard(.interactively)
-        .scrollEdgeEffectStyle(.soft, for: .all)
-        .onScrollPhaseChange { oldPhase, newPhase in
-            scrollPhase = newPhase
-            if newPhase == .tracking || newPhase == .interacting {
-                hasUserScrolled = true
-                bottomPinTask?.cancel()
-            }
-            if newPhase == .idle && oldPhase != .idle && !controller.isLoadingEarlier {
-                isPinnedToBottom = lastDistanceFromBottom <= 64
-            }
-        }
-        .onScrollGeometryChange(for: ScrollViewportMetrics.self) { geo in
-            let maxY = geo.contentSize.height + geo.contentInsets.bottom
-            return ScrollViewportMetrics(
-                distanceFromBottom: max(0, maxY - geo.visibleRect.maxY),
-                containerHeight: geo.containerSize.height,
-                contentHeight: geo.contentSize.height
-            )
-        } action: { oldValue, newValue in
-            lastDistanceFromBottom = newValue.distanceFromBottom
-            let isUserScrollPhase =
-                scrollPhase == .tracking || scrollPhase == .interacting || scrollPhase == .decelerating
-            if isUserScrollPhase {
-                isPinnedToBottom = newValue.distanceFromBottom <= 64
-                return
-            }
-            let viewportShrank = newValue.containerHeight < oldValue.containerHeight - 1
-            let contentGrew = newValue.contentHeight > oldValue.contentHeight + 1
-            if !showFindBar,
-                scrollPhase == .idle,
-                isPinnedToBottom,
-                !controller.isLoadingEarlier,
-                newValue.distanceFromBottom > 8,
-                (viewportShrank || contentGrew)
-            {
-                bottomPinTask?.cancel()
-                bottomPinTask = Task { @MainActor in
-                    await Task.yield()
-                    guard !Task.isCancelled,
-                        !showFindBar,
-                        scrollPhase == .idle,
-                        isPinnedToBottom,
-                        !controller.isLoadingEarlier
-                    else { return }
-                    proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
-                }
-            }
-        }
+        .preserveBottomAnchor(
+            anchorId: "chat-bottom-anchor",
+            proxy: proxy,
+            resetKey: "\(terminal.address)::\(scrollIdentity)",
+            isLoadingEarlier: controller.isLoadingEarlier,
+            suppressAutoPin: showFindBar,
+            isPinnedToBottom: $isPinnedToBottom,
+            onUserScroll: { hasUserScrolled = true }
+        )
         .refreshable {
             await controller.loadTranscriptSnapshot(terminal: terminal, session: session)
         }
         .onChange(of: scrollIdentity) { _, _ in
-            bottomPinTask?.cancel()
-            scrollPhase = .idle
             isPinnedToBottom = !hasActiveFindQuery && currentHighlightedTurnID == nil
             hasUserScrolled = false
-            lastDistanceFromBottom = 0
         }
         .task(id: "\(scrollIdentity)::\(currentHighlightedTurnID ?? "")") {
             guard let matchId = currentHighlightedTurnID else { return }
-            bottomPinTask?.cancel()
             isPinnedToBottom = false
             await Task.yield()
             guard !Task.isCancelled, currentHighlightedTurnID == matchId else { return }
@@ -597,7 +469,7 @@ public struct ChatStageView: View {
                 isLeadingThreadPrompt: isLeadingThreadPrompt,
                 onJumpToSubagent: onJumpToTerminal,
                 onRewindHere: canRewind ? {
-                    rewindTargetMessageId = turn.id
+                    sheetCoordinator.rewindTargetMessageId = turn.id
                     showRewindSheet = true
                 } : nil,
                 onBranchHere: canBranch ? {
@@ -660,7 +532,7 @@ public struct ChatStageView: View {
             }
 
             if !activeSubagents.isEmpty {
-                ChatSubagentPillView(subagents: activeSubagents) { showSubagentSheet = true }
+                ChatSubagentPillView(subagents: activeSubagents) { sheetCoordinator.showSubagentSheet = true }
             }
 
             if let snooze {
@@ -741,14 +613,14 @@ public struct ChatStageView: View {
                                 terminal: terminal,
                                 session: session,
                                 onSwitchToTerminal: onSwitchToTerminal,
-                                onOpenRewind: canRewind ? { rewindTargetMessageId = nil; showRewindSheet = true } : nil,
+                                onOpenRewind: canRewind ? { sheetCoordinator.rewindTargetMessageId = nil; showRewindSheet = true } : nil,
                                 onTerminalRelaunched: onJumpToTerminal
                             )
                         }
                     },
                     onInterrupt: { Task { await controller.interruptAgent(terminal: terminal, session: session) } },
                     onOpenModelSheet: {
-                        showModelSheet = true
+                        sheetCoordinator.showModelSheet = true
                         Task { await controller.loadModelControl(terminal: terminal, refresh: false, session: session) }
                     },
                     onOpenScheduleSheet: { showScheduleSheet = true },

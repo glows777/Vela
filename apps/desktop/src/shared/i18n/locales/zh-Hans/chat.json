@@ -187,6 +187,7 @@
   "chat.tool.otherSteps": {
     "other": "{count} 个其他步骤"
   },
+  "chat.tool.outputTruncated": "仅显示前 {shown} 个字符（共 {total} 个）",
   "chat.tool.ranCommands": {
     "other": "执行了 {count} 条命令"
   },

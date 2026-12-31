@@ -10,14 +10,21 @@ import {
   Terminal,
   Wrench,
 } from 'lucide-react'
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  memo,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import type { MessageToolCall } from '../../shared/bridge.ts'
 import { parseAskCardData } from '../../shared/herdr-ask-card.ts'
 import { collapseLineDiff, computeLineDiff } from '../../shared/line-diff.ts'
 import {
   type EditHunk,
   extractEditHunks,
-  isEditDiffTool,
+  isEditDiffToolName,
 } from '../../shared/turn-changes.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
@@ -41,8 +48,32 @@ type ToolData = MessageToolCall & { startedAt?: number }
 
 const MAX_FIELD_VALUE_CHARS = 2000
 const COMPACT_JSON_MAX_CHARS = 80
+export const MAX_TOOL_PRE_CHARS = 32_000
 const URL_TOKEN_RE = /https?:\/\/[^\s<>()[\]"'`]+/g
 const TRAILING_PUNCT_RE = /[.,;:!?]+$/
+
+type ClippedToolText = {
+  text: string
+  truncated: boolean
+  shown: number
+  total: number
+}
+
+/** Bounds rendered `<pre>` tool input/output strings so multi-MB payloads stay responsive. */
+export function clipToolPreText(
+  text: string,
+  maxChars = MAX_TOOL_PRE_CHARS,
+): ClippedToolText {
+  if (text.length <= maxChars) {
+    return { text, truncated: false, shown: text.length, total: text.length }
+  }
+  return {
+    text: text.slice(0, maxChars),
+    truncated: true,
+    shown: maxChars,
+    total: text.length,
+  }
+}
 
 function isShellCommandTool(name: string): boolean {
   const lower = name.toLowerCase()
@@ -61,7 +92,7 @@ function formatInputBlock(input: unknown): string {
   if (input === undefined) return ''
   if (typeof input === 'string') return input
   try {
-    return JSON.stringify(input, null, 2)
+    return JSON.stringify(input, null, 2) ?? String(input)
   } catch {
     return String(input)
   }
@@ -383,6 +414,11 @@ function RunningBashDrawerBody({ tool }: { tool: ToolData }) {
     node.scrollTop = node.scrollHeight
   }, [tool.output])
 
+  const liveOutput =
+    tool.output && tool.output.length > MAX_TOOL_PRE_CHARS
+      ? tool.output.slice(-MAX_TOOL_PRE_CHARS)
+      : tool.output
+
   return (
     <div className={styles.bashDrawerWrap}>
       <section
@@ -405,12 +441,112 @@ function RunningBashDrawerBody({ tool }: { tool: ToolData }) {
             })}
           </span>
         </div>
-        {tool.output ? (
+        {liveOutput ? (
           <pre ref={outRef} className={styles.bashOutput}>
-            {tool.output}
+            {liveOutput}
           </pre>
         ) : null}
       </section>
+    </div>
+  )
+}
+
+function ToolPreBlock({
+  text,
+  isError = false,
+}: {
+  text: string
+  isError?: boolean
+}) {
+  const { t } = useI18n()
+  const clipped = useMemo(() => clipToolPreText(text), [text])
+  if (!clipped.truncated) {
+    return (
+      <pre className={cn(styles.pre, isError && styles.preError)}>
+        {clipped.text}
+      </pre>
+    )
+  }
+  return (
+    <div className={styles.preWrap}>
+      <pre
+        className={cn(styles.pre, styles.preInner, isError && styles.preError)}
+      >
+        {clipped.text}
+      </pre>
+      <div className={styles.preTruncated} data-tool-truncated="true">
+        {t('chat.tool.outputTruncated', {
+          shown: clipped.shown.toLocaleString(),
+          total: clipped.total.toLocaleString(),
+        })}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Lazily mounted inside `<Collapsible open={open}>` so collapsed tool rows never
+ * run `extractEditHunks`, `extractToolInputFields`, or `JSON.stringify(tool.input)`.
+ */
+export function ToolCardDetails({
+  tool,
+  arg,
+  isShell,
+  isError,
+  sessionId,
+}: {
+  tool: ToolData
+  arg: string
+  isShell: boolean
+  isError: boolean
+  sessionId: string
+}) {
+  const editHunks = useMemo(
+    () => (isEditDiffToolName(tool.name) ? extractEditHunks(tool.input) : []),
+    [tool.name, tool.input],
+  )
+  const hasEditDiff = editHunks.length > 0
+  const isObjectInput =
+    typeof tool.input === 'object' &&
+    tool.input !== null &&
+    !Array.isArray(tool.input)
+  const inputFields = useMemo(
+    () =>
+      !hasEditDiff && !isShell && isObjectInput
+        ? extractToolInputFields(tool.name, tool.input, arg)
+        : [],
+    [hasEditDiff, isShell, isObjectInput, tool.name, tool.input, arg],
+  )
+  const showRawInput =
+    !hasEditDiff && (isShell || !isObjectInput) && tool.input !== undefined
+  const inputText = useMemo(
+    () => (showRawInput ? formatInputBlock(tool.input) : ''),
+    [showRawInput, tool.input],
+  )
+
+  return (
+    <div className={styles.details}>
+      {hasEditDiff ? (
+        <EditDiffView hunks={editHunks} />
+      ) : inputFields.length > 0 ? (
+        <ToolInputFieldsView fields={inputFields} />
+      ) : inputText ? (
+        <ToolPreBlock text={inputText} />
+      ) : null}
+      {tool.resultBlocks?.map((block) =>
+        block.type === 'image' ? (
+          <TranscriptImage
+            key={block.index}
+            image={block.image}
+            sessionId={sessionId}
+          />
+        ) : (
+          <ToolPreBlock key={block.index} text={block.text} />
+        ),
+      )}
+      {!tool.resultBlocks && tool.output ? (
+        <ToolPreBlock text={tool.output} isError={isError} />
+      ) : null}
     </div>
   )
 }
@@ -422,10 +558,10 @@ function RunningBashDrawerBody({ tool }: { tool: ToolData }) {
  *   shimmer calms, duration slides in).
  * - Running shell commands (`bash` / `commandExecution`) glide open a smooth collapsible
  *   dark output drawer directly below the same row and glide shut on completion.
- * - Clicking any row opens its line-level LCS edit diff, scannable `key  value` input
- *   fields (non-Edit, non-Bash), or command & tool output details.
+ * - Clicking any row lazily mounts its line-level LCS edit diff, scannable `key  value`
+ *   input fields (non-Edit, non-Bash), or bounded command & tool output details.
  */
-export function ToolCard({
+export const ToolCard = memo(function ToolCard({
   tool,
   sessionId,
   active,
@@ -468,18 +604,6 @@ export function ToolCard({
   const isShell = isShellCommandTool(tool.name)
   const isRunningBash = isShell && isRunning
   const duration = formatDuration(tool.durationMs)
-  const hasEditDiff = isEditDiffTool(tool)
-  const isObjectInput =
-    typeof tool.input === 'object' &&
-    tool.input !== null &&
-    !Array.isArray(tool.input)
-  const inputFields =
-    !hasEditDiff && !isShell && isObjectInput
-      ? extractToolInputFields(tool.name, tool.input, arg)
-      : []
-  const showRawInput =
-    !hasEditDiff && (isShell || !isObjectInput) && tool.input !== undefined
-  const inputText = showRawInput ? formatInputBlock(tool.input) : ''
   const statusLabel = isRunning
     ? t('chat.tool.statusRunning')
     : isPending
@@ -509,11 +633,21 @@ export function ToolCard({
               <ToolCategoryIcon category={category} />
             </span>
             <span className={styles.srOnly}>{statusLabel}, </span>
-            <code className={cn(styles.name, isRunning && 'vela-shimmer-text')}>
+            <code
+              className={cn(
+                styles.name,
+                arg && styles.nameWithArg,
+                isRunning && 'vela-shimmer-text',
+              )}
+              title={kind}
+            >
               {kind}
             </code>
-            {arg ? <span className={styles.arg}>{arg}</span> : null}
-            <span className={styles.spacer} />
+            {arg ? (
+              <span className={styles.arg}>{arg}</span>
+            ) : (
+              <span className={styles.spacer} />
+            )}
             {duration ? (
               <span className={styles.duration}>{duration}</span>
             ) : null}
@@ -547,36 +681,16 @@ export function ToolCard({
             </Collapsible>
           ) : null}
           <Collapsible open={open}>
-            <div className={styles.details}>
-              {hasEditDiff ? (
-                <EditDiffView input={tool.input} />
-              ) : inputFields.length > 0 ? (
-                <ToolInputFieldsView fields={inputFields} />
-              ) : inputText ? (
-                <pre className={styles.pre}>{inputText}</pre>
-              ) : null}
-              {tool.resultBlocks?.map((block) =>
-                block.type === 'image' ? (
-                  <TranscriptImage
-                    key={block.index}
-                    image={block.image}
-                    sessionId={sessionId}
-                  />
-                ) : (
-                  <pre key={block.index} className={styles.pre}>
-                    {block.text}
-                  </pre>
-                ),
-              )}
-              {!tool.resultBlocks && tool.output ? (
-                <pre className={cn(styles.pre, isError && styles.preError)}>
-                  {tool.output}
-                </pre>
-              ) : null}
-            </div>
+            <ToolCardDetails
+              tool={tool}
+              arg={arg}
+              isShell={isShell}
+              isError={isError}
+              sessionId={sessionId}
+            />
           </Collapsible>
         </div>
       </div>
     </div>
   )
-}
+})

@@ -690,21 +690,21 @@ describe('vela-remote decoupling & direct read-only vela.db query (0 vela daemon
     const cache = createImageThumbnailCache()
     const expectedUrl = `data:image/png;base64,${pngBase64}`
     expect(
-      readLocalVelaOutputImage(
+      await readLocalVelaOutputImage(
         agentDir,
         { sessionId: 'sess-img-1', ref: toolRef! },
         cache,
       ),
     ).toBe(expectedUrl)
     expect(
-      readLocalVelaOutputImage(
+      await readLocalVelaOutputImage(
         agentDir,
         { sessionId: 'sess-img-1', ref: toolRef!, thumbnail: true },
         cache,
       ),
     ).toBe(expectedUrl)
     expect(
-      readLocalVelaOutputImage(
+      await readLocalVelaOutputImage(
         agentDir,
         { sessionId: 'sess-img-1', ref: asstRef! },
         cache,
@@ -714,7 +714,7 @@ describe('vela-remote decoupling & direct read-only vela.db query (0 vela daemon
     // Containment, integrity, direction, active-branch, and HMAC guards fail closed.
     for (const badItem of [1, 2, 3, 4]) {
       expect(
-        readLocalVelaOutputImage(
+        await readLocalVelaOutputImage(
           agentDir,
           {
             sessionId: 'sess-img-1',
@@ -731,7 +731,7 @@ describe('vela-remote decoupling & direct read-only vela.db query (0 vela daemon
       ).toBeUndefined()
     }
     expect(
-      readLocalVelaOutputImage(
+      await readLocalVelaOutputImage(
         agentDir,
         {
           sessionId: 'sess-img-1',
@@ -741,7 +741,7 @@ describe('vela-remote decoupling & direct read-only vela.db query (0 vela daemon
       ),
     ).toBeUndefined()
     expect(
-      readLocalVelaOutputImage(
+      await readLocalVelaOutputImage(
         agentDir,
         {
           sessionId: 'sess-img-1',
