@@ -6,7 +6,7 @@ JSON mode runs one or more prompts against the session and writes every event as
 vela --mode json "Review this repository"
 ```
 
-Vela writes one `session` header line, then one line per v0.9 [`RuntimeEvent` or `StreamDeltaEvent`](../packages/vela/src/runtime/events.ts) (plus `run_finished` at the end of each turn), and exits when the prompts are done. For long-lived bidirectional control from another process, use `connectRuntime()` from `@glows777/vela` (see [SDK](sdk.md)).
+Vela writes one `session` header line, then one line per v0.9 [`RuntimeEvent` or `StreamDeltaEvent`](../packages/vela/src/runtime/events.ts) (plus `run_finished` at the end of each turn), and exits when the prompts are done. For programmatic in-process control, use `createRuntime()` from `@glows777/vela` (see [SDK](sdk.md)).
 
 ## Running
 
@@ -27,7 +27,7 @@ JSON mode has no UI. Extension dialogs answer "no": `confirm` returns `false`, `
 
 Each record is one JSON object terminated by LF (`\n`). Split records only on LF. Unicode line and paragraph separators (U+2028, U+2029) are valid inside JSON strings and are not record boundaries, so don't use Node's `readline`, which splits on them; use a byte or UTF-8 stream decoder and split on `\n`.
 
-Stdout carries only JSON lines. Diagnostics and warnings go to stderr (and extension `logger`/`console` output during daemon execution goes to `<VELA_DIR>/daemon.log`).
+Stdout carries only JSON lines. Diagnostics, warnings, and extension `logger`/`console` output go to stderr.
 
 Vela waits for stdout to drain when the pipe is full, so a slow reader slows Vela down instead of growing its memory. Keep reading until the process exits. If the reader closes stdout early (`vela --mode json "..." | head -3`), Vela stops and exits quietly with code 0.
 
@@ -39,7 +39,7 @@ Vela waits for stdout to drain when the pipe is full, so a slow reader slows Vel
 |---|---|
 | `0` | All prompts finished. |
 | `1` | A prompt failed or was aborted (the reason is on stderr and in `run_finished.error`), or no usable model was found at startup. |
-| `2` | Usage or configuration error: unknown flag, missing prompt, retired command (`vela serve` / `--mode rpc`), `-r` outside interactive mode, invalid `--thinking` or `--session` id, broken `config.json` or `vela.db`. |
+| `2` | Usage or configuration error: unknown flag, missing prompt, retired command (`vela daemon` / `vela serve` / `--mode rpc` / `vela project`), `-r` outside interactive mode, invalid `--thinking` or `--session` id, broken `config.json` or `vela.db`. |
 
 When a prompt fails, the remaining prompts are not run.
 

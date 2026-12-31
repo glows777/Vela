@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { connectRuntime } from '@glows777/vela'
+import type { VelaRuntime } from '@glows777/vela'
 import {
   fauxHang,
   fauxText,
@@ -76,7 +76,11 @@ function fixture(approvalForRead = false) {
     )
   }
   let daemon: ChildProcess | undefined
-  let client: Awaited<ReturnType<typeof connectRuntime>> | undefined
+  let nextReqId = 1
+  const pending = new Map<
+    number,
+    { resolve: (value: unknown) => void; reject: (error: Error) => void }
+  >()
   const ledger = join(dir.path, 'transport.jsonl')
   const wire = (): Wire[] =>
     existsSync(ledger)
@@ -98,9 +102,88 @@ function fixture(approvalForRead = false) {
       }
     }
   }
+  function rejectPending(reason: string) {
+    for (const [id, entry] of pending) {
+      pending.delete(id)
+      entry.reject(new Error(reason))
+    }
+  }
+  function request(payload: Record<string, unknown>): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      if (!daemon) return reject(new Error('Fixture host not running'))
+      const reqId = nextReqId++
+      pending.set(reqId, { resolve, reject })
+      daemon.send({ reqId, ...payload })
+    })
+  }
+  const rpcCall = <T>(method: string, ...args: unknown[]) =>
+    request({ rpc: { method, args } }) as Promise<T>
+  const makeClient = () => ({
+    sessions: {
+      create: (...args: Parameters<VelaRuntime['sessions']['create']>) =>
+        rpcCall<Awaited<ReturnType<VelaRuntime['sessions']['create']>>>(
+          'sessions.create',
+          ...args,
+        ),
+      get: (...args: Parameters<VelaRuntime['sessions']['get']>) =>
+        rpcCall<Awaited<ReturnType<VelaRuntime['sessions']['get']>>>(
+          'sessions.get',
+          ...args,
+        ),
+      inspect: (...args: Parameters<VelaRuntime['sessions']['inspect']>) =>
+        rpcCall<Awaited<ReturnType<VelaRuntime['sessions']['inspect']>>>(
+          'sessions.inspect',
+          ...args,
+        ),
+    },
+    bindings: {
+      upsert: (...args: Parameters<VelaRuntime['bindings']['upsert']>) =>
+        rpcCall<Awaited<ReturnType<VelaRuntime['bindings']['upsert']>>>(
+          'bindings.upsert',
+          ...args,
+        ),
+      list: (...args: Parameters<VelaRuntime['bindings']['list']>) =>
+        rpcCall<Awaited<ReturnType<VelaRuntime['bindings']['list']>>>(
+          'bindings.list',
+          ...args,
+        ),
+      setEnabled: (
+        ...args: Parameters<VelaRuntime['bindings']['setEnabled']>
+      ) =>
+        rpcCall<Awaited<ReturnType<VelaRuntime['bindings']['setEnabled']>>>(
+          'bindings.setEnabled',
+          ...args,
+        ),
+    },
+    approvals: {
+      list: (...args: Parameters<VelaRuntime['approvals']['list']>) =>
+        rpcCall<Awaited<ReturnType<VelaRuntime['approvals']['list']>>>(
+          'approvals.list',
+          ...args,
+        ),
+      resolve: (...args: Parameters<VelaRuntime['approvals']['resolve']>) =>
+        rpcCall<Awaited<ReturnType<VelaRuntime['approvals']['resolve']>>>(
+          'approvals.resolve',
+          ...args,
+        ),
+    },
+    events: {
+      list: (...args: Parameters<VelaRuntime['events']['list']>) =>
+        rpcCall<Awaited<ReturnType<VelaRuntime['events']['list']>>>(
+          'events.list',
+          ...args,
+        ),
+    },
+    prompt: (...args: Parameters<VelaRuntime['prompt']>) =>
+      rpcCall<Awaited<ReturnType<VelaRuntime['prompt']>>>('prompt', ...args),
+    waitForIdle: (...args: Parameters<VelaRuntime['waitForIdle']>) =>
+      rpcCall<Awaited<ReturnType<VelaRuntime['waitForIdle']>>>(
+        'waitForIdle',
+        ...args,
+      ),
+  })
   async function kill() {
-    await client?.dispose()
-    client = undefined
+    rejectPending('Fixture host killed')
     if (!daemon?.pid || daemon.exitCode !== null || daemon.signalCode !== null)
       return
     const exited = once(daemon, 'exit')
@@ -128,25 +211,35 @@ function fixture(approvalForRead = false) {
     await new Promise<void>((resolve, reject) => {
       daemon!.once('message', () => resolve())
       daemon!.once('exit', () =>
-        reject(new Error(`Fixture daemon exited: ${diagnostic}`)),
+        reject(new Error(`Fixture host exited: ${diagnostic}`)),
       )
       daemon!.once('error', reject)
     })
-    client = await connectRuntime({
-      agentDir: dir.path,
-      hostEnv: {},
-      autoStart: false,
-    })
-    return client
+    daemon.on(
+      'message',
+      (reply: {
+        reqId?: number
+        ok?: boolean
+        result?: unknown
+        error?: string
+      }) => {
+        if (reply.reqId === undefined) return
+        const entry = pending.get(reply.reqId)
+        if (!entry) return
+        pending.delete(reply.reqId)
+        if (reply.ok) entry.resolve(reply.result)
+        else entry.reject(new Error(reply.error ?? 'Fixture RPC failed'))
+      },
+    )
+    daemon.once('exit', () => rejectPending('Fixture host exited'))
+    return makeClient()
   }
   async function send(command: {
     advanceTo?: number
     message?: LarkMessageEvent
     click?: LarkCardAction
   }) {
-    const response = once(daemon!, 'message')
-    daemon!.send(command)
-    return (await response)[0] as LarkCardResponse
+    return (await request(command)) as LarkCardResponse
   }
   async function inbound(
     kind: 'group' | 'direct' | 'topic',

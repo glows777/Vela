@@ -92,32 +92,15 @@ export async function larkSetup(host: Host): Promise<boolean> {
   }
   let connection: Connection | undefined
   try {
-    let group: { chatId: string; name?: string } | undefined
-    if (host.runtime && !host.connect) {
-      if (appId || secretInput) {
-        await host.runtime.settings.saveLark({
-          appId: id,
-          ...(secretInput ? { appSecret: secret } : {}),
-        })
-      }
-      host.addNotice(
-        'Credentials verified. Mention the bot in the group to enable (Ctrl+C twice to cancel).',
-      )
-      group = await host.runtime.settings.discoverLarkGroup({
-        signal: host.signal,
-      })
-      if (!group) return false
-    } else {
-      connection = await (host.connect ?? connectLarkSetup)(
-        id,
-        secret,
-        host.signal,
-      )
-      host.addNotice(
-        'Credentials verified. Mention the bot in the group to enable (Ctrl+C twice to cancel).',
-      )
-      group = await connection.waitForMention()
-    }
+    connection = await (host.connect ?? connectLarkSetup)(
+      id,
+      secret,
+      host.signal,
+    )
+    host.addNotice(
+      'Credentials verified. Mention the bot in the group to enable (Ctrl+C twice to cancel).',
+    )
+    const group = await connection.waitForMention()
     const label = group.name ? `${group.name} (${group.chatId})` : group.chatId
     const confirmed = await host.select(
       `Enable ${label}? Every member of an enabled group has full access to Vela tools.`,
@@ -128,18 +111,14 @@ export async function larkSetup(host: Host): Promise<boolean> {
     )
     if (confirmed !== 'yes') return false
     try {
-      if (host.runtime && !host.connect) {
-        await host.runtime.settings.confirmLarkGroup(group.chatId)
-      } else {
-        await saveLarkSection({
-          agentDir: host.agentDir,
-          ...(appId ? { appId: id } : {}),
-          ...(secretInput ? { appSecret: secret } : {}),
-          addChat: group.chatId,
-          env: process.env,
-        })
-        await host.runtime?.reloadConfig().catch(() => {})
-      }
+      await saveLarkSection({
+        agentDir: host.agentDir,
+        ...(appId ? { appId: id } : {}),
+        ...(secretInput ? { appSecret: secret } : {}),
+        addChat: group.chatId,
+        env: process.env,
+      })
+      await host.runtime?.reloadConfig().catch(() => {})
     } catch (error) {
       host.addNotice(
         (error instanceof Error ? error.message : String(error)).replaceAll(
@@ -151,12 +130,9 @@ export async function larkSetup(host: Host): Promise<boolean> {
       return false
     }
     try {
-      if (!connection) {
-        connection = await connectLarkSetup(id, secret, host.signal)
-      }
       await connection.send(
         group.chatId,
-        'Vela is connected to this group; start `vela daemon` (for example `vela daemon start` or `vela daemon run`, see docs/deploy.md) and @ me.',
+        'Vela is connected to this group; start `vela lark` (see docs/deploy.md) and @ me.',
       )
     } catch (error) {
       const summary = `Configuration saved to ${path}, but sending the connection message failed: ${String(error).replaceAll(secret, '[redacted]')}. Check permissions at https://open.feishu.cn/app and retry.`
@@ -177,7 +153,7 @@ export async function larkSetup(host: Host): Promise<boolean> {
     const disabled = enabled
       ? ''
       : ` Lark is disabled by ${path} extensions settings; remove -builtin:lark or add +builtin:lark before starting.`
-    const summary = `Lark configured in ${path}. Connection message sent. Start or reload \`vela daemon\` (\`vela daemon start\` / \`vela daemon run\`, see docs/deploy.md), then mention the bot in the group. Card callback and other scopes were not checked.${disabled}`
+    const summary = `Lark configured in ${path}. Connection message sent. Start \`vela lark\` (see docs/deploy.md), then mention the bot in the group. Card callback and other scopes were not checked.${disabled}`
     host.addNotice(summary)
     host.setSummary(summary)
     return true

@@ -1,9 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { daemonInstances, readCliRecovery } from '../daemon/cli-recovery.ts'
-import { cliSessions } from '../daemon/cli-sessions.ts'
-import { connectRuntime } from '../daemon/index.ts'
 import { canonicalLocalPath } from '../db/trust.ts'
 import type { ImageContent } from '../driver/index.ts'
 import type {
@@ -17,15 +14,11 @@ import type {
   RuntimeSessionInspection,
   VelaRuntime,
 } from '../runtime-sdk-types.ts'
-import { desktopDaemonCommand } from '../shared/desktop-installation.ts'
+import { recordEnvironment } from '../shared/environment.ts'
 import type { VelaLogger } from '../shared/logger.ts'
+import { cliSessions } from './cli-sessions.ts'
 import type { CliArgs } from './setup.ts'
 import type { QuestionPicker } from './tui/question-picker.ts'
-
-export interface SubmissionDraft {
-  text: string
-  imageCount: number
-}
 
 const TRANSIENT_ENV_KEYS = [
   'OPENAI_API_KEY',
@@ -68,7 +61,7 @@ export function createCliSession(
 
 /**
  * Extracts per-session transient env overlay and CLI flags passed to `runtime.sessions.configure()`
- * without mutating resident daemon state or `vela.db`.
+ * without mutating persisted `config.json` or `vela.db`.
  */
 export function buildCliSessionOverride(
   args: CliArgs,
@@ -128,16 +121,21 @@ export function buildCliSessionOverride(
   }
 }
 
-/** Opens either an isolated ephemeral runtime (`--no-session`) or connects to the resident daemon (`connectRuntime`). */
+/**
+ * Opens an in-process single-process `VelaRuntime` (`ephemeralSessions` under `--no-session`,
+ * or direct SQLite access with `ignoredChannels: ['lark']` so CLI never contends with `vela lark`).
+ * Runs startup crash recovery by default for persistent runtimes unless `recover: false` is passed
+ * (e.g. for read-only commands or when the caller applies per-session CLI overrides before recovering).
+ */
 export async function openCliRuntime(options: {
   agentDir: string
   hostEnv: Record<string, string | undefined>
   noSession?: boolean
   logger?: VelaLogger
-  onDisconnect?: (error: Error) => void
+  recover?: boolean
 }): Promise<VelaRuntime> {
+  const { createRuntime } = await import('../runtime-sdk.ts')
   if (options.noSession) {
-    const { createRuntime } = await import('../runtime-sdk.ts')
     return createRuntime({
       agentDir: options.agentDir,
       ephemeralSessions: true,
@@ -145,17 +143,27 @@ export async function openCliRuntime(options: {
       logger: options.logger,
     })
   }
-  return connectRuntime({
-    daemonCommand: desktopDaemonCommand(),
+  const runtime = createRuntime({
     agentDir: options.agentDir,
     hostEnv: options.hostEnv,
-    onDisconnect: options.onDisconnect,
+    logger: options.logger,
+    ignoredChannels: ['lark'],
   })
+  try {
+    recordEnvironment()
+    if (options.recover !== false) {
+      await runtime.ready()
+      await runtime.recover()
+    }
+  } catch (error) {
+    await runtime.dispose().catch(() => {})
+    throw error
+  }
+  return runtime
 }
 
 /**
- * Thin CLI wrapper over one session on `VelaRuntime`, caching the latest `inspect()` snapshot
- * and routing prompt / command / control calls over IPC or in-process RPC.
+ * Thin CLI wrapper over one session on in-process `VelaRuntime`, caching the latest `inspect()` snapshot.
  */
 export class CliSessionClient {
   private _snapshot?: RuntimeSessionInspection
@@ -164,12 +172,6 @@ export class CliSessionClient {
   private _isBashRunning = false
   private unsubEvents: () => void
   private override?: RuntimeSessionOverride
-  private readonly outstanding = new Map<
-    string,
-    SubmissionDraft & { keyed: boolean; instance?: string }
-  >()
-  disconnected = false
-  trackSubmissions = false
   displayedQuestion?: QuestionPicker
   // A typed draft can begin before any question is visible.
   draftQuestion?: { source: 'editor' | 'picker'; question?: QuestionPicker }
@@ -292,80 +294,26 @@ export class CliSessionClient {
     }
   }
 
-  async reattach(runtime: VelaRuntime): Promise<void> {
-    await cliSessions(runtime).check(this.id)
-    this.unsubEvents()
-    this.runtime = runtime
-    this.unsubEvents = this.subscribeRuns()
-    if (this.override) await runtime.sessions.configure(this.id, this.override)
-  }
-
-  async recoverSubmissions(
-    restore: (draft: SubmissionDraft, uncertain: boolean) => void,
-    signal: AbortSignal,
-  ): Promise<void> {
-    if (this.outstanding.size) {
-      const { accepted } = await readCliRecovery(this.runtime, this.id, [
-        ...this.outstanding.keys(),
-      ])
-      signal.throwIfAborted()
-      const instance = daemonInstances.get(this.runtime)
-      for (const [key, submission] of this.outstanding) {
-        if (!accepted?.includes(key))
-          restore(
-            submission,
-            !accepted ||
-              !submission.keyed ||
-              !instance ||
-              !submission.instance ||
-              instance === submission.instance,
-          )
-      }
-      this.outstanding.clear()
-    }
-  }
-
   async prompt(
     text: string,
     options?: { images?: ImageContent[]; steer?: boolean },
   ): Promise<{ handledCommand?: boolean; eventId?: string }> {
-    const key = this.trackSubmissions ? randomUUID() : undefined
-    const runtime = this.runtime
-    const submission = {
-      text,
-      imageCount: options?.images?.length ?? 0,
-      keyed: false,
-      instance: daemonInstances.get(runtime),
+    const trimmed = text.trim()
+    if (trimmed.startsWith('/')) {
+      const cmd = await this.runtime.sessions.runCommand(this.id, trimmed)
+      if (cmd.handled) return { handledCommand: true }
     }
-    if (key) this.outstanding.set(key, submission)
-    let keepReceipt = false
-    try {
-      const trimmed = text.trim()
-      if (trimmed.startsWith('/')) {
-        const cmd = await runtime.sessions.runCommand(this.id, trimmed)
-        if (cmd.handled) return { handledCommand: true }
-      }
-      if (options?.steer && this._isRunning) {
-        await runtime.steer(this.id, text)
-        return {}
-      }
-      submission.keyed = true
-      return await this.sendPrompt(runtime, text, options?.images, key)
-    } catch (error) {
-      keepReceipt =
-        this.disconnected ||
-        (error as NodeJS.ErrnoException)?.code === 'VELA_DAEMON_DISCONNECTED'
-      throw error
-    } finally {
-      if (key && !keepReceipt) this.outstanding.delete(key)
+    if (options?.steer && this._isRunning) {
+      await this.runtime.steer(this.id, text)
+      return {}
     }
+    return this.sendPrompt(this.runtime, text, options?.images)
   }
 
   private async sendPrompt(
     runtime: VelaRuntime,
     text: string,
     images?: ImageContent[],
-    dedupeKey?: string,
   ) {
     const attachments: Array<{
       blobId: string
@@ -395,7 +343,6 @@ export class CliSessionClient {
     const res = await cliSessions(runtime).prompt(this.id, {
       autoTitle: true,
       text,
-      dedupeKey,
       ...(attachments.length > 0 ? { attachments } : {}),
     })
     return { eventId: res.eventId }
@@ -466,15 +413,6 @@ export class CliSessionClient {
     } finally {
       this._isBashRunning = false
     }
-  }
-
-  markDisconnected(): void {
-    this.displayedQuestion = undefined
-    this.unsubEvents()
-    this.runRevision++
-    this.disconnected = true
-    this._isRunning = false
-    this._isBashRunning = false
   }
 
   dispose(): void {

@@ -4,7 +4,6 @@ import { join } from 'node:path'
 import {
   createRuntime,
   type ProviderDefinition,
-  stopDaemon,
   type ThinkingLevel,
 } from '@glows777/vela'
 import { createFauxModel, fauxText, tempDir } from '@glows777/vela/testing'
@@ -317,7 +316,6 @@ test('real CLI launched from A resumes B and uses B declared prompt and default 
       cwd: b,
     })
   } finally {
-    await stopDaemon({ agentDir: home })
     dir.cleanup()
   }
 }, 30000)

@@ -92,19 +92,27 @@ test('parseArgs reads pi-style flags and rejects unknown ones', () => {
   expect(() => parseArgs(['--session', '.bad'])).toThrow(
     'Invalid session id ".bad"',
   )
-  // `daemon` subcommands
-  expect(parseArgs(['daemon'])).toMatchObject({ daemon: 'status' })
-  for (const sub of ['start', 'stop', 'status', 'run'] as const) {
-    expect(parseArgs(['daemon', sub])).toMatchObject({ daemon: sub })
+  // `daemon` was retired in v0.15.0; `lark` is the standalone foreground host.
+  for (const argv of [
+    ['daemon'],
+    ['daemon', 'start'],
+    ['daemon', 'stop'],
+    ['daemon', 'status'],
+    ['daemon', 'run'],
+    ['daemon', '--help'],
+  ]) {
+    expect(() => parseArgs(argv)).toThrow(RetiredCommandError)
   }
-  expect(parseArgs(['daemon', '--help'])).toMatchObject({ daemonHelp: true })
-  expect(() => parseArgs(['daemon', 'wat'])).toThrow(
-    'Unknown daemon subcommand "wat"',
+  expect(parseArgs(['lark'])).toMatchObject({ lark: true })
+  expect(parseArgs(['lark', '--help'])).toMatchObject({ larkHelp: true })
+  expect(parseArgs(['lark', '--agent-dir', '/tmp/lark-dir'])).toMatchObject({
+    lark: true,
+    agentDir: '/tmp/lark-dir',
+  })
+  expect(() => parseArgs(['lark', 'extra'])).toThrow(
+    'vela lark does not accept positional arguments: extra',
   )
-  expect(() => parseArgs(['daemon', 'status', 'hi'])).toThrow(
-    'vela daemon does not accept positional prompts',
-  )
-  expect(() => parseArgs(['serve'])).toThrow('`vela serve` was retired in v0.9')
+  expect(() => parseArgs(['serve'])).toThrow('`vela serve` was retired')
   expect(parseArgs(['mock', 'serve'])).toMatchObject({
     messages: ['mock', 'serve'],
   })
@@ -191,7 +199,8 @@ test('USAGE lists every flag, the modes, examples and built-in provider keys', (
   ])
     expect(HELP).toContain(flag)
   expect(HELP).toContain('Examples:')
-  expect(HELP).toContain('daemon')
+  expect(HELP).toContain('vela lark')
+  expect(HELP).not.toContain('vela daemon')
   for (const key of [
     'ANTHROPIC_API_KEY',
     'OPENAI_API_KEY',
@@ -467,8 +476,8 @@ test('-- terminates option parsing so prompts starting with - work without relax
   expect(() => parseArgs(['-c', '--session', 'x', '--', '-foo'])).toThrow(
     'Use only one of -c, -r, --session and --fork',
   )
-  expect(() => parseArgs(['daemon', 'status', '--', 'hi'])).toThrow(
-    'vela daemon does not accept positional prompts',
+  expect(() => parseArgs(['lark', '--', 'hi'])).toThrow(
+    'Unknown lark option --',
   )
 })
 
@@ -711,7 +720,7 @@ test('parseArgs parses vela setup hooks flags and rejects invalid options', () =
   expect(HELP).toContain('vela setup [lark | hooks')
 })
 
-test('--version, --help, daemon --help, and sessions --help bypass the source-checkout VELA_DIR dev guard', () => {
+test('--version, --help, lark --help, and sessions --help bypass the source-checkout VELA_DIR dev guard', () => {
   const mainEntry = join(import.meta.dir, '../../../src/cli/main.ts')
   const baseEnv = { ...process.env }
   delete baseEnv.VELA_TEST_ROOT
@@ -720,7 +729,7 @@ test('--version, --help, daemon --help, and sessions --help bypass the source-ch
   const cases: Array<{ argv: string[]; expected: string }> = [
     { argv: ['--version'], expected: packageVersion() },
     { argv: ['--help'], expected: 'Usage:' },
-    { argv: ['daemon', '--help'], expected: 'vela daemon' },
+    { argv: ['lark', '--help'], expected: 'vela lark' },
     { argv: ['sessions', '--help'], expected: 'vela sessions' },
   ]
   for (const { argv, expected } of cases) {

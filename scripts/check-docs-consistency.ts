@@ -836,15 +836,12 @@ export async function checkDocsConsistency(root: string): Promise<string[]> {
         : publicApi,
       'VelaRuntime',
     )
-    const runtimeSection = extractMarkdownSection(
-      sdkDoc,
-      '## connectRuntime() and VelaRuntime\n',
-    )
+    const runtimeSection = extractMarkdownSection(sdkDoc, '## VelaRuntime\n')
     if (velaRuntimeKeys.size > 0 && runtimeSection) {
       for (const member of velaRuntimeKeys) {
         if (!new RegExp(`\\b${member}\\b`).test(runtimeSection)) {
           errors.push(
-            `docs/sdk.md: public VelaRuntime member "${member}" is missing from "## connectRuntime() and VelaRuntime" (#359)`,
+            `docs/sdk.md: public VelaRuntime member "${member}" is missing from "## VelaRuntime" (#359)`,
           )
         }
       }

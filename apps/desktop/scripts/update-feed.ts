@@ -2,9 +2,9 @@ import { createPrivateKey, sign } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import core from '../../../packages/vela/package.json'
-import { DAEMON_PROTOCOL_VERSION } from '../../../packages/vela/src/daemon/protocol.ts'
 import desktop from '../package.json'
 import {
+  DESKTOP_UPDATE_PROTOCOL_VERSION,
   desktopAssets,
   desktopChannel,
   digestArtifact,
@@ -47,7 +47,7 @@ export async function updateFeed(
       schema: 1,
       version,
       coreVersion: core.version,
-      protocolVersion: DAEMON_PROTOCOL_VERSION,
+      protocolVersion: DESKTOP_UPDATE_PROTOCOL_VERSION,
       channel: desktopChannel(version),
       assets,
     })
@@ -67,7 +67,7 @@ export async function updateFeed(
   if (
     release.version !== version ||
     release.coreVersion !== core.version ||
-    release.protocolVersion !== DAEMON_PROTOCOL_VERSION
+    release.protocolVersion !== DESKTOP_UPDATE_PROTOCOL_VERSION
   )
     throw new Error(
       'Signed Desktop metadata does not match the tagged checkout',

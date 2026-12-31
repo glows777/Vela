@@ -10,7 +10,6 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { RuntimeSettingsState } from '@glows777/vela'
 import {
   applyDesktopPreferences,
   type ExternalAppRunner,
@@ -61,6 +60,7 @@ import {
   resolveExternalTerminalName,
 } from '../src/renderer/terminal-profile-store.ts'
 import type { AppInfo, TerminalProfileSnapshot } from '../src/shared/bridge.ts'
+import type { DirectModelsConfigState } from '../src/shared/models-config.ts'
 
 const tempDirs: string[] = []
 
@@ -819,21 +819,14 @@ describe('external folder open, preferences, and local IPC wiring', () => {
     savePreferences({ terminalFontSize: 99 }, userDataDir)
     expect(loadPreferences(userDataDir).terminalFontSize).toBe(13)
 
-    const runtimeSettings: RuntimeSettingsState = {
+    const runtimeSettings: DirectModelsConfigState = {
       folder: agentDir,
       files: {
         config: join(agentDir, 'config.json'),
         auth: join(agentDir, 'auth.json'),
       },
+      defaultDriver: 'vela',
       setup: { required: false },
-      lark: {
-        appId: '',
-        appSecretSaved: false,
-        chats: [],
-        envExpression: false,
-        enabled: false,
-        loaded: false,
-      },
       providers: [],
     }
     const merged = applyDesktopPreferences(
@@ -1370,21 +1363,14 @@ describe('app-bundled terminal fonts and Lua typography weights', () => {
     const agentDir = join(root, 'agent')
     mkdirSync(userDataDir, { recursive: true })
     mkdirSync(agentDir, { recursive: true })
-    const runtimeSettings: RuntimeSettingsState = {
+    const runtimeSettings: DirectModelsConfigState = {
       folder: agentDir,
       files: {
         config: join(agentDir, 'config.json'),
         auth: join(agentDir, 'auth.json'),
       },
+      defaultDriver: 'vela',
       setup: { required: false },
-      lark: {
-        appId: '',
-        appSecretSaved: false,
-        chats: [],
-        envExpression: false,
-        enabled: false,
-        loaded: false,
-      },
       providers: [],
     }
 

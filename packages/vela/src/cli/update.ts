@@ -1,23 +1,50 @@
-import { execFile, fork, spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
-import { getAppVersion } from '../daemon/protocol.ts'
+import type { DesktopInstallation } from '../shared/desktop-installation.ts'
 import { entryEnvironment } from '../shared/environment.ts'
+import { getAppVersion } from '../shared/version.ts'
+import type { UpdateStatus } from '../updates/coordinator.ts'
 import { errorMessage } from './error.ts'
 import {
-  type UpdateBindings,
-  type UpdateStatus,
-  updateBindings,
-} from './update-bindings.ts'
-import { newer, release } from './update-install.ts'
+  type CliInstallation,
+  currentCliInstallation,
+  installUpdate,
+  newer,
+  release,
+} from './update-install.ts'
 
 interface UI {
   print(text: string): void
   confirm(question: string): Promise<boolean>
+}
+
+export interface UpdateApi {
+  currentDesktopInstallation(): DesktopInstallation | undefined
+  currentInstallation(): CliInstallation | undefined
+  readUpdate(installationId: string): UpdateStatus | undefined
+  installUpdate(
+    owner: CliInstallation,
+    target: string,
+    digest: string,
+  ): Promise<void>
+}
+
+async function defaultUpdateApi(): Promise<UpdateApi> {
+  const [desktop, coordinator] = await Promise.all([
+    import('../shared/desktop-installation.ts'),
+    import('../updates/coordinator.ts'),
+  ])
+  return {
+    currentDesktopInstallation: desktop.currentDesktopInstallation,
+    currentInstallation: currentCliInstallation,
+    readUpdate: coordinator.readUpdate,
+    installUpdate,
+  }
 }
 
 function offline() {
@@ -35,94 +62,15 @@ function instructions(path: string) {
   return 'Source or externally managed installation. Update and rebuild the checkout or contact its owner.'
 }
 
-function describe(status: UpdateStatus) {
+function describeDesktopStatus(status: UpdateStatus) {
   return [
-    `Service switch to ${status.targetVersion}: ${status.phase}. ${status.message}`,
+    `Desktop update to ${status.targetVersion}: ${status.phase}. ${status.message}`,
     status.installed && `Installed: ${status.installed}.`,
-    status.running.length && `Running: ${status.running.join(', ')}.`,
     status.intervention,
   ]
     .filter(Boolean)
     .join(' ')
 }
-
-async function startWorker(
-  bindings: UpdateBindings,
-  id: string,
-  from: string,
-  target: string,
-  digest: string,
-  ui: UI,
-) {
-  const child = fork(
-    fileURLToPath(new URL('./update-worker.js', import.meta.url)),
-    [id, from, target, digest],
-    {
-      detached: true,
-      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-      execArgv: [],
-    },
-  )
-  const result = new Promise<UpdateStatus>((resolve, reject) => {
-    const startup = setTimeout(() => {
-      if (child.connected) child.disconnect()
-      child.unref()
-      reject(
-        new Error(
-          'No response from the update worker. Check vela update --check before retrying.',
-        ),
-      )
-    }, 15000)
-    child.once('error', reject)
-    child.once('exit', () => clearTimeout(startup))
-    child.once('message', () => clearTimeout(startup))
-    child.on(
-      'message',
-      ({
-        ready,
-        status,
-        error,
-      }: {
-        ready?: boolean
-        status?: UpdateStatus
-        error?: string
-      }) => {
-        if (ready) return
-        if (status) resolve(status)
-        else reject(new Error(error))
-      },
-    )
-    child.once('exit', () =>
-      reject(
-        new Error('Worker exited without a result. Run vela update --check.'),
-      ),
-    )
-  })
-  let last = ''
-  const timer = setInterval(() => {
-    try {
-      const status = bindings.readUpdate(id)
-      if (!status || status.targetVersion !== target) return
-      const text = describe(status)
-      if (text !== last) ui.print(text)
-      last = text
-    } catch (error) {
-      clearInterval(timer)
-      ui.print(`Cannot read progress: ${errorMessage(error)}`)
-    }
-  }, 500)
-  try {
-    const status = await result
-    if (describe(status) !== last) ui.print(describe(status))
-    return status.phase === 'completed' ? 0 : 1
-  } finally {
-    clearInterval(timer)
-  }
-}
-
-type Desktop = NonNullable<
-  ReturnType<UpdateBindings['currentDesktopInstallation']>
->
 
 const desktopVersion =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-rc\.(0|[1-9]\d*))?$/
@@ -144,7 +92,7 @@ function desktopNewer(target: string, current: string): boolean {
   return false
 }
 
-async function desktopCheck(desktop: Desktop) {
+async function desktopCheck(desktop: DesktopInstallation) {
   const { stdout } = await promisify(execFile)(
     desktop.executable,
     [join(dirname(desktop.cli), 'desktop-update.mjs'), '--check'],
@@ -163,7 +111,7 @@ async function desktopCheck(desktop: Desktop) {
   return target
 }
 
-async function openDesktop(desktop: Desktop) {
+async function openDesktop(desktop: DesktopInstallation) {
   const env = { ...process.env }
   delete env.ELECTRON_RUN_AS_NODE
   const app = spawn(desktop.executable, ['--vela-desktop-update'], {
@@ -212,7 +160,7 @@ export async function runUpdateCommand(
   ui: UI,
   checkOnly: boolean,
   autoDir?: string,
-  api?: UpdateBindings,
+  api?: UpdateApi,
 ) {
   const path = fileURLToPath(import.meta.url).replaceAll('\\', '/')
   const automatic = autoDir !== undefined
@@ -233,14 +181,14 @@ export async function runUpdateCommand(
     if (!automatic) ui.print(`Vela ${getAppVersion()} · ${instructions(path)}`)
     return checkOnly ? 0 : 1
   }
-  const bindings = api ?? (await updateBindings())
+  const bindings = api ?? (await defaultUpdateApi())
   const desktop = bindings.currentDesktopInstallation()
   if (!desktop && process.versions.electron)
     throw new Error(
       'Cannot identify this Desktop build. Check for updates in the app.',
     )
   const owner = desktop ? undefined : bindings.currentInstallation()
-  if (!desktop && (!owner || owner.kind === 'desktop')) {
+  if (!desktop && !owner) {
     if (!automatic) ui.print(`Vela ${getAppVersion()} · ${instructions(path)}`)
     return checkOnly ? 0 : 1
   }
@@ -251,24 +199,9 @@ export async function runUpdateCommand(
     : `${owner!.kind} global`
   const label = `Vela ${current} · ${source} · ${id}`
   if (!automatic) ui.print(label)
-  const status = bindings.readUpdate(id)
+  const status = desktop ? bindings.readUpdate(id) : undefined
   const pending = status && !['completed', 'cancelled'].includes(status.phase)
-  if (status && (!automatic || pending)) ui.print(describe(status))
-  if (
-    !checkOnly &&
-    !desktop &&
-    pending &&
-    ['preparing', 'waiting'].includes(status.phase)
-  ) {
-    if (
-      (await ui.confirm('Cancel this pending update?')) &&
-      !bindings.cancelUpdate(id, status.id)
-    )
-      throw new Error(
-        'The update can no longer be cancelled. Run vela update --check.',
-      )
-    return 0
-  }
+  if (status && (!automatic || pending)) ui.print(describeDesktopStatus(status))
   if (offline())
     throw new Error('VELA_OFFLINE is set. Unset it to check for updates.')
   if (desktop && !checkOnly) {
@@ -291,7 +224,7 @@ export async function runUpdateCommand(
   if (!isNewer(target, current)) {
     ui.print(
       pending
-        ? 'No newer package. The service switch is unresolved.'
+        ? 'No newer package. The previous Desktop update did not finish.'
         : 'Installation is up to date.',
     )
     return pending ? 1 : 0
@@ -299,13 +232,15 @@ export async function runUpdateCommand(
   if (checkOnly) return 0
   if (
     !(await ui.confirm(
-      `Update ${source} from ${current} to ${target}? Affected services will wait for idle and restart.`,
+      `Update ${source} from ${current} to ${target} using ${owner!.kind}?`,
     ))
   ) {
     ui.print('Update cancelled.')
     return 0
   }
-  return startWorker(bindings, id, current, target, candidate!.integrity, ui)
+  await bindings.installUpdate(owner!, target, candidate!.integrity)
+  ui.print(`Updated Vela ${source} to ${target}.`)
+  return 0
 }
 
 export async function cliUpdate(checkOnly: boolean) {

@@ -1,34 +1,8 @@
-/** Keeps session stops, branch operations, and updates from admitting overlapping turns. */
+/** Keeps session stops and branch operations from admitting overlapping turns. */
 export class TurnAdmission {
   private readonly stopping = new Map<string, number>()
 
-  constructor(
-    private readonly resume: (id: string) => void,
-    private readonly reschedule?: () => void,
-  ) {}
-
-  private updateDeferred?: Set<string>
-
-  get busy() {
-    return this.branches.size + this.stopping.size > 0
-  }
-
-  get updating() {
-    return !!this.updateDeferred
-  }
-
-  pauseForUpdate() {
-    this.updateDeferred ??= new Set()
-    this.reschedule?.()
-  }
-
-  resumeAfterUpdate() {
-    const deferred = this.updateDeferred
-    if (!deferred) return
-    this.updateDeferred = undefined
-    this.reschedule?.()
-    for (const id of deferred) this.resume(id)
-  }
+  constructor(private readonly resume: (id: string) => void) {}
 
   private readonly branches = new Map<string, Promise<void>>()
   private readonly deferredBranches = new Set<string>()
@@ -76,10 +50,6 @@ export class TurnAdmission {
   }
 
   deferWake(id: string) {
-    if (this.updateDeferred) {
-      this.updateDeferred.add(id)
-      return true
-    }
     if (this.branches.has(id)) {
       this.deferredBranches.add(id)
       return true

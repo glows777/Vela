@@ -56,9 +56,6 @@ export function resolveDesktopInstallation(executable) {
 export function requireWritableDesktop(app) {
   assert.equal(app.executable, exe)
 }
-export function installationUpdateHooks() {
-  return {}
-}
 export function readUpdate() {
   return undefined
 }
@@ -67,7 +64,6 @@ export function cancelUpdate() {
 }
 export async function runUpdate(plan) {
   await plan.verify()
-  assert.equal(plan.targetProtocolVersion, build.protocolVersion)
   assert.ok(statSync(staged).isFile())
   // A fresh Electron runtime inheriting this environment must still mount it.
   const entry = execFileSync(

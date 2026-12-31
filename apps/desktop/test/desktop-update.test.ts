@@ -71,7 +71,6 @@ function resolve(executable: string) {
     root,
     resources,
     cli: join(resources, 'cli.mjs'),
-    daemon: join(resources, 'daemon.mjs'),
     version,
     coreVersion: target.coreVersion,
   }
@@ -408,7 +407,6 @@ test('same-Core update waits for idle and GUI exit, supports rollback and preser
   })
   await plan.verify()
   expect(plan.fromVersion).toBe(plan.targetVersion)
-  expect(plan.targetProtocolVersion).toBe(build.protocolVersion)
   expect(plan.candidateId).toBe(build.sha256)
   const switching = idle.promise.then(() => plan.install())
   expect(await plan.isTargetInstalled()).toBe(false)
@@ -483,7 +481,7 @@ test('relaunch failures, old Desktop with identical Core, and partial service fa
   const { exe, build } = await fixture()
   const old = resolve(exe)
   const next = { ...old, version: build.version }
-  const receipt = {
+  const status = {
     phase: 'completed',
     id: 'id',
     installationId: old.resources,
@@ -491,9 +489,7 @@ test('relaunch failures, old Desktop with identical Core, and partial service fa
     message: 'done',
     candidateId: build.sha256,
     installed: build.coreVersion,
-    running: ['dir'],
   } as const
-  const status = { ...receipt, running: ['dir'] }
   await expect(
     relaunch(join(scratch(), 'missing'), build.sha256),
   ).rejects.toThrow()

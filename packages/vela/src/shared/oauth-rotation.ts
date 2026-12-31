@@ -1,6 +1,6 @@
 /**
  * Shared OAuth credential rotation detection and verification-failure reporting
- * for core `daemon/settings-service.ts` and Desktop `main/settings/models-direct*.ts`.
+ * for Desktop `main/settings/models-direct*.ts`.
  */
 
 type CredentialLike =

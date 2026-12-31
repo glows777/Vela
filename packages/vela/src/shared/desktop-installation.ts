@@ -24,7 +24,6 @@ export interface DesktopInstallation {
   resources: string
   executable: string
   cli: string
-  daemon: string
   version: string
   coreVersion: string
 }
@@ -44,9 +43,8 @@ export function resolveDesktopInstallation(
   const resources = join(root, mac ? 'Contents/Resources' : 'resources')
   const build = join(resources, 'app.asar.unpacked/.vite/build')
   const cli = join(build, 'cli.mjs')
-  const daemon = join(build, 'daemon.mjs')
   const manifest = join(build, 'desktop.json')
-  if (![executable, cli, daemon, manifest].every(canonicalFile)) return
+  if (![executable, cli, manifest].every(canonicalFile)) return
   const archive = join(resources, 'app.asar')
   // Electron exposes the archive as a directory in the GUI.
   if (!existsSync(archive) || realpathSync(archive) !== archive) return
@@ -58,7 +56,7 @@ export function resolveDesktopInstallation(
   ) {
     throw new Error(`Invalid Desktop versions in ${manifest}. Reinstall Vela.`)
   }
-  return { root, resources, executable, cli, daemon, version, coreVersion }
+  return { root, resources, executable, cli, version, coreVersion }
 }
 
 export function currentDesktopInstallation(): DesktopInstallation | undefined {
@@ -69,11 +67,7 @@ export function currentDesktopInstallation(): DesktopInstallation | undefined {
   const main = join(app.resources, 'app.asar/.vite/build/main.mjs')
   if (entry !== main) {
     const update = join(dirname(app.cli), 'desktop-update.mjs')
-    if (
-      entry !== app.cli &&
-      entry !== app.daemon &&
-      !(entry === update && canonicalFile(update))
-    )
+    if (entry !== app.cli && !(entry === update && canonicalFile(update)))
       return
     if (!process.argv[1] || realpathSync(process.argv[1]) !== entry) return
   }
@@ -90,7 +84,7 @@ export function currentDesktopInstallation(): DesktopInstallation | undefined {
   return app
 }
 
-export function isTransientDesktop(root: string): boolean {
+function isTransientDesktop(root: string): boolean {
   return /^\/(?:private\/)?(?:tmp|var\/(?:tmp|folders))\/|^\/(?:Volumes|run\/user)\/|\/(?:AppTranslocation|\.Trash)\/|\/\.mount_/.test(
     root,
   )
@@ -107,21 +101,5 @@ export function requireWritableDesktop({ root }: DesktopInstallation): void {
     throw new Error(`Move ${root} to a writable folder and reopen Vela.`, {
       cause,
     })
-  }
-}
-
-/** Keep cold starts and explicit reconnects on the same entry used by the GUI. */
-export function desktopDaemonCommand() {
-  if (!process.versions.electron) return
-  const app = currentDesktopInstallation()
-  if (!app || app.cli !== fileURLToPath(import.meta.url)) {
-    throw new Error(
-      'Cannot locate the bundled Vela CLI and service. Reinstall Vela Desktop.',
-    )
-  }
-  return {
-    command: app.executable,
-    args: [app.daemon],
-    env: { ELECTRON_RUN_AS_NODE: '1' },
   }
 }

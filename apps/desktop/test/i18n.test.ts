@@ -2,7 +2,6 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import type { RuntimeSettingsState } from '@glows777/vela'
 import { Glob } from 'bun'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -53,6 +52,7 @@ import {
   SUPPORTED_LOCALES,
   type SupportedLocale,
 } from '../src/shared/i18n/index.ts'
+import type { DirectModelsConfigState } from '../src/shared/models-config.ts'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -78,18 +78,11 @@ const TEST_APP_INFO: AppInfo = {
   },
 }
 
-const RUNTIME_SETTINGS: RuntimeSettingsState = {
+const RUNTIME_SETTINGS: DirectModelsConfigState = {
   folder: '/tmp/vela',
   files: { config: '/tmp/vela/config.json', auth: '/tmp/vela/auth.json' },
+  defaultDriver: 'vela',
   setup: { required: false },
-  lark: {
-    appId: '',
-    appSecretSaved: false,
-    chats: [],
-    envExpression: false,
-    enabled: false,
-    loaded: false,
-  },
   providers: [],
 }
 

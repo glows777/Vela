@@ -3,6 +3,12 @@ import { createReadStream } from 'node:fs'
 
 declare const __VELA_DESKTOP_UPDATE_PUBLIC_KEY__: string
 
+/**
+ * Signed Desktop update feed protocol version pinned for backward compatibility
+ * with already-installed Desktop releases after retiring legacy daemon IPC.
+ */
+export const DESKTOP_UPDATE_PROTOCOL_VERSION = 14
+
 const releases = 'https://github.com/glows777/Vela/releases'
 const index = 'https://api.github.com/repos/glows777/Vela/releases'
 const versionPattern =

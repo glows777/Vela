@@ -27,7 +27,7 @@ const hello: VelaExtension = (vela) => {
 export default hello
 ```
 
-Start `vela` and run `/hello`. If `vela daemon` is already running, restart it (`vela daemon stop` followed by `vela daemon start` or `vela`) after adding or editing files in `~/.vela/extensions/` so the daemon loads the updated module. During development, load a file directly:
+Start `vela` and run `/hello`. Each `vela` invocation runs in-process and loads current files in `~/.vela/extensions/` automatically (restart `vela lark` if you also run a long-lived Lark host). During development, load a file directly:
 
 ```bash
 vela -e ./hello.ts

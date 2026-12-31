@@ -19,24 +19,12 @@ const LAYER_ALLOWED: Record<string, readonly string[]> = {
   driver: ['shared', 'config', 'db', 'providers', 'runtime'],
   mcp: ['shared', 'config', 'runtime', 'driver'],
   lark: ['shared', 'config', 'runtime', 'driver'],
-  daemon: [
-    'shared',
-    'config',
-    'db',
-    'runtime',
-    'providers',
-    'driver',
-    'mcp',
-    'lark',
-    'testing',
-  ],
-  updates: ['shared', 'db', 'daemon'],
+  updates: ['shared', 'db'],
   cli: [
     'updates',
     'shared',
     'db',
     'runtime',
-    'daemon',
     'providers',
     'driver',
     'mcp',
@@ -494,7 +482,7 @@ export async function checkBoundaries(root: string): Promise<string[]> {
             (dstBase === 'extension-api.ts' && canUseDriver) ||
             ((srcLayer === 'cli' ||
               srcLayer === 'testing' ||
-              srcLayer === 'daemon') &&
+              srcLayer === 'lark') &&
               (dstBase === 'runtime-sdk.ts' ||
                 dstBase === 'runtime-sdk-types.ts' ||
                 dstBase === 'settings.ts' ||
@@ -546,14 +534,13 @@ export async function checkBoundaries(root: string): Promise<string[]> {
     eagerTargets.set(file, eager)
   }
 
-  // Gate 3b: SDK, extensions, CLI and daemon startup must defer heavy packages.
+  // Gate 3b: SDK, extensions, and CLI startup must defer heavy packages.
   const vela = byName.get('@glows777/vela')
   if (vela) {
     const coldEntries: [string, string | undefined][] = [
       ['@glows777/vela', sourceTarget(vela, '.')],
       ['@glows777/vela/extension-api', sourceTarget(vela, './extension-api')],
       ['cli/main.ts', resolve(vela.dir, 'src/cli/main.ts')],
-      ['daemon/server.ts', resolve(vela.dir, 'src/daemon/server.ts')],
     ]
     for (const [label, entry] of coldEntries) {
       if (!entry || !sourceMap.has(entry)) continue

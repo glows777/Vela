@@ -16,7 +16,7 @@ import {
   isolatedPath,
 } from '../../packages/vela/src/shared/environment.ts'
 
-test('a dist stamp identifies the matching source only until the built daemon changes', () => {
+test('a dist stamp identifies the matching source only until the built output changes', () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'vela-build-')))
   try {
     const core = join(root, 'packages/vela')
@@ -24,13 +24,12 @@ test('a dist stamp identifies the matching source only until the built daemon ch
       'packages/vela/src',
       'packages/vela/dist',
       'packages/vela/.cache',
-      'apps/desktop/src/main',
+      'apps/desktop',
     ])
       mkdirSync(join(root, path), { recursive: true })
     for (const path of [
       'bun.lock',
-      'apps/desktop/src/main/daemon.ts',
-      'apps/desktop/vite.daemon.config.mjs',
+      'apps/desktop/vite.cli.config.mjs',
       'packages/vela/src/server.ts',
     ])
       writeFileSync(join(root, path), '')

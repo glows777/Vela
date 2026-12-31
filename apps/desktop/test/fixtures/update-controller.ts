@@ -104,7 +104,6 @@ mock.module('@glows777/vela/internal/shared/desktop-installation', () => ({
     executable: process.execPath,
     resources: dir,
     cli: join(dir, 'cli.mjs'),
-    daemon: join(dir, 'daemon.mjs'),
     version: '1.0.0',
     coreVersion: '0.12.0',
   }),

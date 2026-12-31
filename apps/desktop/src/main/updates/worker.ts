@@ -1,7 +1,6 @@
 import { once } from 'node:events'
 import { constants, lstat, open, rm, rmdir } from 'node:fs/promises'
 import { basename, dirname, isAbsolute } from 'node:path'
-import { installationUpdateHooks } from '@glows777/vela/internal/daemon/installation'
 import {
   currentDesktopInstallation,
   requireWritableDesktop,
@@ -254,7 +253,6 @@ async function main() {
     abort.signal.throwIfAborted()
     coordinating = true
     const result = await runUpdate({
-      ...installationUpdateHooks(id),
       async beforeStop() {
         if (!process.connected)
           throw Error(

@@ -11,9 +11,9 @@ import {
 } from '@glows777/vela'
 import type { VelaExtension } from '@glows777/vela/extension-api'
 import * as sdk from '@larksuiteoapi/node-sdk'
-import { DaemonLarkHost } from '../../packages/vela/src/daemon/lark-host.ts'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import type { LarkCard } from '../../packages/vela/src/lark/cards.ts'
+import { LarkHost } from '../../packages/vela/src/lark/host.ts'
 import { larkMessageUuid } from '../../packages/vela/src/lark/message-uuid.ts'
 import {
   createFauxModel,
@@ -188,7 +188,7 @@ async function start(
     hostEnv: {},
     mcp: false,
   })
-  const host = new DaemonLarkHost(runtime, {
+  const host = new LarkHost(runtime, {
     agentDir,
     hostEnv: {},
     logger: { info() {}, warn() {}, error() {}, debug() {} },

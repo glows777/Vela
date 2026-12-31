@@ -1,8 +1,8 @@
 import type { SelectItem } from '@earendil-works/pi-tui'
-import { cliSessions } from '../../daemon/cli-sessions.ts'
 import type { ImageContent } from '../../driver/index.ts'
 import { PERMISSION_CHOICE_HINT } from '../../runtime/external-question.ts'
 import type { VelaRuntime } from '../../runtime-sdk-types.ts'
+import { cliSessions } from '../cli-sessions.ts'
 import type { createCliDispatcher } from '../dispatcher.ts'
 import type { CliSessionClient } from '../runtime-client.ts'
 import {
@@ -285,8 +285,7 @@ export async function submitInteractiveInput(
       await session.prompt(text, { steer: true })
       await session.refresh().catch(() => {})
     } catch (error) {
-      if (!session.disconnected)
-        host.addNotice(host.describeError(error), 'error')
+      host.addNotice(host.describeError(error), 'error')
     }
     host.updatePending()
     host.requestRender()
@@ -299,7 +298,7 @@ export async function submitInteractiveInput(
       await session.waitForSettled()
     }
   } catch (error) {
-    if (!session.disconnected && errorMessage(error) !== host.shownError)
+    if (errorMessage(error) !== host.shownError)
       host.addNotice(`Error: ${host.describeError(error)}`, 'error')
   }
   host.requestRender()

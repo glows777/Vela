@@ -1,17 +1,12 @@
 import { expect, spyOn, test } from 'bun:test'
 import { join } from 'node:path'
-import {
-  type ChannelAdapterContext,
-  connectRuntime,
-  createRuntime,
-} from '@glows777/vela'
+import { type ChannelAdapterContext, createRuntime } from '@glows777/vela'
 import {
   createFauxModel,
   fauxText,
   fauxToolCall,
   tempDir,
 } from '@glows777/vela/testing'
-import { startDaemonServer } from '../../packages/vela/src/daemon/index.ts'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 
 const question = 'Which weekday?'
@@ -25,7 +20,7 @@ const options = [
   { id: 'fri', label: 'Friday' },
 ]
 
-test('daemon restores a structured wait and commits one racing answer, event, wake and continuation', async () => {
+test('runtime restores a structured wait across restart and commits one racing answer, event, wake and continuation', async () => {
   const dir = tempDir('vela-choices-')
   await Bun.write(
     join(dir.path, 'config.json'),
@@ -46,22 +41,18 @@ test('daemon restores a structured wait and commits one racing answer, event, wa
   const config = {
     agentDir: dir.path,
     hostEnv: {},
+    mcp: false,
     defaultModel: model,
-    registerSignalHandlers: false,
-    enableLark: false,
-    enableWebhooks: false,
   }
-  let server = await startDaemonServer(config)
-  const connect = () =>
-    connectRuntime({ agentDir: dir.path, hostEnv: {}, autoStart: false })
-  let client = await connect()
+  let runtime = createRuntime(config)
+  await runtime.ready()
   try {
-    const session = await client.sessions.create({
+    const session = await runtime.sessions.create({
       location: { environment: 'local', cwd: dir.path },
     })
-    await client.prompt(session.id, { text: 'Choose the date' })
-    await client.waitForIdle(session.id)
-    const [wait] = await client.approvals.list(session.id)
+    await runtime.prompt(session.id, { text: 'Choose the date' })
+    await runtime.waitForIdle(session.id)
+    const [wait] = await runtime.approvals.list(session.id)
     expect(wait).toMatchObject({
       summary: question,
       input: { question, reason: question, options },
@@ -77,11 +68,10 @@ test('daemon restores a structured wait and commits one racing answer, event, wa
     })
     for (const key of ['oneOf', 'anyOf', 'allOf'])
       expect(schema).not.toHaveProperty(key)
-    await client.dispose()
-    await server.close()
-    server = await startDaemonServer(config)
-    client = await connect()
-    expect(await client.approvals.list(session.id)).toEqual([wait!])
+    await runtime.dispose()
+    runtime = createRuntime(config)
+    await runtime.ready()
+    expect(await runtime.approvals.list(session.id)).toEqual([wait!])
     for (const bad of [
       { decision: 'denied', optionId: 'fri' },
       { decision: 'cancelled', optionId: 'fri' },
@@ -89,78 +79,69 @@ test('daemon restores a structured wait and commits one racing answer, event, wa
       { decision: 'approved', optionId: 'tue' },
     ] as const) {
       await expect(
-        client.approvals.resolve({ approvalId: wait!.id, ...bad }),
+        runtime.approvals.resolve({ approvalId: wait!.id, ...bad }),
       ).rejects.toThrow(/option/i)
     }
-    expect(await client.approvals.list(session.id)).toEqual([wait!])
-    const other = await connect()
+    expect(await runtime.approvals.list(session.id)).toEqual([wait!])
+    const choices = await Promise.allSettled([
+      runtime.approvals.resolve({
+        approvalId: wait!.id,
+        decision: 'approved',
+        optionId: ' fri ',
+      }),
+      runtime.approvals.resolve({
+        approvalId: wait!.id,
+        decision: 'approved',
+        optionId: 'mon',
+        reason: ' First day please ',
+      }),
+    ])
+    expect(choices.filter((x) => x.status === 'fulfilled')).toHaveLength(1)
+    expect(choices.filter((x) => x.status === 'rejected')).toHaveLength(1)
+    const friday = choices[0]!.status === 'fulfilled'
+    const optionId = friday ? 'fri' : 'mon'
+    const reason = friday ? 'Friday' : 'First day please'
+    await runtime.waitForIdle(session.id)
+    const events = await runtime.events.list({ sessionId: session.id })
+    const decisions = events.filter((e) => e.type === 'approval_resolved')
+    expect(decisions).toHaveLength(1)
+    expect(decisions[0]).toMatchObject({
+      approvalId: wait!.id,
+      reason,
+      optionId,
+    })
+    expect(events.filter((e) => e.type === 'run_started')).toHaveLength(2)
+    const db = openDatabase({
+      path: join(dir.path, 'vela.db'),
+      readonly: true,
+    })
     try {
-      const choices = await Promise.allSettled([
-        client.approvals.resolve({
-          approvalId: wait!.id,
-          decision: 'approved',
-          optionId: ' fri ',
-        }),
-        other.approvals.resolve({
-          approvalId: wait!.id,
-          decision: 'approved',
-          optionId: 'mon',
-          reason: ' First day please ',
-        }),
-      ])
-      expect(choices.filter((x) => x.status === 'fulfilled')).toHaveLength(1)
-      expect(choices.filter((x) => x.status === 'rejected')).toHaveLength(1)
-      const friday = choices[0]!.status === 'fulfilled'
-      const optionId = friday ? 'fri' : 'mon'
-      const reason = friday ? 'Friday' : 'First day please'
-      await client.waitForIdle(session.id)
-      const events = await client.events.list({ sessionId: session.id })
-      const decisions = events.filter((e) => e.type === 'approval_resolved')
-      expect(decisions).toHaveLength(1)
-      expect(decisions[0]).toMatchObject({
+      expect(
+        db.get('SELECT decision_reason FROM approvals WHERE id = ?', wait!.id),
+      ).toEqual({ decision_reason: reason })
+      const wakes = db.all<{ payload_json: string }>(
+        "SELECT payload_json FROM inbox_events WHERE session_id = ? AND source = 'approval'",
+        session.id,
+      )
+      expect(wakes).toHaveLength(1)
+      expect(JSON.parse(wakes[0]!.payload_json)).toMatchObject({
         approvalId: wait!.id,
         reason,
         optionId,
       })
-      expect(events.filter((e) => e.type === 'run_started')).toHaveLength(2)
-      const db = openDatabase({
-        path: join(dir.path, 'vela.db'),
-        readonly: true,
-      })
-      try {
-        expect(
-          db.get(
-            'SELECT decision_reason FROM approvals WHERE id = ?',
-            wait!.id,
-          ),
-        ).toEqual({ decision_reason: reason })
-        const wakes = db.all<{ payload_json: string }>(
-          "SELECT payload_json FROM inbox_events WHERE session_id = ? AND source = 'approval'",
-          session.id,
-        )
-        expect(wakes).toHaveLength(1)
-        expect(JSON.parse(wakes[0]!.payload_json)).toMatchObject({
-          approvalId: wait!.id,
-          reason,
-          optionId,
-        })
-      } finally {
-        db.close()
-      }
-      expect(model.calls).toHaveLength(3)
-      expect(model.calls[2]!.lastUserText).toContain(optionId)
-      expect(model.calls[2]!.lastUserText).toContain(reason)
-      for (const call of requests.mock.calls.slice(1))
-        expect(call[0].tools).toEqual(requests.mock.calls[0]![0].tools)
-      expect(model.calls.map((c) => c.system)).toEqual(
-        Array(3).fill(model.calls[0]!.system),
-      )
     } finally {
-      await other.dispose()
+      db.close()
     }
+    expect(model.calls).toHaveLength(3)
+    expect(model.calls[2]!.lastUserText).toContain(optionId)
+    expect(model.calls[2]!.lastUserText).toContain(reason)
+    for (const call of requests.mock.calls.slice(1))
+      expect(call[0].tools).toEqual(requests.mock.calls[0]![0].tools)
+    expect(model.calls.map((c) => c.system)).toEqual(
+      Array(3).fill(model.calls[0]!.system),
+    )
   } finally {
-    await client.dispose()
-    await server.close()
+    await runtime.dispose()
     dir.cleanup()
   }
 })

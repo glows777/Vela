@@ -1,7 +1,6 @@
 # Examples
 
 - [sdk/](sdk/): embedding Vela with `createRuntime()`: a minimal session, events, concurrent sessions, persistent SQLite storage, and image handling.
-- [daemon-client.ts](daemon-client.ts): connecting to a resident `vela daemon` over IPC with `connectRuntime()`.
 - [extensions/](extensions/): one small extension per extension API (`@glows777/vela/extension-api`): tools, commands, prompt sections, tool call and result hooks, providers and channels.
 - [skills/intelligent-ui/SKILL.md](skills/intelligent-ui/SKILL.md): canonical cross-engine skill (`intelligent-ui`) teaching Vela, Claude Code, Codex, Pi, and Antigravity how to author full-message streaming Intelligent UI MDX views directly in Markdown.
 

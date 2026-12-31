@@ -2,8 +2,9 @@ import { afterEach, expect, test } from 'bun:test'
 import { mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { runAttempt } from '../../../../../scripts/eval/worker.ts'
-import { connectRuntime } from '../../../src/daemon/client.ts'
-import { startDaemonServer } from '../../../src/daemon/server.ts'
+import { LarkHost } from '../../../src/lark/host.ts'
+import { createRuntime } from '../../../src/runtime-sdk.ts'
+import { silentLogger } from '../../../src/shared/logger.ts'
 import {
   createFauxModel,
   fauxText,
@@ -37,7 +38,7 @@ function createMinimalTransport() {
   }
 }
 
-test('DaemonLarkHost syncs config/env into hub sessions+bindings, supports hot-reload, invalid config surface, and live channel toggle', async () => {
+test('LarkHost syncs config/env into hub sessions+bindings, supports hot-reload, invalid config surface, and live channel toggle', async () => {
   const dir = makeTempDir()
   const agentDir = join(dir, 'agent')
   mkdirSync(agentDir, { recursive: true })
@@ -62,24 +63,33 @@ test('DaemonLarkHost syncs config/env into hub sessions+bindings, supports hot-r
   )
 
   const fake = createMinimalTransport()
-  const handle = await startDaemonServer({
+  const hostEnv = {
+    LARK_APP_ID: 'cli_test',
+    LARK_APP_SECRET: 'sec_test',
+  }
+  let host!: LarkHost
+  const runtime = createRuntime({
     agentDir,
-    socketPath: join(dir, 'vela.sock'),
-    hostEnv: {
-      LARK_APP_ID: 'cli_test',
-      LARK_APP_SECRET: 'sec_test',
-    },
-    enableLark: true,
-    larkTransport: fake.transport,
-    registerSignalHandlers: false,
+    hostEnv,
+    logger: silentLogger,
+    onLarkConfigReloaded: (cfg) => host.sync(cfg),
+    onChannelEnabledChange: (name, enabled) =>
+      name === 'lark' ? host.onEnabledChanged(enabled) : undefined,
+    getKnownChannelInfo: () => host.knownChannelInfo(),
   })
-  cleanups.push(() => handle.close('test'))
-
-  const client = await connectRuntime({
+  host = new LarkHost(runtime, {
     agentDir,
-    socketPath: handle.socketPath,
+    hostEnv,
+    logger: silentLogger,
+    transport: fake.transport,
   })
-  cleanups.push(() => client.dispose())
+  cleanups.push(async () => {
+    await host.stop()
+    await runtime.dispose()
+  })
+  await host.sync(runtime.getLarkConfig(), true)
+  const handle = { runtime }
+  const client = runtime
 
   // 1. Initial hub session + root binding synced with topicModel/defaultTools preserved
   const initialBindings = await handle.runtime.bindings.list({

@@ -9,11 +9,6 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { stopDaemon } from '../../../../packages/vela/src/daemon/launcher.ts'
-import {
-  isPidAlive,
-  readPidRecord,
-} from '../../../../packages/vela/src/daemon/probe.ts'
 import { startIsolatedHerdrCore } from '../../../../test/support/isolated-herdr.ts'
 import { HerdrClient } from '../../src/main/herdr/client.ts'
 import {
@@ -623,8 +618,7 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
     chmodSync(shimPath, 0o755)
 
     // Keep `realAgentDir` separate from `isoHc.root` (still inside VELA_TEST_ROOT/tmp)
-    // and delete it only after `stopDaemon` succeeds so `releaseLegacy` retains intact
-    // `daemon.pid`/`daemon.owner` metadata if daemon teardown fails.
+    // and verify the single-process CLI never creates legacy daemon files before deleting it.
     const realAgentDir = mkdtempSync(join(tmpdir(), 'vela-rt-live-agent-'))
     const isoHc = await startIsolatedHerdrCore({
       prefix: 'rt-hc-',
@@ -659,27 +653,8 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
     cleanupCallbacks.push(async () => {
       await isoHc.stop()
     })
-    cleanupCallbacks.push(async () => {
-      const lockPath = join(realAgentDir, 'daemon.lock')
-      const ownerPath = join(realAgentDir, 'daemon.owner')
-      const pidPath = join(realAgentDir, 'daemon.pid')
-      const settleDeadline = Date.now() + 3_000
-      while (
-        (existsSync(lockPath) ||
-          (existsSync(ownerPath) && !existsSync(pidPath))) &&
-        Date.now() < settleDeadline
-      ) {
-        await Bun.sleep(25)
-      }
-      const beforePid = readPidRecord(pidPath)?.pid
-      await stopDaemon({
-        agentDir: realAgentDir,
-        hostEnv: {},
-        timeoutMs: 5_000,
-      })
-      if (beforePid && beforePid > 1) {
-        expect(isPidAlive(beforePid)).toBe(false)
-      }
+    cleanupCallbacks.push(() => {
+      expect(existsSync(join(realAgentDir, 'daemon.pid'))).toBe(false)
       rmSync(realAgentDir, { recursive: true, force: true })
     })
 

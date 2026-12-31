@@ -14,7 +14,6 @@ import {
 } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { stripTerminalSequences } from '@earendil-works/pi-tui'
-import { connectRuntime } from '../../packages/vela/src/daemon/index.ts'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import { saveTrust } from '../../packages/vela/src/db/trust.ts'
 import { setSessionChannel } from '../../packages/vela/src/driver/session/db-store.ts'
@@ -492,7 +491,7 @@ beforeAll(async () => {
   bundledEntry = join(out, 'main.js')
 })
 
-/** Commands share the case's daemon, but may work in different workspaces. */
+/** Commands run in-process against the case's agentDir, possibly in different workspaces. */
 function makeCli({ agentDir, tempDir, env: baseEnv, observe }: TestResources) {
   return async function cli(
     args: string[],
@@ -1392,7 +1391,7 @@ test('each run starts a new session; -c continues the most recent one', async ({
   const first = await cli(['-p', 'first message'], {
     model: `faux:${scenario('hello')}`,
   })
-  const instance = readFileSync(join(first.agentDir, 'daemon.pid'), 'utf8')
+  expect(existsSync(join(first.agentDir, 'daemon.pid'))).toBe(false)
   const second = await cli(['-p', 'second message'], {
     model: `faux:${scenario('hello')}`,
     cwd: first.cwd,
@@ -1402,9 +1401,7 @@ test('each run starts a new session; -c continues the most recent one', async ({
     cwd: first.cwd,
   })
   expect(third.code).toBe(0)
-  expect(readFileSync(join(third.agentDir, 'daemon.pid'), 'utf8')).toBe(
-    instance,
-  )
+  expect(existsSync(join(third.agentDir, 'daemon.pid'))).toBe(false)
   const files = sessionFiles(first.dataDir)
   expect(files).toHaveLength(2)
   const contents = files.map((id) => readSavedSession(first.dataDir, id))
@@ -1718,14 +1715,12 @@ test('extensions are discovered in ~/.vela/extensions and configured from config
     join(home, 'config.json'),
     JSON.stringify({ extensionConfig: { greet: { token: '$GREET_TOKEN' } } }),
   )
-  const { code, agentDir } = await cli(['-p', 'hello'], {
+  const { code, stderr } = await cli(['-p', 'hello'], {
     model: `faux:${scenario('hello')}`,
     env: { GREET_TOKEN: 't0k' },
   })
   expect(code).toBe(0)
-  expect(readFileSync(join(agentDir, 'daemon.log'), 'utf8')).toContain(
-    '[greet] loaded {"token":"t0k"}',
-  )
+  expect(stderr).toContain('[greet] loaded {"token":"t0k"}')
 })
 
 test('new CLI conversations belong to their workspace even when a group hub uses the same folder', async ({
@@ -1737,7 +1732,13 @@ test('new CLI conversations belong to their workspace even when a group hub uses
   const run = (args: string[]) =>
     cli(args, { cwd, model: `faux:${scenario('hello')}` })
   expect((await run(['--session', 'first', '-p', 'hello'])).code).toBe(0)
-  const rt = await connectRuntime({ agentDir: home, autoStart: false })
+  const rt = createRuntime({
+    agentDir: home,
+    hostEnv: {},
+    mcp: false,
+    defaultModel: createFauxModel({ responses: [fauxText('group reply')] }),
+  })
+  await rt.ready()
   try {
     const hub = await rt.sessions.create({
       kind: 'hub',
@@ -1810,9 +1811,7 @@ test('a resumed CLI session uses the saved trust of its own workspace', async ({
     },
   })
   expect(denied.code).toBe(0)
-  expect(readFileSync(join(home, 'daemon.log'), 'utf8')).toContain(
-    'system-files USER_SYSTEM USER_APPEND',
-  )
+  expect(denied.stderr).toContain('system-files USER_SYSTEM USER_APPEND')
   expect(denied.stdout).not.toContain('B_WORKSPACE_TEMPLATE')
   expect(denied.stdout).not.toContain('A_WORKSPACE_TEMPLATE')
 
@@ -1822,15 +1821,11 @@ test('a resumed CLI session uses the saved trust of its own workspace', async ({
     cwd: a.path,
   })
   expect(disabled.code).toBe(0)
-  expect(readFileSync(join(home, 'daemon.log'), 'utf8')).toContain(
-    'system-files USER_SYSTEM USER_APPEND',
-  )
+  expect(disabled.stderr).toContain('system-files USER_SYSTEM USER_APPEND')
   expect(disabled.stdout).not.toContain('B_WORKSPACE_TEMPLATE')
   const allowed = await cli(args, { ...options, cwd: a.path })
   expect(allowed.code).toBe(0)
-  expect(readFileSync(join(home, 'daemon.log'), 'utf8')).toContain(
-    'system-files B_SYSTEM B_APPEND',
-  )
+  expect(allowed.stderr).toContain('system-files B_SYSTEM B_APPEND')
   expect(allowed.stdout).toContain('B_WORKSPACE_TEMPLATE')
 })
 
@@ -1843,25 +1838,16 @@ test(
     const options = { model: `faux:${scenario('hello')}`, files }
     const skipped = await cli(['-p', 'hello'], options)
     expect(skipped.code).toBe(0)
-    expect(
-      existsSync(join(skipped.agentDir, 'daemon.log'))
-        ? readFileSync(join(skipped.agentDir, 'daemon.log'), 'utf8')
-        : '',
-    ).not.toContain('[local] loaded')
+    expect(skipped.stderr).not.toContain('[local] loaded')
     expect(skipped.stderr).toContain('[trust] Did not load')
     const approved = await cli(['-p', 'hello', '--approve'], options)
     expect(approved.code).toBe(0)
-    expect(
-      readFileSync(join(approved.agentDir, 'daemon.log'), 'utf8'),
-    ).toContain('[local] loaded')
+    expect(approved.stderr).toContain('[local] loaded')
     expect(approved.stderr).not.toContain('[trust]')
-    const before = readFileSync(join(home, 'daemon.log'), 'utf8')
     const saved = await cli(['-p', 'hello'], { ...options, cwd: project.path })
     expect(saved.code).toBe(0)
     expect(saved.stderr).not.toContain('[trust]')
-    expect(
-      readFileSync(join(home, 'daemon.log'), 'utf8').slice(before.length),
-    ).toContain('[local] loaded')
+    expect(saved.stderr).toContain('[local] loaded')
   },
   TRUST_BUDGET_MS,
 )
@@ -1921,14 +1907,12 @@ test('-e loads an extension file; --no-extensions drops built-in and discovered 
   const dir = tempDir('vela-ext-')
   const extra = join(dir.path, 'extra.ts')
   await Bun.write(extra, GREET('extra'))
-  const { code, agentDir } = await cli(
+  const { code, stderr } = await cli(
     ['-p', 'hello', '--no-extensions', '-e', extra],
     { model: `faux:${scenario('hello')}` },
   )
   expect(code).toBe(0)
-  expect(readFileSync(join(agentDir, 'daemon.log'), 'utf8')).toContain(
-    '[extra] loaded {}',
-  )
+  expect(stderr).toContain('[extra] loaded {}')
 })
 
 test('an invalid extension schema names the tool and leaves other extensions usable', async ({

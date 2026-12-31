@@ -1,10 +1,12 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   existsSync,
   lstatSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
@@ -42,11 +44,7 @@ export function checkoutBuild(path: string, tree = 'src'): Checkout {
     .sort()
   for (const file of files)
     hash.update(file).update(readFileSync(join(core, file)))
-  for (const file of [
-    'bun.lock',
-    'apps/desktop/src/main/daemon.ts',
-    'apps/desktop/vite.daemon.config.mjs',
-  ]) {
+  for (const file of ['bun.lock', 'apps/desktop/vite.cli.config.mjs']) {
     hash.update(readFileSync(join(root, file)))
   }
   return { id: digest(root), revision: hash.digest('hex').slice(0, 16) }
@@ -78,12 +76,12 @@ function checkout() {
   return null
 }
 
-export function inside(root: string, path: string) {
+function inside(root: string, path: string) {
   return path === root || path.startsWith(root + sep)
 }
 
 // Resolve existing ancestors too. A dangling link is not a missing directory.
-export function physical(path: string): string {
+function physical(path: string): string {
   const full = resolve(path)
   if (lstatSync(full, { throwIfNoEntry: false })) return realpathSync(full)
   const parent = dirname(full)
@@ -123,7 +121,7 @@ export function assertPrivateFile(path: string) {
     )
 }
 
-// Publish the binding only after acquiring the service's single-writer lock.
+// Publish the binding atomically so concurrent processes never observe a partially written marker.
 export function recordEnvironment() {
   const entry = entryEnvironment
   if (
@@ -133,9 +131,25 @@ export function recordEnvironment() {
   )
     return
   const marker = join(entry.agentDir, '.vela-environment')
-  if (!existsSync(marker))
-    writeFileSync(marker, entry.name, { mode: 0o600, flag: 'wx' })
-  else if (readFileSync(marker, 'utf8') !== entry.name)
+  assertPrivateFile(marker)
+  if (existsSync(marker)) {
+    if (readFileSync(marker, 'utf8') !== entry.name)
+      throw Error('Vela environment changed during launch. Check VELA_DIR.')
+    return
+  }
+  const staging = join(
+    entry.agentDir,
+    `.vela-environment.${process.pid}.${randomUUID()}.tmp`,
+  )
+  try {
+    writeFileSync(staging, entry.name, { mode: 0o600, flag: 'wx' })
+    renameSync(staging, marker)
+  } finally {
+    try {
+      unlinkSync(staging)
+    } catch {}
+  }
+  if (readFileSync(marker, 'utf8') !== entry.name)
     throw Error('Vela environment changed during launch. Check VELA_DIR.')
 }
 
@@ -199,6 +213,7 @@ export function selectEnvironment(
     'vela.db-wal',
     'config.json',
     'auth.json',
+    'lark.pid',
     'daemon.pid',
     'daemon.owner',
     'daemon.log',
@@ -243,7 +258,7 @@ export function selectEnvironment(
       /app\.asar(?=[\\/])/,
       'app.asar.unpacked',
     )
-    build = `${build ?? 'release'}/${digest(readFileSync(join(dir, 'daemon.mjs')))}`
+    build = `${build ?? 'release'}/${digest(readFileSync(join(dir, 'cli.mjs')))}`
   }
   entryEnvironment = { name, agentDir, root, build }
   return entryEnvironment

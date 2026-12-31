@@ -25,8 +25,6 @@ function parseBoundedInt(
   return value
 }
 
-type DaemonSubcommand = 'start' | 'stop' | 'status' | 'run' | 'transfer'
-
 export type SessionsCommand =
   | {
       action: 'list'
@@ -60,8 +58,8 @@ export class RetiredCommandError extends Error {
 export interface CliArgs {
   update?: 'check' | 'install'
   agentDir?: string
-  daemon?: DaemonSubcommand
-  daemonHelp?: boolean
+  lark?: boolean
+  larkHelp?: boolean
   sessions?: SessionsCommand
   sessionsHelp?: boolean
   setup?: boolean
@@ -120,7 +118,7 @@ export interface CliArgs {
 }
 
 export const USAGE =
-  'Usage: vela [prompt...] [-p | --mode text|json] [-c | -r | --session <id> | --fork <id>] [--export <id> [output]] [--agent-dir <dir>] [-e <extension>]... [--no-extensions] [--no-session] [--approve | --no-approve] [--model provider/id] [--thinking <level>] [--system-prompt <text|file>]... [--append-system-prompt <text|file>]... [--no-context-files] [-t <tools>] [-nt] [-xt <tools>] [--list-models [search]] [-h | --help] [-v | --version] [-- prompt...]\n       vela sessions <list | read | delete> [options]\n       vela daemon [start | stop | status | run | transfer --confirm]\n       vela update [--check]\n       vela setup [lark | hooks [--remove] [--yes] [--dry-run]]'
+  'Usage: vela [prompt...] [-p | --mode text|json] [-c | -r | --session <id> | --fork <id>] [--export <id> [output]] [--agent-dir <dir>] [-e <extension>]... [--no-extensions] [--no-session] [--approve | --no-approve] [--model provider/id] [--thinking <level>] [--system-prompt <text|file>]... [--append-system-prompt <text|file>]... [--no-context-files] [-t <tools>] [-nt] [-xt <tools>] [--list-models [search]] [-h | --help] [-v | --version] [-- prompt...]\n       vela sessions <list | read | delete> [options]\n       vela lark [--agent-dir <dir>]\n       vela update [--check]\n       vela setup [lark | hooks [--remove] [--yes] [--dry-run]]'
 
 export const SESSIONS_HELP = `vela sessions - inspect and manage standalone local Vela sessions
 
@@ -142,14 +140,19 @@ Options:
 Only standalone local Vela sessions without channel bindings are accessible.
 `
 
-export const DAEMON_HELP = `vela daemon - manage the local single-writer Vela background daemon
+export const LARK_HELP = `vela lark - run the standalone foreground Lark long-connection host
 
 Usage:
-  vela daemon start    Start the resident daemon (or report existing PID/socket)
-  vela daemon stop     Gracefully stop the resident daemon and its child jobs
-  vela daemon status   Show installation, owner, running version, PID, and socket path
-  vela daemon transfer --confirm   Switch to this installation and start the service
-  vela daemon run      Run the daemon server in the foreground (internal / systemd)
+  vela lark [--agent-dir <dir>]
+
+Options:
+  --agent-dir <dir>   Override VELA_DIR (owner data directory)
+  -h, --help          Show this help
+
+Connects to Lark over outbound WebSocket long connection, hot-reloads
+<VELA_DIR>/config.json changes, guards single-instance ownership via
+<VELA_DIR>/lark.pid, and shuts down cleanly on SIGINT/SIGTERM.
+Run \`vela setup lark\` first to configure credentials and groups.
 `
 
 /** `vela --help` (like pi's: usage, every flag, modes, examples, environment). */
@@ -158,24 +161,20 @@ export const HELP = `vela - terminal agent with pi-style extensions
 Usage:
   vela [options] [--] [prompt...]
   vela sessions <list | read | delete> [options]
+  vela lark [--agent-dir <dir>]  Run the standalone Lark group-chat host
   vela update [--check]          Review this installation or only check for updates
-  vela daemon [start | stop | status | run | transfer --confirm]
   vela setup [lark | hooks [--remove] [--yes] [--dry-run]]
-
-Daemon:
-  Local CLI invocations connect to a resident single-writer daemon on
-  <VELA_DIR>/vela-ipc.sock (auto-started on demand). Use \`vela daemon status|stop\`
-  or the \`connectRuntime()\` SDK to interact with it.
 
 Modes:
   (default)                     Interactive TUI when stdin and stdout are a terminal
   sessions <list|read|delete>   Inspect or delete standalone local Vela sessions
-  daemon [start|stop|status]    Manage the local single-writer background daemon
-  setup                         Configure a model provider interactively
+  lark                          Run the foreground Lark long-connection host
+  setup                         Configure a model provider, Lark, or hooks interactively
   -p, --print                   Run the prompts and exit; stdout gets only the last answer
                                 (also used when stdin or stdout is redirected)
   --mode <text|json>            text: like -p; json: one RuntimeEvent / StreamDelta JSON line per event
 
+Each CLI invocation runs directly against <VELA_DIR>/vela.db in a single process.
 Conversations use standalone Vela sessions only. Open Project, channel and external agent sessions in Desktop.
 
 Options:
@@ -219,10 +218,8 @@ Examples:
   # Interactive mode
   vela
 
-  # Manage the resident daemon
-  vela daemon start
-  vela daemon status
-  vela daemon stop
+  # Run the standalone Lark host in the foreground
+  vela lark
 
   # Interactive mode with an initial prompt
   vela "List all .ts files in src/"
@@ -424,8 +421,38 @@ export function parseArgs(argv: string[]): CliArgs {
   }
   if (argv[0] === 'serve') {
     throw new RetiredCommandError(
-      '`vela serve` was retired in v0.9: use `vela daemon start` (or `vela daemon status|stop`) and `connectRuntime()` instead.',
+      '`vela serve` was retired: run `vela` directly, `vela lark` for Lark group chats, or `createRuntime()` from `@glows777/vela`.',
     )
+  }
+  if (subcommandStart(argv, 'daemon') !== -1) {
+    throw new RetiredCommandError(
+      '`vela daemon` was retired in v0.15.0: `vela` now runs directly in a single process. For Lark group chats, run `vela lark`.',
+    )
+  }
+  const larkStart = subcommandStart(argv, 'lark')
+  if (larkStart !== -1) {
+    if (larkStart === 2) args.agentDir = argv[1]
+    const rest = argv.slice(larkStart + 1)
+    for (let i = 0; i < rest.length; i++) {
+      const arg = rest[i]!
+      if (arg === '-h' || arg === '--help') {
+        args.larkHelp = true
+        return args
+      }
+      if (arg === '--agent-dir') {
+        const next = rest[++i]
+        if (next === undefined) throw new Error('--agent-dir requires a value')
+        args.agentDir = next
+      } else if (arg.startsWith('-')) {
+        throw new Error(`Unknown lark option ${arg}`)
+      } else {
+        throw new Error(
+          `vela lark does not accept positional arguments: ${arg}`,
+        )
+      }
+    }
+    args.lark = true
+    return args
   }
   const sessionsStart = subcommandStart(argv, 'sessions')
   if (sessionsStart !== -1) {
@@ -478,45 +505,12 @@ export function parseArgs(argv: string[]): CliArgs {
         args.setupTarget = 'lark'
         i++
       }
-    } else if (arg === 'daemon' && !args.daemon && args.messages.length === 0) {
-      const next = argv[i + 1]
-      if (next === 'transfer') {
-        if (
-          argv[i + 2] !== '--confirm' ||
-          i + 3 !== argv.length ||
-          (i !== 0 && !(i === 2 && argv[0] === '--agent-dir'))
-        ) {
-          throw new Error(
-            'Use "vela daemon transfer --confirm" to switch to this installation and start the service.',
-          )
-        }
-        args.daemon = 'transfer'
-        i += 2
-      } else if (next === '--help' || next === '-h') {
-        args.daemonHelp = true
-        i++
-      } else if (
-        next === 'start' ||
-        next === 'stop' ||
-        next === 'status' ||
-        next === 'run'
-      ) {
-        args.daemon = next
-        i++
-      } else if (next && !next.startsWith('-')) {
-        throw new Error(
-          `Unknown daemon subcommand "${next}": expected start, stop, status, run, or transfer`,
-        )
-      } else {
-        args.daemon = 'status'
-      }
-    } else if (arg === 'serve' && !args.daemon && args.messages.length === 0) {
+    } else if (arg === 'serve' && args.messages.length === 0) {
       throw new RetiredCommandError(
-        '`vela serve` was retired in v0.9: use `vela daemon start` (or `vela daemon status|stop`) and `connectRuntime()` instead.',
+        '`vela serve` was retired: run `vela` directly, `vela lark` for Lark group chats, or `createRuntime()` from `@glows777/vela`.',
       )
     } else if (arg === '-h' || arg === '--help') {
-      if (args.daemon) args.daemonHelp = true
-      else args.help = true
+      args.help = true
     } else if (arg === '-v' || arg === '--version') args.version = true
     else if (arg === '-p' || arg === '--print') args.print = true
     else if (arg === '--agent-dir') args.agentDir = value()
@@ -524,7 +518,7 @@ export function parseArgs(argv: string[]): CliArgs {
       const mode = value()
       if (mode === 'rpc') {
         throw new RetiredCommandError(
-          '`--mode rpc` was retired in v0.9: use `connectRuntime()` from `@glows777/vela` or `--mode json` instead.',
+          '`--mode rpc` was retired: use `createRuntime()` from `@glows777/vela` or `--mode json` instead.',
         )
       }
       if (mode !== 'text' && mode !== 'json')
@@ -594,7 +588,7 @@ export function parseArgs(argv: string[]): CliArgs {
     (args.messages.length ||
       args.mode ||
       args.print ||
-      args.daemon ||
+      args.lark ||
       args.resume ||
       args.continue ||
       args.session ||
@@ -605,9 +599,6 @@ export function parseArgs(argv: string[]): CliArgs {
     throw new Error(
       'vela setup does not take a prompt, run mode or session option',
     )
-  if (args.daemon && args.messages.length > 0) {
-    throw new Error('vela daemon does not accept positional prompts')
-  }
   return args
 }
 

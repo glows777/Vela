@@ -625,11 +625,14 @@ async function packaged(appPath: string) {
     })
     assert(
       (
-        await stat(
-          resolve(resources, 'app.asar.unpacked/.vite/build/daemon.mjs'),
-        )
+        await stat(resolve(resources, 'app.asar.unpacked/.vite/build/cli.mjs'))
       ).isFile(),
-      'Packaged app unpacks daemon.mjs for bundled CLI',
+      'Packaged app unpacks cli.mjs for bundled CLI',
+    )
+    assert.equal(
+      files.some((file) => file.endsWith('/daemon.mjs')),
+      false,
+      'Packaged app does not ship retired daemon.mjs',
     )
     assert.equal(
       files.some((file) => file.endsWith('/guest.cjs')),

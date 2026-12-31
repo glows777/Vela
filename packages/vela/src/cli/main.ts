@@ -5,25 +5,13 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parentPort, workerData } from 'node:worker_threads'
-import { cliSessions } from '../daemon/cli-sessions.ts'
-import { registerBuiltinExtensionHostModules } from '../daemon/extension-host.ts'
-import {
-  getDaemonStatus,
-  startDaemon,
-  startDaemonServer,
-  stopDaemon,
-} from '../daemon/index.ts'
-import { installationStatus } from '../daemon/installation-registry.ts'
-import { resolveDaemonPaths } from '../daemon/paths.ts'
-import { STARTUP_FAILURE } from '../daemon/probe.ts'
-import { getAppVersion } from '../daemon/protocol.ts'
 import { newSessionId, resolveModel } from '../driver/diagnostics.ts'
 import type { ImageContent } from '../driver/index.ts'
-import { desktopDaemonCommand } from '../shared/desktop-installation.ts'
 import { isReleaseProject, selectEnvironment } from '../shared/environment.ts'
+import { cliSessions } from './cli-sessions.ts'
 import { formatContextFileList } from './context-display.ts'
-import { transferInstallation } from './daemon-transfer.ts'
 import { errorMessage } from './error.ts'
+import { registerBuiltinExtensionHostModules } from './extension-host.ts'
 import { readAttachments } from './files.ts'
 import {
   isStdoutClosed,
@@ -43,9 +31,9 @@ import {
 } from './runtime-client.ts'
 import {
   type CliArgs,
-  DAEMON_HELP,
   formatModelList,
   HELP,
+  LARK_HELP,
   packageVersion,
   parseArgs,
   RetiredCommandError,
@@ -56,7 +44,7 @@ import {
 import { createCliShutdownController } from './shutdown.ts'
 
 // Forge ships one unpacked CLI module and its adjacent Photon WASM. A preview
-// worker in that bundle must stop here before argument parsing or daemon startup.
+// worker in that bundle must stop here before argument parsing or runtime startup.
 if (parentPort && workerData === 'vela-image-preview') {
   await import('../shared/images/preview-worker.ts')
   await once(parentPort, 'close')
@@ -85,8 +73,8 @@ if (args.help || args.version) {
   process.stdout.write(args.help ? HELP : `${packageVersion()}\n`)
   process.exit(0)
 }
-if (args.daemonHelp) {
-  process.stdout.write(DAEMON_HELP)
+if (args.larkHelp) {
+  process.stdout.write(LARK_HELP)
   process.exit(0)
 }
 if (args.sessionsHelp) {
@@ -97,9 +85,7 @@ if (args.sessionsHelp) {
 const env = process.env
 const environment = (() => {
   try {
-    const selected = selectEnvironment(env, args.agentDir)
-    if (!args.update) resolveDaemonPaths(selected.agentDir, undefined, env)
-    return selected
+    return selectEnvironment(env, args.agentDir)
   } catch (error) {
     console.error(errorMessage(error))
     process.exit(1)
@@ -112,102 +98,20 @@ if (args.update) {
 
 const cwd = process.cwd()
 const { agentDir } = environment
-registerBuiltinExtensionHostModules({ startDaemonServer })
+registerBuiltinExtensionHostModules()
 
-if (args.daemon) {
+if (args.lark) {
   const logger = createConsoleLogger({
     debug: env.VELA_DEBUG === '1',
     stderr: true,
   })
-  if (args.daemon === 'run') {
-    let resolveClosed!: () => void
-    let closedReason = 'dispose'
-    const closed = new Promise<void>((resolvePromise) => {
-      resolveClosed = resolvePromise
-    })
-    try {
-      await startDaemonServer({
-        agentDir,
-        hostEnv: env,
-        logger,
-        onClosed: (reason) => {
-          closedReason = reason
-          resolveClosed()
-        },
-      })
-      await closed
-      process.exit(closedReason === 'shutdown_timeout' ? 1 : 0)
-    } catch (error) {
-      console.error(
-        `${STARTUP_FAILURE} with Vela ${getAppVersion()} (${process.argv[1] ?? process.execPath}): ${errorMessage(error)}`,
-      )
-      process.exit(1)
-    }
+  const { runLarkCommand } = await import('./lark-command.ts')
+  try {
+    process.exit(await runLarkCommand({ agentDir, hostEnv: env, logger }))
+  } catch (error) {
+    console.error(errorMessage(error))
+    process.exit(1)
   }
-  if (args.daemon === 'transfer') {
-    try {
-      const target = await transferInstallation(
-        resolveDaemonPaths(agentDir).agentDir,
-        (await import('../updates/coordinator.ts')).runUpdate,
-      )
-      await writeStdout(
-        `Vela daemon owner: ${target.kind} ${target.root} (core ${target.version})\n`,
-      )
-      process.exit(0)
-    } catch (error) {
-      console.error(errorMessage(error))
-      process.exit(1)
-    }
-  }
-  if (args.daemon === 'start') {
-    const hello = await startDaemon({
-      agentDir,
-      hostEnv: env,
-      daemonCommand: desktopDaemonCommand(),
-    }).catch((error: unknown) => {
-      // The launcher's error already carries the daemon's own startup message (bad config, etc.)
-      console.error(errorMessage(error))
-      process.exit(1)
-    })
-    await writeStdout(
-      `Vela daemon running (pid ${hello.pid}, socket ${hello.socketPath})\n`,
-    )
-    process.exit(0)
-  }
-  if (args.daemon === 'stop') {
-    const stopped = await stopDaemon({ agentDir, hostEnv: env })
-    await writeStdout(
-      stopped ? 'Vela daemon stopped\n' : 'Vela daemon is not running\n',
-    )
-    process.exit(0)
-  }
-  const status = await getDaemonStatus({ agentDir, hostEnv: env }).catch(
-    (error: unknown) => {
-      console.error(errorMessage(error))
-      process.exit(1)
-    },
-  )
-  await writeStdout(
-    `Environment: ${environment.name}\nDirectory: ${status.agentDir}\nCommand core: ${getAppVersion()}\n${installationStatus(status.agentDir)}`,
-  )
-  if (status.running) {
-    await writeStdout(
-      `Vela daemon running (pid ${status.pid}, version ${status.appVersion}, socket ${status.socketPath})\n`,
-    )
-    await writeStdout(`Service build: ${status.build ?? status.appVersion}\n`)
-    if (status.channels?.length) {
-      const summary = status.channels
-        .map(
-          (ch) =>
-            `${ch.name}:${ch.connected ? 'connected' : ch.enabled ? 'disconnected' : 'disabled'}${ch.error ? ` (${ch.error})` : ''}`,
-        )
-        .join(', ')
-      await writeStdout(`Channels: ${summary}\n`)
-    }
-  } else {
-    await writeStdout(`Vela daemon stopped (socket ${status.socketPath})\n`)
-  }
-  process.exit(0)
 }
 
 if (args.setupTarget === 'hooks') {
@@ -338,7 +242,6 @@ let runtime: Awaited<ReturnType<typeof openCliRuntime>> | undefined
 let activeSessionId: string | undefined
 let probeSessionId: string | undefined
 let clearSessionOverrides: (() => Promise<void>) | undefined
-let disconnectListener: ((error: Error) => void) | undefined
 const shutdown = createCliShutdownController({
   stopActiveRun: async (reason) => {
     if (activeSessionId && runtime) {
@@ -355,9 +258,7 @@ const shutdown = createCliShutdownController({
     await runtime?.dispose().catch(() => {})
   },
   onError: (message) => {
-    const context = activeSessionId
-      ? ` (session ${activeSessionId}; check "vela daemon status" or stop the session manually)`
-      : ''
+    const context = activeSessionId ? ` (session ${activeSessionId})` : ''
     console.error(`${message}${context}`)
   },
   exitProcess: (code) => {
@@ -375,7 +276,7 @@ try {
     hostEnv: env,
     noSession: args.noSession,
     logger,
-    onDisconnect: (err) => disconnectListener?.(err),
+    recover: false,
   })
 
   if (mode !== 'interactive') {
@@ -560,6 +461,11 @@ try {
         messages,
         images: attachments.images,
         mode: mode === 'json' ? 'json' : 'text',
+        onBeforePrompt: args.noSession
+          ? undefined
+          : async () => {
+              await runtime!.recover()
+            },
       })
       await exit(code)
     } finally {
@@ -567,7 +473,6 @@ try {
     }
   } else {
     const { runInteractive } = await import('./interactive.ts')
-    const { openReconnectSocket } = await import('./tui-connection.ts')
     const projectConfigPath = join(cwd, '.vela', 'config.json')
     await runInteractive({
       runtime,
@@ -610,15 +515,6 @@ try {
       agentDir,
       offline,
       attachLogger: interactiveLogger?.attach,
-      reconnect: args.noSession
-        ? undefined
-        : openReconnectSocket(agentDir, env),
-      registerDisconnectHandler: (handler) => {
-        disconnectListener = handler
-        return () => {
-          if (disconnectListener === handler) disconnectListener = undefined
-        }
-      },
       setupOnly: args.setup,
       setupTarget: args.setupTarget,
       noSession: args.noSession,

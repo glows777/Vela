@@ -1,5 +1,5 @@
-import { cliSessions } from '../../daemon/cli-sessions.ts'
 import type { CliSessionInspection } from '../../driver/runtime-types.ts'
+import { cliSessions } from '../cli-sessions.ts'
 import type { CliSessionClient } from '../runtime-client.ts'
 import {
   type DialogHost,

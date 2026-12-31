@@ -1,5 +1,14 @@
 # Upgrading Vela
 
+## Retired daemon IPC, single-process CLI, and standalone `vela lark` (v0.15.0)
+
+The heavy multi-client Unix-socket `daemon/` IPC server/client and Electron Desktop `daemon.mjs` bundle were retired from `@glows777/vela` and `apps/desktop` (`v0.15.0` Wave 2 · Slice 2.4):
+
+- **Single-process `vela` CLI/TUI**: `vela`, `vela -p`, `vela --mode json`, and `vela sessions` now open `<VELA_DIR>/vela.db` directly in-process over SQLite WAL (`ignoredChannels: ['lark']`) with zero background daemon processes. Cross-process PID liveness in `isOwnerLive()` ensures concurrent `vela` CLI runs and `vela lark` never interrupt each other's live runs or background jobs, while `SIGKILL`'d processes are recovered immediately.
+- **Standalone `vela lark` host**: Replace `vela daemon start` / `vela daemon run` with `vela lark [--agent-dir <dir>]` (foreground process with single-instance `<VELA_DIR>/lark.pid` lock, hot `config.json` reload, and graceful `SIGINT`/`SIGTERM` shutdown; see [Deploy `vela lark`](deploy.md)). `vela daemon` now exits with code 2 and migration guidance.
+- **Root SDK convergence (`@glows777/vela`)**: Remove usage of `connectRuntime`, `getDaemonStatus`, `startDaemon`, `stopDaemon`, `startDaemonServer`, `DaemonAlreadyRunningError`, `ConnectRuntimeOptions`, `DaemonOptions`, `DaemonServerHandle`, `DaemonServerOptions`, `DaemonStatus`, `DaemonHello`, `StartDaemonOptions`, `StopDaemonOptions`, `VelaRuntime.settings`, and `RuntimeSettings*` types. Use `createRuntime()` directly in process.
+- **Simplified single-app self-update**: `vela update` upgrades global npm/Bun CLI installs directly through their package manager without daemon transfer or protocol regex parsing; Desktop in-app updates keep Ed25519 signature verification and atomic rollback while pinning `DESKTOP_UPDATE_PROTOCOL_VERSION = 14` in signed feeds for backward compatibility with already-installed Desktop releases. Desktop Forge bundles no longer ship `daemon.mjs` or `guest.cjs`, while `cli.mjs` and **Settings → Integrations → Command line** remain intact.
+
 ## Retired Core Projects subsystem and Schema v5 migration
 
 The legacy Core SQLite `projects` subsystem was retired from `@glows777/vela` and `lark/` group state was decoupled onto `channel_bindings` and `sessions` (`v0.15.0` Wave 2 · Slice 2.3):
@@ -19,7 +28,7 @@ Built-in Docker sandbox execution environments (`environments` in `config.json`,
 - Remove any top-level `"environments"` block from `~/.vela/config.json` (and any per-chat `environment` field from `lark.chats`). Configuring top-level `"environments"` in user `config.json` now fails loudly at config load with a migration error.
 - Existing `~/.vela/vela.db` databases remain at `SCHEMA_VERSION = 4` in this slice and open without schema migration. Historical sessions whose saved `location` points to a non-local environment remain inspectable in SQLite, while opening/running turns or writing blobs against a non-local environment fails loudly with an actionable error.
 - SDK consumers should remove usage of `EnvironmentRegistry`, `EnvironmentRegistryOptions`, `HostAssetCatalog`, `OwnerEnvironment`, `OwnerEnvironmentInput`, `CreateRuntimeOptions.environments`, `TestVelaOptions.environments`, `VelaRuntime.environments` (`list`, `save`, `delete`, `restart`, `catalog`), and `VelaSettings.environments`. Local host execution (`createLocalExecutionEnv`, `ExecutionEnv`, `mcp/`, `vela` CLI/TUI, and `lark/`) remains intact.
-- `docs/docker.md`, `scripts/build-docker-guest.ts`, `guest.cjs` packaging in `apps/desktop`, and the Docker integration suites in `.github/workflows/ci-required.yml` are removed (keeping only a minimal zero-Docker `integrations` placeholder until removed from GitHub Ruleset `#27524316`). For host isolation, run `vela daemon` under a dedicated OS user, container, or VM (see [Deploy](deploy.md) and [Security](security.md)).
+- `docs/docker.md`, `scripts/build-docker-guest.ts`, `guest.cjs` packaging in `apps/desktop`, and the Docker integration suites in `.github/workflows/ci-required.yml` are removed (keeping only a minimal zero-Docker `integrations` placeholder until removed from GitHub Ruleset `#27524316`). For host isolation, run `vela lark` under a dedicated OS user, container, or VM (see [Deploy](deploy.md) and [Security](security.md)).
 
 ## Retired Core worktrees, webhooks, subscriptions, and legacy host glue
 
@@ -44,22 +53,22 @@ Legacy headless external drivers (`claude-code`, `codex`, and `pi`) were retired
 
 `mcpServers.<name>.timeout` now uses milliseconds for stdio, Streamable HTTP and legacy SSE. Multiply values previously set in seconds by 1000 in user and trusted project `config.json` files and any code that constructs `McpServerConfig` values. For example, change `"timeout": 30` to `"timeout": 30000`. Leave values already written in milliseconds by Magpie unchanged. Omitting `timeout` still gives 60 seconds. Vela reads the number as written and does not modify configuration files. See [MCP connections](mcp.md#connections) for timeout and cancellation behavior.
 
-## Coordinated service updates
+## Single-app self-updates
 
-An explicit update waits for the services managed by that installation, including services using other data directories. You can cancel while waiting. A timeout defers the update without terminating a job. During the handoff a new request may ask you to reconnect and retry. Vela preserves accepted input, pending approvals and schedules in each directory's database. Events that have not reached Vela depend on the channel's delivery guarantees.
+Desktop and standalone CLI updates coordinate only the invoked installation. You can cancel while preparing. Vela preserves accepted input, pending approvals and schedules in each directory's database. Events that have not reached Vela depend on the channel's delivery guarantees.
 
-The one-shot updater records progress in `~/.local/state/vela/updates/operations.db`. If the updater exits unexpectedly, check the installed version and the running services separately. Recovery checks the installed release before restarting services. If the release or database compatibility is uncertain, follow the reported repair guidance. Automatic rollback only changes installation files and never restores a database snapshot.
+The updater records Desktop update progress in `~/.local/state/vela/updates/operations.db`. If the updater exits unexpectedly, recovery verifies the installed target before reporting completion. Automatic rollback only changes installation files and never restores a database snapshot.
 ## Updating Desktop
 
-Use **Vela → Check for Updates…** on macOS, **Help → Check for Updates…** on Linux, or **Settings → About & Data**. The bundled `vela update` opens the same confirmation. Its `vela update --check` prints the available Desktop version without opening the window or starting a service. An independently installed CLI has its own update path.
+Use **Vela → Check for Updates…** on macOS, **Help → Check for Updates…** on Linux, or **Settings → About & Data**. The bundled `vela update` opens the same confirmation. Its `vela update --check` prints the available Desktop version without opening the window. An independently installed CLI has its own update path.
 
-Desktop checks its release channel at startup when online and caches the result for a day. Turn off **Automatically check for updates** in **Settings → About & Data** to use manual checks only. Select the quiet sidebar notice to review the target, release notes, and bundled Core. **Update and restart when idle** confirms once. Vela verifies the signed download and waits for services owned by this installation to finish active work. Close the window to keep waiting or choose **Cancel update** before the switch begins.
+Desktop checks its release channel at startup when online and caches the result for a day. Turn off **Automatically check for updates** in **Settings → About & Data** to use manual checks only. Select the quiet sidebar notice to review the target, release notes, and bundled Core. **Update and restart** confirms once. Vela verifies the signed download, saves drafts, replaces the app bundle, and relaunches.
 
-Save open editors before the switch. Vela checks again after the idle wait, before stopping any services. During the restart Vela temporarily saves session selection in a private file in Desktop user data. It encrypts unsent messages, attachment drafts and approval replies using the operating system’s secure storage. If that storage is unavailable, unlock it or save your drafts elsewhere and clear them before retrying. It removes that file after the new window connects. Update restarts skip the ordinary stop-on-quit preference. The service version can differ from bundled Core when another installation manages it.
+Save open editors before the switch. During the restart Vela temporarily saves session selection in a private file in Desktop user data. It encrypts unsent messages, attachment drafts and approval replies using the operating system’s secure storage. If that storage is unavailable, unlock it or save your drafts elsewhere and clear them before retrying. It removes that file after the new window connects.
 
 For the first upgrade from a version without this feature, follow the [Mac instructions](#personal-mac-installation) or extract the Linux archive. Keep a dedicated, user-owned `Vela.app` or `Vela-linux-x64` in a writable folder. An app running off the mounted DMG, a renamed Linux directory or a system-managed installation may require manual replacement. Keep other files outside the application directory.
 
-If verification fails, check connectivity and use **Retry**. If the new window does not open, launch Vela manually and check About and `vela daemon status`. A successful file installation can still leave a service needing attention. An interrupted directory swap may leave the old application in a hidden `.vela-update-*/previous` beside its installation. Keep those files until you verify the active build and service. Follow the database recovery guidance below before considering an older build.
+If verification fails, check connectivity and use **Retry**. If the new window does not open, launch Vela manually and check About. An interrupted directory swap may leave the old application in a hidden `.vela-update-*/previous` beside its installation. Keep those files until you verify the active build. Follow the database recovery guidance below before considering an older build.
 
 ### Personal Mac installation
 
@@ -78,19 +87,21 @@ Before a writable open migrates an existing database, Vela saves a consistent SQ
 
 To try a checkout alongside a release, clear inherited directory and socket overrides and run `bun run start`. [Vela Dev](cli.md#development-and-verification) selects a separate directory before opening any database. It does not migrate or copy your release data.
 
-If an older CLI reports a newer schema, use the Vela build that performed the migration or install a release that supports the reported version. To return to the older CLI, stop the daemon and close other processes using the database. Move `vela.db` and any `vela.db-wal` and `vela.db-shm` files together to a safe directory, then copy a compatible pre-upgrade backup into place as `vela.db` with owner-only permissions. Changes made after the snapshot are available only in the newer database.
+If an older CLI reports a newer schema, use the Vela build that performed the migration or install a release that supports the reported version. To return to the older CLI, stop `vela lark` and close other processes using the database. Move `vela.db` and any `vela.db-wal` and `vela.db-shm` files together to a safe directory, then copy a compatible pre-upgrade backup into place as `vela.db` with owner-only permissions. Changes made after the snapshot are available only in the newer database.
 
 ## Updating an existing installation
 
-Check `vela --help` first. Older CLIs can send `update` as a prompt. For the first transition, let active work finish, stop affected services through their owner and use the original installer. For a global npm install use `npm install -g @glows777/vela@latest`. For a Bun global use `bun add -g @glows777/vela@latest`. Older Desktop builds require the updated application package. Check `command -v vela` and `vela --version` before restarting services.
+Check `vela --help` first. For a global npm install use `vela update` or `npm install -g @glows777/vela@latest`. For a Bun global use `vela update` or `bun add -g @glows777/vela@latest`. For a pnpm global use `pnpm add -g @glows777/vela@latest` with its original prefix. Older Desktop builds require the updated application package. Check `command -v vela` and `vela --version` after updating.
 
-Once the [update commands](cli.md#updating-vela) are available, choose the entry you want to upgrade. The bundled CLI updates Desktop and its bundled Core together. Independent global installs stay separate. If the command selected by `PATH` points elsewhere, put the intended installation's `bin` directory first and retry. A project dependency stays under its project's package manager. Run temporary commands again with the desired version. For a pnpm global use `pnpm add -g @glows777/vela@latest` with its original prefix. Rebuild source checkouts and use the external manager for externally supervised services.
+Once the [update commands](cli.md#updating-vela) are available, choose the entry you want to upgrade. The bundled CLI opens Desktop to update Desktop and its bundled Core together. Independent global installs stay separate. If the command selected by `PATH` points elsewhere, put the intended installation's `bin` directory first and retry. A project dependency stays under its project's package manager. Run temporary commands again with the desired version. Rebuild source checkouts and restart any externally supervised `vela lark` service after updating.
 
-On macOS and Linux the standalone updater checks the registry's stable release, pins its version and SHA-512 integrity, and prepares both the target and the previous release before service handoff. The registry must serve both versions. npm uses the verified archive and original prefix. Bun uses an exact registry dependency and checks its text lockfile against the verified digest. Both managers run with lifecycle scripts disabled. Keep the registry reachable until installation finishes.
+On macOS and Linux the standalone CLI updater checks the registry's stable release, pins its version and SHA-512 integrity, and invokes npm or Bun with lifecycle scripts disabled. Keep the registry reachable until installation finishes. Never replace a newer database with an older snapshot merely to match the CLI.
 
-The shared coordinator waits for affected services to become idle. Only previously running services should restart. Check the installed version and the service switch result separately. If a switch fails, follow the reported recovery instructions before retrying. Never replace a newer database with an older snapshot merely to match the CLI.
+## Historical notes (v0.9–v0.14)
 
-## Upgrading a shared daemon
+*(The daemon IPC notes below apply only to pre-v0.15.0 releases prior to the single-process CLI and `vela lark` cutover.)*
+
+### Upgrading a shared daemon
 
 CLI, SDK and Desktop reuse a verified daemon when the protocol matches. Vela 0.12.1 and 0.12.2 use protocol v10. Clients built with workspace history require v11 and leave an older daemon running on mismatch. Updating a client leaves the running version and its jobs in place. For a protocol mismatch, use a compatible client until you can restart the service. For an unavailable operation, update the service before using that feature.
 

@@ -12,7 +12,6 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { stopDaemon } from '@glows777/vela'
 import { _electron } from 'playwright'
 import { version } from '../../../packages/vela/package.json'
 
@@ -107,16 +106,32 @@ try {
   run(['--unknown-option'], '', 2)
   run(['@missing.txt'], '', 1)
   assert(!existsSync(join(agentDir, 'vela.db')))
+  assert(
+    !existsSync(
+      join(
+        root,
+        mac ? 'Contents/Resources' : 'resources',
+        'app.asar.unpacked/.vite/build/daemon.mjs',
+      ),
+    ),
+    'Packaged app must not ship retired daemon.mjs',
+  )
   const first = run(['-p', '--session', 'terminal-test'], 'piped prompt')
   assert.match(first.stdout, /Vela demo model/)
-  assert.match(run(['daemon', 'status']).stdout, /running/)
-  run(['daemon', 'stop'])
+  assert(!existsSync(join(agentDir, 'daemon.pid')))
+  assert.match(run(['daemon', 'status'], '', 2).stderr, /retired/i)
   const foreign = '#!/bin/sh\necho independent\n'
   mkdirSync(bin, { recursive: true })
   writeFileSync(launcher, foreign, { mode: 0o755 })
+  const profile = join(home, 'profile')
+  mkdirSync(profile, { recursive: true })
+  writeFileSync(
+    join(profile, 'desktop-preferences.json'),
+    JSON.stringify({ locale: 'en' }),
+  )
   const desktop = await _electron.launch({
     executablePath,
-    args: [`--user-data-dir=${join(home, 'profile')}`],
+    args: [`--user-data-dir=${profile}`],
     env: { ...env, ...display },
     chromiumSandbox: true,
     timeout: 30000,
@@ -126,13 +141,13 @@ try {
     page.setDefaultTimeout(12000)
     const button = (name: string) =>
       page.getByRole('button', { name, exact: true })
-    await button('Settings').click()
-    await page.getByText('Command line', { exact: true }).waitFor()
+    await page.getByRole('button', { name: /^Settings/ }).click()
+    await button('Integrations').click()
+    await page.getByText('Terminal launcher', { exact: true }).waitFor()
     assert.equal(
       (await page.evaluate(() => window.vela.settings())).folder,
       agentDir,
     )
-    await page.getByText('Bundled command', { exact: true }).waitFor()
     assert.equal(run(['--version']).stdout.trim(), 'independent')
     assert.equal(readFileSync(launcher, 'utf8'), foreign)
     assert.equal(await button('Install launcher').count(), 0)
@@ -141,8 +156,7 @@ try {
     await button('Install launcher').click()
     await button('Remove launcher').waitFor()
     assert.equal(run(['--version']).stdout.trim(), version)
-    // Single-core Desktop cold start spawns zero vela daemon processes; CLI starts on demand.
-    assert.match(run(['daemon', 'status']).stdout, /not running/i)
+    assert.match(run(['lark', '--help']).stdout, /vela lark/)
     const json = run([
       '--mode',
       'json',
@@ -150,8 +164,6 @@ try {
       'terminal-test',
       'second prompt',
     ]).stdout
-    const before = run(['daemon', 'status']).stdout
-    assert.match(before, /running/)
     assert(
       json
         .trim()
@@ -174,7 +186,7 @@ try {
     )
     assert.match(run(['-p', '-e', 'my extension.ts', '/ping']).stderr, /pong/)
     await interactive()
-    assert.equal(run(['daemon', 'status']).stdout, before)
+    assert(!existsSync(join(agentDir, 'daemon.pid')))
     await button('Remove launcher').click()
     await button('Install launcher').waitFor()
     assert(!existsSync(launcher))
@@ -182,11 +194,7 @@ try {
   } finally {
     await desktop.close()
   }
-  run(['daemon', 'stop'])
-  run(['daemon', 'start'])
-  run(['daemon', 'stop'])
   console.log('Packaged CLI and Desktop terminal integration passed.')
 } finally {
-  await stopDaemon({ agentDir, hostEnv: env })
   rmSync(home, { recursive: true, force: true })
 }

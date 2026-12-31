@@ -7,10 +7,6 @@ import { keyLabel } from './editor.ts'
 const TUI_COMMANDS = [
   { name: 'update', description: 'Review an update for this installation' },
   { name: 'new', description: 'Start a new session' },
-  {
-    name: 'reconnect',
-    description: 'Reconnect to the daemon, starting it if needed',
-  },
   { name: 'resume', description: 'Resume a saved session' },
   { name: 'name', description: 'Set the session name' },
   {

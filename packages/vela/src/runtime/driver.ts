@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isPidAlive } from '../shared/process.ts'
 import type {
   AgentErrorKind,
   ModelSpec,
@@ -63,16 +64,6 @@ export function assertSafePathSegment(value: string, label: string): void {
   }
 }
 
-function isPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === 'EPERM'
-  }
-}
-
 export function isOwnerLive(
   ownerToken: string | null,
   activeOwners: ReadonlySet<string> = new Set(),
@@ -80,6 +71,10 @@ export function isOwnerLive(
   if (!ownerToken) return false
   const [prefix, pidText] = ownerToken.split(':')
   if (prefix === PROCESS_OWNER_PREFIX) {
+    const pid = Number(pidText)
+    if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) {
+      return isPidAlive(pid)
+    }
     return LIVE_PROCESS_OWNERS.has(ownerToken) || activeOwners.has(ownerToken)
   }
   return isPidAlive(Number(pidText))

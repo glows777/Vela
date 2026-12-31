@@ -3,19 +3,13 @@ import {
   beforeEach,
   expect,
   setDefaultTimeout,
-  spyOn,
   test,
 } from 'bun:test'
 import { EventEmitter, once } from 'node:events'
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import {
-  connectRuntime,
-  DAEMON_PROTOCOL_VERSION,
-  getDaemonStatus,
-  startDaemonServer,
-  stopDaemon,
-} from '../../packages/vela/src/daemon/index.ts'
+import { createRuntime } from '@glows777/vela'
+import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import {
   createFauxModel,
   fauxError,
@@ -43,21 +37,62 @@ afterEach(async () => {
   const panes = await Promise.allSettled(
     closePanes.splice(0).map((close) => close()),
   )
-  await stopDaemon({
-    agentDir: join(sandbox.path, 'data'),
-    hostEnv: {},
-    timeoutMs: 3000,
-  })
   const failed = panes.find((result) => result.status === 'rejected')
   if (failed) throw failed.reason
   sandbox.cleanup()
 })
 
 function enableQuestions() {
+  mkdirSync(join(sandbox.path, 'data'), { recursive: true })
   return Bun.write(
     join(sandbox.path, 'data/config.json'),
     JSON.stringify({ extensions: ['builtin:collaboration'] }),
   )
+}
+
+function writeScenario(name: string, responses: unknown[]): string {
+  const path = join(sandbox.path, `${name}.json`)
+  writeFileSync(path, JSON.stringify({ responses }))
+  return `faux:${path}`
+}
+
+function readDbEvents(sessionId: string) {
+  const db = openDatabase({
+    path: join(sandbox.path, 'data', 'vela.db'),
+    readonly: true,
+  })
+  try {
+    return db
+      .all<{ type: string; payload_json: string }>(
+        'SELECT type, payload_json FROM events WHERE session_id = ? ORDER BY seq ASC',
+        sessionId,
+      )
+      .map((row) => ({ type: row.type, ...JSON.parse(row.payload_json) }))
+  } finally {
+    db.close()
+  }
+}
+
+function readDbUserMessages(sessionId: string): string[] {
+  const db = openDatabase({
+    path: join(sandbox.path, 'data', 'vela.db'),
+    readonly: true,
+  })
+  try {
+    return db
+      .all<{ content_json: string }>(
+        "SELECT content_json FROM vela_messages WHERE session_id = ? AND role = 'user' ORDER BY seq ASC",
+        sessionId,
+      )
+      .map((row) => {
+        const parsed = JSON.parse(row.content_json) as { content: unknown }
+        return typeof parsed.content === 'string'
+          ? parsed.content
+          : JSON.stringify(parsed.content)
+      })
+  } finally {
+    db.close()
+  }
 }
 
 function launch(args: string[], model = 'mock', preload?: string) {
@@ -119,11 +154,31 @@ function launch(args: string[], model = 'mock', preload?: string) {
   }
 }
 
+async function openPane(id: string, model: string, preload?: string) {
+  const pane = launch(['--session', id], model, preload)
+  await pane.waitFor(QUERY)
+  pane.write('\x1b]7501;?\x07')
+  await pane.waitFor(report('idle'))
+  return pane
+}
+
+async function resumePane(pane: ReturnType<typeof launch>, id: string) {
+  const from = pane.output().length
+  pane.write('/resume\r')
+  await pane.waitFor(`${id} ·`, from)
+  pane.write('\r')
+  await pane.waitFor(` · session ${id}`, from)
+  return from
+}
+
 test.skipIf(process.platform === 'win32')(
   'OSC 7501 replies split across PTY writes preserve keys on both sides of the reply',
   async () => {
-    const model = await startBashFixture()
-    const pane = launch(['--session', 'status-handshake'], '')
+    const model = writeScenario('bash', [
+      fauxToolCall('bash', { command: 'echo Hello from bash!' }),
+      fauxText('Hello from bash!'),
+    ])
+    const pane = launch(['--session', 'status-handshake'], model)
     await pane.waitFor(QUERY)
     // A late reply still enables reporting after the original one-second probe window.
     await Bun.sleep(1200)
@@ -149,75 +204,21 @@ test.skipIf(process.platform === 'win32')(
       'done:app=vela',
       'clear',
     ])
-    expect(model.calls[0]?.lastUserText).toBe('test bash')
+    expect(readDbUserMessages('status-handshake')).toEqual(['test bash'])
   },
 )
-
-async function startBashFixture() {
-  const model = createFauxModel({
-    responses: [
-      fauxToolCall('bash', { command: 'echo Hello from bash!' }),
-      (request) => fauxText(String(request.toolResults[0]?.output)),
-    ],
-  })
-  const daemon = await startDaemonServer({
-    agentDir: join(sandbox.path, 'data'),
-    hostEnv: { PATH: process.env.PATH },
-    registerSignalHandlers: false,
-    defaultModel: model,
-  })
-  closePanes.push(() => daemon.close())
-  return model
-}
-
-async function openPane(id: string, model = '', preload?: string) {
-  const pane = launch(['--session', id], model, preload)
-  await pane.waitFor(QUERY)
-  pane.write('\x1b]7501;?\x07')
-  await pane.waitFor(report('idle'))
-  return pane
-}
-
-async function startExternalDefault() {
-  const agentDir = join(sandbox.path, 'data')
-  const marker = join(sandbox.path, 'launched')
-  mkdirSync(agentDir, { recursive: true })
-  writeFileSync(
-    join(agentDir, 'config.json'),
-    JSON.stringify({
-      defaultDriver: 'custom-ext',
-    }),
-  )
-  const daemon = await startDaemonServer({
-    agentDir,
-    hostEnv: { VELA_OFFLINE: '1' },
-    registerSignalHandlers: false,
-    defaultModel: createFauxModel({
-      responses: [fauxText('Standalone answer')],
-    }),
-  })
-  daemon.runtime.registerDriver({
-    name: 'custom-ext',
-    capabilities: {
-      approval: false,
-      steer: false,
-      recovery: 'turn',
-      executionEnv: 'self',
-    },
-    runTurn: async () => {
-      writeFileSync(marker, 'launched')
-      return { status: 'completed' }
-    },
-  })
-  closePanes.push(() => daemon.close())
-  return { runtime: daemon.runtime, marker }
-}
 
 test.skipIf(process.platform === 'win32')(
   'TUI new, clone and fork stay standalone with an external owner default',
   async () => {
-    const { runtime, marker } = await startExternalDefault()
-    const pane = await openPane('first')
+    const agentDir = join(sandbox.path, 'data')
+    mkdirSync(agentDir, { recursive: true })
+    writeFileSync(
+      join(agentDir, 'config.json'),
+      JSON.stringify({ defaultDriver: 'custom-ext' }),
+    )
+    const model = writeScenario('standalone', [fauxText('Standalone answer')])
+    const pane = await openPane('first', model)
     pane.write('Hello\r')
     await pane.waitFor('Standalone answer')
     await pane.waitFor(report('done'))
@@ -231,116 +232,138 @@ test.skipIf(process.platform === 'win32')(
     const from = pane.output().length
     pane.write('/new\r')
     await pane.waitFor(' · session ', from)
-    const sessions = await runtime.sessions.list()
-    expect(sessions).toHaveLength(4)
-    for (const session of sessions)
-      expect(session).toMatchObject({
-        driver: 'vela',
-        kind: 'chat',
-      })
-    expect(sessions.filter((s) => s.parentSessionId)).toHaveLength(2)
-    expect(existsSync(marker)).toBe(false)
+    pane.write('\x04')
+    expect(await pane.exited).toBe(0)
+    const db = openDatabase({ path: join(agentDir, 'vela.db'), readonly: true })
+    try {
+      const sessions = db.all<{
+        driver: string
+        kind: string
+        parent_session_id: string | null
+      }>('SELECT driver, kind, parent_session_id FROM sessions')
+      expect(sessions).toHaveLength(4)
+      for (const session of sessions)
+        expect(session).toMatchObject({ driver: 'vela', kind: 'chat' })
+      expect(sessions.filter((s) => s.parent_session_id)).toHaveLength(2)
+    } finally {
+      db.close()
+    }
   },
 )
 
 test.skipIf(process.platform === 'win32')(
   'TUI rejects blank channel and external sessions before configuration',
   async () => {
-    const { runtime, marker } = await startExternalDefault()
-    await runtime.sessions.create({ id: 'external' })
-    await runtime.sessions.create({ id: 'bound', driver: 'vela' })
-    await runtime.bindings.upsert({
-      sessionId: 'bound',
-      channel: 'fixture',
-      kind: 'direct',
-      externalId: 'dm',
+    const agentDir = join(sandbox.path, 'data')
+    const runtime = createRuntime({
+      agentDir,
+      hostEnv: { VELA_OFFLINE: '1' },
+      mcp: false,
+      defaultModel: createFauxModel({ responses: [fauxText('ok')] }),
     })
-    const configure = spyOn(runtime.sessions, 'configure')
+    runtime.registerDriver({
+      name: 'custom-ext',
+      capabilities: {
+        approval: false,
+        steer: false,
+        recovery: 'turn',
+        executionEnv: 'self',
+      },
+      runTurn: async () => ({ status: 'completed' }),
+    })
+    try {
+      await runtime.ready()
+      await runtime.sessions.create({ id: 'external', driver: 'custom-ext' })
+      await runtime.sessions.create({ id: 'bound', driver: 'vela' })
+      await runtime.bindings.upsert({
+        sessionId: 'bound',
+        channel: 'fixture',
+        kind: 'direct',
+        externalId: 'dm',
+      })
+    } finally {
+      await runtime.dispose()
+    }
     for (const id of ['external', 'bound']) {
       const pane = launch(['--session', id, 'hello'])
       await pane.waitFor(`Session ${id} is unavailable in the CLI`)
       expect(await pane.exited).toBe(1)
     }
-    expect(configure).not.toHaveBeenCalled()
-    expect(existsSync(marker)).toBe(false)
   },
 )
 
-async function resumePane(pane: ReturnType<typeof launch>, id: string) {
-  const from = pane.output().length
-  pane.write('/resume\r')
-  await pane.waitFor(`${id} ·`, from)
-  pane.write('\r')
-  await pane.waitFor(` · session ${id}`, from)
-  return from
-}
-
 test.skipIf(process.platform === 'win32')(
-  'each pane reports its displayed session, including a resumed wait and its outcome',
+  'TUI reports blocked, working, done, idle, error and clear transitions, including a resumed wait',
   async () => {
     await enableQuestions()
-    const daemon = await startDaemonServer({
-      agentDir: join(sandbox.path, 'data'),
+    const agentDir = join(sandbox.path, 'data')
+    const runtime = createRuntime({
+      agentDir,
       hostEnv: { PATH: process.env.PATH, VELA_OFFLINE: '1' },
-      registerSignalHandlers: false,
+      mcp: false,
       defaultModel: createFauxModel({
         responses: [
           fauxToolCall('wait_for_input', { reason: 'Choose a color' }),
           fauxText('Which color?'),
-          fauxText('Color saved'),
-          fauxHang('Holding the run'),
-          fauxError('400 Requested fixture failure'),
         ],
       }),
     })
     try {
+      await runtime.ready()
       for (const id of ['status-a', 'status-b']) {
-        await daemon.runtime.sessions.create({
+        await runtime.sessions.create({
           id,
           location: { environment: 'local', cwd: sandbox.path },
         })
       }
-      const paneA = await openPane('status-a')
-      const paneB = await openPane('status-b')
-      paneB.write('Ask for a color\r')
-      await paneB.waitFor('[Waiting for input] Choose a color')
-      await paneB.waitFor(report('blocked'))
-      expect(paneB.output().split(report('blocked'))).toHaveLength(2)
-      expect(paneA.output()).not.toContain(report('working'))
-      expect(paneA.output()).not.toContain(report('blocked'))
-
-      let from = await resumePane(paneA, 'status-b')
-      await paneA.waitFor(report('blocked'), from)
-      paneB.write('Blue\r')
-      await paneA.waitFor(report('working'), from)
-      await paneA.waitFor(report('done'), from)
-
-      from = paneA.output().length
-      paneA.write('/new\r')
-      await paneA.waitFor(report('idle'), from)
-      paneB.write('Start a long turn\r')
-      await paneB.waitFor('Holding the run')
-      from = await resumePane(paneA, 'status-b')
-      await paneA.waitFor(report('working'), from)
-      from = paneA.output().length
-      paneB.write('\x1b')
-      await paneA.waitFor(report('idle'), from)
-      paneB.write('Fail the next turn\r')
-      await paneA.waitFor(report('error'), from)
-      paneA.terminate()
-      await paneA.waitFor(report('clear'), from)
-      expect(await paneA.exited).toBe(0)
+      await runtime.prompt('status-b', { text: 'Ask for a color' })
+      await runtime.waitForIdle('status-b')
     } finally {
-      await daemon.close()
+      await runtime.dispose()
     }
+
+    const model = writeScenario('status-transitions', [
+      fauxText('Color saved'),
+      fauxHang('Holding the run'),
+      fauxError('400 Requested fixture failure'),
+    ])
+    const pane = await openPane('status-a', model)
+    expect(pane.output()).not.toContain(report('working'))
+    expect(pane.output()).not.toContain(report('blocked'))
+
+    let from = await resumePane(pane, 'status-b')
+    await pane.waitFor(report('blocked'), from)
+    pane.write('Blue\r')
+    await pane.waitFor('Color saved', from)
+    await pane.waitFor(report('working'), from)
+    await pane.waitFor(report('done'), from)
+
+    from = pane.output().length
+    pane.write('Start a long turn\r')
+    await pane.waitFor('Holding the run', from)
+    await pane.waitFor(report('working'), from)
+    from = pane.output().length
+    pane.write('\x1b')
+    await pane.waitFor(report('idle'), from)
+    pane.write('Fail the next turn\r')
+    await pane.waitFor(report('error'), from)
+    from = pane.output().length
+    pane.write('/new\r')
+    await pane.waitFor(report('idle'), from)
+    pane.terminate()
+    await pane.waitFor(report('clear'), from)
+    expect(await pane.exited).toBe(0)
   },
 )
 
 test.skipIf(process.platform === 'win32')(
   'unsupported interactive, print and JSON terminals emit no status reports',
   async () => {
-    const model = await startBashFixture()
-    const pane = launch([], '')
+    const model = writeScenario('unsupported', [
+      fauxToolCall('bash', { command: 'echo Hello from bash!' }),
+      fauxText('Hello from bash!'),
+    ])
+    const pane = launch([], model)
     await pane.waitFor(QUERY)
     await pane.waitFor('faux/faux')
     pane.write('test bash\r')
@@ -349,9 +372,14 @@ test.skipIf(process.platform === 'win32')(
     expect(await pane.exited).toBe(0)
     expect(pane.output()).not.toContain('\x1b]7501;state=')
 
-    model.push(fauxText('Hello from bash!'), fauxText('Hello from bash!'))
-    const print = launch(['-p', 'test bash'], '')
-    const json = launch(['--mode', 'json', 'test bash'], '')
+    const printModel = writeScenario('unsupported-print', [
+      fauxText('Hello from bash!'),
+    ])
+    const jsonModel = writeScenario('unsupported-json', [
+      fauxText('Hello from bash!'),
+    ])
+    const print = launch(['-p', 'test bash'], printModel)
+    const json = launch(['--mode', 'json', 'test bash'], jsonModel)
     await Promise.all([
       print.waitFor('Hello from bash!'),
       json.waitFor('"type":"run_finished"'),
@@ -364,267 +392,6 @@ test.skipIf(process.platform === 'win32')(
 )
 
 test.skipIf(process.platform === 'win32')(
-  'a restarted daemon restores the same TUI, its draft and its model override',
-  async () => {
-    const options = {
-      agentDir: join(sandbox.path, 'data'),
-      hostEnv: { PATH: process.env.PATH },
-      registerSignalHandlers: false,
-    }
-    const first = await startDaemonServer(options)
-    const pane = launch(
-      ['--session', 'restart-draft', '--thinking', 'low', '--tools', 'read'],
-      `faux:${resolve(import.meta.dir, '../fixtures/scenarios/read-file.json')}`,
-    )
-    await pane.waitFor('faux/faux')
-    pane.write('/thinking high\r')
-    await pane.waitFor('faux/faux · high')
-    pane.write('read notes.txt')
-    await pane.waitFor('read notes.txt')
-    await first.close()
-    await pane.waitFor('Disconnected from Vela daemon')
-    pane.write('\r')
-    const second = await startDaemonServer({ ...options, appVersion: '0.12.1' })
-    try {
-      await pane.waitFor('Reconnected to Vela daemon')
-      const restored = await second.runtime.sessions.inspect('restart-draft')
-      expect(restored.modelInfo?.id).toBe('faux')
-      expect(restored.thinkingLevel).toBe('high')
-      expect(restored.activeTools).toEqual(['read'])
-      expect(
-        (
-          await second.runtime.events.list({ sessionId: 'restart-draft' })
-        ).filter((e) => e.type === 'run_started'),
-      ).toHaveLength(0)
-      pane.write('\r')
-      await pane.waitFor('read 1 file')
-      const history = await second.runtime.sessions.messages({
-        sessionId: 'restart-draft',
-      })
-      expect(
-        history.messages
-          .filter((message) => message.role === 'user')
-          .map((message) => message.text),
-      ).toEqual(['read notes.txt'])
-    } finally {
-      await second.close()
-    }
-  },
-)
-
-test.skipIf(process.platform === 'win32')(
-  'a pane catches up a completed reply and can stop the current run',
-  async () => {
-    const id = 'active-reconnect'
-    const options = {
-      agentDir: join(sandbox.path, 'data'),
-      hostEnv: {},
-      registerSignalHandlers: false,
-      defaultModel: createFauxModel({
-        responses: [
-          fauxText('Reply committed offline'),
-          fauxHang('Waiting for interrupt'),
-        ],
-      }),
-    }
-    const first = await startDaemonServer(options)
-    // Advance only the abortable backoff in this PTY. All socket attempts and replay use the real daemon.
-    const preload = join(sandbox.path, 'short-reconnect.ts')
-    await Bun.write(
-      preload,
-      `
-      import { mock } from 'bun:test'
-      import * as timers from 'node:timers/promises'
-      const delay = timers.setTimeout
-      mock.module('node:timers/promises', () => ({ ...timers,
-        setTimeout: (ms, value, options) => delay(options?.signal ? 0 : ms, value, options),
-      }))
-    `,
-    )
-    const pane = await openPane(id, '', preload)
-    await first.close()
-    await pane.waitFor('Could not reconnect:')
-    const second = await startDaemonServer({ ...options, appVersion: '99.0.0' })
-    try {
-      await second.runtime.prompt(id, { text: 'Finish while offline' })
-      await second.runtime.waitForIdle(id)
-      const streaming = Promise.withResolvers<void>()
-      const off = second.runtime.events.subscribeDeltas(() =>
-        streaming.resolve(),
-      )
-      await second.runtime.prompt(id, { text: 'Keep running' })
-      await streaming.promise
-      off()
-      const from = pane.output().length
-      pane.write('/reconnect\r')
-      await pane.waitFor('Reconnected to Vela daemon', from)
-      await pane.waitFor('Reply committed offline', from)
-      await pane.waitFor(report('working'), from)
-      pane.write('\x1b')
-      await pane.waitFor(report('idle'), from)
-      await second.runtime.waitForIdle(id)
-      expect((await second.runtime.sessions.status(id)).activeRunId).toBeNull()
-    } finally {
-      await second.close()
-    }
-  },
-)
-
-for (const scenario of ['unaccepted', 'accepted', 'unaccepted attachment']) {
-  const accepted = scenario === 'accepted'
-  const withImage = scenario === 'unaccepted attachment'
-  test.skipIf(process.platform === 'win32')(
-    `lost submit reply: ${scenario}`,
-    async () => {
-      const options = {
-        agentDir: join(sandbox.path, 'data'),
-        hostEnv: {},
-        registerSignalHandlers: false,
-        defaultModel: createFauxModel({
-          responses: [fauxText('Recovered reply'), fauxText('New draft reply')],
-        }),
-      }
-      const first = await startDaemonServer(options)
-      const id = 'lost-submit'
-      const received =
-        Promise.withResolvers<Parameters<typeof first.runtime.prompt>[1]>()
-      const release = Promise.withResolvers<void>()
-      const prompt = first.runtime.prompt
-      // Hold the acknowledgement at the daemon boundary. A queued input can exist before any transcript entry.
-      spyOn(first.runtime, 'prompt').mockImplementationOnce(
-        async (sid, input) => {
-          const result = accepted
-            ? await prompt(sid, { ...input, wake: false })
-            : undefined
-          received.resolve(input)
-          await release.promise
-          if (!result) throw new Error('Stopped before accepting input')
-          return result
-        },
-      )
-      try {
-        const pane = withImage
-          ? launch(
-              [
-                '--session',
-                id,
-                `@${resolve(import.meta.dir, '../fixtures/images/blue.png')}`,
-                'Original submission',
-              ],
-              '',
-            )
-          : await openPane(id)
-        if (!withImage) pane.write('Original submission\r')
-        const input = await received.promise
-        if (withImage)
-          expect(input.attachments?.[0]?.mimeType).toBe('image/png')
-        expect(
-          await first.runtime.sessions.messages({ sessionId: id }),
-        ).toMatchObject({ messages: [] })
-        await first.close()
-        await pane.waitFor('Disconnected from Vela daemon')
-        if (accepted) pane.write('A newer draft')
-        const second = await startDaemonServer(options)
-        try {
-          await pane.waitFor('Reconnected to Vela daemon')
-          if (accepted) await pane.waitFor('Steering: Original submission')
-          else await pane.waitFor('Restored it to the editor')
-          if (withImage) {
-            await pane.waitFor('Reattach the original image')
-            expect(
-              (await second.runtime.sessions.messages({ sessionId: id }))
-                .messages,
-            ).toHaveLength(0)
-            return
-          }
-          await second.runtime.waitForIdle(id)
-          pane.write('\r')
-          await pane.waitFor('Recovered reply')
-          await second.runtime.waitForIdle(id)
-          const messages = (
-            await second.runtime.sessions.messages({ sessionId: id })
-          ).messages
-          const userText = messages
-            .filter((m) => m.role === 'user')
-            .map((m) => m.text)
-            .join('\n')
-          expect(userText.match(/Original submission/g)).toHaveLength(1)
-          if (accepted) expect(userText.match(/A newer draft/g)).toHaveLength(1)
-        } finally {
-          await second.close()
-        }
-      } finally {
-        release.resolve()
-        await first.close()
-      }
-    },
-  )
-}
-
-test.skipIf(process.platform === 'win32')(
-  'an incompatible daemon survives automatic and manual reconnect',
-  async () => {
-    const options = {
-      agentDir: join(sandbox.path, 'data'),
-      hostEnv: {},
-      registerSignalHandlers: false,
-    }
-    const first = await startDaemonServer(options)
-    const pane = launch(['--session', 'version-check'])
-    await pane.waitFor('mock/mock-model')
-    await first.close()
-    const second = await startDaemonServer({
-      ...options,
-      protocolVersion: DAEMON_PROTOCOL_VERSION + 1,
-    })
-    try {
-      await pane.waitFor('vela --session version-check')
-      const from = pane.output().length
-      pane.write('/reconnect\r')
-      await pane.waitFor('version mismatch', from)
-      expect((await getDaemonStatus(options)).protocolVersion).toBe(
-        second.hello.protocolVersion,
-      )
-    } finally {
-      await second.close()
-    }
-  },
-)
-
-test.skipIf(process.platform === 'win32')(
-  'daemon disconnect reports error and permits the /quit already in the editor',
-  async () => {
-    const daemon = await startDaemonServer({
-      agentDir: join(sandbox.path, 'data'),
-      hostEnv: { PATH: process.env.PATH, VELA_OFFLINE: '1' },
-      registerSignalHandlers: false,
-      defaultModel: createFauxModel({
-        responses: [fauxHang('Holding before disconnect')],
-      }),
-    })
-    let closed = false
-    try {
-      const pane = await openPane('status-disconnect')
-      pane.write('Start before disconnect\r')
-      await pane.waitFor(report('working'))
-      await pane.waitFor('Holding before disconnect')
-      pane.write('/quit')
-      await pane.waitFor('/quit')
-      const from = pane.output().length
-      await daemon.close()
-      closed = true
-      await pane.waitFor('Disconnected from Vela daemon', from)
-      await pane.waitFor(report('error'), from)
-      pane.write('\r')
-      await pane.waitFor(report('clear'), from)
-      expect(await pane.exited).toBe(0)
-    } finally {
-      if (!closed) await daemon.close()
-    }
-  },
-)
-
-test.skipIf(process.platform === 'win32')(
   'CLI binds drafts to their question and accepts arrow keys, custom answers and open-ended numbers',
   async () => {
     await enableQuestions()
@@ -632,173 +399,111 @@ test.skipIf(process.platform === 'win32')(
       { id: 'first', label: 'Early', recommended: true },
       { id: 'last', label: 'Late', description: 'After noon' },
     ]
-    const model = createFauxModel({
-      responses: [
-        fauxToolCall('wait_for_input', { question: 'First slot?', options }),
-        fauxText('First slot?'),
-        fauxToolCall('wait_for_input', { question: 'Second slot?', options }),
-        fauxText('Second slot?'),
-        fauxToolCall('wait_for_input', { question: 'Third slot?', options }),
-        fauxText('Third slot?'),
-        fauxToolCall('wait_for_input', { question: 'Fourth slot?', options }),
-        fauxText('Fourth slot?'),
-        fauxToolCall('wait_for_input', { question: 'Last slot?', options }),
-        fauxText('Last slot?'),
-        fauxToolCall('wait_for_input', { reason: 'How many?' }),
-        fauxText('How many?'),
-        fauxText('Slots saved'),
-      ],
-    })
-    const daemon = await startDaemonServer({
-      agentDir: join(sandbox.path, 'data'),
-      hostEnv: { PATH: process.env.PATH, VELA_OFFLINE: '1' },
-      registerSignalHandlers: false,
-      defaultModel: model,
-      enableLark: false,
-    })
-    try {
-      const id = 'slot-picker'
-      await daemon.runtime.sessions.create({
-        id,
-        location: { environment: 'local', cwd: sandbox.path },
-      })
-      const pane = await openPane(id)
-      pane.write('Pick slots\r')
-      await pane.waitFor('1. Early (Recommended)')
-      await pane.waitFor('2. Late')
-      pane.write('9\r')
-      await pane.waitFor('Enter a number from 1 to 2')
-      const [first] = await daemon.runtime.approvals.list(id)
-      expect(first?.summary).toBe('First slot?')
-      pane.write('\x1b[B')
-      await pane.waitFor('→ 2. Late')
-      await pane.waitFor('After noon')
-      await daemon.runtime.approvals.resolve({
-        approvalId: first!.id,
-        decision: 'approved',
-        optionId: 'last',
-        reason: '  Late afternoon  ',
-      })
-      await pane.waitFor('[Waiting for input] Second slot?')
-      pane.write('\r')
-      await pane.waitFor('Check the current question before replying.')
-      const [second] = await daemon.runtime.approvals.list(id)
-      expect(second?.summary).toBe('Second slot?')
-      const moveAt = pane.output().length
-      pane.write('\x1b[B')
-      await pane.waitFor('→ 2. Late', moveAt)
-      pane.write('\r')
-      await pane.waitFor('[Waiting for input] Third slot?')
-      pane.write('\x1b[A')
-      await pane.waitFor('→ Type another answer…')
-      pane.write('\r')
-      await pane.waitFor('Type your answer and press Enter.')
-      pane.write('2\r')
-      await pane.waitFor('[Waiting for input] Fourth slot?')
-      pane.write('1\r')
-      await pane.waitFor('[Waiting for input] Last slot?')
-      pane.write('After lunch\r')
-      await pane.waitFor('[Waiting for input] How many?')
-      const [open] = await daemon.runtime.approvals.list(id)
-      await expect(
-        daemon.runtime.approvals.resolve({
-          approvalId: open!.id,
-          decision: 'approved',
-          optionId: 'first',
-        }),
-      ).rejects.toThrow(/option/i)
-      pane.write('17\r')
-      await pane.waitFor('Slots saved')
-      await daemon.runtime.waitForIdle(id)
-      const decisions = (
-        await daemon.runtime.events.list({ sessionId: id })
-      ).filter((e) => e.type === 'approval_resolved')
-      expect(decisions.map((e) => [e.reason, e.optionId])).toEqual([
-        ['Late afternoon', 'last'],
-        ['Late', 'last'],
-        ['2', undefined],
-        ['Early', 'first'],
-        ['After lunch', undefined],
-        ['17', undefined],
-      ])
-    } finally {
-      await daemon.close()
-    }
+    const model = writeScenario('slot-picker', [
+      fauxToolCall('wait_for_input', { question: 'First slot?', options }),
+      fauxText('First slot?'),
+      fauxToolCall('wait_for_input', { question: 'Second slot?', options }),
+      fauxText('Second slot?'),
+      fauxToolCall('wait_for_input', { question: 'Third slot?', options }),
+      fauxText('Third slot?'),
+      fauxToolCall('wait_for_input', { question: 'Fourth slot?', options }),
+      fauxText('Fourth slot?'),
+      fauxToolCall('wait_for_input', { reason: 'How many?' }),
+      fauxText('How many?'),
+      fauxText('Slots saved'),
+    ])
+    const id = 'slot-picker'
+    const pane = await openPane(id, model)
+    pane.write('Pick slots\r')
+    await pane.waitFor('1. Early (Recommended)')
+    await pane.waitFor('2. Late')
+    pane.write('9\r')
+    await pane.waitFor('Enter a number from 1 to 2')
+    const moveAt = pane.output().length
+    pane.write('\x1b[B')
+    await pane.waitFor('→ 2. Late', moveAt)
+    await pane.waitFor('After noon', moveAt)
+    pane.write('\r')
+    await pane.waitFor('[Waiting for input] Second slot?')
+    pane.write('\x1b[A')
+    await pane.waitFor('→ Type another answer…')
+    pane.write('\r')
+    await pane.waitFor('Type your answer and press Enter.')
+    pane.write('2\r')
+    await pane.waitFor('[Waiting for input] Third slot?')
+    pane.write('1\r')
+    await pane.waitFor('[Waiting for input] Fourth slot?')
+    pane.write('After lunch\r')
+    await pane.waitFor('[Waiting for input] How many?')
+    pane.write('17\r')
+    await pane.waitFor('Slots saved')
+    pane.write('\x04')
+    expect(await pane.exited).toBe(0)
+    const decisions = readDbEvents(id).filter(
+      (e) => e.type === 'approval_resolved',
+    )
+    expect(decisions.map((e) => [e.reason, e.optionId])).toEqual([
+      ['Late', 'last'],
+      ['2', undefined],
+      ['Early', 'first'],
+      ['After lunch', undefined],
+      ['17', undefined],
+    ])
   },
 )
 
 test.skipIf(process.platform === 'win32')(
-  'a resumed CLI menu and another daemon client racing to answer produce one continuation',
+  'a resumed CLI session renders the persisted question picker and continues after selection',
   async () => {
     await enableQuestions()
     const agentDir = join(sandbox.path, 'data')
-    const model = createFauxModel({
-      responses: [
-        fauxToolCall('wait_for_input', {
-          question: 'Pick a route?',
-          options: [
-            { id: 'n', label: 'North' },
-            { id: 's', label: 'South' },
-          ],
-        }),
-        fauxText('Pick a route?'),
-        fauxText('Route saved'),
-      ],
-    })
-    const daemon = await startDaemonServer({
+    const runtime = createRuntime({
       agentDir,
       hostEnv: {},
-      defaultModel: model,
-      registerSignalHandlers: false,
-      enableLark: false,
+      mcp: false,
+      defaultModel: createFauxModel({
+        responses: [
+          fauxToolCall('wait_for_input', {
+            question: 'Pick a route?',
+            options: [
+              { id: 'n', label: 'North' },
+              { id: 's', label: 'South' },
+            ],
+          }),
+          fauxText('Pick a route?'),
+        ],
+      }),
     })
-    const client = await connectRuntime({
-      agentDir,
-      hostEnv: {},
-      autoStart: false,
-    })
+    let id = ''
     try {
-      const { id } = await client.sessions.create({
-        location: { environment: 'local', cwd: sandbox.path },
-      })
-      await client.prompt(id, { text: 'Choose' })
-      await client.waitForIdle(id)
-      const [wait] = await client.approvals.list(id)
-      const pane = launch(['--session', id], '')
-      await pane.waitFor('→ 1. North')
-      await pane.waitFor('2. South')
-      const draftAt = pane.output().length
-      pane.write('1')
-      // A trailing cursor move or token count can contain 1. Wait for the
-      // typed digit followed by pi-tui's inverse-video editor cursor.
-      await pane.waitFor(' 1\x1b[7m \x1b[27m', draftAt)
-      pane.write('\r')
-      const [rpc] = await Promise.allSettled([
-        client.approvals.resolve({
-          approvalId: wait!.id,
-          decision: 'approved',
-          optionId: 's',
-        }),
-      ])
-      await pane.waitFor(
-        rpc!.status === 'fulfilled'
-          ? 'Check the current question before replying.'
-          : 'Selected: North',
-      )
-      await pane.waitFor('Route saved')
-      await client.waitForIdle(id)
-      const events = await client.events.list({ sessionId: id })
-      const decisions = events.filter((e) => e.type === 'approval_resolved')
-      expect(decisions).toHaveLength(1)
-      expect(decisions[0]?.optionId).toBe(
-        rpc!.status === 'fulfilled' ? 's' : 'n',
-      )
-      expect(events.filter((e) => e.type === 'run_started')).toHaveLength(2)
-      expect(model.calls).toHaveLength(3)
+      await runtime.ready()
+      id = (
+        await runtime.sessions.create({
+          location: { environment: 'local', cwd: sandbox.path },
+        })
+      ).id
+      await runtime.prompt(id, { text: 'Choose' })
+      await runtime.waitForIdle(id)
     } finally {
-      await client.dispose()
-      await daemon.close()
+      await runtime.dispose()
     }
+    const model = writeScenario('resumed-route', [fauxText('Route saved')])
+    const pane = launch(['--session', id], model)
+    await pane.waitFor('→ 1. North')
+    await pane.waitFor('2. South')
+    const draftAt = pane.output().length
+    pane.write('1')
+    await pane.waitFor(' 1\x1b[7m \x1b[27m', draftAt)
+    pane.write('\r')
+    await pane.waitFor('Selected: North')
+    await pane.waitFor('Route saved')
+    pane.write('\x04')
+    expect(await pane.exited).toBe(0)
+    const events = readDbEvents(id)
+    const decisions = events.filter((e) => e.type === 'approval_resolved')
+    expect(decisions).toHaveLength(1)
+    expect(decisions[0]?.optionId).toBe('n')
+    expect(events.filter((e) => e.type === 'run_started')).toHaveLength(2)
   },
 )
 
@@ -806,111 +511,65 @@ test.skipIf(process.platform === 'win32').each(['kept', 'erased'] as const)(
   'Enter binds the correct answer when a numeric draft from before the picker is %s',
   async (draft) => {
     await enableQuestions()
+    const gate = join(sandbox.path, `release-${draft}`)
     const question = 'Which route?'
-    const ask = fauxToolCall('wait_for_input', {
-      question,
-      options: [{ id: 'north', label: 'North' }],
-    })
-    const model = createFauxModel({
-      responses: [ask, fauxText(question), fauxText('Route recorded')],
-    })
-    const entered = Promise.withResolvers<void>()
-    const release = Promise.withResolvers<void>()
-    const stream = model.doStream.bind(model)
-    model.doStream = async (request) => {
-      entered.resolve()
-      await release.promise
-      return stream(request)
-    }
-    const daemon = await startDaemonServer({
-      agentDir: join(sandbox.path, 'data'),
-      hostEnv: {},
-      defaultModel: model,
-      registerSignalHandlers: false,
-      enableLark: false,
-    })
-    try {
-      const id = 'numeric-draft'
-      const pane = await openPane(id)
-      pane.write('Ask me\r')
-      await entered.promise
-      const from = pane.output().length
-      pane.write('1')
-      await pane.waitFor('1', from)
-      if (draft === 'erased') pane.write('\x7f')
-      release.resolve()
-      await pane.waitFor('→ 1. North')
-      pane.write('\r')
-      await pane.waitFor('Route recorded')
-      const events = await daemon.runtime.events.list({ sessionId: id })
-      expect(
-        events
-          .filter((e) => e.type === 'approval_resolved')
-          .map((e) => [e.reason, e.optionId]),
-      ).toEqual(draft === 'erased' ? [['North', 'north']] : [['1', undefined]])
-      const ordinaryNumber = model.calls.some(
-        (call) => call.lastUserText === '1',
-      )
-      expect(ordinaryNumber).toBe(draft === 'kept')
-      expect(await daemon.runtime.approvals.list(id)).toEqual([])
-    } finally {
-      release.resolve()
-      await daemon.close()
-    }
+    const model = writeScenario(`numeric-draft-${draft}`, [
+      fauxToolCall('bash', {
+        command: `while [ ! -f ${JSON.stringify(gate)} ]; do sleep 0.02; done`,
+      }),
+      fauxToolCall('wait_for_input', {
+        question,
+        options: [{ id: 'north', label: 'North' }],
+      }),
+      fauxText(question),
+      fauxText('Route recorded'),
+    ])
+    const id = `numeric-draft-${draft}`
+    const pane = await openPane(id, model)
+    pane.write('Ask me\r')
+    await pane.waitFor(report('working'))
+    const from = pane.output().length
+    pane.write('1')
+    await pane.waitFor('1', from)
+    if (draft === 'erased') pane.write('\x7f')
+    writeFileSync(gate, 'go')
+    await pane.waitFor('→ 1. North')
+    pane.write('\r')
+    await pane.waitFor('Route recorded')
+    pane.write('\x04')
+    expect(await pane.exited).toBe(0)
+    const events = readDbEvents(id)
+    expect(
+      events
+        .filter((e) => e.type === 'approval_resolved')
+        .map((e) => [e.reason, e.optionId]),
+    ).toEqual(draft === 'erased' ? [['North', 'north']] : [['1', undefined]])
   },
 )
 
-test
-  .skipIf(process.platform === 'win32')
-  .each(['Esc', 'another client'] as const)(
-  'a new numeric prompt is ordinary text after %s closes the menu',
-  async (closer) => {
+test.skipIf(process.platform === 'win32')(
+  'a new numeric prompt is ordinary text after Esc closes the menu',
+  async () => {
     await enableQuestions()
     const question = 'Which route?'
-    const model = createFauxModel({
-      responses: [
-        fauxToolCall('wait_for_input', {
-          question,
-          options: [{ id: 'north', label: 'North' }],
-        }),
-        fauxText(question),
-        ...(closer === 'another client'
-          ? [fauxText('External decision received')]
-          : []),
-        fauxText('New numeric prompt received'),
-      ],
-    })
-    const daemon = await startDaemonServer({
-      agentDir: join(sandbox.path, 'data'),
-      hostEnv: {},
-      defaultModel: model,
-      registerSignalHandlers: false,
-      enableLark: false,
-    })
-    try {
-      const id = 'closed-menu'
-      const pane = await openPane(id)
-      pane.write('Ask me\r')
-      await pane.waitFor('1. North')
-      if (closer === 'Esc') {
-        pane.write('\x1b')
-        await pane.waitFor('Interrupted')
-      } else {
-        const [wait] = await daemon.runtime.approvals.list(id)
-        await daemon.runtime.approvals.resolve({
-          approvalId: wait!.id,
-          decision: 'approved',
-          optionId: 'north',
-        })
-        await pane.waitFor('External decision received')
-      }
-      const text = closer === 'Esc' ? '99' : '1'
-      pane.write(`${text}\r`)
-      await pane.waitFor('New numeric prompt received')
-      expect(model.calls.at(-1)?.lastUserText).toBe(text)
-      expect(await daemon.runtime.approvals.list(id)).toEqual([])
-    } finally {
-      await daemon.close()
-    }
+    const model = writeScenario('closed-menu', [
+      fauxToolCall('wait_for_input', {
+        question,
+        options: [{ id: 'north', label: 'North' }],
+      }),
+      fauxText(question),
+      fauxText('New numeric prompt received'),
+    ])
+    const id = 'closed-menu'
+    const pane = await openPane(id, model)
+    pane.write('Ask me\r')
+    await pane.waitFor('1. North')
+    pane.write('\x1b')
+    await pane.waitFor('Interrupted')
+    pane.write('99\r')
+    await pane.waitFor('New numeric prompt received')
+    pane.write('\x04')
+    expect(await pane.exited).toBe(0)
+    expect(readDbUserMessages(id).at(-1)).toBe('99')
   },
 )

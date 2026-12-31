@@ -12,7 +12,6 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import {
   currentDesktopInstallation,
-  desktopDaemonCommand,
   requireWritableDesktop,
   resolveDesktopInstallation,
 } from '../../../src/shared/desktop-installation.ts'
@@ -32,7 +31,6 @@ for (const platform of ['darwin', 'linux'] as const) {
         join(root, exe),
         join(resources, 'app.asar'),
         join(build, 'cli.mjs'),
-        join(build, 'daemon.mjs'),
       ])
         writeFileSync(file, '')
       const manifest = join(build, 'desktop.json')
@@ -41,7 +39,6 @@ for (const platform of ['darwin', 'linux'] as const) {
         JSON.stringify({
           version: '1.2.3',
           coreVersion: '1.2.2',
-          daemon: '/foreign',
         }),
       )
       const link = join(dir, 'alias')
@@ -50,7 +47,7 @@ for (const platform of ['darwin', 'linux'] as const) {
       expect(app).toMatchObject({
         root,
         resources,
-        daemon: join(build, 'daemon.mjs'),
+        cli: join(build, 'cli.mjs'),
         version: '1.2.3',
         coreVersion: '1.2.2',
       })
@@ -89,5 +86,4 @@ for (const platform of ['darwin', 'linux'] as const) {
 
 test('a standalone CLI never becomes a Desktop command from its environment', () => {
   expect(currentDesktopInstallation()).toBeUndefined()
-  expect(desktopDaemonCommand()).toBeUndefined()
 })

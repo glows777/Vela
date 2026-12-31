@@ -12,7 +12,6 @@ import { spawn, spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
-import { getDaemonStatus } from '@glows777/vela'
 import { type Browser, chromium, type Page } from 'playwright'
 import { managedScript } from '../../../scripts/managed-script.ts'
 import { type DevSession, startDevSession } from './dev-session.ts'
@@ -291,11 +290,13 @@ export async function runQuitJourney(
       [],
       `${label}: Desktop must spawn zero vela daemon processes`,
     )
-    const status = await getDaemonStatus({ agentDir: data, hostEnv: {} })
-    assert.equal(
-      status.running,
-      false,
-      `${label}: no vela daemon should be running in ${data}`,
+    const records = new Bun.Glob('**/daemon.{owner,pid,lock}').scanSync({
+      cwd: data,
+      dot: true,
+    })
+    assert(
+      records.next().done,
+      `${label}: no vela daemon records should exist in ${data}`,
     )
   }
 

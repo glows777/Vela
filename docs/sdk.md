@@ -2,7 +2,7 @@
 
 `@glows777/vela` embeds Vela in a Node.js (>= 22.18) or Bun (>= 1.4) process. It gives TypeScript code the same agent the `vela` command runs: models, tools, system prompt, SQLite sessions, compaction, background jobs, approvals, channels, and extensions.
 
-Use `createRuntime()` for in-process integration or `connectRuntime()` to talk to the local daemon (`vela daemon`) over IPC. For one-shot scripting from another language or process, run `vela --mode json` (see [JSON mode](json.md)).
+Use `createRuntime()` for in-process integration against SQLite WAL (`<agentDir>/vela.db`). For one-shot scripting from another language or process, run `vela --mode json` (see [JSON mode](json.md)).
 
 ```typescript
 import { createRuntime } from '@glows777/vela'
@@ -37,7 +37,7 @@ try {
 }
 ```
 
-`createRuntime()` assembles a single SQLite-backed Runtime (`<agentDir>/vela.db`, or `:memory:` when `ephemeral: true`). One Runtime manages concurrent sessions, extensions, models, timers, and channel adapters through the same asynchronous `VelaRuntime` contract that `connectRuntime()` exposes over `<agentDir>/vela-ipc.sock` (or Windows named pipe).
+`createRuntime()` assembles a single SQLite-backed Runtime (`<agentDir>/vela.db`, or `:memory:` when `ephemeral: true`). One Runtime manages concurrent sessions, extensions, models, timers, and channel adapters through the asynchronous `VelaRuntime` contract, and concurrent single-process `vela` CLI / `vela lark` / SDK processes safely share `<agentDir>/vela.db` over SQLite WAL with PID-liveness run/job ownership.
 
 When `ephemeral` is `false` or omitted, `createRuntime()` loads `<agentDir>/config.json` and `<agentDir>/auth.json`, with `hostEnv` defaulting to `{}` (pass `hostEnv: process.env` explicitly if you want ambient API-key env vars or `VELA_DIR`). When `ephemeral: true`, it isolates completely from on-disk `config.json`, `auth.json`, and user MCP configuration unless explicitly passed.
 
@@ -49,7 +49,7 @@ Vela publishes a single npm package, `@glows777/vela`, with explicit export-map 
 
 | Entry | Public contract |
 |---|---|
-| `@glows777/vela` | Root Runtime & Daemon SDK (`createRuntime`, `connectRuntime`, `getDaemonStatus`, `startDaemon`, `stopDaemon`, `startDaemonServer`, `DaemonAlreadyRunningError`, `createLarkChannelAdapter`, `LarkChannelAdapter`, `larkConfig`, `loadConfig`, `loadModels`, `fileCredentialStore`, `memoryCredentialStore`, `createLocalExecutionEnv`, `silentLogger`) and the `vela` CLI/TUI |
+| `@glows777/vela` | Root Runtime SDK (`createRuntime`, `createLarkChannelAdapter`, `LarkChannelAdapter`, `larkConfig`, `loadConfig`, `loadModels`, `fileCredentialStore`, `memoryCredentialStore`, `createLocalExecutionEnv`, `silentLogger`) and the single-process `vela` CLI/TUI & `vela lark` host |
 | `@glows777/vela/extension-api` | Extension authoring types (`ExtensionAPI`, `VelaExtension`, hook event/result types) and helpers (`createJsonSchema`, `defineJsonSchemaTool`, `ToolExecutionResult`, `SpilledToolOutput`, `configString`, `configStrings`, `customMessageIfChanged`, `customMessageMissing`, `lastCustomMessage`, `messageText`, `silentLogger`) |
 | `@glows777/vela/testing` | Offline faux model, test harness (`createTestVela`), and scenario recording/replay |
 
@@ -91,11 +91,9 @@ Only listed export-map entries are supported. Private `src/` or `dist/` paths an
 | `tools` | none | Additional host `ToolDefinition[]` registered alongside built-in tools. |
 | `trustOverride` | none | Async/sync predicate `(location) => boolean` overriding `trusted_paths` DB lookups (useful for tests or ephemeral hosts). |
 
-## connectRuntime() and VelaRuntime
+## VelaRuntime
 
-`connectRuntime(options?: ConnectRuntimeOptions): Promise<VelaRuntime>` connects over `<agentDir>/vela-ipc.sock` (or Windows named pipe) to the resident single-writer daemon (`vela daemon`), auto-starting it unless configured otherwise. Both `createRuntime()` and `connectRuntime()` implement the JSON-serializable `VelaRuntime` contract (with `Uint8Array` blob payloads base64-encoded on IPC, sync unsubscribe functions for `events.subscribe` / `events.subscribeDeltas`, and `AbortSignal` support on `login` / `logout`).
-
-`connectRuntime()` and `startDaemon()` reuse a verified protocol v14 daemon even when the app versions differ. `autoStart: false` uses the same discovery without starting a process. An explicit `socketPath` or `VELA_DAEMON_SOCKET` restricts discovery to that endpoint. An explicit version requirement must match. A failed handshake rejects the call and leaves the service running. A method missing from an older daemon fails at the call site. Use `getDaemonStatus()` to inspect the running version and socket before [switching releases](upgrading.md#upgrading-a-shared-daemon).
+`createRuntime(options?: CreateRuntimeOptions): LocalVelaRuntime` implements the asynchronous `VelaRuntime` contract (with sync unsubscribe functions for `events.subscribe` / `events.subscribeDeltas`, and `AbortSignal` support on `login` / `logout`). (`connectRuntime()`, `vela daemon`, and the Unix-socket daemon IPC layer were retired in v0.15.0; see [Upgrading](upgrading.md#retired-daemon-ipc-single-process-cli-and-standalone-vela-lark-v0150).)
 
 Key `VelaRuntime` namespaces and methods:
 
@@ -107,10 +105,10 @@ Key `VelaRuntime` namespaces and methods:
 | Sessions | `sessions.{list,listSummaries,activity,get,create,setArchived,rename,delete,reset,status,messages,configure,setModel,setThinkingLevel,compact,branchInfo,tree,navigateTree,setLabel,fork,clone,inspect,execBash,abortBash,runCommand,clearQueue,export}` |
 | Turns & Approvals | `prompt(sessionId, input)`, `steer(sessionId, text, images?, options?)`, `stop(sessionId, reason?, options?)`, `waitForIdle(sessionId?)`, `jobs.{list,stop,promoteForeground}`, `approvals.list(sessionId?)`, `approvals.resolve({ approvalId, decision, optionId?, reason?, decidedBy? })` |
 | Automation & Channels | `timers`, `bindings`, `channels.{list,setEnabled,chats,subscribe}` |
-| Settings, Blobs & Events | `settings.{get,saveModel,saveLark,discoverLarkGroup,confirmLarkGroup,cancelLarkSetup}`, `blobs.{get,list,read,storeInbound}`, `events.{list,bufferedDeltas,subscribe,subscribeDeltas}` |
+| Blobs & Events | `blobs.{get,list,read,storeInbound}`, `events.{list,bufferedDeltas,subscribe,subscribeDeltas}` |
 | Models & Auth | `models({ all?, channel?, env? })`, `loginProviders()`, `login(provider, method, interaction, options?)`, `logout(provider, { signal?, forget? })` |
 
-`LocalVelaRuntime` (returned by `createRuntime()`) additionally provides host-local methods not sent over daemon IPC: `registerChannel(adapter)`, `unregisterChannel(name)`, `registerDriver(driver)`, and `getLarkConfig()`.
+`LocalVelaRuntime` (returned by `createRuntime()`) additionally provides host-local methods: `registerChannel(adapter)`, `unregisterChannel(name)`, `registerDriver(driver)`, `getLarkConfig()`, and `reconcileGroupSessions(...)`.
 
 ### Custom drivers
 
@@ -130,18 +128,11 @@ const filename = await runtime.memory.save(note)
 await runtime.memory.save({ ...note, name: 'Tagging policy' }, { targetFilename: filename })
 ```
 
-`settings.get().logPath` and `getDaemonStatus().logPath` point to the owner's resolved daemon log file.
-
-### Daemon helpers
-
-- `getDaemonStatus(options?)`, `startDaemon(options?)`, `stopDaemon(options?)`: inspect, start, and stop the background daemon programmatically. With no reachable endpoint, `getDaemonStatus()` rejects if ownership records indicate a live process or cannot be verified. For an absent daemon it returns `running: false`. Use the original socket override for a custom endpoint.
-- `startDaemonServer(options?)` & `DaemonAlreadyRunningError`: host the single-writer daemon server directly inside a host process (used by CLI and Electron Desktop).
-
 ### Multiple sessions & prompting
 
 One Runtime can run many sessions concurrently (`sessions.create`). A session's queue accepts `steer(sessionId, text)` while running, or `prompt(sessionId, input)` to queue model input into `inbox_events` (`prompt()` resolves once queued—`await runtime.waitForIdle(sessionId)` before reading completed messages). To execute a built-in command (`/memory`, `/dream`, `/tasks`, `/bashes`, `/cache`) or extension command, call `await runtime.sessions.runCommand(sessionId, '/dream')` rather than `prompt()`.
 
-See [03-multi-session.ts](../examples/sdk/03-multi-session.ts) and [daemon-client.ts](../examples/daemon-client.ts).
+See [03-multi-session.ts](../examples/sdk/03-multi-session.ts).
 
 ### Answering a pending question
 
@@ -186,7 +177,7 @@ Session transcripts form an append-only tree persisted in SQLite (`vela_messages
 - **`RuntimeEvent` payloads**: `run_started`, `message_committed`, `tool_started`, `tool_finished`, `approval_requested`, `approval_resolved`, `auto_retry_start`, `auto_retry_end`, `compaction_started`, `compaction_finished`, `compaction_failed`, `notify`, `audit`, `run_finished`, `session_reset`.
 - **`StreamDeltaEvent` frames**: `text_delta`, `thinking_delta`, `reasoning_state`, `toolcall_end`, `tool_output_delta`, `bash_output_delta`. Every frame carries a per-session monotonic `seq`, the same cursor order as `events.bufferedDeltas(sessionId, afterSeq?)`.
 
-The delta cursor is in-memory and process-local. It survives a completed run clearing its buffer and keeps increasing across consecutive turns in one daemon process, but it is **not** the durable `events.seq`: a restarted daemon starts again at `1`. On reconnect to a new daemon instance, discard any stored delta cursor before replay; `afterSeq` only refers to the current process.
+The delta cursor is in-memory and process-local. It survives a completed run clearing its buffer and keeps increasing across consecutive turns in one runtime process, but it is **not** the durable `events.seq`: a restarted runtime process starts again at `1`. Discard any stored delta cursor before replaying a new process; `afterSeq` only refers to the current process.
 
 A `reasoning_state` frame carries `sessionId`, `runId` and an `active` boolean. Use it for a transient indicator. Only `thinking_delta` supplies reasoning text. Clear the indicator when the run ends or waits for a decision.
 
@@ -212,7 +203,7 @@ await runtime.steer(sessionId, caption, [{ data, mimeType, blobId: blob.id }], {
 })
 ```
 
-The optional `clientMessageId` follows the same 1–200 character rule as `prompt`. It correlates the inbox input with the saved message and does not deduplicate retries. The return type remains `Promise<void>`. Older daemons reject requests using either new field. Update and restart the service before resending a rejected request. If the connection broke during delivery, check history before retrying.
+The optional `clientMessageId` follows the same 1–200 character rule as `prompt`. It correlates the inbox input with the saved message and does not deduplicate retries. The return type remains `Promise<void>`.
 
 Vela detects PNG, JPEG, GIF, WebP, and BMP by bytes, applies EXIF orientation, and uses Photon WASM to resize images to a longest side of 2000 px and at most 4.5 MiB base64 (preserving alpha as PNG, encoding opaque images as JPEG quality 80). Normalized images persist in SQLite (`vela.db`) and degrade cleanly to `(image omitted: model does not support images)` on text-only models. See [05-images.ts](../examples/sdk/05-images.ts) and [06-tool-images.ts](../examples/sdk/06-tool-images.ts).
 
@@ -224,7 +215,7 @@ Vela detects PNG, JPEG, GIF, WebP, and BMP by bytes, applies EXIF orientation, a
 
 | Setup | Storage |
 |---|---|
-| CLI (default) / `vela daemon` | Consolidated SQLite WAL DB at `$VELA_DIR/vela.db` (`~/.vela/vela.db`); project files and blobs live under `$VELA_DIR` |
+| CLI (default) / `vela lark` | Consolidated SQLite WAL DB at `$VELA_DIR/vela.db` (`~/.vela/vela.db`); channel workspaces and blobs live under `$VELA_DIR` |
 | `createRuntime({ agentDir })` | Persistent SQLite WAL DB at `<agentDir>/vela.db` |
 | `createRuntime({ ephemeral: true })` | In-memory SQLite (`:memory:`), isolated from disk config/auth, cleaned up on `dispose()` |
 | `createRuntime({ ephemeralSessions: true })` | In-memory SQLite (`:memory:`) while retaining owner `config.json`/`auth.json`/memory at `agentDir` |
@@ -255,11 +246,10 @@ Built-in capabilities (`background`, `memory`, `todo`, `web`, `mcp`) are enabled
 | [04-custom-storage.ts](../examples/sdk/04-custom-storage.ts) | Persistent SQLite sessions across Runtime instances using `agentDir` |
 | [05-images.ts](../examples/sdk/05-images.ts) | Inbound blob image attachments, fallback, and resume |
 | [06-tool-images.ts](../examples/sdk/06-tool-images.ts) | Inline `VelaExtension` normalizing tool image outputs |
-| [daemon-client.ts](../examples/daemon-client.ts) | Connecting to a running `vela daemon` via `connectRuntime()` |
 
 ### Branch operations
 
-Use `sessions.branchInfo(id)` for ordered visible entries, parent and tip IDs, the active leaf, and verified fork positions. Native `navigateTree(id, entryId, { exact: true, expectedLeafId })` selects the entry itself. A guarded `prompt` checks `expectedLeafId` again, including `null` at the root. A `branch_changed` event signals a navigation or bookmark update. Daemon protocol 14 requires a matching client.
+Use `sessions.branchInfo(id)` for ordered visible entries, parent and tip IDs, the active leaf, and verified fork positions. Native `navigateTree(id, entryId, { exact: true, expectedLeafId })` selects the entry itself. A guarded `prompt` checks `expectedLeafId` again, including `null` at the root. A `branch_changed` event signals a navigation or bookmark update.
 
 Use `sessions.activity({ sessionIds, query? })` for a bounded message preview and anchor per local calendar day and conversation. It uses the active branch of each non-archived session. Only visible user and assistant messages count. A literal search narrows the matching dates. Use `firstUserOnly: true` for the earliest matching user message per session. Pass the resulting `messageId` to `sessions.messages({ sessionId, aroundMessageId })` to revisit that exchange.
 

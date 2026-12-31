@@ -26,6 +26,7 @@ export async function runPrintMode(options: {
   messages: string[]
   images?: ImageContent[]
   mode: 'text' | 'json'
+  onBeforePrompt?: () => Promise<void>
 }): Promise<number> {
   const { runtime, session, messages, mode } = options
   let writing = Promise.resolve()
@@ -232,6 +233,9 @@ export async function runPrintMode(options: {
 
   let exitCode = 0
   try {
+    if (options.onBeforePrompt && !isStdoutClosed()) {
+      await options.onBeforePrompt()
+    }
     for (const [index, message] of messages.entries()) {
       if (isStdoutClosed()) break
       observedRuns.clear()

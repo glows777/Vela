@@ -1,12 +1,6 @@
 import { afterEach, expect, test } from 'bun:test'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { DaemonLarkHost } from '../../../src/daemon/lark-host.ts'
-import {
-  acquireOwnerLock,
-  DaemonAlreadyRunningError,
-  readOwnerRecord,
-} from '../../../src/daemon/owner-lock.ts'
 import { openDatabase } from '../../../src/db/index.ts'
 import {
   buildSteeringMessage,
@@ -15,6 +9,7 @@ import {
   takeSessionSteering,
 } from '../../../src/driver/runtime-steering.ts'
 import { SessionStore } from '../../../src/driver/session/index.ts'
+import { LarkHost } from '../../../src/lark/host.ts'
 import { processLarkInboundEvent } from '../../../src/lark/runtime-inbound.ts'
 import { LarkRuntimeProgressManager } from '../../../src/lark/runtime-progress.ts'
 import { verifyProviderModel } from '../../../src/providers/models/setup.ts'
@@ -48,30 +43,6 @@ const cleanups = { push: (fn: () => Promise<void> | void) => tracker.add(fn) }
 const tempDir = (p = 'vela-channel-guards-') => tracker.tempDir(p)
 
 afterEach(() => tracker.run())
-
-test('acquireOwnerLock reclaims stale dead-PID lock and rejects active owners', () => {
-  const dir = tempDir('vela-lock-')
-  const lockPath = join(dir, 'daemon.lock')
-  const socketPath = join(dir, 'daemon.sock')
-  writeFileSync(
-    lockPath,
-    JSON.stringify({ pid: 999_999_999, instanceId: 'dead-instance' }),
-  )
-
-  const release1 = acquireOwnerLock(lockPath, 'live-instance-1', socketPath)
-  cleanups.push(release1)
-  expect(readOwnerRecord(lockPath)).toEqual({
-    pid: process.pid,
-    instanceId: 'live-instance-1',
-  })
-
-  expect(() =>
-    acquireOwnerLock(lockPath, 'live-instance-2', socketPath),
-  ).toThrow(DaemonAlreadyRunningError)
-
-  release1()
-  expect(readOwnerRecord(lockPath)).toBeUndefined()
-})
 
 test('steering helpers commit inbox done atomically with transcript append and roll back on tx failure', async () => {
   const dir = tempDir('vela-steer-')
@@ -432,7 +403,7 @@ test('recoverRuntimeState and scheduleRuntimeWakeTimer ignore passive inbox and 
   expect(scheduled).toBeUndefined()
 })
 
-test('DaemonLarkHost clears managed Lark bindings when lark config is removed', async () => {
+test('LarkHost clears managed Lark bindings when lark config is removed', async () => {
   const dir = tempDir('vela-lark-host-')
   const chatDir = join(dir, 'workspace')
   mkdirSync(chatDir, { recursive: true })
@@ -442,7 +413,7 @@ test('DaemonLarkHost clears managed Lark bindings when lark config is removed', 
   })
   cleanups.push(() => runtime.dispose())
 
-  const host = new DaemonLarkHost(runtime, {
+  const host = new LarkHost(runtime, {
     agentDir: dir,
     hostEnv: {},
     logger: silentLogger,

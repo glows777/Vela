@@ -14,9 +14,9 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import core from '../../../packages/vela/package.json'
-import { DAEMON_PROTOCOL_VERSION } from '../../../packages/vela/src/daemon/protocol.ts'
 import desktop from '../package.json'
 import {
+  DESKTOP_UPDATE_PROTOCOL_VERSION,
   desktopAssets,
   desktopChannel,
   digestArtifact,
@@ -582,7 +582,7 @@ if (import.meta.main) {
     ...(matchingCheckout
       ? {
           expectedCoreVersion: core.version,
-          expectedProtocolVersion: DAEMON_PROTOCOL_VERSION,
+          expectedProtocolVersion: DESKTOP_UPDATE_PROTOCOL_VERSION,
         }
       : {}),
   })

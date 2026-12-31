@@ -77,7 +77,7 @@ test('Runtime Outbox + LarkChannelAdapter recovers pending delivery across SIGKI
     `
 import { readFileSync, writeFileSync } from 'node:fs'
 import { createRuntime, createLarkChannelAdapter } from ${JSON.stringify(join(repoRoot, 'packages/vela/src/index.ts'))}
-import { DaemonLarkHost } from ${JSON.stringify(join(repoRoot, 'packages/vela/src/daemon/lark-host.ts'))}
+import { LarkHost } from ${JSON.stringify(join(repoRoot, 'packages/vela/src/lark/host.ts'))}
 import { loadFauxScenario } from ${JSON.stringify(join(repoRoot, 'packages/vela/src/testing/core/index.ts'))}
 
 const mode = process.argv[2]
@@ -128,7 +128,7 @@ const transport = {
   async cardSend() { return 'c_2' },
 }
 
-const larkHost = new DaemonLarkHost(runtime, {
+const larkHost = new LarkHost(runtime, {
   agentDir,
   hostEnv: {},
   logger: { info() {}, warn() {}, error() {}, debug() {} },

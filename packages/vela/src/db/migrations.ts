@@ -177,23 +177,26 @@ export function applyMigrations(
     )
   }
 
-  let firstMigration = true
-  for (const migration of pending) {
-    if (migration.disableForeignKeys) {
-      db.exec('PRAGMA foreign_keys = OFF')
-    }
-    try {
-      db.transaction(() => {
-        const liveVersion = supportedSchemaVersion(db)
-        if (liveVersion >= migration.version) return
-        if (
-          firstMigration &&
-          db.path !== ':memory:' &&
-          (liveVersion > 0 || db.get('SELECT 1 FROM sqlite_schema LIMIT 1'))
-        ) {
-          backUpBeforeMigration(db.path, liveVersion)
-        }
-        firstMigration = false
+  const disableForeignKeys = pending.some(
+    (migration) => migration.disableForeignKeys,
+  )
+  if (disableForeignKeys) {
+    db.exec('PRAGMA foreign_keys = OFF')
+  }
+  try {
+    db.transaction(() => {
+      const liveVersion = supportedSchemaVersion(db)
+      const remaining = MIGRATIONS.filter(
+        (migration) => migration.version > liveVersion,
+      )
+      if (remaining.length === 0) return
+      if (
+        db.path !== ':memory:' &&
+        (liveVersion > 0 || db.get('SELECT 1 FROM sqlite_schema LIMIT 1'))
+      ) {
+        backUpBeforeMigration(db.path, liveVersion)
+      }
+      for (const migration of remaining) {
         migration.migrate(db)
         db.run(
           'INSERT OR IGNORE INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)',
@@ -202,11 +205,11 @@ export function applyMigrations(
           new Date().toISOString(),
         )
         db.exec(`PRAGMA user_version = ${migration.version}`)
-      }, 'IMMEDIATE')
-    } finally {
-      if (migration.disableForeignKeys) {
-        db.exec('PRAGMA foreign_keys = ON')
       }
+    }, 'IMMEDIATE')
+  } finally {
+    if (disableForeignKeys) {
+      db.exec('PRAGMA foreign_keys = ON')
     }
   }
 }

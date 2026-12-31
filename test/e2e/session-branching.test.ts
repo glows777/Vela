@@ -1,5 +1,6 @@
 import { afterAll, expect, test } from 'bun:test'
 import { join } from 'node:path'
+import { createRuntime } from '@glows777/vela'
 import {
   cleanupTestVelas,
   createFauxModel,
@@ -7,22 +8,20 @@ import {
   fauxText,
   tempDir,
 } from '@glows777/vela/testing'
-import { connectRuntime } from '../../packages/vela/src/daemon/client.ts'
-import { startDaemonServer } from '../../packages/vela/src/daemon/server.ts'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 
 // Each case creates its own database and workspace. Drain the shared fixture registry after all cases finish.
 afterAll(cleanupTestVelas, 30_000)
 
-test.concurrent('daemon enforces guarded prompts, queue, parked decisions and disabled Lark ownership', async () => {
+test.concurrent('runtime enforces guarded prompts, queue, parked decisions and disabled Lark ownership', async () => {
   const dir = tempDir('vela-branch-rpc-')
-  const server = await startDaemonServer({
+  const rt = createRuntime({
     agentDir: dir.path,
     defaultModel: createFauxModel({ responses: [fauxText('reply')] }),
-    enableLark: false,
-    registerSignalHandlers: false,
+    hostEnv: {},
+    mcp: false,
   })
-  const rt = await connectRuntime({ agentDir: dir.path, autoStart: false })
+  await rt.ready()
   const db = openDatabase({ path: join(dir.path, 'vela.db') })
   const failure = (action: Promise<unknown>) =>
     action.then(
@@ -73,7 +72,6 @@ test.concurrent('daemon enforces guarded prompts, queue, parked decisions and di
   } finally {
     db.close()
     await rt.dispose()
-    await server.close()
     dir.cleanup()
   }
 }, 30000)

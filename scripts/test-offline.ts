@@ -10,10 +10,7 @@ import { testArgs } from './test-args.ts'
 export const FILE_WEIGHTS: Readonly<Record<string, number>> = {
   'apps/desktop/test/renderer-herdr-and-mobile.test.ts': 45_000,
   'apps/desktop/test/workspace-inspector-ui.test.tsx': 78_000,
-  'packages/vela/test/unit/daemon/installation.test.ts': 44_000,
-  'test/e2e/update.test.ts': 35_500,
   'test/e2e/cli.test.ts': 34_500,
-  'test/e2e/daemon.test.ts': 28_000,
   'apps/desktop/test/herdr-model-picker.test.ts': 24_500,
   'apps/desktop/test/terminal-xterm-ui.test.ts': 23_500,
   'test/unit/runner-recovery.test.ts': 21_000,
