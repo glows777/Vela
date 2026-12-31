@@ -203,9 +203,12 @@ function makeStubHerdrClient() {
 
 function makeLocalExecAsRemote(remoteHome: string) {
   return (opts: {
-    machine: string
+    machine?: string
+    on?: string
     cwd?: string
-    argv: string[]
+    argv?: string[]
+    input?: Uint8Array | string
+    timeout?: number
     timeoutMs?: number
   }) =>
     new Promise<{
@@ -213,17 +216,19 @@ function makeLocalExecAsRemote(remoteHome: string) {
       stdout: string
       stderr: string
       timedOut: boolean
+      timed_out: boolean
     }>((resolve) => {
-      execFile(
-        opts.argv[0]!,
-        opts.argv.slice(1),
+      const child = execFile(
+        opts.argv![0]!,
+        opts.argv!.slice(1),
         {
           cwd: opts.cwd || remoteHome,
           env: {
             PATH: process.env.PATH,
             HOME: remoteHome,
           },
-          timeout: opts.timeoutMs ?? 10_000,
+          timeout:
+            opts.timeoutMs ?? (opts.timeout ? opts.timeout * 1000 : 10_000),
         },
         (err, stdout, stderr) => {
           const code = err
@@ -231,14 +236,18 @@ function makeLocalExecAsRemote(remoteHome: string) {
               ? ((err as { code: number }).code ?? 1)
               : 1
             : 0
+          const timedOut = Boolean((err as { killed?: boolean } | null)?.killed)
           resolve({
             code,
             stdout: String(stdout ?? ''),
             stderr: String(stderr ?? ''),
-            timedOut: Boolean((err as { killed?: boolean } | null)?.killed),
+            timedOut,
+            timed_out: timedOut,
           })
         },
       )
+      if (opts.input !== undefined) child.stdin?.end(opts.input)
+      else child.stdin?.end()
     })
 }
 
