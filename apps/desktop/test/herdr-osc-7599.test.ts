@@ -1209,19 +1209,24 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
     const tempDir = mkdtempSync(join(tmpdir(), 'vela-pi-tool-call-'))
     const stubBinDir = createHcStubDir(tempDir)
     const sockPath = join(tempDir, 'hc.sock')
-    const prevHcId = process.env.HC_TERMINAL_ID
-    const prevHcSock = process.env.HC_TERMINAL_SOCKET
-    const prevPermEnv = process.env.VELA_PI_PERMISSION_MODE
-    const prevPath = process.env.PATH
+    const savedEnv = {
+      HC_TERMINAL_ID: process.env.HC_TERMINAL_ID,
+      HC_TERMINAL_SOCKET: process.env.HC_TERMINAL_SOCKET,
+      VELA_PI_PERMISSION_MODE: process.env.VELA_PI_PERMISSION_MODE,
+      PATH: process.env.PATH,
+    }
     const origWrite = process.stdout.write.bind(process.stdout)
     const captured: string[] = []
     const labelLog: Record<string, string>[] = []
     let terminalPermLabel = 'ask'
     let getFaultMode: 'ok' | 'drop' | 'error' = 'ok'
     const activeSockets = new Set<Socket>()
+    let connectionCount = 0
 
     const server = createServer((socket) => {
+      connectionCount += 1
       activeSockets.add(socket)
+      socket.on('error', () => {})
       socket.once('close', () => activeSockets.delete(socket))
       let buf = ''
       socket.on('data', (chunk) => {
@@ -1300,7 +1305,7 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
         }) => void
       }
 
-      process.env.PATH = `${stubBinDir}:${prevPath ?? ''}`
+      process.env.PATH = `${stubBinDir}:${savedEnv.PATH ?? ''}`
       process.env.HC_TERMINAL_ID = 't-pi-approve'
       process.env.HC_TERMINAL_SOCKET = sockPath
       delete process.env.VELA_PI_PERMISSION_MODE
@@ -1479,8 +1484,8 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
       expect(selectCalls).toHaveLength(3)
       expect(terminalPermLabel).toBe('ask')
 
-      // 8c. Transient HC_TERMINAL_SOCKET drops and JSON-RPC errors MUST preserve lastObservedLabelMode='ask'
-      // instead of silently failing open to bypass, while a valid recovered 'bypass' response takes effect.
+      // 8c. Transient HC_TERMINAL_SOCKET drops & RPC errors preserve lastObservedLabelMode='ask'; prior RPCs reuse 1 persistent socket.
+      expect(connectionCount).toBe(1)
       getFaultMode = 'drop'
       nextChoices = ['Deny']
       expect(
@@ -1500,6 +1505,7 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
         ),
       ).toEqual({ block: true, reason: 'Denied by user' })
       expect(selectCalls).toHaveLength(5)
+      expect(connectionCount).toBe(2)
 
       getFaultMode = 'ok'
       terminalPermLabel = 'bypass'
@@ -1510,6 +1516,7 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
         ),
       ).toBeUndefined()
       expect(selectCalls).toHaveLength(5)
+      expect(connectionCount).toBe(2)
 
       // 8d. Untrusted toolName & detail strip C0/DEL/C1 control characters from prompt & OSC 7501 msg.
       terminalPermLabel = 'ask'
@@ -1564,34 +1571,27 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
         tuiCtx,
       )
       handlers.get('turn_end')!({}, tuiCtx)
-      const dec = new Osc7599Decoder()
-      const decoded = dec.feed(captured.slice(oscBefore).join(''))
       expect(
-        decoded
-          .filter(
-            (d): d is Extract<HerdrStructuredDelta, { type: 'text_delta' }> =>
-              d.type === 'text_delta',
-          )
-          .map((d) => d.delta)
+        new Osc7599Decoder()
+          .feed(captured.slice(oscBefore).join(''))
+          .filter((d) => d.type === 'text_delta')
+          .map((d) => ('delta' in d ? d.delta : ''))
           .join(''),
       ).toBe('Approved!')
+      await wait(25)
+      handlers.get('session_shutdown')!({}, tuiCtx)
+      await wait(25)
+      expect(activeSockets.size).toBe(0)
     } finally {
       process.stdout.write = origWrite
-      await wait(25)
+      await wait(15)
       for (const socket of activeSockets) socket.destroy()
       await new Promise<void>((resolve) => server.close(() => resolve()))
       await wait(10)
-      if (prevHcId !== undefined) process.env.HC_TERMINAL_ID = prevHcId
-      else delete process.env.HC_TERMINAL_ID
-      if (prevHcSock !== undefined) process.env.HC_TERMINAL_SOCKET = prevHcSock
-      else delete process.env.HC_TERMINAL_SOCKET
-      if (prevPermEnv !== undefined) {
-        process.env.VELA_PI_PERMISSION_MODE = prevPermEnv
-      } else {
-        delete process.env.VELA_PI_PERMISSION_MODE
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v !== undefined) process.env[k] = v
+        else delete process.env[k]
       }
-      if (prevPath !== undefined) process.env.PATH = prevPath
-      else delete process.env.PATH
       rmSync(tempDir, { recursive: true, force: true })
     }
   })

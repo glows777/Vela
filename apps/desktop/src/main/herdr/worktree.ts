@@ -41,7 +41,6 @@ export async function createHerdrLaunchWorktree(
     env: options?.env,
     runGit: options?.runGit,
     machineExec: options?.machineExec,
-    allowHcCliFallback: false,
   })
   try {
     const created = await service.createWorktree({

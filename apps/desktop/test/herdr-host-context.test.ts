@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import {
   chmodSync,
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -10,8 +11,10 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
+import { createServer, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createInterface } from 'node:readline'
 import {
   AGY_HOST_CONTEXT_PLUGIN_JSON,
   AGY_HOST_CONTEXT_PLUGIN_NAME,
@@ -716,8 +719,8 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
       ),
     ).toEqual({})
 
-    // Previously installed v1.0.0 single-script managed bundle -> detected as outdated and cleanly updated to 1.5.1.
-    expect(AGY_HOST_CONTEXT_PLUGIN_VERSION).toBe('1.5.1')
+    // Previously installed v1.0.0 single-script managed bundle -> detected as outdated and cleanly updated to 1.6.0.
+    expect(AGY_HOST_CONTEXT_PLUGIN_VERSION).toBe('1.6.0')
     rmSync(join(expectedDir, 'hooks', 'session-bind.sh'))
     writeFileSync(
       join(expectedDir, 'plugin.json'),
@@ -735,8 +738,14 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
       AGY_HOST_CONTEXT_PLUGIN_VERSION,
     )
 
-    // Previously installed v1.2.0, v1.3.0, v1.4.0, and v1.5.0 dual-script managed bundles -> detected as outdated and cleanly updated to 1.5.1.
-    for (const oldVer of ['1.2.0', '1.3.0', '1.4.0', '1.5.0'] as const) {
+    // Previously installed v1.2.0..v1.5.1 dual-script managed bundles -> detected as outdated and cleanly updated to 1.6.0.
+    for (const oldVer of [
+      '1.2.0',
+      '1.3.0',
+      '1.4.0',
+      '1.5.0',
+      '1.5.1',
+    ] as const) {
       writeFileSync(
         join(expectedDir, 'plugin.json'),
         JSON.stringify({ name: AGY_HOST_CONTEXT_PLUGIN_NAME, version: oldVer }),
@@ -748,7 +757,7 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
       const updatedPrior = manageAgyHostContextHook('update', opts)
       expect(updatedPrior.ok).toBe(true)
       expect(updatedPrior.status.state).toBe('installed')
-      expect(updatedPrior.status.installedVersion).toBe('1.5.1')
+      expect(updatedPrior.status.installedVersion).toBe('1.6.0')
     }
 
     // Clean removal restores absent state.
@@ -757,7 +766,7 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
     expect(removed.status.state).toBe('absent')
   })
 
-  it('installs Windows node ESM hook bundle and executes cleanly', () => {
+  it('installs Windows node ESM hook bundle and writes labels directly to HC_TERMINAL_SOCKET with zero hc spawns (graceful CLI fallback)', async () => {
     const fakeHome = makeTempDir('vela-agy-hook-win32-')
     const opts = {
       home: fakeHome,
@@ -921,7 +930,92 @@ describe('Antigravity conditional SessionStart hook plugin manager', () => {
       'label t88 vela.session=agy:id:conv-win-70k vela.phase=idle',
       'label t88 vela.session=agy:id:conv-win-1',
     ])
-  })
+
+    // When HC_TERMINAL_SOCKET is set, BOTH win32 hooks write terminal.label directly via node:net with ZERO hc spawns!
+    const runHookAsync = (
+      script: string,
+      env: NodeJS.ProcessEnv,
+      input: string,
+    ) =>
+      new Promise<string>((resolve, reject) => {
+        const child = execFile(
+          process.execPath,
+          [script],
+          { cwd: expectedDir, env, encoding: 'utf8' },
+          (err, stdout) => (err ? reject(err) : resolve(stdout)),
+        )
+        child.stdin?.end(input)
+      })
+    const sockDir = makeTempDir('vela-agy-win-sock-')
+    const sockPath = join(sockDir, 'hc.sock')
+    const sockCalls: Array<{
+      method: string
+      params: { terminal: string; labels: Record<string, string> }
+    }> = []
+    const activeSockets = new Set<Socket>()
+    const server = createServer((socket) => {
+      activeSockets.add(socket)
+      socket.on('error', () => {})
+      socket.once('close', () => activeSockets.delete(socket))
+      const rl = createInterface({ input: socket, crlfDelay: Infinity })
+      rl.on('line', (line) => {
+        if (!line.trim()) return
+        const req = JSON.parse(line) as {
+          id: string
+          method: string
+          params: { terminal: string; labels: Record<string, string> }
+        }
+        sockCalls.push({ method: req.method, params: req.params })
+        socket.write(
+          `${JSON.stringify({ id: req.id, jsonrpc: '2.0', result: {} })}\n`,
+        )
+      })
+    })
+    await new Promise<void>((resolve) => server.listen(sockPath, resolve))
+    try {
+      rmSync(winHcLog, { force: true })
+      const sockEnv = { ...winHcEnv, HC_TERMINAL_SOCKET: sockPath }
+      const startOut = await runHookAsync(
+        scriptPath,
+        sockEnv,
+        JSON.stringify({ conversationId: 'conv-sock-1' }),
+      )
+      expect(JSON.parse(startOut)).toEqual({
+        injectSteps: [
+          { systemMessage: { systemMessage: VELA_DESKTOP_HOST_CONTEXT } },
+        ],
+      })
+      const bindOut2 = await runHookAsync(
+        bindScriptPath,
+        sockEnv,
+        JSON.stringify({ conversationId: 'conv-sock-2', invocationNum: 0 }),
+      )
+      expect(JSON.parse(bindOut2)).toEqual({})
+      expect(existsSync(winHcLog)).toBe(false)
+      expect(sockCalls).toEqual([
+        {
+          method: 'terminal.label',
+          params: {
+            terminal: 't88',
+            labels: {
+              'vela.session': 'agy:id:conv-sock-1',
+              'vela.phase': 'idle',
+            },
+          },
+        },
+        {
+          method: 'terminal.label',
+          params: {
+            terminal: 't88',
+            labels: { 'vela.session': 'agy:id:conv-sock-2' },
+          },
+        },
+      ])
+    } finally {
+      for (const s of activeSockets) s.destroy()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  }, 15_000)
 
   it('refuses unmanaged dirs, regular-file hooks (no raw ENOTDIR), and symlinked plugin/parent paths', () => {
     // 1. Unmanaged directory

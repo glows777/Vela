@@ -593,7 +593,6 @@ describe('GitWorktreeService PR lookup & real-git fork PR checkout', () => {
 
     const svc = new GitWorktreeService({
       machineExec,
-      allowHcCliFallback: false,
     })
     disposables.push(svc)
 

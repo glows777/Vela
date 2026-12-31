@@ -365,6 +365,71 @@ describe('discoverRemoteHostViaHc endpoint priority, live /v1/health verificatio
     expect(err).toBeInstanceOf(RemoteHostDiscoveryError)
     expect((err as RemoteHostDiscoveryError).code).toBe('bridge_not_configured')
     expect((err as Error).message).toContain(BRIDGE_SETUP_HINT)
+
+    // Real herdr-core `machine.exec` throws spawn_failed when python3 is absent -> falls back cleanly to node -e.
+    const seenThrownBins: string[] = []
+    const thrownFallbackErr = await discoverRemoteHostViaHc({
+      machine: '100.75.47.115',
+      machineExec: async (opts) => {
+        seenThrownBins.push(opts.argv?.[0] ?? '')
+        if (opts.argv?.[0] === 'python3') {
+          throw new Error(
+            'cannot start python3: No such file or directory (os error 2)',
+          )
+        }
+        return makeExecResult(
+          JSON.stringify({
+            ok: false,
+            status: 'not_configured',
+            reason: 'missing_config',
+          }),
+        )
+      },
+    }).catch((e) => e)
+    expect(seenThrownBins).toEqual(['python3', 'node'])
+    expect(thrownFallbackErr).toBeInstanceOf(RemoteHostDiscoveryError)
+    expect((thrownFallbackErr as RemoteHostDiscoveryError).code).toBe(
+      'bridge_not_configured',
+    )
+
+    // Missing machineExec or disconnected herdr-core fails loudly with exec_failed and NEVER spawns hc CLI.
+    const stubBin = makeTempDir('vela-rp-no-hc-spawn-')
+    const hcSentinel = join(stubBin, 'hc-called.log')
+    const fakeHc = join(stubBin, 'hc')
+    writeFileSync(fakeHc, `#!/bin/sh\necho SPAWNED > "${hcSentinel}"\nexit 0\n`)
+    chmodSync(fakeHc, 0o755)
+    const prevPath = process.env.PATH
+    process.env.PATH = `${stubBin}:${prevPath ?? ''}`
+    try {
+      const noClientErr = await discoverRemoteHostViaHc({
+        machine: '100.75.47.115',
+      }).catch((e) => e)
+      expect(noClientErr).toBeInstanceOf(RemoteHostDiscoveryError)
+      expect((noClientErr as RemoteHostDiscoveryError).code).toBe('exec_failed')
+      expect((noClientErr as Error).message).toContain('herdr-core')
+      expect(
+        await Bun.file(hcSentinel)
+          .exists()
+          .catch(() => false),
+      ).toBe(false)
+
+      const disconnectedErr = await discoverRemoteHostViaHc({
+        machine: '100.75.47.115',
+        machineExec: async () => {
+          throw new Error('herdr-core is not connected')
+        },
+      }).catch((e) => e)
+      expect(disconnectedErr).toBeInstanceOf(RemoteHostDiscoveryError)
+      expect((disconnectedErr as RemoteHostDiscoveryError).code).toBe(
+        'exec_failed',
+      )
+      expect((disconnectedErr as Error).message).toContain(
+        'herdr-core is not connected',
+      )
+    } finally {
+      if (prevPath !== undefined) process.env.PATH = prevPath
+      else delete process.env.PATH
+    }
   })
 
   test('verifies live GET /v1/health against real createBridgeServer, enforces serverId match, blocks redirects, and redacts tokens', async () => {

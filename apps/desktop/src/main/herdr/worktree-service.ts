@@ -101,8 +101,6 @@ export type GitWorktreeServiceOptions = {
   runGit?: LocalGitCommandRunner
   /** Optional full local+remote command runner override for deterministic tests. */
   execCommand?: WorktreeCommandExec
-  /** Fall back to `hc exec --on <machine>` when `machineExec` is omitted (default `true`). */
-  allowHcCliFallback?: boolean
   prServiceOptions?: Partial<Omit<WorktreePrServiceOptions, 'exec'>>
 }
 
@@ -121,7 +119,6 @@ export class GitWorktreeService {
       setupTimeoutMs: options.setupTimeoutMs ?? DEFAULT_SETUP_TIMEOUT_MS,
       localGitOverride: options.runGit,
       execOverride: options.execCommand,
-      allowHcCliFallback: options.allowHcCliFallback ?? true,
     }
     this.landedCache = new WorktreeLandedCache({
       cacheFilePath: options.landedCachePath,

@@ -122,7 +122,6 @@ export type WorktreeExecContext = {
   setupTimeoutMs: number
   localGitOverride?: LocalGitCommandRunner
   execOverride?: WorktreeCommandExec
-  allowHcCliFallback: boolean
 }
 
 export function assertValidMachineName(
@@ -336,27 +335,9 @@ export async function execWorktreeCommand(
     }
   }
 
-  if (!ctx.allowHcCliFallback) {
-    throw new Error(
-      `Remote Git operation on "${machine}" requires herdr-core machine.exec support`,
-    )
-  }
-  const hcArgs: string[] = [
-    'exec',
-    '--on',
-    machine,
-    '--timeout',
-    String(timeoutSec),
-  ]
-  if (input.cwd) hcArgs.push('--cwd', input.cwd)
-  for (const [k, v] of Object.entries(input.env ?? {})) {
-    hcArgs.push('--env', `${k}=${v}`)
-  }
-  hcArgs.push('--', ...input.argv)
-  return execFileRaw('hc', hcArgs, {
-    env: { ...process.env, ...(ctx.env ?? {}) },
-    timeoutMs: timeoutMs + 5_000,
-  })
+  throw new Error(
+    `Remote Git operation on "${machine}" requires herdr-core machine.exec support`,
+  )
 }
 
 export async function resolveEffectiveWorktreePath(

@@ -880,5 +880,23 @@ describe('GitWorktreeService local end-to-end lifecycle & landed cache', () => {
         worktreePath: path.join(root, 'does-not-exist'),
       }),
     ).rejects.toThrow(/does not exist/)
+
+    // Remote worktree operations without machineExec fail loudly and NEVER spawn hc CLI subprocesses.
+    const binDir = join(root, 'poison-bin')
+    mkdirSync(binDir)
+    const sentinel = join(binDir, 'hc-spawned.txt')
+    const fakeHc = join(binDir, 'hc')
+    writeFileSync(fakeHc, `#!/bin/sh\necho SPAWNED > "${sentinel}"\nexit 0\n`)
+    chmodSync(fakeHc, 0o755)
+    const remoteNoExec = trackService(
+      new GitWorktreeService({
+        home: root,
+        env: { PATH: `${binDir}:${process.env.PATH ?? ''}` },
+      }),
+    )
+    await expect(
+      remoteNoExec.listWorktrees('gpu-box', '/srv/repo'),
+    ).rejects.toThrow(/requires herdr-core machine\.exec support/)
+    expect(existsSync(sentinel)).toBe(false)
   })
 })

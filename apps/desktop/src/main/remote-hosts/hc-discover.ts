@@ -1,9 +1,10 @@
 /**
  * Shell-free, read-only one-click Host Bridge discovery over connected `hc`
- * machines (`hc exec --on <machine> --timeout 10` or `HerdrClient.machineExec`).
+ * machines via persistent multiplexed `HerdrClient.machineExec` (`herdrsock`).
  *
  * Security invariants:
- * - Zero shell interpolation: executes Python 3 (with Node fallback) via argv.
+ * - Zero shell interpolation and zero local `hc` subprocess spawns: executes
+ *   Python 3 (with Node fallback) remotely via `herdr-core` `machine.exec` argv.
  * - Verifies remote `~/.vela/mobile-bridge.json` is a regular, non-symlink,
  *   non-hardlink (`nlink === 1`), owner-matched, `0600` private file (`O_NOFOLLOW`).
  * - Discovers reachable endpoints in strict priority order:
@@ -15,7 +16,6 @@
  *   auth, and requires exact `serverId` match before returning credentials.
  */
 
-import { execFile } from 'node:child_process'
 import { isTailscaleIpv4 } from '../../bridge/auth.ts'
 import { parseTailscaleServeUrl } from '../../bridge/pair-model.ts'
 import {
@@ -24,7 +24,10 @@ import {
 } from '../../bridge/protocol.ts'
 import type { HerdrExecOptions, HerdrExecResult } from '../../shared/herdr.ts'
 import { isRecord } from '../herdr/model.ts'
-import { isPythonUnavailable } from '../herdr/remote-probe/exec.ts'
+import {
+  isPythonUnavailable,
+  isPythonUnavailableError,
+} from '../herdr/remote-probe/exec.ts'
 import {
   REMOTE_BRIDGE_DISCOVER_NODE_SCRIPT,
   REMOTE_BRIDGE_DISCOVER_PYTHON_SCRIPT,
@@ -43,7 +46,6 @@ export {
 
 const DEFAULT_EXEC_TIMEOUT_SEC = 10
 const DEFAULT_HEALTH_TIMEOUT_MS = 6_000
-const MAX_EXEC_BUFFER_BYTES = 512 * 1024
 const MAX_MACHINE_NAME_LENGTH = 128
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/DEL control chars and whitespace in hc machine names
 const INVALID_MACHINE_RE = /[\x00-\x20\x7f/\\]/
@@ -110,10 +112,6 @@ export type DiscoverRemoteHostOptions = {
   timeoutSec?: number
   healthTimeoutMs?: number
   machineExec?: (opts: HerdrExecOptions) => Promise<HerdrExecResult>
-  execHcCli?: (
-    args: readonly string[],
-    timeoutMs: number,
-  ) => Promise<RemoteProbeExecResult>
   fetchFn?: typeof fetch
 }
 
@@ -168,72 +166,29 @@ function extractHostCandidate(raw: string | undefined): string | null {
   return colonIdx > 0 ? withoutUser.slice(0, colonIdx) : withoutUser
 }
 
-function runExecFile(
-  file: string,
-  args: readonly string[],
-  timeoutMs: number,
-): Promise<RemoteProbeExecResult> {
-  return new Promise((resolve) => {
-    execFile(
-      file,
-      [...args],
-      {
-        shell: false,
-        timeout: timeoutMs,
-        encoding: 'utf8',
-        maxBuffer: MAX_EXEC_BUFFER_BYTES,
-      },
-      (error, stdout, stderr) => {
-        if (!error) {
-          resolve({ stdout: stdout ?? '', stderr: stderr ?? '', code: 0 })
-          return
-        }
-        const err = error as NodeJS.ErrnoException & {
-          code?: number | string
-          killed?: boolean
-        }
-        resolve({
-          stdout: stdout ?? '',
-          stderr: stderr || err.message || String(error),
-          code: typeof err.code === 'number' ? err.code : null,
-          timedOut: err.killed === true,
-        })
-      },
-    )
-  })
-}
-
-function runHcCliDefault(
-  args: readonly string[],
-  timeoutMs: number,
-): Promise<RemoteProbeExecResult> {
-  return runExecFile('hc', args, timeoutMs)
-}
-
 async function runRemoteArgv(
   options: DiscoverRemoteHostOptions,
   machine: string,
   argv: readonly string[],
   timeoutSec: number,
 ): Promise<RemoteProbeExecResult> {
-  if (options.machineExec) {
-    const res = await options.machineExec({
-      on: machine,
-      argv: [...argv],
-      timeout: timeoutSec,
-    })
-    return {
-      stdout: res.stdout,
-      stderr: res.stderr,
-      code: res.code,
-      timedOut: res.timed_out,
-    }
+  if (!options.machineExec) {
+    throw new RemoteHostDiscoveryError(
+      'exec_failed',
+      `Remote Host Bridge discovery on "${machine}" requires a connected herdr-core client (machine.exec).`,
+    )
   }
-  const execCli = options.execHcCli ?? runHcCliDefault
-  return await execCli(
-    ['exec', '--on', machine, '--timeout', String(timeoutSec), '--', ...argv],
-    (timeoutSec + 5) * 1000,
-  )
+  const res = await options.machineExec({
+    on: machine,
+    argv: [...argv],
+    timeout: timeoutSec,
+  })
+  return {
+    stdout: res.stdout,
+    stderr: res.stderr,
+    code: res.code,
+    timedOut: res.timed_out,
+  }
 }
 
 function parseProbeJson(stdout: string): ProbeOutput {
@@ -505,23 +460,48 @@ export async function discoverRemoteHostViaHc(
     Math.min(60, Math.trunc(options.timeoutSec ?? DEFAULT_EXEC_TIMEOUT_SEC)),
   )
 
-  let execResult = await runRemoteArgv(
-    options,
-    machine,
-    ['python3', '-c', REMOTE_BRIDGE_DISCOVER_PYTHON_SCRIPT],
-    timeoutSec,
-  )
+  let execResult: RemoteProbeExecResult
+  try {
+    execResult = await runRemoteArgv(
+      options,
+      machine,
+      ['python3', '-c', REMOTE_BRIDGE_DISCOVER_PYTHON_SCRIPT],
+      timeoutSec,
+    )
+  } catch (error) {
+    if (error instanceof RemoteHostDiscoveryError) throw error
+    if (!isPythonUnavailableError(error)) {
+      throw new RemoteHostDiscoveryError(
+        'exec_failed',
+        `Failed to probe remote machine "${machine}" via herdr-core machine.exec: ${formatSanitizedBridgeError(error)}`,
+      )
+    }
+    execResult = {
+      stdout: '',
+      stderr: error instanceof Error ? error.message : String(error),
+      code: 127,
+      timedOut: false,
+    }
+  }
   if (
     !execResult.timedOut &&
     execResult.code !== 0 &&
     isPythonUnavailable(execResult.code, execResult.stderr)
   ) {
-    execResult = await runRemoteArgv(
-      options,
-      machine,
-      ['node', '-e', REMOTE_BRIDGE_DISCOVER_NODE_SCRIPT],
-      timeoutSec,
-    )
+    try {
+      execResult = await runRemoteArgv(
+        options,
+        machine,
+        ['node', '-e', REMOTE_BRIDGE_DISCOVER_NODE_SCRIPT],
+        timeoutSec,
+      )
+    } catch (error) {
+      if (error instanceof RemoteHostDiscoveryError) throw error
+      throw new RemoteHostDiscoveryError(
+        'exec_failed',
+        `Failed to probe remote machine "${machine}" via herdr-core machine.exec: ${formatSanitizedBridgeError(error)}`,
+      )
+    }
   }
 
   if (execResult.timedOut || execResult.code !== 0) {
@@ -533,7 +513,7 @@ export async function discoverRemoteHostViaHc(
     )
     throw new RemoteHostDiscoveryError(
       'exec_failed',
-      `Failed to probe remote machine "${machine}" via hc exec: ${detail}`,
+      `Failed to probe remote machine "${machine}" via herdr-core machine.exec: ${detail}`,
     )
   }
 

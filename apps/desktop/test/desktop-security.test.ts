@@ -165,3 +165,90 @@ test('checkDesktopSecurity rejects deprecated sync safeStorage APIs in src/main 
   })
   expect(await checkDesktopSecurity(asyncOnly)).toEqual([])
 })
+
+test('checkDesktopSecurity rejects hc CLI subprocess spawns in src/main and src/bridge while allowing non-hc spawns and allowlisted external hook templates', async () => {
+  const badHc = await makeDesktopFixture({
+    'src/main/desktop-maintenance.ts': 'export const ok = true\n',
+    'src/main/direct-hc.ts': `
+      import { execFile, execFileSync, spawn, exec } from 'node:child_process'
+      import { promisify } from 'node:util'
+      const execFileAsync = promisify(execFile)
+      const HC_BIN = '/usr/local/bin/hc'
+      export async function run() {
+        execFile('hc', ['ls'])
+        execFileSync('hc.exe', ['label', 't1', 'a=b'])
+        spawn(HC_BIN, ['exec', '--on', 'box', '--', 'true'])
+        await execFileAsync('hc', ['get', 't1'])
+        exec('hc label t1 a=b')
+      }
+    `,
+    'src/main/wrapper-hc.ts': `
+      import * as cp from 'node:child_process'
+      function execFileRaw(bin: string, args: string[]) { return cp.spawnSync(bin, args) }
+      export function run() {
+        return [execFileRaw('hc', ['exec']), cp.spawnSync('hc', ['ls'])]
+      }
+    `,
+    'src/bridge/embedded-hc.ts': `
+      export const SCRIPT = "execFile('hc', ['label', tid, 'a=b'])"
+    `,
+    'src/main/herdr/adapters/pi/telemetry-extension.ts': `
+      import { execFile } from 'node:child_process'
+      export const EMBEDDED = "execFile('hc', ['label', tid])"
+      export function forbiddenMainCall() {
+        execFile('hc', ['ls'])
+      }
+    `,
+    'src/main/testing/harness.ts': `
+      import { execFileSync } from 'node:child_process'
+      export const ignored = execFileSync('hc', ['--version'])
+    `,
+  })
+  const errors = (await checkDesktopSecurity(badHc)).join('\n')
+  expect(errors).toContain(
+    "src/main/direct-hc.ts:7: spawns 'hc' CLI subprocess",
+  )
+  expect(errors).toContain(
+    "src/main/direct-hc.ts:8: spawns 'hc' CLI subprocess",
+  )
+  expect(errors).toContain(
+    "src/main/direct-hc.ts:9: spawns 'hc' CLI subprocess",
+  )
+  expect(errors).toContain(
+    "src/main/direct-hc.ts:10: spawns 'hc' CLI subprocess",
+  )
+  expect(errors).toContain(
+    "src/main/direct-hc.ts:11: spawns 'hc' CLI subprocess",
+  )
+  expect(errors).toContain(
+    "src/main/wrapper-hc.ts:5: spawns 'hc' CLI subprocess",
+  )
+  expect(errors).toContain(
+    "src/bridge/embedded-hc.ts:2: embeds 'hc' CLI subprocess spawn",
+  )
+  // Even allowlisted template files must never call execFile('hc') in main process!
+  expect(errors).toContain(
+    "src/main/herdr/adapters/pi/telemetry-extension.ts:5: spawns 'hc' CLI subprocess",
+  )
+  expect(errors).not.toContain('src/main/testing/harness.ts')
+
+  const clean = await makeDesktopFixture({
+    'src/main/desktop-maintenance.ts': 'export const ok = true\n',
+    'src/main/allowed.ts': `
+      import { execFile } from 'node:child_process'
+      const RE = /hc/
+      export function ok() {
+        const m = RE.exec('hc')
+        execFile('git', ['status'])
+        return m
+      }
+    `,
+    'src/main/herdr/adapters/agy/host-context-hook-scripts.ts': `
+      export const FALLBACK = "execFileSync('hc', ['label', tid, ...pairs])"
+    `,
+    'src/main/herdr/adapters/pi/telemetry-extension.ts': `
+      export const FALLBACK = "execFile('hc', ['label', tid, ...pairs])"
+    `,
+  })
+  expect(await checkDesktopSecurity(clean)).toEqual([])
+})
