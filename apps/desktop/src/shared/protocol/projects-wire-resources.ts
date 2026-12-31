@@ -8,11 +8,11 @@ import type { LibraryNode } from '../projects.ts'
 import { HerdrWorktreeInspectionSchema } from './herdr-worktree-schemas.ts'
 import { ProjectThreadRefSchema } from './projects-wire-schemas.ts'
 
-const ProjectMemoryLayerSchema = z
+export const ProjectMemoryLayerSchema = z
   .enum(['project', 'account'])
   .meta({ id: 'ProjectMemoryLayer' })
 
-const ProjectMemoryTypeSchema = z
+export const ProjectMemoryTypeSchema = z
   .enum(['user', 'feedback', 'project', 'reference'])
   .meta({ id: 'ProjectMemoryType' })
 
@@ -139,15 +139,15 @@ const ProjectLibraryFileCategorySchema = z
   .enum(['markdown', 'json', 'code', 'image', 'other'])
   .meta({ id: 'ProjectLibraryFileCategory' })
 
-const ProjectLibraryFileTypeFilterSchema = z
+export const ProjectLibraryFileTypeFilterSchema = z
   .enum(['all', 'folders', 'markdown', 'json', 'code', 'image', 'other'])
   .meta({ id: 'ProjectLibraryFileTypeFilter' })
 
-const ProjectLibrarySortFieldSchema = z
+export const ProjectLibrarySortFieldSchema = z
   .enum(['name', 'modifiedAt', 'size'])
   .meta({ id: 'ProjectLibrarySortField' })
 
-const ProjectLibrarySortDirectionSchema = z
+export const ProjectLibrarySortDirectionSchema = z
   .enum(['asc', 'desc'])
   .meta({ id: 'ProjectLibrarySortDirection' })
 
@@ -190,7 +190,7 @@ const ProjectLibraryReadSourceSchema = z
   .enum(['managed', 'linked'])
   .meta({ id: 'ProjectLibraryReadSource' })
 
-const ProjectLibraryEncodingSchema = z
+export const ProjectLibraryEncodingSchema = z
   .enum(['utf8', 'base64'])
   .meta({ id: 'ProjectLibraryEncoding' })
 

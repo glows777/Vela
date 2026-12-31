@@ -4,7 +4,7 @@ import os
 import XCTest
 
 @MainActor
-final class Slice6InspectorUITests: XCTestCase {
+final class WorkspaceInspectorUITests: XCTestCase {
     private func launchCleanApp() -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()

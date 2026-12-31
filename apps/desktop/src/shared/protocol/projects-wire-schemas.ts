@@ -325,7 +325,7 @@ const ProjectRoutineTriggerKindSchema = z
   .enum(['cron', 'webhook', 'manual'])
   .meta({ id: 'ProjectRoutineTriggerKind' })
 
-const ProjectRoutineTargetSchema = z
+export const ProjectRoutineTargetSchema = z
   .enum(['main', 'thread'])
   .meta({ id: 'ProjectRoutineTarget' })
 
@@ -420,7 +420,7 @@ const ProjectP2PMessageModeSchema = z
   .enum(['notify', 'ask'])
   .meta({ id: 'ProjectP2PMessageMode' })
 
-const ProjectP2PApprovalDecisionSchema = z
+export const ProjectP2PApprovalDecisionSchema = z
   .enum(['allow_once', 'always_allow', 'deny'])
   .meta({ id: 'ProjectP2PApprovalDecision' })
 

@@ -27,7 +27,7 @@ private struct SessionLifecycleTasks {
 
 @MainActor
 @Observable
-public final class BridgeSessionModel {
+public final class BridgeSessionModel: BridgeRPCClientHost {
     public typealias HealthVerifier = @Sendable (BridgeEndpoint, String) async throws -> BridgeHealthResponse
 
     private static let appearanceKey = "vela.monoAppearance"
@@ -36,6 +36,7 @@ public final class BridgeSessionModel {
 
     private let credentialStore: any BridgeCredentialStore
     let client: BridgeClient
+    public nonisolated var rpcClient: BridgeClient { client }
     private let defaults: UserDefaults
     private let healthVerifier: HealthVerifier
     private let lifecycleTasks = OSAllocatedUnfairLock(initialState: SessionLifecycleTasks())
@@ -359,44 +360,6 @@ public final class BridgeSessionModel {
         recentlyCreatedTerminals.removeValue(forKey: address)
     }
 
-    public func renameTerminal(_ address: String, title: String) async throws -> HerdrTerminal {
-        try await client.sendRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.rename(terminal: address, title: title),
-            as: HerdrTerminal.self
-        )
-    }
-
-    public func setPinned(_ address: String, pinned: Bool) async throws -> HerdrTerminal {
-        try await client.sendRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.setPinned(terminal: address, pinned: pinned),
-            as: HerdrTerminal.self
-        )
-    }
-
-    public func markSeen(_ address: String, again: Bool? = nil) async throws {
-        try await client.sendVoidRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.markSeen(terminal: address, again: again)
-        )
-    }
-
-    public func markUnread(_ address: String) async throws {
-        try await client.sendVoidRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.markUnread(terminal: address)
-        )
-    }
-
-    public func interruptTerminal(_ address: String, timeout: Int? = nil) async throws -> HerdrInterruptResult {
-        try await client.sendRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.interrupt(terminal: address, timeout: timeout),
-            as: HerdrInterruptResult.self
-        )
-    }
-
     public func setActiveTerminal(_ address: String?) async {
         guard connectionStatus.isConnected else { return }
         let client = self.client
@@ -409,14 +372,6 @@ public final class BridgeSessionModel {
             )
         }
         await rpc.value
-    }
-
-    public func attachTerminal(streamId: String, options: HerdrAttachOptions) async throws -> HerdrAttachInfo {
-        try await client.sendRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.attach(streamId: streamId, opts: options),
-            as: HerdrAttachInfo.self
-        )
     }
 
     public func detachTerminal(streamId: String) async {
@@ -441,19 +396,7 @@ public final class BridgeSessionModel {
         try await client.sendPTYFrame(frame)
     }
 
-    // MARK: - Structured Chat, Approvals, Model Control, Slash & Side Chat RPCs (Slice 5)
-
-    public func sendMessage(
-        terminal: String,
-        text: String,
-        opts: HerdrSendOptions? = nil
-    ) async throws -> HerdrSendResult {
-        try await client.sendRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.send(terminal: terminal, text: text, opts: opts),
-            as: HerdrSendResult.self
-        )
-    }
+    // MARK: - Stateful Transcript Watch, Attachments & Side Chat Teardown
 
     public func putAttachment(
         terminal: String,
@@ -544,92 +487,9 @@ public final class BridgeSessionModel {
         await rpc.value
     }
 
-    public func loadEarlierTranscript(terminal: String) async throws -> HerdrTranscriptState<ChatMessage> {
-        try await client.sendRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.loadEarlierTranscript(terminal: terminal),
-            as: HerdrTranscriptState<ChatMessage>.self
-        )
-    }
-
-    public func listTranscriptCandidates(terminal: String) async throws -> [HerdrTranscriptCandidate] {
-        try await client.sendRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.listTranscriptCandidates(terminal: terminal),
-            as: [HerdrTranscriptCandidate].self
-        )
-    }
-
-    public func bindTranscript(
-        terminal: String,
-        sessionId: String,
-        path: String
-    ) async throws -> HerdrTranscriptState<ChatMessage> {
-        try await client.sendRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.bindTranscript(terminal: terminal, sessionId: sessionId, path: path),
-            as: HerdrTranscriptState<ChatMessage>.self
-        )
-    }
-
-    public func getApproval(
-        terminal: String,
-        probeUnreported: Bool? = nil
-    ) async throws -> HerdrApprovalSnapshot? {
-        try await client.sendRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.getApproval(terminal: terminal, probeUnreported: probeUnreported),
-            as: HerdrApprovalSnapshot?.self
-        )
-    }
-
-    public func resolveApproval(_ input: HerdrResolveApprovalInput) async throws -> HerdrResolveApprovalResult {
-        try await client.sendRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.resolveApproval(input: input),
-            as: HerdrResolveApprovalResult.self
-        )
-    }
-
-    public func getModelControl(terminal: String, refresh: Bool = false) async throws -> HerdrModelState? {
-        try await client.sendRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.getModelControl(terminal: terminal, refresh: refresh),
-            as: HerdrModelState?.self
-        )
-    }
-
-    public func applyModelChange(_ input: HerdrModelChangeInput) async throws -> HerdrModelChangeResult {
-        try await client.sendRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.applyModelChange(input: input),
-            as: HerdrModelChangeResult.self
-        )
-    }
-
-    public func listCommands(terminal: String) async throws -> [HerdrSlashCommand] {
-        try await client.sendRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.listCommands(terminal: terminal),
-            as: [HerdrSlashCommand].self
-        )
-    }
-
     /// Matches Desktop `DEFAULT_ANSWER_MS` (150s) with 10s headroom so real `/btw` asks do not
     /// time out prematurely at the default 20s RPC timer.
     public static let sideChatRPCTimeoutSeconds: Double = 160
-
-    public func askSideChat(
-        _ input: HerdrSideChatAskInput,
-        timeoutSeconds: Double = BridgeSessionModel.sideChatRPCTimeoutSeconds
-    ) async throws -> HerdrSideChatAskResult {
-        try await client.sendRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.askSideChat(input: input),
-            as: HerdrSideChatAskResult.self,
-            timeoutSeconds: timeoutSeconds
-        )
-    }
 
     public func cancelSideChat(requestId: String) async {
         let client = self.client

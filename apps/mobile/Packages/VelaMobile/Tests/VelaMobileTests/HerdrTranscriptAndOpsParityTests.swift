@@ -3,8 +3,8 @@ import Testing
 @testable import VelaProtocol
 @testable import VelaUI
 
-@Suite("Slice F3: Host Display Segments, Deleted Swift Lexers & Wave A/B/C Herdr Parity")
-struct HerdrParityWaveTests {
+@Suite("Host Display Segments, Deleted Swift Lexers & Herdr Operations Parity")
+struct HerdrTranscriptAndOpsParityTests {
     private static var mobileRootURL: URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // VelaMobileTests
@@ -16,13 +16,14 @@ struct HerdrParityWaveTests {
 
     // MARK: - Hard Exit Gate: 0 Swift MDX Lexers & 0 WebKit/WKWebView Imports
 
-    @Test("Deleted 1,144L Swift MDX byte-lexer files stay absent and apps/mobile has 0 WebKit/WKWebView imports")
+    @Test("Deleted Swift MDX lexers and ArtifactSessionExtractor stay absent and apps/mobile has 0 WebKit/WKWebView imports")
     func deletedLexersAndZeroWebKitGuard() throws {
         let protocolDir = Self.mobileRootURL.appendingPathComponent("Packages/VelaMobile/Sources/VelaProtocol")
         let forbiddenFiles = [
             "IntelligentUIMdxDetector.swift",
             "IntelligentUIMdxExpr.swift",
             "IntelligentUIMdxStreamMask.swift",
+            "ArtifactSessionExtractor.swift",
         ]
         for name in forbiddenFiles {
             let path = protocolDir.appendingPathComponent(name).path

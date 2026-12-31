@@ -283,23 +283,12 @@ final class EngineIconTests: XCTestCase {
         let server = try LoopbackRPCStubServer(expectedToken: token)
         defer { server.stop() }
 
-        let creds = BridgeCredentials(
-            baseURL: URL(string: "http://127.0.0.1:\(server.port)")!,
+        let session = try await VelaTestHelpers.connectLoopbackSession(
+            port: server.port,
             token: token,
-            name: "Loopback"
-        )
-        let session = BridgeSessionModel(
-            credentialStore: InMemoryCredentialStore(initial: creds),
-            defaults: UserDefaults(suiteName: "VelaTest.cancelDetach.\(UUID().uuidString)")!
+            label: "LoopbackCancelDetach"
         )
         defer { try? session.unpair() }
-
-        // Wait until BridgeClient completes WS upgrade and reports connected.
-        let deadline = Date().addingTimeInterval(5.0)
-        while !session.connectionStatus.isConnected && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(30))
-        }
-        XCTAssertTrue(session.connectionStatus.isConnected, "BridgeSessionModel should connect to loopback WS")
 
         // Invoke detachTerminal and setActiveTerminal(nil) from an already-cancelled Task
         // (mirroring SwiftUI `.task(id:)` teardown on navigation pop, chip switch, or background).

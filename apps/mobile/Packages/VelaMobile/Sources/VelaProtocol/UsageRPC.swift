@@ -106,67 +106,10 @@ extension UsageRemoteHostMeta: Identifiable {
 }
 
 // MARK: - Usage Scope RPC Wire Requests (`scope: "usage"`)
-// Mirrors `apps/desktop/src/shared/protocol/usage-contract.ts` verbatim.
+// Generated directly from `apps/desktop/src/shared/protocol/usage-contract.ts`
+// along with `BridgeRPCClientHost` typed RPC methods (`UsageProtocol.generated.swift`).
 
-public enum UsageScopeRequest: Encodable, Sendable, Equatable {
-    case getStats(
-        period: UsagePeriod? = nil,
-        date: String? = nil,
-        engine: UsageEngine? = nil,
-        host: String? = nil,
-        model: String? = nil
-    )
-    case getQuotas(force: Bool? = nil)
-    case refresh(includeRemote: Bool? = nil, forceRemote: Bool? = nil)
-    case getPreferences
-    case setIncludedEngines(includedEngines: [String: Bool])
-
-    enum CodingKeys: String, CodingKey {
-        case method
-        case period
-        case date
-        case engine
-        case host
-        case model
-        case force
-        case includeRemote
-        case forceRemote
-        case includedEngines
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        switch self {
-        case .getStats(let period, let date, let engine, let host, let model):
-            try container.encode(UsageRpcMethod.getStats.rawValue, forKey: .method)
-            try container.encodeIfPresent(period, forKey: .period)
-            if let trimmedDate = date?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmedDate.isEmpty {
-                try container.encode(trimmedDate, forKey: .date)
-            }
-            try container.encodeIfPresent(engine, forKey: .engine)
-            if let trimmedHost = host?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmedHost.isEmpty {
-                try container.encode(trimmedHost, forKey: .host)
-            }
-            if let trimmedModel = model?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmedModel.isEmpty {
-                try container.encode(trimmedModel, forKey: .model)
-            }
-        case .getQuotas(let force):
-            try container.encode(UsageRpcMethod.getQuotas.rawValue, forKey: .method)
-            try container.encodeIfPresent(force, forKey: .force)
-        case .refresh(let includeRemote, let forceRemote):
-            try container.encode(UsageRpcMethod.refresh.rawValue, forKey: .method)
-            try container.encodeIfPresent(includeRemote, forKey: .includeRemote)
-            try container.encodeIfPresent(forceRemote, forKey: .forceRemote)
-        case .getPreferences:
-            try container.encode(UsageRpcMethod.getPreferences.rawValue, forKey: .method)
-        case .setIncludedEngines(let includedEngines):
-            try container.encode(UsageRpcMethod.setIncludedEngines.rawValue, forKey: .method)
-            try container.encode(includedEngines, forKey: .includedEngines)
-        }
-    }
-}
-
-// MARK: - Strongly Typed `BridgeClient` Usage RPCs
+public typealias UsageScopeRequest = GeneratedProtocol.UsageScopeRequest
 
 public extension BridgeClient {
     /// Default timeout for `usage.getStats`, allowing headroom for first-run local indexing.
@@ -174,77 +117,4 @@ public extension BridgeClient {
 
     /// Default timeout for `usage.refresh`, allowing headroom for local + remote SSH scans.
     static let usageRefreshTimeoutSeconds: Double = 45
-
-    func usageGetStats(
-        period: UsagePeriod? = nil,
-        date: String? = nil,
-        engine: UsageEngine? = nil,
-        host: String? = nil,
-        model: String? = nil,
-        timeoutSeconds: Double? = BridgeClient.usageStatsTimeoutSeconds
-    ) async throws -> UsageStatsResponse {
-        try await sendRequest(
-            scope: .usage,
-            payload: UsageScopeRequest.getStats(
-                period: period,
-                date: date,
-                engine: engine,
-                host: host,
-                model: model
-            ),
-            as: UsageStatsResponse.self,
-            timeoutSeconds: timeoutSeconds
-        )
-    }
-
-    func usageGetQuotas(
-        force: Bool? = nil,
-        timeoutSeconds: Double? = nil
-    ) async throws -> UsageQuotasResponse {
-        try await sendRequest(
-            scope: .usage,
-            payload: UsageScopeRequest.getQuotas(force: force),
-            as: UsageQuotasResponse.self,
-            timeoutSeconds: timeoutSeconds
-        )
-    }
-
-    func usageRefresh(
-        includeRemote: Bool? = nil,
-        forceRemote: Bool? = nil,
-        timeoutSeconds: Double? = BridgeClient.usageRefreshTimeoutSeconds
-    ) async throws -> UsageRefreshResult {
-        try await sendRequest(
-            scope: .usage,
-            payload: UsageScopeRequest.refresh(
-                includeRemote: includeRemote,
-                forceRemote: forceRemote
-            ),
-            as: UsageRefreshResult.self,
-            timeoutSeconds: timeoutSeconds
-        )
-    }
-
-    func usageGetPreferences(
-        timeoutSeconds: Double? = nil
-    ) async throws -> UsagePreferences {
-        try await sendRequest(
-            scope: .usage,
-            payload: UsageScopeRequest.getPreferences,
-            as: UsagePreferences.self,
-            timeoutSeconds: timeoutSeconds
-        )
-    }
-
-    func usageSetIncludedEngines(
-        _ includedEngines: [String: Bool],
-        timeoutSeconds: Double? = nil
-    ) async throws -> UsagePreferences {
-        try await sendRequest(
-            scope: .usage,
-            payload: UsageScopeRequest.setIncludedEngines(includedEngines: includedEngines),
-            as: UsagePreferences.self,
-            timeoutSeconds: timeoutSeconds
-        )
-    }
 }

@@ -132,17 +132,37 @@ public extension CanonicalTurn {
         renderSegments(isStreaming: false)
     }
 
+    /// Deduplicated tool calls collected from `segments` step groups and `message.tools`.
+    var allToolCalls: [MessageToolCall] {
+        var out: [MessageToolCall] = []
+        var seen = Set<String>()
+        for seg in segments {
+            if case .steps(_, let group) = seg {
+                for item in group.items {
+                    if case .tool(_, let call) = item, seen.insert(call.id).inserted {
+                        out.append(call)
+                    }
+                }
+            }
+        }
+        for call in message.tools ?? [] where seen.insert(call.id).inserted {
+            out.append(call)
+        }
+        return out
+    }
+
     func renderSegments(
         isStreaming: Bool,
         mcpAppsByToolId: [String: McpAppToolMetadata] = [:]
     ) -> [CanonicalTurnRenderSegment] {
         _ = isStreaming
+        _ = mcpAppsByToolId
         if let hostDisplaySegments = displaySegments {
             return interleaveHostDisplaySegments(hostDisplaySegments)
         }
 
-        // Legacy/offline fallback when the host did not attach `displaySegments`:
-        // preserve steps, images, and raw markdown prose without duplicating MDX/fence lexers.
+        // Graceful degradation when `displaySegments` is absent (e.g. legacy or offline turns):
+        // preserve steps, images, and plain markdown prose without running regex lexers.
         var result: [CanonicalTurnRenderSegment] = []
         for segment in segments {
             switch segment {
@@ -160,9 +180,6 @@ public extension CanonicalTurn {
             if !fallbackText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 result.append(.prose(id: "\(id):prose:0", markdown: fallbackText, hasMath: nil))
             }
-        }
-        for card in ArtifactSessionExtractor.extractTurnArtifacts(from: self, mcpAppsByToolId: mcpAppsByToolId) {
-            result.append(.artifactCard(id: card.artifactId, card: card))
         }
         return result
     }
@@ -245,8 +262,8 @@ public struct HerdrTranscriptState<Message: Codable & Sendable>: Codable, Sendab
     public var totalLines: Int
     public var backgroundRefresh: Bool?
     public var error: String?
-    /// Best-effort SEP-1865 MCP App metadata extracted from wire `tools[].mcpApp` fields
-    /// without mutating generated `HerdrProtocol.generated.swift`.
+    /// Retained as an empty default for source compatibility; host-projected `displaySegments`
+    /// is the sole source of MCP App artifact cards (`Vela` 0.17+ protocol v14).
     public var mcpAppsByToolId: [String: McpAppToolMetadata]
 
     private enum CodingKeys: String, CodingKey {
@@ -264,32 +281,6 @@ public struct HerdrTranscriptState<Message: Codable & Sendable>: Codable, Sendab
         case totalLines
         case backgroundRefresh
         case error
-    }
-
-    private struct RawToolMcpProbe: Decodable {
-        let id: String?
-        let mcpApp: McpAppToolMetadata?
-    }
-
-    private struct RawMessageToolsProbe: Decodable {
-        let tools: [RawToolMcpProbe]?
-    }
-
-    private struct RawStepItemProbe: Decodable {
-        let tool: RawToolMcpProbe?
-    }
-
-    private struct RawStepGroupProbe: Decodable {
-        let items: [RawStepItemProbe]?
-    }
-
-    private struct RawSegmentProbe: Decodable {
-        let group: RawStepGroupProbe?
-    }
-
-    private struct RawCanonicalTurnProbe: Decodable {
-        let message: RawMessageToolsProbe?
-        let segments: [RawSegmentProbe]?
     }
 
     public init(
@@ -342,34 +333,7 @@ public struct HerdrTranscriptState<Message: Codable & Sendable>: Codable, Sendab
         self.totalLines = try container.decodeIfPresent(Int.self, forKey: .totalLines) ?? 0
         self.backgroundRefresh = try container.decodeIfPresent(Bool.self, forKey: .backgroundRefresh)
         self.error = try container.decodeIfPresent(String.self, forKey: .error)
-
-        var discoveredMcpApps: [String: McpAppToolMetadata] = [:]
-        if let rawMsgs = try? container.decodeIfPresent([RawMessageToolsProbe].self, forKey: .messages) {
-            for msg in rawMsgs {
-                for tool in msg.tools ?? [] {
-                    if let id = tool.id, let meta = tool.mcpApp {
-                        discoveredMcpApps[id] = meta
-                    }
-                }
-            }
-        }
-        if let rawTurns = try? container.decodeIfPresent([RawCanonicalTurnProbe].self, forKey: .canonicalTurns) {
-            for turn in rawTurns {
-                for tool in turn.message?.tools ?? [] {
-                    if let id = tool.id, let meta = tool.mcpApp {
-                        discoveredMcpApps[id] = meta
-                    }
-                }
-                for seg in turn.segments ?? [] {
-                    for item in seg.group?.items ?? [] {
-                        if let tool = item.tool, let id = tool.id, let meta = tool.mcpApp {
-                            discoveredMcpApps[id] = meta
-                        }
-                    }
-                }
-            }
-        }
-        self.mcpAppsByToolId = discoveredMcpApps
+        self.mcpAppsByToolId = [:]
     }
 }
 

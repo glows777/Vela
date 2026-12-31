@@ -192,24 +192,17 @@ public enum IntelligentUILoopGuard {
             if tok.text == "do" {
                 let bodyIdx = i + 1
                 guard bodyIdx < count else { continue }
-                if tokens[bodyIdx].kind == .punct, tokens[bodyIdx].text == "{" {
-                    let braceEnd = tokens[bodyIdx].end
-                    edits.append(Edit(start: braceEnd, end: braceEnd, replacement: "__velaTick();", priority: 2))
-                } else if tokens[bodyIdx].kind == .punct, tokens[bodyIdx].text == ";" {
-                    edits.append(
-                        Edit(
-                            start: tokens[bodyIdx].start,
-                            end: tokens[bodyIdx].end,
-                            replacement: "{__velaTick();}",
-                            priority: 1
-                        )
-                    )
-                } else if let whileIdx = findMatchingDoWhileIndex(tokens, doIndex: i), whileIdx > bodyIdx {
-                    let bodyStart = tokens[bodyIdx].start
-                    let bodyEnd = tokens[whileIdx - 1].end
-                    edits.append(Edit(start: bodyStart, end: bodyStart, replacement: "{__velaTick();", priority: 1))
-                    edits.append(Edit(start: bodyEnd, end: bodyEnd, replacement: "}", priority: 0))
-                }
+                appendLoopBodyTick(
+                    tokens: tokens,
+                    bodyIdx: bodyIdx,
+                    bracelessEndIdx: {
+                        guard let whileIdx = findMatchingDoWhileIndex(tokens, doIndex: i), whileIdx > bodyIdx else {
+                            return nil
+                        }
+                        return whileIdx - 1
+                    },
+                    into: &edits
+                )
                 continue
             }
 
@@ -225,26 +218,14 @@ public enum IntelligentUILoopGuard {
 
                 let bodyIdx = closeParen + 1
                 guard bodyIdx < count else { continue }
-
-                if tokens[bodyIdx].kind == .punct, tokens[bodyIdx].text == "{" {
-                    let braceEnd = tokens[bodyIdx].end
-                    edits.append(Edit(start: braceEnd, end: braceEnd, replacement: "__velaTick();", priority: 2))
-                } else if tokens[bodyIdx].kind == .punct, tokens[bodyIdx].text == ";" {
-                    edits.append(
-                        Edit(
-                            start: tokens[bodyIdx].start,
-                            end: tokens[bodyIdx].end,
-                            replacement: "{__velaTick();}",
-                            priority: 1
-                        )
-                    )
-                } else {
-                    let stmtEndIdx = findStatementEnd(tokens, from: bodyIdx, doWhileIndices: doWhileIndices)
-                    let bodyStart = tokens[bodyIdx].start
-                    let bodyEnd = tokens[stmtEndIdx].end
-                    edits.append(Edit(start: bodyStart, end: bodyStart, replacement: "{__velaTick();", priority: 1))
-                    edits.append(Edit(start: bodyEnd, end: bodyEnd, replacement: "}", priority: 0))
-                }
+                appendLoopBodyTick(
+                    tokens: tokens,
+                    bodyIdx: bodyIdx,
+                    bracelessEndIdx: {
+                        findStatementEnd(tokens, from: bodyIdx, doWhileIndices: doWhileIndices)
+                    },
+                    into: &edits
+                )
             }
         }
 
@@ -699,5 +680,31 @@ public enum IntelligentUILoopGuard {
             i += 1
         }
         return tokens
+    }
+
+    private static func appendLoopBodyTick(
+        tokens: [Token],
+        bodyIdx: Int,
+        bracelessEndIdx: () -> Int?,
+        into edits: inout [Edit]
+    ) {
+        if tokens[bodyIdx].kind == .punct, tokens[bodyIdx].text == "{" {
+            let braceEnd = tokens[bodyIdx].end
+            edits.append(Edit(start: braceEnd, end: braceEnd, replacement: "__velaTick();", priority: 2))
+        } else if tokens[bodyIdx].kind == .punct, tokens[bodyIdx].text == ";" {
+            edits.append(
+                Edit(
+                    start: tokens[bodyIdx].start,
+                    end: tokens[bodyIdx].end,
+                    replacement: "{__velaTick();}",
+                    priority: 1
+                )
+            )
+        } else if let endIdx = bracelessEndIdx() {
+            let bodyStart = tokens[bodyIdx].start
+            let bodyEnd = tokens[endIdx].end
+            edits.append(Edit(start: bodyStart, end: bodyStart, replacement: "{__velaTick();", priority: 1))
+            edits.append(Edit(start: bodyEnd, end: bodyEnd, replacement: "}", priority: 0))
+        }
     }
 }

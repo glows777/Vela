@@ -3,8 +3,8 @@ import Testing
 @testable import VelaProtocol
 @testable import VelaUI
 
-@Suite("Slice 3: Structured Ask Q&A Cards, Compaction Folding, Command Echoes & Restart Agent Parity")
-struct HerdrParitySlice3Tests {
+@Suite("Structured Ask Q&A Cards, Compaction Folding, Command Echoes & Restart Agent")
+struct HerdrAskAndNoticesTests {
     @Test("Encodes HerdrScopeRequest.restartTerminal and decodes HerdrRestartTerminalResult")
     func restartTerminalRpcRoundTrip() throws {
         let data = try JSONEncoder().encode(HerdrScopeRequest.restartTerminal(terminal: "t-42"))

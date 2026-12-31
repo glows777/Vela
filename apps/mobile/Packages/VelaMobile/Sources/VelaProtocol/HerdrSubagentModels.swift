@@ -114,7 +114,7 @@ public enum HerdrSubagentExtractor {
                 return nil
             }()
 
-            for tool in collectTools(from: turn) {
+            for tool in turn.allToolCalls {
                 guard isSubagentToolCall(name: tool.name) else { continue }
                 let id = "tool:\(tool.id)"
                 guard seenIds.insert(id).inserted else { continue }
@@ -286,24 +286,6 @@ public enum HerdrSubagentExtractor {
             }
         }
         return parts.isEmpty ? fallbackOutput : parts.joined(separator: "\n\n")
-    }
-
-    private static func collectTools(from turn: CanonicalTurn) -> [MessageToolCall] {
-        var out: [MessageToolCall] = []
-        var seen = Set<String>()
-        for seg in turn.segments {
-            if case .steps(_, let group) = seg {
-                for item in group.items {
-                    if case .tool(_, let call) = item, seen.insert(call.id).inserted {
-                        out.append(call)
-                    }
-                }
-            }
-        }
-        for call in turn.message.tools ?? [] where seen.insert(call.id).inserted {
-            out.append(call)
-        }
-        return out
     }
 
     private static func isSubagentToolCall(name: String) -> Bool {

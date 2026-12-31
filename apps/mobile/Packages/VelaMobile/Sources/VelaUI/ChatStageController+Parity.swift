@@ -176,21 +176,12 @@ extension ChatStageController {
 
             _ = try await session.sendMessage(terminal: targetAddress, text: trimmed)
             guard isCurrent(generation: generation, address: address) else { return }
-            sendRefusedBlocked = false
-            if let nextAddress = relaunchedAddress {
-                if !draft.isEmpty || !attachments.isEmpty {
-                    stageCarryoverForTerminalSwitch(
-                        targetAddress: nextAddress,
-                        draft: draft,
-                        attachments: attachments,
-                        composerError: nil
-                    )
-                }
-                onTerminalRelaunched?(nextAddress)
-            }
-            if isTui {
-                onSwitchToTerminal()
-            }
+            completeSentMessageTransition(
+                isTui: isTui,
+                relaunchedAddress: relaunchedAddress,
+                onTerminalRelaunched: onTerminalRelaunched,
+                onSwitchToTerminal: onSwitchToTerminal
+            )
         } catch is CancellationError {
             if let optimisticId {
                 removeOptimisticMessage(id: optimisticId)
@@ -257,30 +248,47 @@ extension ChatStageController {
         session.scheduledSend(for: address)
     }
 
-    public func sendScheduledNow(terminal: HerdrTerminal, session: BridgeSessionModel) async {
-        guard !isScheduledActionInFlight else { return }
-        let address = terminal.address
-        let generation = beginOperation(for: address, session: session)
-        isScheduledActionInFlight = true
-        defer {
-            if isCurrent(generation: generation, address: address) {
-                isScheduledActionInFlight = false
+    internal func completeSentMessageTransition(
+        isTui: Bool,
+        relaunchedAddress: String?,
+        onTerminalRelaunched: ((String) -> Void)?,
+        onSwitchToTerminal: () -> Void
+    ) {
+        sendRefusedBlocked = false
+        if let nextAddress = relaunchedAddress {
+            if !draft.isEmpty || !attachments.isEmpty {
+                stageCarryoverForTerminalSwitch(
+                    targetAddress: nextAddress,
+                    draft: draft,
+                    attachments: attachments,
+                    composerError: nil
+                )
             }
+            onTerminalRelaunched?(nextAddress)
         }
-        do {
+        if isTui {
+            onSwitchToTerminal()
+        }
+    }
+
+    public func sendScheduledNow(terminal: HerdrTerminal, session: BridgeSessionModel) async {
+        await runScheduledAction(for: terminal, session: session, hapticOnSuccess: true) { address in
             _ = try await session.sendScheduledNow(terminal: address)
-            guard isCurrent(generation: generation, address: address) else { return }
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent(generation: generation, address: address) else { return }
-            noteBlockedSendRefusalIfNeeded(error.localizedDescription)
-            composerError = error.localizedDescription
         }
     }
 
     public func cancelScheduledSend(terminal: HerdrTerminal, session: BridgeSessionModel) async {
+        await runScheduledAction(for: terminal, session: session, hapticOnSuccess: false) { address in
+            _ = try await session.cancelScheduledSend(terminal: address)
+        }
+    }
+
+    private func runScheduledAction(
+        for terminal: HerdrTerminal,
+        session: BridgeSessionModel,
+        hapticOnSuccess: Bool,
+        operation: (String) async throws -> Void
+    ) async {
         guard !isScheduledActionInFlight else { return }
         let address = terminal.address
         let generation = beginOperation(for: address, session: session)
@@ -291,8 +299,11 @@ extension ChatStageController {
             }
         }
         do {
-            _ = try await session.cancelScheduledSend(terminal: address)
+            try await operation(address)
             guard isCurrent(generation: generation, address: address) else { return }
+            if hapticOnSuccess {
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+            }
         } catch is CancellationError {
             return
         } catch {
