@@ -42,6 +42,8 @@ export type SessionArtifactSource =
       target: WorkspaceInspectorTarget
       path: string
       mime: string
+      /** Optional absolute host path for local workspace files (enables Reveal in Finder). */
+      revealPath?: string
       messageId?: string
       toolCallId?: string
     }
@@ -95,6 +97,8 @@ export type SessionArtifactItem = {
   messageId: string
   /** True when the artifact originates from a substantial inline code block (replaces raw code in chat). */
   inlineBlockCard: boolean
+  /** Normalized `attachedOutputs[].pathOrUrl` values promoted into this item (deduplicated from raw output chips). */
+  attachedOutputTargets?: readonly string[]
   createdAt?: string
 }
 

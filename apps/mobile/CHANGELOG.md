@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Auto-resolved agent `attachedOutputs` with `kind == .file` and previewable extensions (`md`, `html`, `svg`, `pdf`, raster images, `xlsx`, `docx`, `pptx`, `zip`, excluding inline Herdr raster photo Lightbox thumbnails) strictly inside Project `linkedFolders` (`@linked/<id>/<relPath>`) or safe Library paths (`ProjectsAttachedOutputHelpers.swift`, `ProjectsRPC.swift` `includeOverview: true`, and `ProjectAttachedOutputsView.swift`), routing taps cleanly into `onOpenLibraryNode` / `ProjectLibraryPreviewSheet` (`0 WKWebView`) with clickable preview affordance while rejecting out-of-project, prefix-confused, and traversal paths. [#1451](https://github.com/glows777/Vela/issues/1451)
+
 ### Changed
 
 - Removed the obsolete pre-v3 legacy session history hint banner (`hasLegacySession`, `projectLegacyOpenSessionButton`) from `ProjectMessageStreamView`, `ProjectMainView`, and `ProjectThreadDetailView` (preserving `[ Messages | Session ]` toggles and `ProjectTurnStatusBannerView` `Open Session` buttons), and kept empty Main/Thread streams cleanly blank while a turn is actively `waking`, `working`, or `nudging` so quiet empty text appears only when idle. [#1445](https://github.com/glows777/Vela/issues/1445)

@@ -12,7 +12,10 @@
  */
 
 import { inflateRawSync } from 'node:zlib'
-import { OFFICE_ZIP_MAX_COMPRESSED_BYTES } from '../../shared/artifacts.ts'
+import {
+  hasZipMagicSignatureBytes,
+  OFFICE_ZIP_MAX_COMPRESSED_BYTES,
+} from '../../shared/artifacts.ts'
 
 export { OFFICE_ZIP_MAX_COMPRESSED_BYTES }
 
@@ -310,6 +313,13 @@ export function openZipArchive(
       413,
       'size_limit',
       `Archive exceeds maximum compressed size of ${maxCompressed} bytes`,
+    )
+  }
+  if (!hasZipMagicSignatureBytes(rawBytes)) {
+    throw new OfficeZipError(
+      400,
+      'invalid_zip',
+      'Archive does not start with a valid ZIP magic signature',
     )
   }
 

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Projects v3 auto-discovered project-scoped previewable `file` Artifacts & full 22-extension Office/ZIP parity (Desktop + iOS 26)**: extended `discoverProjectMessageArtifacts` (`project-message-artifacts.ts` & `project-artifacts-hook.ts`) and `ProjectAttachedOutputs` deduplication so agent `attachedOutputs` with `kind === 'file'` and any previewable extension strictly inside Project `Library` / `linkedFolders` (`@linked/<id>/<relPath>`) or connected `project.repos` / Thread `worktreePath` (with strict POSIX boundary, traversal, machine-scope, and remote checks, leaving out-of-project files as standard chips and preserving human `176px` `<ImagePreview>` Lightbox UX) promote directly to clickable `<ArtifactCard>`s counted in topbar `Artifacts · N` and open into `<ArtifactsPanel />` with `Reveal in Finder` accessible in the panel header overflow menu; unlocked full 22-extension preview parity (`xlsx`, `docx`, `pptx`, and `zip`) across `Overview › Library` and Message Artifacts via chunked `inline-binary` registration into Desktop's offline `node:zlib` previewer (`office-zip-preview.ts`) with strict ZIP/PDF/raster magic-byte header validation, `ARTIFACT_MAX_BYTES` bounds, `nosniff`, and CSP sandboxing; and added symmetric iOS 26 `linkedFolders`/Library preview routing in `ProjectsAttachedOutputHelpers.swift` and `ProjectAttachedOutputsView.swift` (`0 WKWebView`). [#1451](https://github.com/glows777/Vela/issues/1451)
+
 ### Changed
 
 - **Projects v3 `Messages` clean empty state (Desktop + iOS 26)**: removed the obsolete pre-v3 legacy session history hint card (`legacyMainHint` / `legacyThreadHint` on Desktop and `hasLegacySession` pre-v3 banner on iOS 26) from Main and Thread `Messages` views (preserving `[ Messages | Session ]` toggles and error/silent-bar `View Session` actions), and kept empty Main/Thread message streams cleanly blank while a turn is actively `waking`, `working`, or `nudging` so quiet empty text only appears when idle. [#1445](https://github.com/glows777/Vela/issues/1445)

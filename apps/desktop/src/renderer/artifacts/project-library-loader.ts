@@ -7,10 +7,13 @@ import {
   ARTIFACT_MAX_BYTES,
   type ArtifactInlineLanguage,
   type ArtifactRegisterInput,
+  assertInlineBinaryPayloadHeader,
   getArtifactMimeType,
   getInlineLanguageMeta,
   isAllowedArtifactMime,
   isAllowedInlineBinaryArtifactMime,
+  isOfficeOrZipArtifactKind,
+  PDF_HEADER_SEARCH_BYTES,
   resolveInlineBinaryArtifactKind,
 } from '../../shared/artifacts.ts'
 import { basenamePosix } from '../../shared/display-projection/artifact-classify.ts'
@@ -25,20 +28,21 @@ import type {
 } from './artifact-types.ts'
 
 const BINARY_CHUNK_MAX_BYTES = Math.floor(LIBRARY_MAX_READ_CHUNK_BYTES / 3) * 3
-/** ISO 32000-1 §7.5.2 allows `%PDF-` anywhere within the first 1,024 bytes. */
-const PDF_HEADER_SEARCH_BYTES = 1024
 
-function hasPdfHeaderSignature(dataBase64: string): boolean {
+function decodeBase64HeaderBytes(
+  dataBase64: string,
+  maxBytes: number,
+): Uint8Array {
   const maxPrefixChars = Math.min(
     dataBase64.length,
-    Math.ceil(PDF_HEADER_SEARCH_BYTES / 3) * 4,
+    Math.ceil(maxBytes / 3) * 4,
   )
   const alignedChars = Math.floor(maxPrefixChars / 4) * 4
-  if (alignedChars < 8) return false
+  if (alignedChars < 4) return new Uint8Array(0)
   try {
-    return atob(dataBase64.slice(0, alignedChars)).includes('%PDF-')
+    return decodeBase64ToBytes(dataBase64.slice(0, alignedChars))
   } catch {
-    return false
+    return new Uint8Array(0)
   }
 }
 
@@ -130,7 +134,7 @@ export async function loadProjectLibraryArtifactContent(
       ? source.linkedFolderId
       : undefined
   const maxBytes =
-    kind === 'image' || kind === 'pdf'
+    kind === 'image' || kind === 'pdf' || isOfficeOrZipArtifactKind(kind)
       ? BINARY_CHUNK_MAX_BYTES
       : LIBRARY_MAX_READ_CHUNK_BYTES
 
@@ -239,7 +243,11 @@ export function buildProjectLibraryRegisterInput(
       mime: getInlineLanguageMeta(language).mime,
     }
   }
-  if (item.kind === 'image' || item.kind === 'pdf') {
+  if (
+    item.kind === 'image' ||
+    item.kind === 'pdf' ||
+    isOfficeOrZipArtifactKind(item.kind)
+  ) {
     if (loaded.encoding !== 'base64' || !loaded.dataBase64) {
       throw new Error(
         `Project Library file "${path}" is empty or cannot be previewed as ${item.kind}.`,
@@ -258,11 +266,11 @@ export function buildProjectLibraryRegisterInput(
       }
     }
     const resolvedKind = resolveInlineBinaryArtifactKind(entryPath, mime)
-    if (resolvedKind === 'pdf' && !hasPdfHeaderSignature(loaded.dataBase64)) {
-      throw new Error(
-        `Could not preview PDF "${path}": the file does not contain a valid PDF header.`,
-      )
-    }
+    const headerBytes = decodeBase64HeaderBytes(
+      loaded.dataBase64,
+      resolvedKind === 'pdf' ? PDF_HEADER_SEARCH_BYTES : 16,
+    )
+    assertInlineBinaryPayloadHeader(resolvedKind, mime, headerBytes, path)
     return {
       scope,
       title: item.title,

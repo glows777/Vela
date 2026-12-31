@@ -51,6 +51,9 @@ public struct ProjectAttachedOutputsView: View {
     public let terminalAddress: String?
     public let session: BridgeSessionModel
     public var alignment: HorizontalAlignment = .leading
+    public var linkedFolders: [ProjectLinkedFolderScope] = []
+    public var libraryRootPath: String? = nil
+    public var isAgentMessage: Bool = true
     public let onOpenLibraryNode: (ProjectLibraryNode) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -67,6 +70,9 @@ public struct ProjectAttachedOutputsView: View {
         terminalAddress: String?,
         session: BridgeSessionModel,
         alignment: HorizontalAlignment = .leading,
+        linkedFolders: [ProjectLinkedFolderScope] = [],
+        libraryRootPath: String? = nil,
+        isAgentMessage: Bool = true,
         onOpenLibraryNode: @escaping (ProjectLibraryNode) -> Void
     ) {
         self.messageId = messageId
@@ -74,6 +80,9 @@ public struct ProjectAttachedOutputsView: View {
         self.terminalAddress = terminalAddress
         self.session = session
         self.alignment = alignment
+        self.linkedFolders = linkedFolders
+        self.libraryRootPath = libraryRootPath
+        self.isAgentMessage = isAgentMessage
         self.onOpenLibraryNode = onOpenLibraryNode
     }
 
@@ -174,7 +183,12 @@ public struct ProjectAttachedOutputsView: View {
         key: String,
         colors: VelaMonoColors
     ) -> some View {
-        let previewNode = ProjectsMessagesHelpers.libraryPreviewNode(for: output)
+        let previewNode = ProjectsMessagesHelpers.libraryPreviewNode(
+            for: output,
+            linkedFolders: linkedFolders,
+            libraryRootPath: libraryRootPath,
+            isAgentMessage: isAgentMessage
+        )
         let externalURL = ProjectsMessagesHelpers.safeExternalURL(for: output)
         let hostHint = output.kind == .url
             ? ProjectsMessagesHelpers.compactOutputHostLabel(for: output)
@@ -192,9 +206,9 @@ public struct ProjectAttachedOutputsView: View {
             }
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: iconName(for: output.kind))
+                Image(systemName: iconName(for: output.kind, canPreview: previewNode != nil))
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(colors.inkSecondary)
+                    .foregroundStyle(previewNode != nil ? colors.ink : colors.inkSecondary)
 
                 Text(verbatim: output.label)
                     .font(.caption.weight(.medium))
@@ -233,6 +247,13 @@ public struct ProjectAttachedOutputsView: View {
                 Text(verbatim: desc)
             }
             Text(verbatim: output.pathOrUrl)
+            if let previewNode {
+                Button {
+                    onOpenLibraryNode(previewNode)
+                } label: {
+                    Label(VelaL10n.r("Open attachment", locale: locale), systemImage: "sparkles")
+                }
+            }
             Button {
                 copyTarget(output.pathOrUrl, key: key)
             } label: {
@@ -259,10 +280,10 @@ public struct ProjectAttachedOutputsView: View {
         }
     }
 
-    private func iconName(for kind: ProjectAttachedOutputKind) -> String {
+    private func iconName(for kind: ProjectAttachedOutputKind, canPreview: Bool) -> String {
         switch kind {
         case .artifact: "sparkles"
-        case .file: "doc.text"
+        case .file: canPreview ? "sparkles" : "doc.text"
         case .url: "globe"
         }
     }

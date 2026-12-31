@@ -32,6 +32,7 @@ import {
   getProjectsBridge,
   loadProjectDetail,
   splitProjectKey,
+  syncProjectLibraryScope,
 } from './projects-store.ts'
 
 function requireProjectsBridge(): ProjectsBridge {
@@ -90,12 +91,14 @@ export async function listProjectLibraryTree(
 ): Promise<LibraryTreeResult> {
   const bridge = requireProjectsBridge()
   const { hostId, projectSlug } = splitProjectKey(projectKey)
-  return (await bridge.library({
+  const tree = (await bridge.library({
     action: 'listTree',
     projectSlug,
     ...(hostId ? { hostId } : {}),
     ...options,
   })) as LibraryTreeResult
+  syncProjectLibraryScope(projectKey, tree)
+  return tree
 }
 
 export async function uploadProjectLibraryFile(
@@ -155,12 +158,14 @@ export async function linkProjectLibraryFolder(
       'Linking local folders is only available for local projects.',
     )
   }
-  return (await bridge.library({
+  const linked = (await bridge.library({
     action: 'linkFolder',
     projectSlug,
     hostPath,
     ...(name ? { name } : {}),
   })) as LibraryLinkedFolder
+  void loadProjectDetail(projectKey, { force: true }).catch(() => null)
+  return linked
 }
 
 export async function readProjectLibraryFile(
@@ -191,6 +196,12 @@ export async function removeProjectLibraryEntry(
     ...(hostId ? { hostId } : {}),
     targetPath,
   })) as { removed?: boolean } | undefined
+  if (
+    res?.removed === true &&
+    (targetPath === '@linked' || targetPath.startsWith('@linked/'))
+  ) {
+    void loadProjectDetail(projectKey, { force: true }).catch(() => null)
+  }
   return res?.removed === true
 }
 

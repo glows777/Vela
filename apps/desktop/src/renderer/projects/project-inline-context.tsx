@@ -13,6 +13,7 @@ import type {
   CanonicalProjectInline,
 } from '../../shared/display-projection/types.ts'
 import type {
+  LibraryLinkedFolder,
   P2PApprovalDecision,
   P2PApprovalRequest,
   ProjectAttachedOutput,
@@ -48,6 +49,8 @@ export type ProjectInlineContextValue = ProjectCardCallbacks & {
   statusMarkById?: ReadonlyMap<string, ProjectSidebarStatusMark | null>
   proposalsById: ReadonlyMap<string, ProjectThreadProposal>
   p2pById: ReadonlyMap<string, P2PApprovalRequest>
+  libraryRootPath?: string
+  linkedFolders?: readonly LibraryLinkedFolder[]
   onOpenArtifact?: (
     output: ProjectAttachedOutput,
     sourceThreadId?: string,

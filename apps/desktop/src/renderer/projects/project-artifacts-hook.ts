@@ -42,7 +42,10 @@ import {
   resolveOpenArtifactsHostId,
   useOpenArtifactsSession,
 } from '../artifacts/open-artifacts-store.ts'
-import { discoverProjectMessageArtifacts } from '../artifacts/project-message-artifacts.ts'
+import {
+  discoverProjectMessageArtifacts,
+  type ProjectWorkspaceScope,
+} from '../artifacts/project-message-artifacts.ts'
 import {
   type SessionArtifactsState,
   useBuildSessionArtifactsContext,
@@ -63,6 +66,7 @@ import {
   setProjectMessageDraft,
 } from './project-messages-store.ts'
 import { steerProjectThread } from './projects-actions.ts'
+import { shallowEqual, useProjectsSelector } from './projects-store.ts'
 
 /** Merges extra Library artifacts without duplicating items already discovered in the stream. */
 export function mergeProjectArtifactsWithExtras(
@@ -204,6 +208,8 @@ export type UseProjectMessageArtifactsOptions = {
   isRemote: boolean
   messages: readonly ProjectMessage[]
   terminal?: HerdrTerminal
+  herdrTerminals?: readonly HerdrTerminal[]
+  worktreePath?: string
   transcript?: HerdrTranscriptState<Message> | null
   workspaceCwd?: string
   title?: string
@@ -230,6 +236,8 @@ export function useProjectMessageArtifacts({
   isRemote,
   messages,
   terminal,
+  herdrTerminals,
+  worktreePath,
   transcript,
   workspaceCwd,
   title,
@@ -284,11 +292,84 @@ export function useProjectMessageArtifacts({
   })
   openArtifactsRef.current = openArtifacts
 
+  const projectScope = useProjectsSelector((snap) => {
+    const detail = snap.detailsByKey[projectKey]
+    return {
+      repos: detail?.project.repos,
+      threads: detail?.threads,
+      libraryRootPath: detail?.libraryRootPath,
+      linkedFolders: detail?.linkedFolders,
+    }
+  }, shallowEqual)
+
+  const terminalWorkspaceTarget = useMemo(
+    () =>
+      terminal
+        ? { kind: 'herdr' as const, address: terminal.address }
+        : undefined,
+    [terminal],
+  )
+  const effectiveTerminalCwd = useMemo(
+    () =>
+      (terminal?.foreground?.cwd || terminal?.cwd || '').trim() || undefined,
+    [terminal?.foreground?.cwd, terminal?.cwd],
+  )
+  const worktreePaths = useMemo(() => {
+    const list: Array<{ path: string; machine?: string | null }> = []
+    for (const thread of projectScope.threads ?? []) {
+      if (thread.worktreePath?.trim()) {
+        list.push({ path: thread.worktreePath, machine: thread.machine })
+      }
+    }
+    return list
+  }, [projectScope.threads])
+  const workspaceScopes = useMemo<ProjectWorkspaceScope[]>(() => {
+    const scopes: ProjectWorkspaceScope[] = []
+    if (terminal && effectiveTerminalCwd) {
+      scopes.push({
+        rootPath: effectiveTerminalCwd,
+        target: { kind: 'herdr', address: terminal.address },
+        machine: terminal.machine,
+      })
+    }
+    if (projectScope.threads?.length) {
+      const byAddr = new Map<string, HerdrTerminal>()
+      for (const item of herdrTerminals ?? []) {
+        byAddr.set(item.address, item)
+      }
+      for (const thread of projectScope.threads) {
+        const live = byAddr.get(thread.terminalAddress)
+        const root = (
+          live?.foreground?.cwd ||
+          live?.cwd ||
+          thread.worktreePath ||
+          thread.cwd ||
+          ''
+        ).trim()
+        if (!root) continue
+        scopes.push({
+          rootPath: root,
+          target: { kind: 'herdr', address: thread.terminalAddress },
+          machine: live ? live.machine : thread.machine,
+        })
+      }
+    }
+    return scopes
+  }, [terminal, effectiveTerminalCwd, projectScope.threads, herdrTerminals])
+
   const discovered = useMemo(
     () =>
       discoverProjectMessageArtifacts(messages, {
         projectKey,
-        workspaceCwd,
+        isRemote,
+        libraryRootPath: projectScope.libraryRootPath,
+        linkedFolders: projectScope.linkedFolders,
+        repos: projectScope.repos,
+        worktreePath,
+        worktreePaths,
+        workspaceTarget: terminalWorkspaceTarget,
+        workspaceCwd: effectiveTerminalCwd ?? workspaceCwd,
+        workspaceScopes,
         openArtifacts: canUseLocalOa ? openArtifacts : [],
         openArtifactsSessionKey: oaSessionKey,
         openArtifactsNativeBinding: nativeBinding,
@@ -297,7 +378,16 @@ export function useProjectMessageArtifacts({
     [
       messages,
       projectKey,
+      isRemote,
+      projectScope.libraryRootPath,
+      projectScope.linkedFolders,
+      projectScope.repos,
+      worktreePath,
+      worktreePaths,
+      terminalWorkspaceTarget,
+      effectiveTerminalCwd,
       workspaceCwd,
+      workspaceScopes,
       canUseLocalOa,
       openArtifacts,
       oaSessionKey,

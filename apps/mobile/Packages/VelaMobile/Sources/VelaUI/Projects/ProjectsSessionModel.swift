@@ -132,6 +132,10 @@ public final class ProjectsSessionModel {
         liveState.infoBySlug[slug]
     }
 
+    public func libraryTree(for slug: String) -> ProjectLibraryTreeResult? {
+        libraryBySlug[slug] ?? liveState.infoBySlug[slug]?.libraryTree
+    }
+
     public func threads(for slug: String) -> [ProjectThreadRef] {
         liveState.infoBySlug[slug]?.threads ?? []
     }
