@@ -1,11 +1,6 @@
 /**
- * Startup and `hc` reconnect reconciliation for Vela Projects.
- *
- * Scans all live and exited (`--keep`) `herdr-core` terminals bearing `vela.project`
- * labels, reconciles them against every project's `threads.json` and `mainTerminalAddress`,
- * updates `threads.json` atomically via `ProjectStore`, and emits structured catch-up
- * wake events per project so C2 can batch-wake Main without losing offline completions,
- * approvals, errors, or vanished workers.
+ * Startup and `hc` reconnect reconciliation for Vela Projects, plus snapshot
+ * trigger hashing and reconcile wake deduplication.
  */
 
 import {
@@ -33,8 +28,10 @@ import type { ProjectStore } from './store.ts'
 import {
   deriveProjectThreadStatus,
   detectProjectEngineFromTerminal,
+  isErroredFinishedTerminal,
   type ProjectSessionBindingLookup,
   type ProjectSessionIdentityResolver,
+  parseProjectTerminalLabels,
   parseSessionLabelIdentity,
   type ReconcileWakeEventKind,
   resolveAndWriteThroughIdentity,
@@ -71,19 +68,13 @@ type ProjectReconcileDiff = {
   mainStatus: 'live' | 'finished' | 'missing' | 'none' | 'reattached'
   mainTerminalAddress: string | null
   addedThreads: ProjectThreadRef[]
-  updatedThreads: Array<{
-    previous: ProjectThreadRef
-    next: ProjectThreadRef
-  }>
+  updatedThreads: Array<{ previous: ProjectThreadRef; next: ProjectThreadRef }>
   disappearedThreads: ProjectThreadRef[]
   skippedRemoteMachines: string[]
   wakeEvents: ReconcileWakeEvent[]
 }
 
-type ReconcileProjectError = {
-  projectSlug: string
-  message: string
-}
+type ReconcileProjectError = { projectSlug: string; message: string }
 
 export type ReconcileResult = {
   reconciledAt: number
@@ -99,37 +90,57 @@ export type ReconcileResult = {
 }
 
 export type ReconcileProjectsOptions = {
-  /** Emit catch-up wake events for terminals still actively in `blocked`/`error` state on startup/reconnect. */
   catchUpAttention?: boolean
-  /** Include archived projects during reconciliation (default `false`). */
   includeArchived?: boolean
-  /** Optional `HerdrTranscriptService.resolveActiveBinding` adapter for live H2 `P0`/`P2` claims. */
   resolveActiveBinding?: ProjectSessionBindingLookup
-  /** Optional authoritative session identity resolver (H2 integration hook). */
   resolveSessionIdentity?: ProjectSessionIdentityResolver
-  /** Optional label writer for idempotent `vela.session` write-through when resolved. */
   labelTerminal?: (
-    terminal: string,
+    t: string,
     labels: Record<string, string>,
   ) => Promise<unknown>
-  /** Shared write-through dedup set for H2 `ensurePersistedSessionIdentity`. */
   persistedSessionLabels?: Set<string>
-  /** Optional predicate preserving `waiting_human` for idle threads stalled by Unclosed Turn Guard. */
   isThreadTurnStalled?: (
     projectSlug: string,
     threadId: string,
     terminal: HerdrTerminal,
   ) => boolean
-  /** Clock override for deterministic tests. */
   now?: () => number
 }
 
-function buildConnectedRemoteMachines(snapshot: HerdrSnapshot): Set<string> {
-  const connected = new Set<string>()
-  for (const machine of snapshot.machines) {
-    if (machine.state === 'connected') connected.add(machine.name)
+function buildReconcileWakeEvent(input: {
+  projectSlug: string
+  projectId: string
+  thread: ProjectThreadRef
+  kind: ReconcileWakeEventKind
+  previousStatus: ProjectThreadStatus | null
+  observedAt: number
+  terminal?: HerdrTerminal
+  reason?: string | null
+  statusMessage?: string
+}): ReconcileWakeEvent {
+  const { thread, terminal } = input
+  const reason = input.reason ?? terminal?.reason ?? undefined
+  return {
+    projectSlug: input.projectSlug,
+    projectId: input.projectId,
+    threadId: thread.id,
+    threadTitle: thread.title,
+    terminalAddress: thread.terminalAddress,
+    machine: thread.machine,
+    engine: thread.engine,
+    kind: input.kind,
+    previousStatus: input.previousStatus,
+    nextStatus: thread.status,
+    ...(terminal && terminal.exit_code !== null
+      ? { exitCode: terminal.exit_code }
+      : {}),
+    ...(terminal && terminal.signal !== null
+      ? { signal: terminal.signal }
+      : {}),
+    ...(reason ? { reason } : {}),
+    ...(input.statusMessage ? { statusMessage: input.statusMessage } : {}),
+    observedAt: input.observedAt,
   }
-  return connected
 }
 
 function terminalHasChanges(a: ProjectThreadRef, b: ProjectThreadRef): boolean {
@@ -158,9 +169,8 @@ function deriveDiscoveredThreadId(
   if (explicit && !usedIds.has(explicit)) return explicit
   const sanitized = terminal.address.replace(/[^a-zA-Z0-9_-]+/g, '_')
   let candidate = `thr_${sanitized}`
-  let suffix = 2
-  while (usedIds.has(candidate)) {
-    candidate = `thr_${sanitized}_${suffix++}`
+  for (let suffix = 2; usedIds.has(candidate); suffix++) {
+    candidate = `thr_${sanitized}_${suffix}`
   }
   return candidate
 }
@@ -174,50 +184,26 @@ function resolveMainState(
   nextMainAddress: string | null
   shouldPersistMain: boolean
 } {
-  const currentAddr = project.mainTerminalAddress
-  const currentTerm = currentAddr ? byAddress.get(currentAddr) : undefined
-  if (currentTerm?.state === 'live') {
-    return {
-      mainStatus: 'live',
-      nextMainAddress: currentTerm.address,
-      shouldPersistMain: false,
-    }
+  const curAddr = project.mainTerminalAddress
+  const curTerm = curAddr ? byAddress.get(curAddr) : undefined
+  const mk = (
+    mainStatus: ProjectReconcileDiff['mainStatus'],
+    nextMainAddress: string | null,
+    shouldPersistMain = false,
+  ) => ({ mainStatus, nextMainAddress, shouldPersistMain })
+  if (curTerm?.state === 'live') return mk('live', curTerm.address)
+  const liveLabeled = labeledMains.find((t) => t.state === 'live')
+  if (liveLabeled) {
+    return mk(
+      'reattached',
+      liveLabeled.address,
+      liveLabeled.address !== curAddr,
+    )
   }
-  const liveLabeledMain = labeledMains.find((t) => t.state === 'live')
-  if (liveLabeledMain) {
-    return {
-      mainStatus: 'reattached',
-      nextMainAddress: liveLabeledMain.address,
-      shouldPersistMain: liveLabeledMain.address !== currentAddr,
-    }
-  }
-  if (currentTerm) {
-    return {
-      mainStatus: 'finished',
-      nextMainAddress: currentTerm.address,
-      shouldPersistMain: false,
-    }
-  }
-  const finishedLabeledMain = labeledMains[0]
-  if (finishedLabeledMain && !currentAddr) {
-    return {
-      mainStatus: 'reattached',
-      nextMainAddress: finishedLabeledMain.address,
-      shouldPersistMain: true,
-    }
-  }
-  if (currentAddr) {
-    return {
-      mainStatus: 'missing',
-      nextMainAddress: currentAddr,
-      shouldPersistMain: false,
-    }
-  }
-  return {
-    mainStatus: 'none',
-    nextMainAddress: null,
-    shouldPersistMain: false,
-  }
+  if (curTerm) return mk('finished', curTerm.address)
+  if (labeledMains[0] && !curAddr)
+    return mk('reattached', labeledMains[0].address, true)
+  return curAddr ? mk('missing', curAddr) : mk('none', null)
 }
 
 async function isConcurrentlyDeletedProject(
@@ -226,25 +212,13 @@ async function isConcurrentlyDeletedProject(
   error: unknown,
 ): Promise<boolean> {
   const code = (error as NodeJS.ErrnoException)?.code
-  const message = error instanceof Error ? error.message : String(error)
-  if (
-    code === 'ENOENT' ||
-    message.includes(`Project "${slug}" does not exist`)
-  ) {
-    const existing = await store.getProject(slug).catch(() => null)
-    return existing === null
+  const msg = error instanceof Error ? error.message : String(error)
+  if (code === 'ENOENT' || msg.includes(`Project "${slug}" does not exist`)) {
+    return (await store.getProject(slug).catch(() => null)) === null
   }
   return false
 }
 
-/**
- * Reconciles `herdr-core` snapshot terminals bearing `vela.project` labels against
- * every project's `threads.json` and `project.mainTerminalAddress`.
- *
- * No-ops safely when `snapshot.connection !== 'connected'` so transient disconnects
- * never falsely mark live threads as disappeared. Skips projects deleted concurrently
- * and finishes remaining healthy projects before surfacing unexpected errors.
- */
 export async function reconcileProjects(
   store: ProjectStore,
   snapshot: HerdrSnapshot,
@@ -261,7 +235,6 @@ export async function reconcileProjects(
       unmatchedTerminals: [],
     }
   }
-
   const projects = await store.listProjects({
     includeArchived: options.includeArchived ?? false,
   })
@@ -269,30 +242,31 @@ export async function reconcileProjects(
   const terminalByAddress = new Map(
     snapshot.terminals.map((t) => [t.address, t]),
   )
-  const connectedRemoteMachines = buildConnectedRemoteMachines(snapshot)
-
+  const connectedRemote = new Set(
+    snapshot.machines.filter((m) => m.state === 'connected').map((m) => m.name),
+  )
   const labeledBySlug = new Map<string, HerdrTerminal[]>()
   const unmatchedTerminals: ReconcileResult['unmatchedTerminals'] = []
 
   for (const terminal of snapshot.terminals) {
-    const slug = terminal.labels[PROJECT_LABEL_KEY]?.trim()
-    if (!slug) continue
-    if (!projectBySlug.has(slug)) {
+    const { projectSlug, role } = parseProjectTerminalLabels(terminal)
+    if (!projectSlug) continue
+    if (!projectBySlug.has(projectSlug)) {
       unmatchedTerminals.push({
         address: terminal.address,
-        projectSlug: slug,
-        role: terminal.labels[PROJECT_ROLE_LABEL_KEY]?.trim() || null,
+        projectSlug,
+        role: role || null,
       })
       continue
     }
-    const list = labeledBySlug.get(slug) ?? []
+    const list = labeledBySlug.get(projectSlug) ?? []
     list.push(terminal)
-    labeledBySlug.set(slug, list)
+    labeledBySlug.set(projectSlug, list)
   }
 
   const projectDiffs: ProjectReconcileDiff[] = []
   const allWakeEvents: ReconcileWakeEvent[] = []
-  const projectErrors: ReconcileProjectError[] = []
+  const errors: ReconcileProjectError[] = []
 
   for (const project of projects) {
     try {
@@ -302,17 +276,16 @@ export async function reconcileProjects(
         snapshot,
         labeledTerminals: labeledBySlug.get(project.slug) ?? [],
         terminalByAddress,
-        connectedRemoteMachines,
+        connectedRemote,
         now,
         options,
       })
       projectDiffs.push(diff)
       allWakeEvents.push(...diff.wakeEvents)
     } catch (error) {
-      if (await isConcurrentlyDeletedProject(store, project.slug, error)) {
+      if (await isConcurrentlyDeletedProject(store, project.slug, error))
         continue
-      }
-      projectErrors.push({
+      errors.push({
         projectSlug: project.slug,
         message: error instanceof Error ? error.message : String(error),
       })
@@ -324,7 +297,7 @@ export async function reconcileProjects(
     connection: snapshot.connection,
     projects: projectDiffs,
     wakeEvents: allWakeEvents,
-    errors: projectErrors,
+    errors,
     unmatchedTerminals,
   }
 }
@@ -335,7 +308,7 @@ async function reconcileSingleProject(ctx: {
   snapshot: HerdrSnapshot
   labeledTerminals: readonly HerdrTerminal[]
   terminalByAddress: ReadonlyMap<string, HerdrTerminal>
-  connectedRemoteMachines: ReadonlySet<string>
+  connectedRemote: ReadonlySet<string>
   now: number
   options: ReconcileProjectsOptions
 }): Promise<ProjectReconcileDiff> {
@@ -345,32 +318,29 @@ async function reconcileSingleProject(ctx: {
     snapshot,
     labeledTerminals,
     terminalByAddress,
-    connectedRemoteMachines,
+    connectedRemote,
     now,
     options,
   } = ctx
-
   const archivedMainAddrs = new Set(
-    (project.previousMainSessions ?? []).map((entry) => entry.terminalAddress),
+    (project.previousMainSessions ?? []).map((e) => e.terminalAddress),
   )
-  const labeledMains = labeledTerminals.filter(
-    (t) =>
-      t.labels[PROJECT_ROLE_LABEL_KEY]?.trim() === 'main' &&
-      !archivedMainAddrs.has(t.address),
-  )
-  const labeledArchivedMains = labeledTerminals.filter(
-    (t) =>
-      t.labels[PROJECT_ROLE_LABEL_KEY]?.trim() === PROJECT_MAIN_ARCHIVE_ROLE ||
-      archivedMainAddrs.has(t.address),
-  )
-  const labeledWorkers = labeledTerminals.filter((t) => {
+  const labeledMains: HerdrTerminal[] = []
+  const labeledArchivedMains: HerdrTerminal[] = []
+  const labeledWorkers: HerdrTerminal[] = []
+  for (const t of labeledTerminals) {
     const role = t.labels[PROJECT_ROLE_LABEL_KEY]?.trim()
-    return (
-      role !== 'main' &&
-      role !== PROJECT_MAIN_ARCHIVE_ROLE &&
-      !archivedMainAddrs.has(t.address)
-    )
-  })
+    if (
+      role === PROJECT_MAIN_ARCHIVE_ROLE ||
+      archivedMainAddrs.has(t.address)
+    ) {
+      labeledArchivedMains.push(t)
+    } else if (role === 'main') {
+      labeledMains.push(t)
+    } else {
+      labeledWorkers.push(t)
+    }
+  }
 
   const { mainStatus, nextMainAddress, shouldPersistMain } = resolveMainState(
     project,
@@ -393,7 +363,7 @@ async function reconcileSingleProject(ctx: {
   const addedThreads: ProjectThreadRef[] = []
   const updatedThreads: ProjectReconcileDiff['updatedThreads'] = []
   const disappearedThreads: ProjectThreadRef[] = []
-  const projectWakeEvents: ReconcileWakeEvent[] = []
+  const wakeEvents: ReconcileWakeEvent[] = []
 
   for (const stored of storedThreads) {
     matchedAddresses.add(stored.terminalAddress)
@@ -401,32 +371,26 @@ async function reconcileSingleProject(ctx: {
     const isSleeping = Boolean(snapshot.sleeping?.[stored.terminalAddress])
 
     if (!terminal && !isSleeping) {
-      if (
-        stored.machine !== null &&
-        !connectedRemoteMachines.has(stored.machine)
-      ) {
+      if (stored.machine !== null && !connectedRemote.has(stored.machine)) {
         skippedMachines.add(stored.machine)
         continue
       }
       disappearedThreads.push(stored)
-      if (stored.status === 'done' || stored.status === 'ready_for_review') {
+      if (stored.status === 'done' || stored.status === 'ready_for_review')
         continue
-      }
       const shouldWake =
         stored.status === 'working' ||
         (stored.status === 'waiting_human' && options.catchUpAttention === true)
-      const transitioned = stored.status === 'working'
-      const nextStatus: ProjectThreadStatus = 'waiting_human'
       let latest = stored
-      if (transitioned) {
+      if (stored.status === 'working') {
         const persisted = await store.mutateThreads(project.slug, (current) => {
-          const idx = current.findIndex((item) => item.id === stored.id)
+          const idx = current.findIndex((i) => i.id === stored.id)
           if (idx < 0) return { result: null }
           const cur = current[idx]!
           if (cur.status !== 'working') return { result: cur }
           const updated: ProjectThreadRef = {
             ...cur,
-            status: nextStatus,
+            status: 'waiting_human',
             updatedAt: Math.max(now, cur.updatedAt + 1),
           }
           const next = [...current]
@@ -439,67 +403,52 @@ async function reconcileSingleProject(ctx: {
         }
       }
       if (shouldWake) {
-        projectWakeEvents.push({
-          projectSlug: project.slug,
-          projectId: project.id,
-          threadId: latest.id,
-          threadTitle: latest.title,
-          terminalAddress: latest.terminalAddress,
-          machine: latest.machine,
-          engine: latest.engine,
-          kind: 'disappeared',
-          previousStatus: stored.status,
-          nextStatus: latest.status,
-          reason: 'terminal_not_found',
-          observedAt: now,
-        })
+        wakeEvents.push(
+          buildReconcileWakeEvent({
+            projectSlug: project.slug,
+            projectId: project.id,
+            thread: latest,
+            kind: 'disappeared',
+            previousStatus: stored.status,
+            reason: 'terminal_not_found',
+            observedAt: now,
+          }),
+        )
       }
       continue
     }
+    if (!terminal) continue
 
-    if (!terminal && isSleeping) continue
-
-    const activeTerminal = terminal!
-    const resolvedIdentity = await resolveAndWriteThroughIdentity(
-      activeTerminal,
-      options,
-    )
+    const identity = await resolveAndWriteThroughIdentity(terminal, options)
     const detectedEngine =
-      resolvedIdentity?.engine ??
-      detectProjectEngineFromTerminal(activeTerminal) ??
+      identity?.engine ??
+      detectProjectEngineFromTerminal(terminal) ??
       stored.engine
     const branchFromLabel =
-      activeTerminal.labels[PROJECT_GIT_BRANCH_LABEL_KEY]?.trim()
-    const hasPinnedLabel = Object.hasOwn(
-      activeTerminal.labels,
-      HERDR_PINNED_LABEL,
-    )
+      terminal.labels[PROJECT_GIT_BRANCH_LABEL_KEY]?.trim()
+    const hasPinnedLabel = Object.hasOwn(terminal.labels, HERDR_PINNED_LABEL)
 
     const merged = await store.mutateThreads(project.slug, (current) => {
-      const idx = current.findIndex((item) => item.id === stored.id)
+      const idx = current.findIndex((i) => i.id === stored.id)
       if (idx < 0) return { result: null }
       const cur = current[idx]!
       const derived =
         cur.status !== 'done' &&
-        options.isThreadTurnStalled?.(project.slug, cur.id, activeTerminal)
+        options.isThreadTurnStalled?.(project.slug, cur.id, terminal)
           ? { status: 'waiting_human' as const, wakeKind: null }
-          : deriveProjectThreadStatus(activeTerminal, cur.status, {
+          : deriveProjectThreadStatus(terminal, cur.status, {
               isSleeping,
               catchUpAttention: options.catchUpAttention,
             })
-      const nextPinned = hasPinnedLabel
-        ? isPinnedOf(activeTerminal)
-        : cur.pinned
-      const nextSessionLabel =
-        resolvedIdentity?.sessionLabel ?? cur.sessionLabel
+      const nextSessionLabel = identity?.sessionLabel ?? cur.sessionLabel
       const candidate: ProjectThreadRef = {
         ...cur,
-        machine: activeTerminal.machine,
+        machine: terminal.machine,
         engine: detectedEngine,
         ...(nextSessionLabel ? { sessionLabel: nextSessionLabel } : {}),
         ...(branchFromLabel ? { branch: branchFromLabel } : {}),
         status: derived.status,
-        pinned: nextPinned,
+        pinned: hasPinnedLabel ? isPinnedOf(terminal) : cur.pinned,
         updatedAt: Math.max(now, cur.updatedAt + 1),
       }
       if (!terminalHasChanges(cur, candidate)) {
@@ -512,115 +461,78 @@ async function reconcileSingleProject(ctx: {
         result: { changed: true, prev: cur, next: candidate, derived },
       }
     })
-
     if (!merged) continue
-    const effectiveThread = merged.next
-    if (merged.changed) {
+    if (merged.changed)
       updatedThreads.push({ previous: merged.prev, next: merged.next })
-    }
-
     if (merged.derived.wakeKind) {
-      projectWakeEvents.push({
-        projectSlug: project.slug,
-        projectId: project.id,
-        threadId: effectiveThread.id,
-        threadTitle: effectiveThread.title,
-        terminalAddress: effectiveThread.terminalAddress,
-        machine: effectiveThread.machine,
-        engine: effectiveThread.engine,
-        kind: merged.derived.wakeKind,
-        previousStatus: merged.prev.status,
-        nextStatus: effectiveThread.status,
-        ...(activeTerminal.exit_code !== null
-          ? { exitCode: activeTerminal.exit_code }
-          : {}),
-        ...(activeTerminal.signal !== null
-          ? { signal: activeTerminal.signal }
-          : {}),
-        ...(activeTerminal.reason ? { reason: activeTerminal.reason } : {}),
-        ...(merged.derived.statusMessage
-          ? { statusMessage: merged.derived.statusMessage }
-          : {}),
-        observedAt: now,
-      })
+      wakeEvents.push(
+        buildReconcileWakeEvent({
+          projectSlug: project.slug,
+          projectId: project.id,
+          thread: merged.next,
+          kind: merged.derived.wakeKind,
+          previousStatus: merged.prev.status,
+          terminal,
+          statusMessage: merged.derived.statusMessage,
+          observedAt: now,
+        }),
+      )
     }
   }
 
-  // Re-attach any `vela.project` labeled worker terminals missing from `threads.json`
-  // atomically inside `.project-<slug>.lock` so a concurrent launch/adopt write can NEVER be overwritten.
   for (const terminal of labeledWorkers) {
     if (matchedAddresses.has(terminal.address)) continue
-    const resolvedIdentity = await resolveAndWriteThroughIdentity(
-      terminal,
-      options,
-    )
-    const isSleeping = Boolean(snapshot.sleeping?.[terminal.address])
+    const identity = await resolveAndWriteThroughIdentity(terminal, options)
     const derived = deriveProjectThreadStatus(terminal, undefined, {
-      isSleeping,
+      isSleeping: Boolean(snapshot.sleeping?.[terminal.address]),
       catchUpAttention: options.catchUpAttention,
     })
     const id = deriveDiscoveredThreadId(terminal, usedIds)
     usedIds.add(id)
-    const engine =
-      resolvedIdentity?.engine ??
-      detectProjectEngineFromTerminal(terminal) ??
-      project.engineDefaults.defaultThread.engine
     const branch = terminal.labels[PROJECT_GIT_BRANCH_LABEL_KEY]?.trim()
-    const title = displayTitleOf(terminal, snapshot) || terminal.address
-    const createdAt =
-      terminal.created_ms > 0 ? Math.trunc(terminal.created_ms) : now
     const discovered: ProjectThreadRef = {
       id,
-      title,
+      title: displayTitleOf(terminal, snapshot) || terminal.address,
       terminalAddress: terminal.address,
       machine: terminal.machine,
-      engine,
-      ...(resolvedIdentity?.sessionLabel
-        ? { sessionLabel: resolvedIdentity.sessionLabel }
+      engine:
+        identity?.engine ??
+        detectProjectEngineFromTerminal(terminal) ??
+        project.engineDefaults.defaultThread.engine,
+      ...(identity?.sessionLabel
+        ? { sessionLabel: identity.sessionLabel }
         : {}),
       ...(branch ? { branch } : {}),
       status: derived.status,
       pinned: isPinnedOf(terminal),
-      createdAt,
+      createdAt:
+        terminal.created_ms > 0 ? Math.trunc(terminal.created_ms) : now,
       updatedAt: now,
     }
-
-    const inserted = await store.mutateThreads(project.slug, (current) => {
-      const existing = current.find(
-        (item) =>
-          item.terminalAddress === discovered.terminalAddress ||
-          item.id === discovered.id,
+    const inserted = await store.mutateThreads(project.slug, (current) =>
+      current.some(
+        (i) =>
+          i.terminalAddress === discovered.terminalAddress ||
+          i.id === discovered.id,
       )
-      if (existing) {
-        return { result: false }
-      }
-      return { next: [...current, discovered], result: true }
-    })
+        ? { result: false }
+        : { next: [...current, discovered], result: true },
+    )
     if (!inserted) continue
-
     addedThreads.push(discovered)
     if (derived.wakeKind) {
-      projectWakeEvents.push({
-        projectSlug: project.slug,
-        projectId: project.id,
-        threadId: discovered.id,
-        threadTitle: discovered.title,
-        terminalAddress: discovered.terminalAddress,
-        machine: discovered.machine,
-        engine: discovered.engine,
-        kind: derived.wakeKind,
-        previousStatus: null,
-        nextStatus: discovered.status,
-        ...(terminal.exit_code !== null
-          ? { exitCode: terminal.exit_code }
-          : {}),
-        ...(terminal.signal !== null ? { signal: terminal.signal } : {}),
-        ...(terminal.reason ? { reason: terminal.reason } : {}),
-        ...(derived.statusMessage
-          ? { statusMessage: derived.statusMessage }
-          : {}),
-        observedAt: now,
-      })
+      wakeEvents.push(
+        buildReconcileWakeEvent({
+          projectSlug: project.slug,
+          projectId: project.id,
+          thread: discovered,
+          kind: derived.wakeKind,
+          previousStatus: null,
+          terminal,
+          statusMessage: derived.statusMessage,
+          observedAt: now,
+        }),
+      )
     }
   }
 
@@ -633,6 +545,144 @@ async function reconcileSingleProject(ctx: {
     updatedThreads,
     disappearedThreads,
     skippedRemoteMachines: [...skippedMachines].sort(),
-    wakeEvents: projectWakeEvents,
+    wakeEvents,
   }
+}
+
+export function buildReconcileTriggerSignature(
+  snapshot: HerdrSnapshot,
+): string {
+  const machines = snapshot.machines
+    .filter((m) => m.state === 'connected')
+    .map((m) => m.name)
+    .sort()
+  const terms = snapshot.terminals
+    .filter((t) => Boolean(t.labels[PROJECT_LABEL_KEY]?.trim()))
+    .map((t) =>
+      [
+        t.address,
+        t.state,
+        t.status?.state ?? '',
+        t.status?.msg ?? '',
+        t.exit_code ?? '',
+        t.signal ?? '',
+        t.turn,
+        t.labels[PROJECT_LABEL_KEY] ?? '',
+        t.labels[PROJECT_ROLE_LABEL_KEY] ?? '',
+        t.labels[PROJECT_THREAD_LABEL_KEY] ?? '',
+        t.labels[PROJECT_GIT_BRANCH_LABEL_KEY] ?? '',
+        t.labels[HERDR_PINNED_LABEL] ?? '',
+        t.labels['vela.session'] ?? '',
+      ].join('\x1f'),
+    )
+    .sort()
+  return [
+    snapshot.connection,
+    machines.join(','),
+    terms.join('\x1e'),
+    Object.keys(snapshot.sleeping ?? {})
+      .sort()
+      .join(','),
+  ].join('|')
+}
+
+export async function collectWaitingHumanFailureWakes(ctx: {
+  result: ReconcileResult
+  snapshot: HerdrSnapshot
+  store: ProjectStore
+  activeWakeKeyByThread: ReadonlyMap<string, string>
+  now: number
+}): Promise<ReconcileWakeEvent[]> {
+  if (ctx.result.projects.length === 0) return []
+  const emitted = new Set(
+    ctx.result.wakeEvents.map((e) => `${e.projectSlug}:${e.threadId}`),
+  )
+  const byAddr = new Map(ctx.snapshot.terminals.map((t) => [t.address, t]))
+  const out: ReconcileWakeEvent[] = []
+  for (const diff of ctx.result.projects) {
+    const disappeared = new Set(diff.disappearedThreads.map((t) => t.id))
+    for (const thread of await ctx.store
+      .listThreads(diff.projectSlug)
+      .catch(() => [])) {
+      if (thread.status !== 'waiting_human') continue
+      const key = `${diff.projectSlug}:${thread.id}`
+      const prevKind = ctx.activeWakeKeyByThread.get(key)?.split('|')[3]
+      if (
+        emitted.has(key) ||
+        prevKind === 'error' ||
+        prevKind === 'disappeared'
+      )
+        continue
+      const isGone = disappeared.has(thread.id)
+      const term =
+        isGone || ctx.snapshot.sleeping?.[thread.terminalAddress]
+          ? undefined
+          : byAddr.get(thread.terminalAddress)
+      const isErr =
+        term !== undefined &&
+        ((term.state === 'finished' && isErroredFinishedTerminal(term)) ||
+          (term.state === 'live' && term.status?.state === 'error'))
+      if (!isGone && !isErr) continue
+      out.push(
+        buildReconcileWakeEvent({
+          projectSlug: diff.projectSlug,
+          projectId: diff.projectId,
+          thread,
+          kind: isGone ? 'disappeared' : 'error',
+          previousStatus: 'waiting_human',
+          ...(isGone
+            ? { reason: 'terminal_not_found' }
+            : {
+                terminal: term,
+                statusMessage: term?.status?.msg?.trim() || undefined,
+              }),
+          observedAt: ctx.now,
+        }),
+      )
+    }
+  }
+  return out
+}
+
+export function filterFreshReconcileWakes(
+  result: ReconcileResult,
+  snapshot: HerdrSnapshot,
+  activeWakeKeyByThread: Map<string, string>,
+  extraWakes: readonly ReconcileWakeEvent[] = [],
+): ReconcileWakeEvent[] {
+  for (const diff of result.projects) {
+    for (const c of diff.updatedThreads) {
+      if (c.next.status === 'working' || c.next.status === 'done') {
+        activeWakeKeyByThread.delete(`${diff.projectSlug}:${c.next.id}`)
+      }
+    }
+  }
+  for (const term of snapshot.terminals) {
+    if (term.state === 'live' && term.status?.state === 'working') {
+      const { projectSlug, threadId } = parseProjectTerminalLabels(term)
+      if (projectSlug && threadId)
+        activeWakeKeyByThread.delete(`${projectSlug}:${threadId}`)
+    }
+  }
+  const byAddr = new Map(snapshot.terminals.map((t) => [t.address, t]))
+  const fresh: ReconcileWakeEvent[] = []
+  for (const ev of [...result.wakeEvents, ...extraWakes]) {
+    const tk = `${ev.projectSlug}:${ev.threadId}`
+    const term = byAddr.get(ev.terminalAddress)
+    const sig = [
+      ev.projectSlug,
+      ev.threadId,
+      ev.terminalAddress,
+      ev.kind,
+      ev.nextStatus,
+      term?.state ?? 'missing',
+      term?.turn ?? -1,
+      term?.exit_code ?? '',
+      term?.signal ?? '',
+    ].join('|')
+    if (activeWakeKeyByThread.get(tk) === sig) continue
+    activeWakeKeyByThread.set(tk, sig)
+    fresh.push(ev)
+  }
+  return fresh
 }

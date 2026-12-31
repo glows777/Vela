@@ -1,10 +1,8 @@
 /**
  * ProjectRuntime thread lifecycle & approval orchestrator (Projects v3):
- *
- * - Dual-mode launch: `proposeThreads` / `startProposedThread` / `dismissProposedThread` /
- *   parallel `startAllProposedThreads` + immediate `spawnThread` + `resolveThread` / `reopenThread`
- * - Routes started proposed threads into `ProjectV3Harness` (`ChannelStore` + `WakeScheduler`)
- * - Delegates unified `Ask 409` optimistic-locked approvals to `ProjectApprovalLockManager`
+ * dual-mode thread launch (`proposeThreads`, `startProposedThread`,
+ * `dismissProposedThread`, `startAllProposedThreads`, `spawnThread`,
+ * `resolveThread`, `reopenThread`) plus `ProjectApprovalLockManager`.
  */
 
 import { randomUUID } from 'node:crypto'
@@ -23,7 +21,6 @@ import {
   type ProjectApprovalAdapter,
   ProjectApprovalLockManager,
   ProjectConflictError,
-  type ResolveThreadApprovalInput,
 } from './approval-lock.ts'
 import type {
   LaunchWorkerThreadInput,
@@ -35,13 +32,16 @@ import { mergeProjectEngineTarget } from './launcher-argv.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import type { ProjectStore } from './store.ts'
 import { assertNonEmptyString } from './store-schemas.ts'
-import { mutateProjectThreadById } from './thread-status.ts'
+import {
+  mutateProjectThreadById,
+  requireProject,
+  requireProjectThread,
+} from './thread-status.ts'
 
 export {
   computeApprovalFingerprint,
   type ProjectApprovalAdapter,
   ProjectConflictError,
-  type ResolveThreadApprovalInput,
 }
 
 export type ProposeThreadItemInput = {
@@ -133,59 +133,36 @@ export type ProjectOrchestratorOptions = {
   onError?: (error: Error) => void
 }
 
-function isActionableProposalItemStatus(
-  status: ProjectThreadProposalItem['status'],
-): boolean {
-  return status === 'pending' || status === 'failed'
-}
+const isActionable = (s: ProjectThreadProposalItem['status']) =>
+  s === 'pending' || s === 'failed'
 
 function deriveProposalStatus(
   items: readonly ProjectThreadProposalItem[],
 ): ProjectThreadProposal['status'] {
-  if (items.some((item) => item.status === 'pending')) return 'pending'
-  if (
-    items.some((item) => item.status === 'started' || item.status === 'failed')
-  ) {
+  if (items.some((i) => i.status === 'pending')) return 'pending'
+  if (items.some((i) => i.status === 'started' || i.status === 'failed')) {
     return 'resolved'
   }
   return 'dismissed'
 }
 
 export class ProjectOrchestrator {
-  private readonly store: ProjectStore
-  private readonly launcher: ProjectLauncher
-  private readonly sleepPolicy: ProjectSleepPolicy | null
   private readonly approvalLock: ProjectApprovalLockManager
   private readonly idGenerator: () => string
   private readonly now: () => number
-  private readonly onProposalCreated?: ProjectOrchestratorOptions['onProposalCreated']
-  private readonly onProposedThreadStarted?: ProjectOrchestratorOptions['onProposedThreadStarted']
-  private readonly onThreadResolved?: ProjectOrchestratorOptions['onThreadResolved']
-  private readonly onEvent?: (event: ProjectOrchestratorEvent) => void
-  private readonly onError?: (error: Error) => void
   private readonly launchingProposalItems = new Set<string>()
 
-  constructor(options: ProjectOrchestratorOptions) {
-    this.store = options.store
-    this.launcher = options.launcher
-    this.sleepPolicy = options.sleepPolicy ?? null
+  constructor(private readonly opts: ProjectOrchestratorOptions) {
     this.idGenerator =
-      options.idGenerator ??
-      (() => randomUUID().replaceAll('-', '').slice(0, 12))
-    this.now = options.now ?? Date.now
-    this.onProposalCreated = options.onProposalCreated
-    this.onProposedThreadStarted = options.onProposedThreadStarted
-    this.onThreadResolved = options.onThreadResolved
-    this.onEvent = options.onEvent
-    this.onError = options.onError
-
+      opts.idGenerator ?? (() => randomUUID().replaceAll('-', '').slice(0, 12))
+    this.now = opts.now ?? Date.now
     this.approvalLock = new ProjectApprovalLockManager({
-      store: options.store,
-      herdrClient: options.herdrClient,
-      transcriptService: options.transcriptService,
-      approval: options.approval,
+      store: opts.store,
+      herdrClient: opts.herdrClient,
+      transcriptService: opts.transcriptService,
+      approval: opts.approval,
       onResolved: (info) =>
-        this.onEvent?.({ type: 'approval_resolved', ...info }),
+        opts.onEvent?.({ type: 'approval_resolved', ...info }),
     })
   }
 
@@ -198,13 +175,15 @@ export class ProjectOrchestrator {
     this.approvalLock.clearProject(slug)
   }
 
-  /** Syncs approval locks when live snapshots arrive. */
   observeSnapshot(snapshot: HerdrSnapshot): void {
     if (snapshot.connection !== 'connected') return
     const liveBlocked = new Set<string>()
     for (const term of snapshot.terminals) {
-      if (!term.labels[PROJECT_LABEL_KEY]?.trim()) continue
-      if (term.state === 'live' && term.status?.state === 'blocked') {
+      if (
+        term.labels[PROJECT_LABEL_KEY]?.trim() &&
+        term.state === 'live' &&
+        term.status?.state === 'blocked'
+      ) {
         liveBlocked.add(term.address)
       }
     }
@@ -212,10 +191,72 @@ export class ProjectOrchestrator {
   }
 
   async listProposals(slug: string, options?: { pendingOnly?: boolean }) {
-    const all = await this.store.listProposals(slug)
+    const all = await this.opts.store.listProposals(slug)
     return options?.pendingOnly
       ? all.filter((p) => p.status === 'pending')
       : all
+  }
+
+  private claimProposalLocks(
+    slug: string,
+    proposalId: string,
+    itemIds: readonly string[],
+  ): () => void {
+    const claimed: string[] = []
+    for (const id of itemIds) {
+      const key = `${slug}:${proposalId}:${id}`
+      if (this.launchingProposalItems.has(key)) {
+        for (const k of claimed) this.launchingProposalItems.delete(k)
+        throw new ProjectConflictError({
+          code: 'proposal_conflict',
+          reason: 'proposal_item_already_launching',
+          projectSlug: slug,
+          message: `Proposal item "${id}" in "${proposalId}" is already launching.`,
+        })
+      }
+      this.launchingProposalItems.add(key)
+      claimed.push(key)
+    }
+    return () => {
+      for (const k of claimed) this.launchingProposalItems.delete(k)
+    }
+  }
+
+  private assertNotLaunching(
+    slug: string,
+    proposalId: string,
+    itemId?: string,
+  ): void {
+    const prefix = `${slug}:${proposalId}:`
+    const conflict =
+      itemId !== undefined
+        ? this.launchingProposalItems.has(`${prefix}${itemId}`)
+        : [...this.launchingProposalItems].some((k) => k.startsWith(prefix))
+    if (!conflict) return
+    throw new ProjectConflictError({
+      code: 'proposal_conflict',
+      reason: 'proposal_item_already_launching',
+      projectSlug: slug,
+      message:
+        itemId !== undefined
+          ? `Proposal item "${itemId}" in "${proposalId}" is currently launching and cannot be dismissed.`
+          : `Proposal "${proposalId}" has an item currently launching and cannot be dismissed.`,
+    })
+  }
+
+  private async requireProposal(
+    slug: string,
+    proposalId: string,
+  ): Promise<ProjectThreadProposal> {
+    const proposal = (await this.opts.store.listProposals(slug)).find(
+      (p) => p.id === proposalId,
+    )
+    if (!proposal) {
+      throw new Error(
+        `Proposal "${proposalId}" does not exist in project "${slug}".`,
+      )
+    }
+    return proposal
   }
 
   async proposeThreads(
@@ -223,48 +264,40 @@ export class ProjectOrchestrator {
     proposals: readonly ProposeThreadItemInput[],
     options: ProposeThreadsOptions = {},
   ): Promise<ProjectThreadProposal> {
-    const project = await this.store.getProject(slug)
-    if (!project) throw new Error(`Project "${slug}" does not exist.`)
-    if (project.archived) {
-      throw new Error(
-        `Project "${project.slug}" is archived. Unarchive it before proposing threads.`,
-      )
-    }
+    const project = await requireProject(this.opts.store, slug, {
+      action: 'proposing threads',
+    })
     if (!Array.isArray(proposals) || proposals.length === 0) {
       throw new Error('proposeThreads requires at least one thread proposal.')
     }
-
     const usedIds = new Set<string>()
-    const items: ProjectThreadProposalItem[] = proposals.map((raw) => {
-      const title = assertNonEmptyString(raw.title, 'proposal item title')
-      const id = raw.id?.trim() || `pitem_${this.idGenerator()}`
-      if (usedIds.has(id)) {
+    const items: ProjectThreadProposalItem[] = proposals.map((r) => {
+      const title = assertNonEmptyString(r.title, 'proposal item title')
+      const id = r.id?.trim() || `pitem_${this.idGenerator()}`
+      if (usedIds.has(id))
         throw new Error(`Duplicate proposal item id "${id}".`)
-      }
       usedIds.add(id)
-      const quoteMessageId =
-        raw.quoteMessageId?.trim() || options.quoteMessageId?.trim()
-      return {
-        id,
-        title,
-        ...(raw.description?.trim()
-          ? { description: raw.description.trim() }
-          : {}),
-        ...(raw.prompt?.trim() ? { prompt: raw.prompt.trim() } : {}),
-        ...(quoteMessageId ? { quoteMessageId } : {}),
-        ...(raw.repoId?.trim() ? { repoId: raw.repoId.trim() } : {}),
-        ...(raw.repoPath?.trim() ? { repoPath: raw.repoPath.trim() } : {}),
-        ...(raw.machine !== undefined ? { machine: raw.machine } : {}),
-        ...(raw.branchName?.trim()
-          ? { branchName: raw.branchName.trim() }
-          : {}),
-        ...(raw.baseRef?.trim() ? { baseRef: raw.baseRef.trim() } : {}),
-        ...(raw.engine ? { engine: raw.engine } : {}),
-        status: 'pending',
-      }
+      const trim = (s?: string) => s?.trim() || undefined
+      const qid = trim(r.quoteMessageId) ?? trim(options.quoteMessageId)
+      const item: ProjectThreadProposalItem = { id, title, status: 'pending' }
+      const d = trim(r.description)
+      const p = trim(r.prompt)
+      const repoId = trim(r.repoId)
+      const repoPath = trim(r.repoPath)
+      const branch = trim(r.branchName)
+      const baseRef = trim(r.baseRef)
+      if (d) item.description = d
+      if (p) item.prompt = p
+      if (qid) item.quoteMessageId = qid
+      if (repoId) item.repoId = repoId
+      if (repoPath) item.repoPath = repoPath
+      if (r.machine !== undefined) item.machine = r.machine
+      if (branch) item.branchName = branch
+      if (baseRef) item.baseRef = baseRef
+      if (r.engine) item.engine = r.engine
+      return item
     })
-
-    const timestamp = this.now()
+    const ts = this.now()
     const proposal: ProjectThreadProposal = {
       id: `prop_${this.idGenerator()}`,
       projectSlug: project.slug,
@@ -277,20 +310,24 @@ export class ProjectOrchestrator {
         : {}),
       status: 'pending',
       items,
-      createdAt: timestamp,
-      updatedAt: timestamp,
+      createdAt: ts,
+      updatedAt: ts,
     }
-
-    await this.store.mutateProposals(project.slug, (existing) => ({
+    await this.opts.store.mutateProposals(project.slug, (existing) => ({
       next: [...existing, proposal],
       result: undefined,
     }))
     try {
-      await this.onProposalCreated?.({ projectSlug: project.slug, proposal })
+      await this.opts.onProposalCreated?.({
+        projectSlug: project.slug,
+        proposal,
+      })
     } catch (cause) {
-      this.onError?.(cause instanceof Error ? cause : new Error(String(cause)))
+      this.opts.onError?.(
+        cause instanceof Error ? cause : new Error(String(cause)),
+      )
     }
-    this.onEvent?.({ type: 'proposal_created', proposal })
+    this.opts.onEvent?.({ type: 'proposal_created', proposal })
     return proposal
   }
 
@@ -300,33 +337,16 @@ export class ProjectOrchestrator {
     itemId: string,
     overrides: StartProposedThreadOverrides = {},
   ): Promise<StartProposedThreadResult> {
-    const lockKey = `${slug}:${proposalId}:${itemId}`
-    if (this.launchingProposalItems.has(lockKey)) {
-      throw new ProjectConflictError({
-        code: 'proposal_conflict',
-        reason: 'proposal_item_already_launching',
-        projectSlug: slug,
-        message: `Proposal item "${itemId}" in "${proposalId}" is already launching.`,
-      })
-    }
-    this.launchingProposalItems.add(lockKey)
-
+    const release = this.claimProposalLocks(slug, proposalId, [itemId])
     try {
-      const proposal = (await this.store.listProposals(slug)).find(
-        (p) => p.id === proposalId,
-      )
-      if (!proposal) {
-        throw new Error(
-          `Proposal "${proposalId}" does not exist in project "${slug}".`,
-        )
-      }
+      const proposal = await this.requireProposal(slug, proposalId)
       const item = proposal.items.find((i) => i.id === itemId)
       if (!item) {
         throw new Error(
           `Proposal item "${itemId}" does not exist in proposal "${proposalId}".`,
         )
       }
-      if (!isActionableProposalItemStatus(item.status)) {
+      if (!isActionable(item.status)) {
         throw new ProjectConflictError({
           code: 'proposal_conflict',
           reason: `proposal_item_${item.status}`,
@@ -334,27 +354,28 @@ export class ProjectOrchestrator {
           message: `Proposal item "${itemId}" is already "${item.status}".`,
         })
       }
-
       let launched: LaunchWorkerThreadResult
       try {
-        launched = await this.launcher.launchWorkerThread(
+        launched = await this.opts.launcher.launchWorkerThread(
           slug,
           this.proposalItemToLaunchInput(proposal, item, overrides),
         )
       } catch (cause) {
-        const errMsg = cause instanceof Error ? cause.message : String(cause)
         await this.updateProposalItems(slug, proposalId, [
-          { itemId, status: 'failed', error: errMsg },
+          {
+            itemId,
+            status: 'failed',
+            error: cause instanceof Error ? cause.message : String(cause),
+          },
         ])
         throw cause
       }
-
-      this.onEvent?.({ type: 'thread_launched', result: launched })
+      this.opts.onEvent?.({ type: 'thread_launched', result: launched })
       const updatedProposal = await this.updateProposalItems(slug, proposalId, [
         { itemId, status: 'started', threadId: launched.thread.id },
       ])
       const updatedItem = updatedProposal.items.find((i) => i.id === itemId)!
-      await this.onProposedThreadStarted?.({
+      await this.opts.onProposedThreadStarted?.({
         projectSlug: slug,
         proposal: updatedProposal,
         item: updatedItem,
@@ -362,7 +383,7 @@ export class ProjectOrchestrator {
       })
       return { proposal: updatedProposal, item: updatedItem, launched }
     } finally {
-      this.launchingProposalItems.delete(lockKey)
+      release()
     }
   }
 
@@ -371,32 +392,9 @@ export class ProjectOrchestrator {
     proposalId: string,
     itemId?: string,
   ): Promise<ProjectThreadProposal> {
-    if (itemId !== undefined) {
-      const lockKey = `${slug}:${proposalId}:${itemId}`
-      if (this.launchingProposalItems.has(lockKey)) {
-        throw new ProjectConflictError({
-          code: 'proposal_conflict',
-          reason: 'proposal_item_already_launching',
-          projectSlug: slug,
-          message: `Proposal item "${itemId}" in "${proposalId}" is currently launching and cannot be dismissed.`,
-        })
-      }
-    } else {
-      const prefix = `${slug}:${proposalId}:`
-      for (const key of this.launchingProposalItems) {
-        if (key.startsWith(prefix)) {
-          throw new ProjectConflictError({
-            code: 'proposal_conflict',
-            reason: 'proposal_item_already_launching',
-            projectSlug: slug,
-            message: `Proposal "${proposalId}" has an item currently launching and cannot be dismissed.`,
-          })
-        }
-      }
-    }
-
-    const timestamp = this.now()
-    const updated = await this.mutateProposalById(
+    this.assertNotLaunching(slug, proposalId, itemId)
+    const ts = this.now()
+    return await this.mutateProposalById(
       slug,
       proposalId,
       (cur) => {
@@ -405,34 +403,20 @@ export class ProjectOrchestrator {
             `Proposal item "${itemId}" does not exist in proposal "${proposalId}".`,
           )
         }
-        for (const item of cur.items) {
-          if (!isActionableProposalItemStatus(item.status)) continue
-          if (itemId !== undefined && item.id !== itemId) continue
-          if (
-            this.launchingProposalItems.has(`${slug}:${proposalId}:${item.id}`)
-          ) {
-            throw new ProjectConflictError({
-              code: 'proposal_conflict',
-              reason: 'proposal_item_already_launching',
-              projectSlug: slug,
-              message: `Proposal item "${item.id}" in "${proposalId}" is currently launching and cannot be dismissed.`,
-            })
-          }
-        }
         return cur.items.map((item) => {
-          if (!isActionableProposalItemStatus(item.status)) return item
-          if (itemId !== undefined && item.id !== itemId) return item
-          const { error: _clearedError, ...rest } = item
-          return {
-            ...rest,
-            status: 'dismissed' as const,
-            dismissedAt: timestamp,
+          if (
+            !isActionable(item.status) ||
+            (itemId !== undefined && item.id !== itemId)
+          ) {
+            return item
           }
+          this.assertNotLaunching(slug, proposalId, item.id)
+          const { error: _e, ...rest } = item
+          return { ...rest, status: 'dismissed' as const, dismissedAt: ts }
         })
       },
-      timestamp,
+      ts,
     )
-    return updated
   }
 
   async startAllProposedThreads(
@@ -440,83 +424,51 @@ export class ProjectOrchestrator {
     proposalId: string,
     overrides: StartProposedThreadOverrides = {},
   ): Promise<StartAllProposedThreadsResult> {
-    const proposal = (await this.store.listProposals(slug)).find(
-      (p) => p.id === proposalId,
-    )
-    if (!proposal) {
-      throw new Error(
-        `Proposal "${proposalId}" does not exist in project "${slug}".`,
-      )
-    }
-    const pendingItems = proposal.items.filter(
-      (item) => item.status === 'pending',
-    )
-    if (pendingItems.length === 0) {
-      return { proposal, started: [], failed: [] }
-    }
+    const proposal = await this.requireProposal(slug, proposalId)
+    const pendingItems = proposal.items.filter((i) => i.status === 'pending')
+    if (pendingItems.length === 0) return { proposal, started: [], failed: [] }
 
-    const claimedKeys: string[] = []
-    for (const item of pendingItems) {
-      const key = `${slug}:${proposalId}:${item.id}`
-      if (this.launchingProposalItems.has(key)) {
-        for (const k of claimedKeys) this.launchingProposalItems.delete(k)
-        throw new ProjectConflictError({
-          code: 'proposal_conflict',
-          reason: 'proposal_item_already_launching',
-          projectSlug: slug,
-          message: `Proposal item "${item.id}" in "${proposalId}" is already launching.`,
-        })
-      }
-      this.launchingProposalItems.add(key)
-      claimedKeys.push(key)
-    }
-
+    const release = this.claimProposalLocks(
+      slug,
+      proposalId,
+      pendingItems.map((i) => i.id),
+    )
     try {
-      // Re-verify after claiming locks so an item dismissed right before claim is not launched.
-      const freshProposal = (await this.store.listProposals(slug)).find(
+      const fresh = (await this.opts.store.listProposals(slug)).find(
         (p) => p.id === proposalId,
       )
-      const launchableItems = freshProposal
+      const launchable = fresh
         ? pendingItems.filter(
-            (item) =>
-              freshProposal.items.find((cur) => cur.id === item.id)?.status ===
-              'pending',
+            (i) =>
+              fresh.items.find((cur) => cur.id === i.id)?.status === 'pending',
           )
         : []
-      if (launchableItems.length === 0) {
-        return {
-          proposal: freshProposal ?? proposal,
-          started: [],
-          failed: [],
-        }
+      if (launchable.length === 0) {
+        return { proposal: fresh ?? proposal, started: [], failed: [] }
       }
-
       const outcomes = await Promise.allSettled(
-        launchableItems.map((item) =>
-          this.launcher.launchWorkerThread(
+        launchable.map((item) =>
+          this.opts.launcher.launchWorkerThread(
             slug,
-            this.proposalItemToLaunchInput(
-              freshProposal ?? proposal,
-              item,
-              overrides,
-            ),
+            this.proposalItemToLaunchInput(fresh ?? proposal, item, overrides),
           ),
         ),
       )
-
       const started: LaunchWorkerThreadResult[] = []
       const failed: StartAllProposedThreadsResult['failed'] = []
       const patches: Array<
         | { itemId: string; status: 'started'; threadId: string }
         | { itemId: string; status: 'failed'; error: string }
       > = []
-
-      for (let i = 0; i < launchableItems.length; i++) {
-        const item = launchableItems[i]!
+      for (let i = 0; i < launchable.length; i++) {
+        const item = launchable[i]!
         const outcome = outcomes[i]!
         if (outcome.status === 'fulfilled') {
           started.push(outcome.value)
-          this.onEvent?.({ type: 'thread_launched', result: outcome.value })
+          this.opts.onEvent?.({
+            type: 'thread_launched',
+            result: outcome.value,
+          })
           patches.push({
             itemId: item.id,
             status: 'started',
@@ -531,34 +483,29 @@ export class ProjectOrchestrator {
           patches.push({ itemId: item.id, status: 'failed', error })
         }
       }
-
-      const updatedProposal = await this.updateProposalItems(
-        slug,
-        proposalId,
-        patches,
-      )
+      const updated = await this.updateProposalItems(slug, proposalId, patches)
       for (const launched of started) {
-        const updatedItem = updatedProposal.items.find(
+        const item = updated.items.find(
           (i) => i.threadId === launched.thread.id,
         )
-        if (updatedItem) {
-          await this.onProposedThreadStarted?.({
+        if (item) {
+          await this.opts.onProposedThreadStarted?.({
             projectSlug: slug,
-            proposal: updatedProposal,
-            item: updatedItem,
+            proposal: updated,
+            item,
             launched,
           })
         }
       }
-      return { proposal: updatedProposal, started, failed }
+      return { proposal: updated, started, failed }
     } finally {
-      for (const k of claimedKeys) this.launchingProposalItems.delete(k)
+      release()
     }
   }
 
   async spawnThread(slug: string, input: LaunchWorkerThreadInput) {
-    const result = await this.launcher.launchWorkerThread(slug, input)
-    this.onEvent?.({ type: 'thread_launched', result })
+    const result = await this.opts.launcher.launchWorkerThread(slug, input)
+    this.opts.onEvent?.({ type: 'thread_launched', result })
     return result
   }
 
@@ -566,50 +513,37 @@ export class ProjectOrchestrator {
     slug: string,
     threadId: string,
   ): Promise<ProjectThreadRef> {
-    const timestamp = this.now()
-    const { resolved, previousStatus } = await this.store.mutateThreads(
+    const ts = this.now()
+    let previousStatus!: ProjectThreadStatus
+    const resolved = await mutateProjectThreadById(
+      this.opts.store,
       slug,
-      (existing) => {
-        const idx = existing.findIndex((t) => t.id === threadId)
-        if (idx < 0) {
-          throw new Error(
-            `Thread "${threadId}" does not exist in project "${slug}".`,
-          )
-        }
-        const cur = existing[idx]!
-        const nextThread: ProjectThreadRef = {
+      threadId,
+      (cur) => {
+        previousStatus = cur.status
+        return {
           ...cur,
           status: 'done',
-          updatedAt: Math.max(timestamp, cur.updatedAt + 1),
-        }
-        const next = [...existing]
-        next[idx] = nextThread
-        return {
-          next,
-          result: {
-            resolved: nextThread,
-            previousStatus: cur.status,
-          },
+          updatedAt: Math.max(ts, cur.updatedAt + 1),
         }
       },
     )
-
     this.approvalLock.clearThread(slug, threadId)
-    this.sleepPolicy?.touchActivity(resolved.terminalAddress, timestamp)
-    this.onEvent?.({
+    this.opts.sleepPolicy?.touchActivity(resolved.terminalAddress, ts)
+    this.opts.onEvent?.({
       type: 'thread_resolved',
       projectSlug: slug,
       thread: resolved,
     })
-    await this.onThreadResolved?.({
+    await this.opts.onThreadResolved?.({
       projectSlug: slug,
       thread: resolved,
       previousStatus,
     })
-    const project = await this.store.getProject(slug)
-    if (project?.autoSleepIdleThreads && this.sleepPolicy) {
+    const project = await this.opts.store.getProject(slug)
+    if (project?.autoSleepIdleThreads && this.opts.sleepPolicy) {
       try {
-        await this.sleepPolicy.sleepThread(slug, threadId, {
+        await this.opts.sleepPolicy.sleepThread(slug, threadId, {
           manual: true,
           reclaimZeroPty: true,
         })
@@ -628,47 +562,41 @@ export class ProjectOrchestrator {
     slug: string,
     threadId: string,
   ): Promise<ProjectThreadRef> {
-    const project = await this.store.getProject(slug)
-    if (!project) throw new Error(`Project "${slug}" does not exist.`)
-    if (project.archived) {
-      throw new Error(
-        `Project "${project.slug}" is archived. Unarchive it before reopening threads.`,
-      )
-    }
-    const existingThread = (await this.store.listThreads(project.slug)).find(
-      (t) => t.id === threadId,
+    const { project } = await requireProjectThread(
+      this.opts.store,
+      slug,
+      threadId,
+      { allowArchived: false, action: 'reopening threads' },
     )
-    if (!existingThread) {
-      throw new Error(
-        `Thread "${threadId}" does not exist in project "${project.slug}".`,
+    if (this.opts.sleepPolicy) {
+      const woken = await this.opts.sleepPolicy.wakeThread(
+        project.slug,
+        threadId,
       )
-    }
-    if (this.sleepPolicy) {
-      const woken = await this.sleepPolicy.wakeThread(project.slug, threadId)
       if (!woken.woken) {
         throw new Error(
           `Cannot reopen thread "${threadId}": failed to wake session (${woken.reason}).`,
         )
       }
     }
-    const timestamp = this.now()
-    const wokeViaSleepPolicy = Boolean(this.sleepPolicy)
+    const ts = this.now()
+    const hasSleep = Boolean(this.opts.sleepPolicy)
     const reopened = await mutateProjectThreadById(
-      this.store,
+      this.opts.store,
       project.slug,
       threadId,
       (cur) => {
-        const nextThread: ProjectThreadRef = {
+        const next: ProjectThreadRef = {
           ...cur,
           status: cur.status === 'done' ? 'working' : cur.status,
-          updatedAt: Math.max(timestamp, cur.updatedAt + 1),
+          updatedAt: Math.max(ts, cur.updatedAt + 1),
         }
-        if (wokeViaSleepPolicy) delete nextThread.worktreeCleanedAt
-        return nextThread
+        if (hasSleep) delete next.worktreeCleanedAt
+        return next
       },
     )
-    this.sleepPolicy?.touchActivity(reopened.terminalAddress, timestamp)
-    this.onEvent?.({
+    this.opts.sleepPolicy?.touchActivity(reopened.terminalAddress, ts)
+    this.opts.onEvent?.({
       type: 'thread_reopened',
       projectSlug: project.slug,
       thread: reopened,
@@ -676,52 +604,44 @@ export class ProjectOrchestrator {
     return reopened
   }
 
-  getThreadApproval = (
-    slug: string,
-    threadId: string,
-    options?: { probeUnreported?: boolean },
-  ) => this.approvalLock.getThreadApproval(slug, threadId, options)
-  resolveThreadApproval = (
-    slug: string,
-    threadId: string,
-    input: ResolveThreadApprovalInput,
-  ) => this.approvalLock.resolveThreadApproval(slug, threadId, input)
+  getThreadApproval: ProjectApprovalLockManager['getThreadApproval'] = (...a) =>
+    this.approvalLock.getThreadApproval(...a)
+  resolveThreadApproval: ProjectApprovalLockManager['resolveThreadApproval'] = (
+    ...a
+  ) => this.approvalLock.resolveThreadApproval(...a)
 
   private proposalItemToLaunchInput(
     proposal: ProjectThreadProposal,
     item: ProjectThreadProposalItem,
-    overrides: StartProposedThreadOverrides,
+    o: StartProposedThreadOverrides,
   ): LaunchWorkerThreadInput {
     const engineOverride = item.engine
-      ? mergeProjectEngineTarget(item.engine, overrides.engineOverride)
-      : overrides.engineOverride
+      ? mergeProjectEngineTarget(item.engine, o.engineOverride)
+      : o.engineOverride
     const rootMessageId =
       item.quoteMessageId?.trim() || proposal.quoteMessageId?.trim()
+    const repoId = o.repoId ?? item.repoId
+    const branchName = o.branchName ?? item.branchName
+    const baseRef = o.baseRef ?? item.baseRef
     return {
       title: item.title,
       origin: 'main_propose',
       proposalId: proposal.id,
       ...(rootMessageId ? { rootMessageId } : {}),
-      ...((overrides.repoId ?? item.repoId)
-        ? { repoId: overrides.repoId ?? item.repoId }
-        : {}),
+      ...(repoId ? { repoId } : {}),
       ...(item.repoPath ? { repoPath: item.repoPath } : {}),
       ...(item.machine !== undefined ? { machine: item.machine } : {}),
-      ...((overrides.branchName ?? item.branchName)
-        ? { branchName: overrides.branchName ?? item.branchName }
-        : {}),
-      ...((overrides.baseRef ?? item.baseRef)
-        ? { baseRef: overrides.baseRef ?? item.baseRef }
-        : {}),
+      ...(branchName ? { branchName } : {}),
+      ...(baseRef ? { baseRef } : {}),
       ...(engineOverride ? { engineOverride } : {}),
-      ...(item.prompt && !rootMessageId && !this.onProposedThreadStarted
+      ...(item.prompt && !rootMessageId && !this.opts.onProposedThreadStarted
         ? { initialPrompt: item.prompt }
         : {}),
-      ...(overrides.runSetupScript !== undefined
-        ? { runSetupScript: overrides.runSetupScript }
+      ...(o.runSetupScript !== undefined
+        ? { runSetupScript: o.runSetupScript }
         : {}),
-      ...(overrides.bypassPermissions !== undefined
-        ? { bypassPermissions: overrides.bypassPermissions }
+      ...(o.bypassPermissions !== undefined
+        ? { bypassPermissions: o.bypassPermissions }
         : {}),
     }
   }
@@ -729,12 +649,10 @@ export class ProjectOrchestrator {
   private async mutateProposalById(
     slug: string,
     proposalId: string,
-    transformItems: (
-      current: ProjectThreadProposal,
-    ) => ProjectThreadProposalItem[],
-    timestamp = this.now(),
+    transformItems: (cur: ProjectThreadProposal) => ProjectThreadProposalItem[],
+    ts = this.now(),
   ): Promise<ProjectThreadProposal> {
-    const updated = await this.store.mutateProposals(slug, (existing) => {
+    const updated = await this.opts.store.mutateProposals(slug, (existing) => {
       const idx = existing.findIndex((p) => p.id === proposalId)
       if (idx < 0) {
         throw new Error(
@@ -747,13 +665,13 @@ export class ProjectOrchestrator {
         ...cur,
         items: nextItems,
         status: deriveProposalStatus(nextItems),
-        updatedAt: Math.max(timestamp, cur.updatedAt + 1),
+        updatedAt: Math.max(ts, cur.updatedAt + 1),
       }
       const next = [...existing]
       next[idx] = nextProposal
       return { next, result: nextProposal }
     })
-    this.onEvent?.({ type: 'proposal_updated', proposal: updated })
+    this.opts.onEvent?.({ type: 'proposal_updated', proposal: updated })
     return updated
   }
 
@@ -765,31 +683,27 @@ export class ProjectOrchestrator {
       | { itemId: string; status: 'failed'; error: string }
     )[],
   ): Promise<ProjectThreadProposal> {
-    const timestamp = this.now()
-    const patchMap = new Map(patches.map((p) => [p.itemId, p]))
+    const ts = this.now()
+    const byId = new Map(patches.map((p) => [p.itemId, p]))
     return await this.mutateProposalById(
       slug,
       proposalId,
       (cur) =>
         cur.items.map((item) => {
-          const patch = patchMap.get(item.id)
+          const patch = byId.get(item.id)
           if (!patch) return item
           if (patch.status === 'started') {
-            const { error: _clearedError, ...rest } = item
+            const { error: _e, ...rest } = item
             return {
               ...rest,
               status: 'started' as const,
               threadId: patch.threadId,
-              startedAt: timestamp,
+              startedAt: ts,
             }
           }
-          return {
-            ...item,
-            status: 'failed' as const,
-            error: patch.error,
-          }
+          return { ...item, status: 'failed' as const, error: patch.error }
         }),
-      timestamp,
+      ts,
     )
   }
 }

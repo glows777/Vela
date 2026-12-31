@@ -1,10 +1,8 @@
 /**
- * Declarative `TerminalOwnerLease` & replacement bridge for Vela Projects.
- *
- * Centralizes scoped MCP token minting + disk flush, `--add-dir` mounts,
- * managed directory trust, cleaned-worktree recreation, `project.json` /
- * `threads.json` binding updates, and superseded terminal label cleanup so
- * replaced or woken Project terminals never hit `401` or spawn duplicates.
+ * Declarative `TerminalOwnerLease` & replacement bridge for Vela Projects:
+ * centralizes scoped MCP token minting + disk flush, `--add-dir` mounts,
+ * managed directory trust, cleaned-worktree recreation, store binding updates,
+ * and superseded terminal label cleanup.
  */
 
 import {
@@ -22,7 +20,6 @@ import type { ResumableEngineId } from '../../shared/herdr-resume.ts'
 import {
   PROJECT_ID_LABEL_KEY,
   PROJECT_LABEL_KEY,
-  PROJECT_MAIN_ARCHIVE_ROLE,
   PROJECT_READONLY_LABEL_KEY,
   PROJECT_ROLE_LABEL_KEY,
   PROJECT_THREAD_LABEL_KEY,
@@ -49,6 +46,10 @@ import {
   mergeProjectLabels,
 } from './launcher-argv.ts'
 import type { ProjectLibraryService } from './library-service.ts'
+import type {
+  ProjectRuntimeEvent,
+  ProjectRuntimeHerdrHost,
+} from './project-context.ts'
 import type { ProjectRpcAuthService } from './rpc-auth.ts'
 import {
   createSupersededTerminalDetacher,
@@ -56,10 +57,6 @@ import {
   resolveProjectWakeTarget,
   type SupersededTerminalDetacher,
 } from './rpc-auth-reconcile.ts'
-import type {
-  ProjectRuntimeEvent,
-  ProjectRuntimeHerdrHost,
-} from './runtime-helpers.ts'
 import {
   disposeProjectSessionBundle,
   type MaterializedProjectSessionBundle,
@@ -75,39 +72,36 @@ import {
   deriveProjectThreadStatus,
   ensureWakeWorktreeReady,
   mutateProjectThreadById,
+  parseProjectTerminalLabels,
   resolveProjectThreadWakeTrustPolicy,
   resolveWakeBypassPermissions,
 } from './thread-status.ts'
 
 const PERMISSION_MODE_LABEL = 'vela.permission_mode'
 const VELA_SESSION_LABEL = 'vela.session'
-
-function isReadonlyArchivedMain(
-  terminal: HerdrTerminal,
-  project?: ProjectRecord | null,
-): boolean {
-  const role = terminal.labels[PROJECT_ROLE_LABEL_KEY]?.trim()
-  if (role === PROJECT_MAIN_ARCHIVE_ROLE) return true
-  if (
-    terminal.labels[PROJECT_LABEL_KEY]?.trim() &&
-    terminal.labels[PROJECT_READONLY_LABEL_KEY]?.trim() === '1'
-  ) {
-    return true
-  }
-  return Boolean(
-    project &&
-      project.mainTerminalAddress !== terminal.address &&
-      (project.previousMainSessions ?? []).some(
-        (entry) => entry.terminalAddress === terminal.address,
-      ),
-  )
-}
+const RESERVED_PROJECT_LABELS = new Set([
+  PROJECT_LABEL_KEY,
+  PROJECT_ID_LABEL_KEY,
+  PROJECT_ROLE_LABEL_KEY,
+  PROJECT_THREAD_LABEL_KEY,
+  PROJECT_READONLY_LABEL_KEY,
+  VELA_SESSION_LABEL,
+])
 
 function assertNotReadonlyMain(
   terminal: HerdrTerminal,
   project?: ProjectRecord | null,
 ): void {
-  if (isReadonlyArchivedMain(terminal, project)) {
+  const isArchived =
+    parseProjectTerminalLabels(terminal).isReadonlyArchive ||
+    Boolean(
+      project &&
+        project.mainTerminalAddress !== terminal.address &&
+        (project.previousMainSessions ?? []).some(
+          (e) => e.terminalAddress === terminal.address,
+        ),
+    )
+  if (isArchived) {
     throw new Error(
       'Archived Project Main session is read-only. Switch to the active Main session or use Handoff Main.',
     )
@@ -169,37 +163,20 @@ function buildReplacementArgv(params: {
       params.piPath,
     )
   }
-  const sameEngine = params.defaultTarget.engine === params.engine
+  const same = params.defaultTarget.engine === params.engine
   return buildProjectEngineArgv({
     target: {
       engine: params.engine,
-      ...(sameEngine && params.defaultTarget.model
+      ...(same && params.defaultTarget.model
         ? { model: params.defaultTarget.model }
         : {}),
-      ...(sameEngine && params.defaultTarget.effort
+      ...(same && params.defaultTarget.effort
         ? { effort: params.defaultTarget.effort }
         : {}),
     },
     mountDirs: params.mountDirs,
     bypassPermissions: params.effectiveBypass,
   }).argv
-}
-
-function resolveReplacementBypass(
-  input: HerdrProjectTerminalReplacementInput,
-  rawAllowedFlags: readonly string[],
-  defaultBypass: boolean | undefined,
-): boolean | undefined {
-  const explicit = input.baseRunInput.labels?.[PERMISSION_MODE_LABEL]
-    ?.trim()
-    .toLowerCase()
-  if (explicit === 'ask') return false
-  if (explicit === 'bypass') return true
-  return resolveWakeBypassPermissions(
-    input.sourceTerminal,
-    rawAllowedFlags,
-    input.baseRunInput.bypassPermissions ?? defaultBypass,
-  )
 }
 
 function buildSanitizedCallerLabels(
@@ -211,18 +188,7 @@ function buildSanitizedCallerLabels(
   const out: Record<string, string> = {}
   if (baseLabels) {
     for (const [k, v] of Object.entries(baseLabels)) {
-      if (
-        typeof v !== 'string' ||
-        k === PROJECT_LABEL_KEY ||
-        k === PROJECT_ID_LABEL_KEY ||
-        k === PROJECT_ROLE_LABEL_KEY ||
-        k === PROJECT_THREAD_LABEL_KEY ||
-        k === PROJECT_READONLY_LABEL_KEY ||
-        k === VELA_SESSION_LABEL
-      ) {
-        continue
-      }
-      out[k] = v
+      if (typeof v === 'string' && !RESERVED_PROJECT_LABELS.has(k)) out[k] = v
     }
   }
   if (sessionId !== null) {
@@ -234,7 +200,7 @@ function buildSanitizedCallerLabels(
   return out
 }
 
-export type ProjectTerminalReplacerDeps = {
+type ProjectTerminalReplacerDeps = {
   isDisposed: () => boolean
   runSerializedWithAuthFlush: <T>(fn: () => Promise<T>) => Promise<T>
   store: ProjectStore
@@ -333,49 +299,38 @@ async function prepareAndSpawnReplacement(params: {
   }
 }
 
-async function replaceProjectMainTerminal(params: {
-  deps: ProjectTerminalReplacerDeps
-  detacher: SupersededTerminalDetacher
-  input: HerdrProjectTerminalReplacementInput
-  project: ProjectRecord
-  rawAllowedFlags: readonly string[]
-  effectiveBypass: boolean | undefined
-}): Promise<HerdrTerminal> {
-  const { deps, detacher, input, project, rawAllowedFlags, effectiveBypass } =
-    params
+async function replaceProjectMainTerminal(
+  deps: ProjectTerminalReplacerDeps,
+  detacher: SupersededTerminalDetacher,
+  input: HerdrProjectTerminalReplacementInput,
+  project: ProjectRecord,
+  rawAllowedFlags: readonly string[],
+  effectiveBypass: boolean | undefined,
+): Promise<HerdrTerminal> {
   const { sourceTerminal } = input
   const layout = deps.store.layoutFor(project.slug)
   await ensurePrivateDir(layout.projectDir, {
     rootBoundary: deps.store.root.projectsRoot,
     mode: PRIVATE_DIR_MODE,
   })
-  const linkedFolders = (
+  const linked = (
     await deps.libraryService.listLinkedFolders(project.slug).catch(() => [])
-  ).filter((folder) => folder.exists)
-  const localMounts =
+  ).filter((f) => f.exists)
+  const mountDirs =
     sourceTerminal.machine === null
       ? dedupeLocalPaths(
           [
             ...project.repos
-              .filter((repo) => repo.machine === null)
-              .map((repo) => repo.path),
+              .filter((r) => r.machine === null)
+              .map((r) => r.path),
             layout.libraryDir,
-            ...linkedFolders.map((folder) => folder.hostPath),
+            ...linked.map((f) => f.hostPath),
           ],
           layout.workspaceDir,
           deps.launchHome,
         )
       : []
 
-  const argv = buildReplacementArgv({
-    engine: input.engine,
-    sessionId: input.sessionId,
-    piPath: input.piPath,
-    rawAllowedFlags,
-    mountDirs: localMounts,
-    defaultTarget: project.engineDefaults.coordinator,
-    effectiveBypass,
-  })
   const nextMainThreadId = `main_${deps.idGenerator()}`
   const callerLabels = buildSanitizedCallerLabels(
     input.baseRunInput.labels,
@@ -388,24 +343,30 @@ async function replaceProjectMainTerminal(params: {
       sourceTerminal.labels[HERDR_TITLE_LABEL]?.trim() ||
       `${project.name} · Main`,
   )
-  const labels = mergeProjectLabels(callerLabels, {
-    [PROJECT_LABEL_KEY]: project.slug,
-    [PROJECT_ID_LABEL_KEY]: project.id,
-    [PROJECT_ROLE_LABEL_KEY]: 'main',
-    [PROJECT_THREAD_LABEL_KEY]: nextMainThreadId,
-    ...(title ? { [HERDR_TITLE_LABEL]: title } : {}),
-  })
-
   const { spawned } = await prepareAndSpawnReplacement({
     deps,
     input,
     project,
     threadId: nextMainThreadId,
     role: 'main',
-    argv,
+    argv: buildReplacementArgv({
+      engine: input.engine,
+      sessionId: input.sessionId,
+      piPath: input.piPath,
+      rawAllowedFlags,
+      mountDirs,
+      defaultTarget: project.engineDefaults.coordinator,
+      effectiveBypass,
+    }),
     cwd: layout.workspaceDir,
     machine: sourceTerminal.machine,
-    labels,
+    labels: mergeProjectLabels(callerLabels, {
+      [PROJECT_LABEL_KEY]: project.slug,
+      [PROJECT_ID_LABEL_KEY]: project.id,
+      [PROJECT_ROLE_LABEL_KEY]: 'main',
+      [PROJECT_THREAD_LABEL_KEY]: nextMainThreadId,
+      ...(title ? { [HERDR_TITLE_LABEL]: title } : {}),
+    }),
     effectiveBypass,
     managedTrustPolicy: {
       kind: 'vela_owned_project_dir',
@@ -424,9 +385,8 @@ async function replaceProjectMainTerminal(params: {
         ).catch(() => {})
       }
       deps.rpcAuth.revokeThreadTokens(project.slug, nextMainThreadId)
-      if (beforeSpawnRan) {
+      if (beforeSpawnRan)
         deps.rpcAuth.revokeProjectRoleTokens(project.slug, 'main')
-      }
     },
   })
 
@@ -435,31 +395,32 @@ async function replaceProjectMainTerminal(params: {
   })
   deps.rpcAuth.revokeProjectRoleTokens(project.slug, 'main', nextMainThreadId)
   deps.onMainTerminalChanged(project.slug, spawned.address)
-  detacher.forgetAddress(spawned.address)
-  await detacher.detach(sourceTerminal, spawned.address)
-  deps.sleepPolicy.touchActivity(spawned.address)
+  await finalizeReplacedTerminal(deps, detacher, sourceTerminal, spawned)
   deps.emit({ type: 'project_updated', project: updatedProject })
   return spawned
 }
 
-async function replaceProjectWorkerTerminal(params: {
-  deps: ProjectTerminalReplacerDeps
-  detacher: SupersededTerminalDetacher
-  input: HerdrProjectTerminalReplacementInput
-  project: ProjectRecord
-  thread: ProjectThreadRef
-  rawAllowedFlags: readonly string[]
-  effectiveBypass: boolean | undefined
-}): Promise<HerdrTerminal> {
-  const {
-    deps,
-    detacher,
-    input,
-    project,
-    thread,
-    rawAllowedFlags,
-    effectiveBypass,
-  } = params
+async function finalizeReplacedTerminal(
+  deps: ProjectTerminalReplacerDeps,
+  detacher: SupersededTerminalDetacher,
+  sourceTerminal: HerdrTerminal,
+  spawned: HerdrTerminal,
+  ts?: number,
+): Promise<void> {
+  detacher.forgetAddress(spawned.address)
+  await detacher.detach(sourceTerminal, spawned.address)
+  deps.sleepPolicy.touchActivity(spawned.address, ts)
+}
+
+async function replaceProjectWorkerTerminal(
+  deps: ProjectTerminalReplacerDeps,
+  detacher: SupersededTerminalDetacher,
+  input: HerdrProjectTerminalReplacementInput,
+  project: ProjectRecord,
+  thread: ProjectThreadRef,
+  rawAllowedFlags: readonly string[],
+  effectiveBypass: boolean | undefined,
+): Promise<HerdrTerminal> {
   const { sourceTerminal } = input
   const layout = deps.store.layoutFor(project.slug)
   const matchedRepoPath = thread.repoId
@@ -475,9 +436,12 @@ async function replaceProjectWorkerTerminal(params: {
         deps.store.mutateThreads(project.slug, (existing) => {
           const idx = existing.findIndex((t) => t.id === thread.id)
           if (idx < 0) return { result: null }
-          const cur = existing[idx]!
-          const nextThread = applyThreadWakePatch(cur, patch, deps.now())
-          if (!nextThread) return { result: cur }
+          const nextThread = applyThreadWakePatch(
+            existing[idx]!,
+            patch,
+            deps.now(),
+          )
+          if (!nextThread) return { result: existing[idx]! }
           const next = [...existing]
           next[idx] = nextThread
           return { next, result: nextThread }
@@ -499,57 +463,53 @@ async function replaceProjectWorkerTerminal(params: {
       mode: PRIVATE_DIR_MODE,
     })
   }
-  const localMounts =
+  const mountDirs =
     machine === null
       ? dedupeLocalPaths([layout.libraryDir], wakeCwd, deps.launchHome)
       : []
-
-  const argv = buildReplacementArgv({
-    engine: input.engine,
-    sessionId: input.sessionId,
-    piPath: input.piPath,
-    rawAllowedFlags,
-    mountDirs: localMounts,
-    defaultTarget: project.engineDefaults.defaultThread,
-    effectiveBypass,
-  })
   const sessionLabel =
     input.sessionId !== null
       ? formatVelaSessionLabel(input.engine, input.sessionId)
       : undefined
-  const labels = mergeProjectLabels(
-    buildSanitizedCallerLabels(
-      input.baseRunInput.labels,
-      input.engine,
-      input.sessionId,
-      input.piPath,
-    ),
-    buildProjectThreadLabels(project, activeThread, sessionLabel),
-  )
-  const managedTrustPolicy = resolveProjectThreadWakeTrustPolicy({
-    worktreePath: activeThread.worktreePath,
-    matchedRepoPath,
-    wakeCwd,
-    projectDir: layout.projectDir,
-    workspaceDir: layout.workspaceDir,
-    projectsRoot: deps.store.root.projectsRoot,
-  })
-
   let prevBundleSnapshot: Awaited<
     ReturnType<typeof snapshotProjectSessionBundleConfig>
   > = null
+
   const { spawned, mintedRawToken } = await prepareAndSpawnReplacement({
     deps,
     input,
     project,
     threadId: activeThread.id,
     role: 'thread',
-    argv,
+    argv: buildReplacementArgv({
+      engine: input.engine,
+      sessionId: input.sessionId,
+      piPath: input.piPath,
+      rawAllowedFlags,
+      mountDirs,
+      defaultTarget: project.engineDefaults.defaultThread,
+      effectiveBypass,
+    }),
     cwd: wakeCwd,
     machine,
-    labels,
+    labels: mergeProjectLabels(
+      buildSanitizedCallerLabels(
+        input.baseRunInput.labels,
+        input.engine,
+        input.sessionId,
+        input.piPath,
+      ),
+      buildProjectThreadLabels(project, activeThread, sessionLabel),
+    ),
     effectiveBypass,
-    managedTrustPolicy,
+    managedTrustPolicy: resolveProjectThreadWakeTrustPolicy({
+      worktreePath: activeThread.worktreePath,
+      matchedRepoPath,
+      wakeCwd,
+      projectDir: layout.projectDir,
+      workspaceDir: layout.workspaceDir,
+      projectsRoot: deps.store.root.projectsRoot,
+    }),
     beforeEnv: async () => {
       prevBundleSnapshot = await snapshotProjectSessionBundleConfig(
         deps.store.root.agentDir,
@@ -560,21 +520,13 @@ async function replaceProjectWorkerTerminal(params: {
       if (!beforeSpawnRan) {
         await restoreProjectSessionBundleConfig(prevBundleSnapshot)
       }
-      const failedTokenId = deps.tokenTracker.recordRawToken(
-        deps.rpcAuth,
-        rawToken,
-      )
-      if (failedTokenId) {
-        deps.rpcAuth.revokeToken(failedTokenId)
-        deps.tokenTracker.forgetToken(
-          project.slug,
-          activeThread.id,
-          failedTokenId,
-        )
+      const failedId = deps.tokenTracker.recordRawToken(deps.rpcAuth, rawToken)
+      if (failedId) {
+        deps.rpcAuth.revokeToken(failedId)
+        deps.tokenTracker.forgetToken(project.slug, activeThread.id, failedId)
       }
-      if (beforeSpawnRan) {
+      if (beforeSpawnRan)
         deps.rpcAuth.revokeThreadTokens(project.slug, activeThread.id)
-      }
     },
   })
 
@@ -593,36 +545,32 @@ async function replaceProjectWorkerTerminal(params: {
     deps.rpcAuth.revokeThreadTokens(project.slug, activeThread.id)
   }
 
-  const timestamp = deps.now()
+  const ts = deps.now()
   const nextDerived = deriveProjectThreadStatus(
     spawned,
     activeThread.status === 'done' ? 'working' : activeThread.status,
   )
-  const effectiveSessionLabel =
+  const effectiveLabel =
     spawned.labels[VELA_SESSION_LABEL]?.trim() || sessionLabel
   const updatedThread = await mutateProjectThreadById(
     deps.store,
     project.slug,
     activeThread.id,
     (cur): ProjectThreadRef => {
-      const next: ProjectThreadRef = {
-        ...cur,
+      const { sessionLabel: _s, worktreeCleanedAt: _w, ...rest } = cur
+      return {
+        ...rest,
         terminalAddress: spawned.address,
         machine: spawned.machine,
         engine: input.engine,
         status: nextDerived.status,
-        updatedAt: Math.max(timestamp, cur.updatedAt + 1),
+        ...(effectiveLabel ? { sessionLabel: effectiveLabel } : {}),
+        updatedAt: Math.max(ts, cur.updatedAt + 1),
       }
-      if (effectiveSessionLabel) next.sessionLabel = effectiveSessionLabel
-      else delete next.sessionLabel
-      delete next.worktreeCleanedAt
-      return next
     },
   )
 
-  detacher.forgetAddress(spawned.address)
-  await detacher.detach(sourceTerminal, spawned.address)
-  deps.sleepPolicy.touchActivity(spawned.address, timestamp)
+  await finalizeReplacedTerminal(deps, detacher, sourceTerminal, spawned, ts)
   deps.emit({
     type: 'thread_reopened',
     projectSlug: project.slug,
@@ -631,34 +579,29 @@ async function replaceProjectWorkerTerminal(params: {
   return spawned
 }
 
-export type ProjectTerminalOwnerLeaseController = {
+export function createProjectTerminalOwnerLease(
+  deps: ProjectTerminalReplacerDeps & {
+    wakeTerminal?: (address: string) => Promise<HerdrWakeTerminalResult | null>
+  },
+): {
   readonly lease: TerminalOwnerLease
   readonly replacer: HerdrProjectTerminalReplacer
   readonly prepareReconcileSnapshot: (
     snapshot: HerdrSnapshot,
   ) => Promise<HerdrSnapshot>
   readonly clearPendingDetach: () => void
-}
-
-export function createProjectTerminalOwnerLease(
-  deps: ProjectTerminalReplacerDeps & {
-    wakeTerminal?: (address: string) => Promise<HerdrWakeTerminalResult | null>
-  },
-): ProjectTerminalOwnerLeaseController {
+} {
   const detacher = createSupersededTerminalDetacher({
     herdr: deps.herdr,
     sleepPolicy: deps.sleepPolicy,
     reportBackgroundError: deps.reportBackgroundError,
   })
 
-  const replacer: HerdrProjectTerminalReplacer = async (
-    input: HerdrProjectTerminalReplacementInput,
-  ): Promise<HerdrTerminal | null> => {
+  const replacer: HerdrProjectTerminalReplacer = async (input) => {
     const { sourceTerminal } = input
     const labeledSlug = sourceTerminal.labels[PROJECT_LABEL_KEY]?.trim()
-    const hasProjectLabel = Boolean(labeledSlug)
     if (deps.isDisposed()) {
-      if (hasProjectLabel) {
+      if (labeledSlug) {
         throw new Error(
           `Project runtime for "${labeledSlug}" is shutting down; cannot replace Project terminal "${sourceTerminal.address}".`,
         )
@@ -667,13 +610,14 @@ export function createProjectTerminalOwnerLease(
     }
     assertNotReadonlyMain(sourceTerminal)
 
-    const preTarget = await resolveProjectWakeTarget(
-      deps.store,
-      deps.herdr.client.getSnapshot(),
-      sourceTerminal.address,
-      sourceTerminal,
-    )
-    if (!preTarget && !hasProjectLabel) return null
+    const resolveTarget = () =>
+      resolveProjectWakeTarget(
+        deps.store,
+        deps.herdr.client.getSnapshot(),
+        sourceTerminal.address,
+        sourceTerminal,
+      )
+    if (!(await resolveTarget()) && !labeledSlug) return null
 
     return await deps.runSerializedWithAuthFlush(async () => {
       if (deps.isDisposed()) {
@@ -681,37 +625,29 @@ export function createProjectTerminalOwnerLease(
           `Project runtime is shutting down; cannot replace Project terminal "${sourceTerminal.address}".`,
         )
       }
+      const supersededErr = `Project terminal "${sourceTerminal.address}" has already been superseded or detached; switch to the active Project session instead.`
       if (detacher.isPendingSuperseded(sourceTerminal)) {
-        throw new Error(
-          `Project terminal "${sourceTerminal.address}" has already been superseded or detached; switch to the active Project session instead.`,
-        )
+        throw new Error(supersededErr)
       }
-      const target = await resolveProjectWakeTarget(
-        deps.store,
-        deps.herdr.client.getSnapshot(),
-        sourceTerminal.address,
-        sourceTerminal,
-      )
+      const target = await resolveTarget()
       if (!target) {
         if (labeledSlug) {
-          const maybeProject = await deps.store
+          const proj = await deps.store
             .getProject(labeledSlug)
             .catch(() => null)
-          assertNotReadonlyMain(sourceTerminal, maybeProject)
-          if (!maybeProject) {
+          assertNotReadonlyMain(sourceTerminal, proj)
+          if (!proj) {
             throw new Error(
               `Project "${labeledSlug}" no longer exists; cannot replace terminal "${sourceTerminal.address}".`,
             )
           }
-          if (maybeProject.archived) {
+          if (proj.archived) {
             throw new Error(
-              `Project "${maybeProject.slug}" is archived. Unarchive it before resuming or modifying its terminals.`,
+              `Project "${proj.slug}" is archived. Unarchive it before resuming or modifying its terminals.`,
             )
           }
         }
-        throw new Error(
-          `Project terminal "${sourceTerminal.address}" has already been superseded or detached; switch to the active Project session instead.`,
-        )
+        throw new Error(supersededErr)
       }
 
       assertNotReadonlyMain(sourceTerminal, target.project)
@@ -721,54 +657,57 @@ export function createProjectTerminalOwnerLease(
         )
       }
 
-      const sourceArgv = sourceTerminal.foreground?.argv.length
-        ? sourceTerminal.foreground.argv
-        : sourceTerminal.argv
       const rawAllowedFlags = extractAllowedLaunchFlags(
         input.engine,
-        sourceArgv,
+        sourceTerminal.foreground?.argv.length
+          ? sourceTerminal.foreground.argv
+          : sourceTerminal.argv,
       )
-      const effectiveBypass = resolveReplacementBypass(
-        input,
-        rawAllowedFlags,
-        deps.getDefaultBypassPermissions?.(),
-      )
+      const perm = input.baseRunInput.labels?.[PERMISSION_MODE_LABEL]
+        ?.trim()
+        .toLowerCase()
+      const effectiveBypass =
+        perm === 'ask'
+          ? false
+          : perm === 'bypass'
+            ? true
+            : resolveWakeBypassPermissions(
+                sourceTerminal,
+                rawAllowedFlags,
+                input.baseRunInput.bypassPermissions ??
+                  deps.getDefaultBypassPermissions?.(),
+              )
 
-      if (target.kind === 'main') {
-        return await replaceProjectMainTerminal({
-          deps,
-          detacher,
-          input,
-          project: target.project,
-          rawAllowedFlags,
-          effectiveBypass,
-        })
-      }
-      return await replaceProjectWorkerTerminal({
-        deps,
-        detacher,
-        input,
-        project: target.project,
-        thread: target.thread,
-        rawAllowedFlags,
-        effectiveBypass,
-      })
+      return target.kind === 'main'
+        ? await replaceProjectMainTerminal(
+            deps,
+            detacher,
+            input,
+            target.project,
+            rawAllowedFlags,
+            effectiveBypass,
+          )
+        : await replaceProjectWorkerTerminal(
+            deps,
+            detacher,
+            input,
+            target.project,
+            target.thread,
+            rawAllowedFlags,
+            effectiveBypass,
+          )
     })
   }
 
-  const lease: TerminalOwnerLease = {
-    id: 'projects',
-    ownsTerminal: (terminal) =>
-      Boolean(terminal.labels[PROJECT_LABEL_KEY]?.trim()),
-    replaceTerminal: replacer,
-    ...(deps.wakeTerminal ? { wakeTerminal: deps.wakeTerminal } : {}),
-  }
-
   return {
-    lease,
+    lease: {
+      id: 'projects',
+      ownsTerminal: (t) => Boolean(t.labels[PROJECT_LABEL_KEY]?.trim()),
+      replaceTerminal: replacer,
+      ...(deps.wakeTerminal ? { wakeTerminal: deps.wakeTerminal } : {}),
+    },
     replacer,
-    prepareReconcileSnapshot: (snapshot) =>
-      detacher.prepareReconcileSnapshot(snapshot),
+    prepareReconcileSnapshot: (s) => detacher.prepareReconcileSnapshot(s),
     clearPendingDetach: () => detacher.clear(),
   }
 }

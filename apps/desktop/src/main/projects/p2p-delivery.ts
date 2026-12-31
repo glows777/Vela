@@ -9,6 +9,7 @@ import {
   P2P_MAX_HOPS,
   type P2PDeliveryReceipt,
   type P2PMessageMode,
+  PROJECT_THREAD_LABEL_KEY,
   type ProjectRecord,
 } from '../../shared/projects.ts'
 import type { BridgeErrorCode } from '../../shared/protocol/methods.ts'
@@ -20,6 +21,8 @@ import type { LaunchMainResult, ProjectHerdrClient } from './launcher.ts'
 import { assertValidProjectSlug } from './paths.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import type { ProjectStore } from './store.ts'
+import { openWakeTurnStateLocked } from './turn-status.ts'
+import type { ProjectWakeScheduler } from './wake-scheduler.ts'
 
 export type ProjectP2PErrorCode =
   | 'p2p_disabled'
@@ -86,7 +89,7 @@ export class ProjectP2PError extends Error {
   }
 }
 
-export function formatP2PDeliveryMessage(input: {
+function formatP2PDeliveryMessage(input: {
   fromProject: ProjectRecord
   mode: P2PMessageMode
   body: string
@@ -403,5 +406,127 @@ export async function deliverP2PMessageToMain(deps: {
     targetMainTerminalAddress: ready.terminalAddress,
     wokeTargetMain: ready.wokeTargetMain,
     launchedTargetMain: ready.launchedTargetMain,
+  }
+}
+
+export type P2PWakeDeliveryFn = (
+  deps: Parameters<typeof deliverP2PMessageToMain>[0] & {
+    onQueuedDeliveryFailed?: (error: Error) => void
+  },
+) => Promise<P2PDeliveryReceipt & { queuedForTurn?: boolean }>
+
+/** Routes cross-project P2P deliveries through `ProjectWakeScheduler` single-flight Coordinator queues. */
+export function createSerializedP2PWakeDeliverer(ctx: {
+  store: ProjectStore
+  client: ProjectHerdrClient
+  terminalLifecycle?: ManagedTerminalLifecycle | null
+  wakeScheduler: ProjectWakeScheduler
+  isTerminalSleeping: (address: string) => boolean
+  onDelivered?: (toSlug: string) => void
+  now: () => number
+}): P2PWakeDeliveryFn {
+  return async (deps) => {
+    const toSlug = deps.input.toProject.slug
+    const currentProject = await ctx.store.getProject(toSlug).catch(() => null)
+    const mainAddr = currentProject?.mainTerminalAddress ?? null
+    const snap = ctx.client.getSnapshot()
+    const liveMain = mainAddr
+      ? snap.terminals.find((t) => t.address === mainAddr && t.state === 'live')
+      : undefined
+    const mainSleeping = Boolean(mainAddr && ctx.isTerminalSleeping(mainAddr))
+    if (
+      (!liveMain || mainSleeping) &&
+      ctx.wakeScheduler.getInFlightWake(toSlug, { role: 'coordinator' })
+    ) {
+      await ctx.wakeScheduler.resetSession(toSlug, { role: 'coordinator' })
+    }
+
+    const outcome = await ctx.wakeScheduler.runSerializedCoordinatorDelivery(
+      toSlug,
+      {
+        reason: 'p2p_message',
+        timestamp: deps.now(),
+        content: formatP2PDeliveryMessage(deps.input),
+        beforeDeliver: async () => {
+          if (deps.isDisposed()) {
+            throw new ProjectP2PError(
+              'disposed',
+              'ProjectP2PGateway is disposed.',
+              { correlationId: deps.input.correlationId },
+            )
+          }
+          await validateP2PProjectsPair(
+            deps.store,
+            deps.input.fromProject.slug,
+            deps.input.toProject.slug,
+          )
+          await deps.assertCanStillDeliverWhenQueued?.()
+          return true
+        },
+        onBeforeSend: (terminalAddress) => {
+          deps.onSendDispatch?.({
+            terminalAddress,
+            wokeTargetMain: false,
+            launchedTargetMain: false,
+            dispatchedAt: ctx.now(),
+          })
+        },
+        onSendFailed: () => deps.onSendAttemptFailed?.(),
+        onDeliveryError: (error) => {
+          deps.onQueuedDeliveryFailed?.(
+            error instanceof ProjectP2PError
+              ? error
+              : new ProjectP2PError(
+                  'delivery_failed',
+                  `Failed to deliver queued cross-project message from "${deps.input.fromProject.slug}" to "${deps.input.toProject.slug}": ${error.message}`,
+                  { correlationId: deps.input.correlationId },
+                ),
+          )
+        },
+      },
+      async (packet): Promise<P2PDeliveryReceipt> =>
+        await deliverP2PMessageToMain({
+          ...deps,
+          terminalLifecycle: ctx.terminalLifecycle ?? null,
+          onSendDispatch: (meta) => {
+            ctx.wakeScheduler.markWakeSendDispatched(toSlug, {
+              role: 'coordinator',
+            })
+            deps.onSendDispatch?.(meta)
+          },
+          formattedTextOverride: packet.text,
+          openTurnState: async (terminalAddress) => {
+            const term = ctx.client
+              .getSnapshot()
+              .terminals.find((t) => t.address === terminalAddress)
+            return await openWakeTurnStateLocked({
+              agentDir: ctx.store.root.agentDir,
+              projectSlug: toSlug,
+              sessionThreadId:
+                term?.labels[PROJECT_THREAD_LABEL_KEY]?.trim() || 'main',
+              wakeId: packet.wakeId,
+              now: ctx.now,
+            })
+          },
+        }),
+    )
+
+    if (outcome.mode === 'delivered') {
+      ctx.onDelivered?.(toSlug)
+      return outcome.result
+    }
+    return {
+      status: 'delivered',
+      mode: deps.input.mode,
+      fromProjectSlug: deps.input.fromProject.slug,
+      toProjectSlug: toSlug,
+      correlationId: deps.input.correlationId,
+      hop: deps.input.hop,
+      deliveredAt: ctx.now(),
+      targetMainTerminalAddress: liveMain?.address ?? mainAddr ?? undefined,
+      wokeTargetMain: false,
+      launchedTargetMain: false,
+      queuedForTurn: true,
+    }
   }
 }

@@ -15,7 +15,7 @@ import { ProjectRpcAuthService } from '../../src/main/projects/rpc-auth.ts'
 import type {
   ProjectRuntimeEvent,
   ProjectRuntimeHerdrHost,
-} from '../../src/main/projects/runtime-helpers.ts'
+} from '../../src/main/projects/runtime.ts'
 import { ProjectSleepPolicy } from '../../src/main/projects/sleep-policy.ts'
 import { ProjectStore } from '../../src/main/projects/store.ts'
 import { ProjectV3Harness } from '../../src/main/projects/v3-harness.ts'

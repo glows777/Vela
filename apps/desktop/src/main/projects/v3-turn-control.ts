@@ -1,13 +1,10 @@
 /**
  * Projects v3 turn cancellation (`stopTurn`), mid-turn live `Steer`, and
  * visible deferred-persist Queue management (`promoteQueuedMessage`,
- * `cancelQueuedMessage`) across local and remote hosts.
+ * `cancelQueuedMessage`) built on the shared `ProjectContext`.
  */
 
-import type {
-  HerdrQueueAttachmentInput,
-  HerdrTerminal,
-} from '../../shared/herdr.ts'
+import type { HerdrQueueAttachmentInput } from '../../shared/herdr.ts'
 import {
   PROJECT_THREAD_LABEL_KEY,
   type ProjectAttachedOutput,
@@ -17,9 +14,7 @@ import {
   type ProjectMessageDeliveryOutcome,
   type ProjectPromoteQueuedResult,
   type ProjectQueuedMessageSummary,
-  type ProjectRecord,
   type ProjectStopTurnResult,
-  type ProjectThreadRef,
 } from '../../shared/projects.ts'
 import { BridgeRpcError } from '../../shared/protocol/methods.ts'
 import { validatePutPayload } from '../herdr/commands.ts'
@@ -30,30 +25,19 @@ import {
 import { classifyHerdrSendError } from '../herdr/terminal-lifecycle/deliver-text.ts'
 import { isTerminalNotFoundError } from '../herdr/terminal-lifecycle/index.ts'
 import type { BlockedWakeRecoveryManager } from './blocked-wake-recovery.ts'
-import type { ProjectChannelStore } from './channel-store.ts'
-import type { ProjectPresenceTracker } from './presence.ts'
 import {
-  deliverViaProjectHerdrHost,
-  type ProjectRuntimeEvent,
+  type ProjectContext,
   type ProjectRuntimeHerdrHost,
-} from './runtime-helpers.ts'
-import type { ProjectSleepPolicy } from './sleep-policy.ts'
-import type { ProjectStore } from './store.ts'
+  type ProjectTargetContext,
+  toProjectWakeTarget,
+} from './project-context.ts'
+import { requireProject } from './thread-status.ts'
 import {
   disarmProjectTurnStateLocked,
   openWakeTurnStateLocked,
 } from './turn-status.ts'
-import {
-  type ProjectRoutineWakeCoordinator,
-  prepareProjectHumanAttachments,
-} from './v3-harness-extensions.ts'
-import { appendAndEmitHumanProjectMessage } from './v3-harness-helpers.ts'
-import type {
-  ProjectWakeScheduler,
-  ProjectWakeTarget,
-} from './wake-scheduler.ts'
-import { summarizeQueuedHumanItem } from './wake-scheduler-control.ts'
-import type { QueuedWakeItem } from './wake-scheduler-helpers.ts'
+import type { ProjectRoutineWakeCoordinator } from './v3-mcp-bridge.ts'
+import { type QueuedWakeItem, summarizeQueuedHumanItem } from './wake-fsm.ts'
 
 export type HumanProjectMessageOptions = {
   quoteMessageId?: string
@@ -70,227 +54,130 @@ export type ProjectSendHumanResult = {
   queuedItem?: ProjectQueuedMessageSummary
 }
 
-export type ProjectTurnControlDeps = {
-  store: ProjectStore
-  channelStore: ProjectChannelStore
-  presence: ProjectPresenceTracker
-  wakeScheduler: ProjectWakeScheduler
-  blockedWakeRecovery: BlockedWakeRecoveryManager
-  routineCoordinator: ProjectRoutineWakeCoordinator
-  herdr: ProjectRuntimeHerdrHost
-  sleepPolicy: ProjectSleepPolicy
-  emit: (event: ProjectRuntimeEvent) => void
-  idGenerator: () => string
-  now: () => number
-}
-
-export function toProjectWakeTarget(
-  target: 'channel' | string,
-): ProjectWakeTarget {
-  return target === 'channel'
-    ? { role: 'coordinator' }
-    : { role: 'thread', threadId: target }
-}
-
-export async function resolveProjectTargetContext(
-  store: ProjectStore,
-  herdr: ProjectRuntimeHerdrHost,
-  sleepPolicy: ProjectSleepPolicy,
-  slug: string,
-  target: 'channel' | string,
-  opts?: { allowArchived?: boolean },
-): Promise<{
-  project: ProjectRecord
-  thread: ProjectThreadRef | null
-  terminalAddress: string | null
-  terminal: HerdrTerminal | null
-  isLiveAwake: boolean
-  sessionThreadId: string
-}> {
-  const project = await store.getProject(slug)
-  if (!project) {
-    throw new BridgeRpcError(
-      'invalid_request',
-      `Project "${slug}" does not exist.`,
-    )
-  }
-  if (!opts?.allowArchived && project.archived) {
-    throw new BridgeRpcError(
-      'invalid_request',
-      `Project "${project.slug}" is archived. Unarchive it first.`,
-    )
-  }
-  let thread: ProjectThreadRef | null = null
-  let terminalAddress: string | null = project.mainTerminalAddress ?? null
-  if (target !== 'channel') {
-    thread =
-      (await store.listThreads(project.slug)).find((t) => t.id === target) ??
-      null
-    if (!thread) {
-      throw new BridgeRpcError(
-        'invalid_request',
-        `Thread "${target}" does not exist in project "${project.slug}".`,
-      )
-    }
-    terminalAddress = thread.terminalAddress || null
-  }
-  const snap = herdr.client.getSnapshot()
-  const terminal = terminalAddress
-    ? (snap.terminals.find((t) => t.address === terminalAddress) ?? null)
-    : null
-  const isSleeping = Boolean(
-    terminalAddress &&
-      (sleepPolicy.isTerminalSleeping(terminalAddress) ||
-        snap.sleeping?.[terminalAddress]),
-  )
-  const isLiveAwake = Boolean(
-    terminal && terminal.state === 'live' && !isSleeping,
-  )
-  const sessionThreadId =
-    target === 'channel'
-      ? terminal?.labels[PROJECT_THREAD_LABEL_KEY]?.trim() || 'main'
-      : target
-  return {
-    project,
-    thread,
-    terminalAddress,
-    terminal,
-    isLiveAwake,
-    sessionThreadId,
-  }
+export type ProjectTurnContext = Pick<
+  ProjectContext,
+  | 'store'
+  | 'channelStore'
+  | 'presence'
+  | 'wakeScheduler'
+  | 'herdr'
+  | 'sleepPolicy'
+  | 'emit'
+  | 'idGenerator'
+  | 'now'
+  | 'resolveTarget'
+  | 'deliverText'
+  | 'appendAndEmitHumanMessage'
+  | 'prepareHumanAttachments'
+> & {
+  readonly blockedWakeRecovery: BlockedWakeRecoveryManager
+  readonly routineCoordinator: ProjectRoutineWakeCoordinator
 }
 
 function asQueueDispatchClient(
   client: ProjectRuntimeHerdrHost['client'],
 ): HerdrQueueDispatchClient | null {
   if (
-    typeof client.send === 'function' &&
-    typeof client.get === 'function' &&
-    typeof client.keys === 'function' &&
-    typeof client.attach === 'function'
+    typeof client.send !== 'function' ||
+    typeof client.get !== 'function' ||
+    typeof client.keys !== 'function' ||
+    typeof client.attach !== 'function'
   ) {
-    return {
-      getSnapshot: () => client.getSnapshot(),
-      get: (addr) => client.get(addr),
-      send: async (addr, text, opts) => {
-        try {
-          return await client.send!(addr, text, opts)
-        } catch (cause) {
-          if (
-            opts?.force ||
-            classifyHerdrSendError(cause).kind !== 'unavailable'
-          ) {
-            throw cause
-          }
-          // Live working CLIs (e.g. Codex spinners/streams) continuously emit PTY
-          // frames so `herdr-core` output-settle checks reject plain `send` with
-          // `unavailable: output has not settled`. Re-verify the terminal is still
-          // actively `working` (never `blocked`) before forcing the mid-turn write.
-          const live = await client.get!(addr).catch(() => null)
-          if (live?.state === 'live' && live.status?.state === 'working') {
-            return await client.send!(addr, text, { ...opts, force: true })
-          }
+    return null
+  }
+  return {
+    getSnapshot: () => client.getSnapshot(),
+    get: (addr) => client.get(addr),
+    send: async (addr, text, opts) => {
+      try {
+        return await client.send!(addr, text, opts)
+      } catch (cause) {
+        if (
+          opts?.force ||
+          classifyHerdrSendError(cause).kind !== 'unavailable'
+        ) {
           throw cause
         }
-      },
-      keys: (addr, keys) => client.keys!(addr, keys),
-      attach: (opts, callbacks) => client.attach!(opts, callbacks),
-      put: client.put
-        ? (addr, name, data) => client.put!(addr, name, data)
-        : async () => {
-            throw new Error('herdrClient.put is unavailable.')
-          },
-      ...(client.readScreen
-        ? { readScreen: (addr) => client.readScreen!(addr) }
-        : {}),
-    }
+        const live = await client.get!(addr).catch(() => null)
+        if (live?.state === 'live' && live.status?.state === 'working') {
+          return await client.send!(addr, text, { ...opts, force: true })
+        }
+        throw cause
+      }
+    },
+    keys: (addr, keys) => client.keys!(addr, keys),
+    attach: (opts, callbacks) => client.attach!(opts, callbacks),
+    put: client.put
+      ? (addr, name, data) => client.put!(addr, name, data)
+      : async () => {
+          throw new Error('herdrClient.put is unavailable.')
+        },
+    ...(client.readScreen
+      ? { readScreen: (addr) => client.readScreen!(addr) }
+      : {}),
   }
-  return null
 }
 
-/**
- * Cancels an active Coordinator or Thread turn cleanly:
- * 1. Cancels blocked-wake recovery & routine waiters.
- * 2. Marks `slot.inFlight` closed (`turnClosed = true`), clears unstarted watchdog,
- *    pauses any queued human items, and emits `phase: 'stopped'`.
- * 3. Disarms `turn-state.json` BEFORE interrupting the terminal so Stop Hooks
- *    (`claude`/`agy` local & remote) cannot block human cancellation.
- * 4. Interrupts the live terminal and re-disarms `turn-state.json`.
- */
 export async function stopProjectTurn(
-  deps: ProjectTurnControlDeps,
+  ctx: ProjectTurnContext,
   slug: string,
   target: 'channel' | string = 'channel',
 ): Promise<ProjectStopTurnResult> {
-  const ctx = await resolveProjectTargetContext(
-    deps.store,
-    deps.herdr,
-    deps.sleepPolicy,
-    slug,
-    target,
-    { allowArchived: true },
-  )
-  const wakeTarget = toProjectWakeTarget(target)
+  const resolved = await ctx.resolveTarget(slug, target, {
+    allowArchived: true,
+  })
+  const { project, wakeTarget } = resolved
 
-  deps.blockedWakeRecovery.cancelTarget(ctx.project.slug, wakeTarget)
-  deps.routineCoordinator.cancelTargetWaiters(
-    ctx.project.slug,
+  ctx.blockedWakeRecovery.cancelTarget(project.slug, wakeTarget)
+  ctx.routineCoordinator.cancelTargetWaiters(
+    project.slug,
     wakeTarget,
     'Turn stopped by user.',
   )
-  const stopped = deps.wakeScheduler.stopInFlightTurn(
-    ctx.project.slug,
-    wakeTarget,
-  )
+  const stopped = ctx.wakeScheduler.stopInFlightTurn(project.slug, wakeTarget)
 
-  const targetAddr = ctx.terminalAddress ?? stopped.terminalAddress ?? null
-  const snap = deps.herdr.client.getSnapshot()
-  const resolvedTerm =
-    ctx.terminal ??
+  const targetAddr = resolved.terminalAddress ?? stopped.terminalAddress ?? null
+  const term =
+    resolved.terminal ??
     (targetAddr
-      ? (snap.terminals.find((t) => t.address === targetAddr) ?? null)
+      ? (ctx.herdr.client
+          .getSnapshot()
+          .terminals.find((t) => t.address === targetAddr) ?? null)
       : null)
   const sessionThreadId =
     target === 'channel'
-      ? resolvedTerm?.labels[PROJECT_THREAD_LABEL_KEY]?.trim() ||
-        ctx.sessionThreadId
+      ? term?.labels[PROJECT_THREAD_LABEL_KEY]?.trim() ||
+        resolved.sessionThreadId
       : target
+  const disarm = () =>
+    disarmProjectTurnStateLocked({
+      agentDir: ctx.store.root.agentDir,
+      projectSlug: project.slug,
+      sessionThreadId,
+      reason: 'user_stopped',
+      now: ctx.now,
+    })
 
-  await disarmProjectTurnStateLocked({
-    agentDir: deps.store.root.agentDir,
-    projectSlug: ctx.project.slug,
-    sessionThreadId,
-    reason: 'user_stopped',
-    now: deps.now,
-  })
-
-  if (targetAddr) {
-    deps.herdr.queueService?.pauseOnInterrupt(targetAddr)
-  }
+  await disarm()
+  if (targetAddr) ctx.herdr.queueService?.pauseOnInterrupt(targetAddr)
 
   let interruptedTerminal = false
   if (
     targetAddr &&
-    resolvedTerm?.state === 'live' &&
-    typeof deps.herdr.client.interrupt === 'function'
+    term?.state === 'live' &&
+    typeof ctx.herdr.client.interrupt === 'function'
   ) {
     try {
-      await deps.herdr.client.interrupt(targetAddr)
+      await ctx.herdr.client.interrupt(targetAddr)
       interruptedTerminal = true
     } catch (cause) {
       if (!isTerminalNotFoundError(cause)) throw cause
     }
-    await disarmProjectTurnStateLocked({
-      agentDir: deps.store.root.agentDir,
-      projectSlug: ctx.project.slug,
-      sessionThreadId,
-      reason: 'user_stopped',
-      now: deps.now,
-    })
+    await disarm()
   }
 
   return {
-    projectSlug: ctx.project.slug,
+    projectSlug: project.slug,
     target,
     stopped: true,
     hadInFlightTurn: stopped.hadInFlightTurn,
@@ -300,41 +187,36 @@ export async function stopProjectTurn(
   }
 }
 
-async function persistHumanProjectMessage(
-  deps: ProjectTurnControlDeps,
+async function persistHumanMessage(
+  ctx: ProjectTurnContext,
   projectSlug: string,
   target: 'channel' | string,
   content: string,
   opts?: Omit<HumanProjectMessageOptions, 'deliveryMode'>,
   recordPresence = false,
 ) {
-  const staged = await prepareProjectHumanAttachments({
-    herdr: deps.herdr,
-    store: deps.store,
-    sleepPolicy: deps.sleepPolicy,
+  const staged = await ctx.prepareHumanAttachments(
     projectSlug,
     target,
     content,
-    attachedOutputs: opts?.attachedOutputs,
-    attachments: opts?.attachments,
-  })
-  const { project, message } = await appendAndEmitHumanProjectMessage({
-    store: deps.store,
-    channelStore: deps.channelStore,
-    emit: deps.emit,
-    slug: projectSlug,
+    {
+      attachedOutputs: opts?.attachedOutputs,
+      attachments: opts?.attachments,
+    },
+  )
+  const { project, message } = await ctx.appendAndEmitHumanMessage(
+    projectSlug,
     target,
     content,
-    opts: {
+    {
       quoteMessageId: opts?.quoteMessageId,
       attachedOutputs: staged.attachedOutputs,
     },
-  })
-  if (target !== 'channel') {
-    deps.presence.setUserActiveThread(project.slug, target)
-  }
+  )
+  if (target !== 'channel')
+    ctx.presence.setUserActiveThread(project.slug, target)
   if (recordPresence) {
-    deps.presence.recordHumanMessage(project.slug, {
+    ctx.presence.recordHumanMessage(project.slug, {
       target,
       messageId: message.id,
       timestamp: message.timestamp,
@@ -344,49 +226,47 @@ async function persistHumanProjectMessage(
 }
 
 async function executeLiveSteerMessage(
-  deps: ProjectTurnControlDeps,
-  ctx: Awaited<ReturnType<typeof resolveProjectTargetContext>>,
+  ctx: ProjectTurnContext,
+  resolved: ProjectTargetContext,
   target: 'channel' | string,
   content: string,
   opts?: Omit<HumanProjectMessageOptions, 'deliveryMode'>,
 ): Promise<ProjectMessage> {
-  const liveTerm = ctx.terminal!
-  const wakeTarget = toProjectWakeTarget(target)
+  const liveTerm = resolved.terminal!
+  const { project, wakeTarget, sessionThreadId } = resolved
 
-  const { message, staged } = await persistHumanProjectMessage(
-    deps,
-    ctx.project.slug,
+  const { message, staged } = await persistHumanMessage(
+    ctx,
+    project.slug,
     target,
     content,
     opts,
     true,
   )
-
-  const steerItem: QueuedWakeItem = {
-    reason: 'user_message',
-    timestamp: message.timestamp,
-    messageId: message.id,
-    content: staged.wakeContent,
-    ...(message.quotedMessageId
-      ? { quotedMessageId: message.quotedMessageId }
-      : {}),
-  }
-  const { active, packet } = await deps.wakeScheduler.prepareSteerActiveTurn({
-    projectSlug: ctx.project.slug,
+  const { active, packet } = await ctx.wakeScheduler.prepareSteerActiveTurn({
+    projectSlug: project.slug,
     target: wakeTarget,
-    item: steerItem,
+    item: {
+      reason: 'user_message',
+      timestamp: message.timestamp,
+      messageId: message.id,
+      content: staged.wakeContent,
+      ...(message.quotedMessageId
+        ? { quotedMessageId: message.quotedMessageId }
+        : {}),
+    },
     terminalAddress: liveTerm.address,
   })
 
   const turnState = await openWakeTurnStateLocked({
-    agentDir: deps.store.root.agentDir,
-    projectSlug: ctx.project.slug,
-    sessionThreadId: ctx.sessionThreadId,
+    agentDir: ctx.store.root.agentDir,
+    projectSlug: project.slug,
+    sessionThreadId,
     wakeId: active.wakeId,
-    now: deps.now,
+    now: ctx.now,
   })
 
-  const dispatchClient = asQueueDispatchClient(deps.herdr.client)
+  const dispatchClient = asQueueDispatchClient(ctx.herdr.client)
   try {
     let baselineTurn = liveTerm.turn
     let startedWorking = liveTerm.status?.state === 'working'
@@ -398,26 +278,25 @@ async function executeLiveSteerMessage(
         {
           steerIfWorking: true,
           beforeTerminal: liveTerm,
-          notifySent: (addr) =>
-            deps.herdr.transcriptService?.notifySent?.(addr),
+          notifySent: (addr) => ctx.herdr.transcriptService?.notifySent?.(addr),
         },
       )
       if (!outcome.dispatched) {
         throw new Error('Failed to inject steered message into live terminal.')
       }
-      const latestTerm = deps.herdr.client
+      const latest = ctx.herdr.client
         .getSnapshot()
         .terminals.find((t) => t.address === liveTerm.address)
       baselineTurn = Math.max(
-        latestTerm?.turn ?? 0,
+        latest?.turn ?? 0,
         outcome.sendResult?.turn ?? liveTerm.turn,
       )
       startedWorking =
         outcome.wasWorking === true ||
-        latestTerm?.status?.state === 'working' ||
+        latest?.status?.state === 'working' ||
         outcome.sendResult?.status === 'working'
     } else {
-      const delivered = await deliverViaProjectHerdrHost(deps.herdr, {
+      const delivered = await ctx.deliverText({
         address: liveTerm.address,
         text: packet.text,
         hardenedOptions: { terminal: liveTerm },
@@ -429,17 +308,12 @@ async function executeLiveSteerMessage(
         liveTerm.status?.state === 'working' ||
         delivered.result.status === 'working'
     }
-    deps.sleepPolicy.touchActivity(liveTerm.address)
-    deps.wakeScheduler.finishSteerDelivery(
-      ctx.project.slug,
-      wakeTarget,
-      active,
-      {
-        terminalAddress: liveTerm.address,
-        baselineTurn,
-        startedWorking,
-      },
-    )
+    ctx.sleepPolicy.touchActivity(liveTerm.address)
+    ctx.wakeScheduler.finishSteerDelivery(project.slug, wakeTarget, active, {
+      terminalAddress: liveTerm.address,
+      baselineTurn,
+      startedWorking,
+    })
     return message
   } catch (error) {
     await turnState.rollback()
@@ -448,7 +322,7 @@ async function executeLiveSteerMessage(
 }
 
 function buildDeferredQueuedHumanItem(
-  deps: ProjectTurnControlDeps,
+  ctx: ProjectTurnContext,
   projectSlug: string,
   target: 'channel' | string,
   content: string,
@@ -464,18 +338,10 @@ function buildDeferredQueuedHumanItem(
           : bytes,
     }
   })
-  const queuedAttachmentsMeta = (attachments ?? []).map((att) => ({
-    name: att.name,
-    isImage: Boolean(att.isImage),
-    size: att.size,
-  }))
-  const queuedHumanId = `pq_${deps.idGenerator()}`
-  const timestamp = deps.now()
-
   const item: QueuedWakeItem = {
     reason: 'user_message',
-    timestamp,
-    queuedHumanId,
+    timestamp: ctx.now(),
+    queuedHumanId: `pq_${ctx.idGenerator()}`,
     rawContent: content,
     content,
     ...(opts?.quoteMessageId ? { quotedMessageId: opts.quoteMessageId } : {}),
@@ -483,10 +349,14 @@ function buildDeferredQueuedHumanItem(
       ? { attachedOutputs: opts.attachedOutputs }
       : {}),
     ...(attachments?.length ? { attachments } : {}),
-    queuedAttachmentsMeta,
+    queuedAttachmentsMeta: (attachments ?? []).map((att) => ({
+      name: att.name,
+      isImage: Boolean(att.isImage),
+      size: att.size,
+    })),
     beforeDeliver: async () => {
-      const { message, staged } = await persistHumanProjectMessage(
-        deps,
+      const { message, staged } = await persistHumanMessage(
+        ctx,
         projectSlug,
         target,
         content,
@@ -508,20 +378,20 @@ function buildDeferredQueuedHumanItem(
 }
 
 async function sendImmediateHumanMessage(
-  deps: ProjectTurnControlDeps,
+  ctx: ProjectTurnContext,
   projectSlug: string,
   target: 'channel' | string,
   content: string,
   opts?: Omit<HumanProjectMessageOptions, 'deliveryMode'>,
 ): Promise<ProjectMessage> {
-  const { project, message, staged } = await persistHumanProjectMessage(
-    deps,
+  const { project, message, staged } = await persistHumanMessage(
+    ctx,
     projectSlug,
     target,
     content,
     opts,
   )
-  await deps.wakeScheduler.enqueueUserMessageWake({
+  await ctx.wakeScheduler.enqueueUserMessageWake({
     projectSlug: project.slug,
     target: toProjectWakeTarget(target),
     messageId: message.id,
@@ -534,131 +404,98 @@ async function sendImmediateHumanMessage(
 }
 
 export async function sendOrSteerHumanProjectMessage(
-  deps: ProjectTurnControlDeps,
+  ctx: ProjectTurnContext,
   slug: string,
   target: 'channel' | string,
   content: string,
   opts?: HumanProjectMessageOptions,
 ): Promise<ProjectSendHumanResult> {
-  const ctx = await resolveProjectTargetContext(
-    deps.store,
-    deps.herdr,
-    deps.sleepPolicy,
-    slug,
-    target,
-  )
-  const wakeTarget = toProjectWakeTarget(target)
-  const inFlight = deps.wakeScheduler.getInFlightWake(
-    ctx.project.slug,
-    wakeTarget,
-  )
-  const queueState = deps.wakeScheduler.getQueueState(
-    ctx.project.slug,
-    wakeTarget,
-  )
-  const isTerminalWorking =
-    ctx.isLiveAwake && ctx.terminal?.status?.state === 'working'
-  const isTerminalBlocked =
-    ctx.isLiveAwake && ctx.terminal?.status?.state === 'blocked'
-  const isBusy =
-    Boolean(inFlight) ||
-    queueState.paused ||
-    queueState.items.length > 0 ||
-    isTerminalWorking
+  const resolved = await ctx.resolveTarget(slug, target)
+  const { project, wakeTarget } = resolved
+  const inFlight = ctx.wakeScheduler.getInFlightWake(project.slug, wakeTarget)
+  const queueState = ctx.wakeScheduler.getQueueState(project.slug, wakeTarget)
+  const isWorking =
+    resolved.isLiveAwake && resolved.terminal?.status?.state === 'working'
+  const isBlocked =
+    resolved.isLiveAwake && resolved.terminal?.status?.state === 'blocked'
+  const canSteer =
+    resolved.isLiveAwake &&
+    resolved.terminal !== null &&
+    !isBlocked &&
+    (Boolean(inFlight?.delivered) || (inFlight === null && isWorking))
 
-  const canLiveSteer =
-    ctx.isLiveAwake &&
-    ctx.terminal !== null &&
-    !isTerminalBlocked &&
-    (Boolean(inFlight?.delivered) || (inFlight === null && isTerminalWorking))
-
-  if (opts?.deliveryMode === 'steer' && canLiveSteer) {
+  if (opts?.deliveryMode === 'steer' && canSteer) {
     const message = await executeLiveSteerMessage(
-      deps,
       ctx,
+      resolved,
       target,
       content,
       opts,
     )
-    return {
-      projectSlug: ctx.project.slug,
-      target,
-      message,
-      delivery: 'steered',
-    }
+    return { projectSlug: project.slug, target, message, delivery: 'steered' }
   }
 
-  if (isBusy) {
+  if (
+    inFlight ||
+    queueState.paused ||
+    queueState.items.length > 0 ||
+    isWorking
+  ) {
     const item = buildDeferredQueuedHumanItem(
-      deps,
-      ctx.project.slug,
+      ctx,
+      project.slug,
       target,
       content,
       opts,
     )
-    deps.wakeScheduler.enqueueQueuedHumanWake(
-      ctx.project.slug,
-      wakeTarget,
-      item,
-    )
-    const queuedItem = summarizeQueuedHumanItem(item)!
+    ctx.wakeScheduler.enqueueQueuedHumanWake(project.slug, wakeTarget, item)
     return {
-      projectSlug: ctx.project.slug,
+      projectSlug: project.slug,
       target,
       delivery: 'queued',
-      queuedItem,
+      queuedItem: summarizeQueuedHumanItem(item)!,
     }
   }
 
   const message = await sendImmediateHumanMessage(
-    deps,
-    ctx.project.slug,
+    ctx,
+    project.slug,
     target,
     content,
     opts,
   )
-  return {
-    projectSlug: ctx.project.slug,
-    target,
-    message,
-    delivery: 'delivered',
-  }
+  return { projectSlug: project.slug, target, message, delivery: 'delivered' }
 }
 
 export async function promoteQueuedProjectMessage(
-  deps: ProjectTurnControlDeps,
+  ctx: ProjectTurnContext,
   slug: string,
   target: 'channel' | string = 'channel',
   itemId?: string,
 ): Promise<ProjectPromoteQueuedResult> {
-  const ctx = await resolveProjectTargetContext(
-    deps.store,
-    deps.herdr,
-    deps.sleepPolicy,
-    slug,
-    target,
-  )
-  const wakeTarget = toProjectWakeTarget(target)
-  const popped = deps.wakeScheduler.popQueuedHumanMessage(
-    ctx.project.slug,
+  const resolved = await ctx.resolveTarget(slug, target)
+  const { project, wakeTarget } = resolved
+  const popped = ctx.wakeScheduler.popQueuedHumanMessage(
+    project.slug,
     wakeTarget,
     itemId,
   )
   if (!popped) {
     return {
-      projectSlug: ctx.project.slug,
+      projectSlug: project.slug,
       target,
       promoted: false,
-      queue: deps.wakeScheduler.getQueueState(ctx.project.slug, wakeTarget),
+      queue: ctx.wakeScheduler.getQueueState(project.slug, wakeTarget),
     }
   }
-
-  if (ctx.isLiveAwake && ctx.terminal?.status?.state === 'blocked') {
-    deps.wakeScheduler.restoreQueuedHumanMessage(
-      ctx.project.slug,
+  if (resolved.isLiveAwake && resolved.terminal?.status?.state === 'blocked') {
+    ctx.wakeScheduler.restoreQueuedHumanMessage(
+      project.slug,
       wakeTarget,
       popped,
-      { reason: 'blocked' },
+      {
+        reason: 'blocked',
+      },
     )
     throw new BridgeRpcError(
       'invalid_request',
@@ -666,17 +503,25 @@ export async function promoteQueuedProjectMessage(
     )
   }
 
-  const inFlight = deps.wakeScheduler.getInFlightWake(
-    ctx.project.slug,
-    wakeTarget,
-  )
-  const isTerminalWorking =
-    ctx.isLiveAwake && ctx.terminal?.status?.state === 'working'
-  const canLiveSteer =
-    ctx.isLiveAwake &&
-    ctx.terminal !== null &&
-    (Boolean(inFlight?.delivered) || (inFlight === null && isTerminalWorking))
+  const inFlight = ctx.wakeScheduler.getInFlightWake(project.slug, wakeTarget)
+  if (inFlight && !inFlight.delivered) {
+    ctx.wakeScheduler.restoreQueuedHumanMessage(
+      project.slug,
+      wakeTarget,
+      popped,
+    )
+    throw new BridgeRpcError(
+      'invalid_request',
+      'Wait for the session to finish starting before steering this message.',
+    )
+  }
 
+  const isWorking =
+    resolved.isLiveAwake && resolved.terminal?.status?.state === 'working'
+  const canSteer =
+    resolved.isLiveAwake &&
+    resolved.terminal !== null &&
+    (Boolean(inFlight?.delivered) || (inFlight === null && isWorking))
   const rawContent = popped.rawContent ?? popped.content ?? ''
   const messageOpts: Omit<HumanProjectMessageOptions, 'deliveryMode'> = {
     ...(popped.quotedMessageId
@@ -688,54 +533,33 @@ export async function promoteQueuedProjectMessage(
     ...(popped.attachments?.length ? { attachments: popped.attachments } : {}),
   }
 
-  if (inFlight && !inFlight.delivered) {
-    deps.wakeScheduler.restoreQueuedHumanMessage(
-      ctx.project.slug,
-      wakeTarget,
-      popped,
-    )
-    throw new BridgeRpcError(
-      'invalid_request',
-      'Wait for the session to finish starting before steering this message.',
-    )
-  }
-
   try {
-    if (canLiveSteer) {
-      const message = await executeLiveSteerMessage(
-        deps,
-        ctx,
-        target,
-        rawContent,
-        messageOpts,
-      )
-      return {
-        projectSlug: ctx.project.slug,
-        target,
-        promoted: true,
-        delivery: 'steered',
-        message,
-        queue: deps.wakeScheduler.getQueueState(ctx.project.slug, wakeTarget),
-      }
-    }
-    const message = await sendImmediateHumanMessage(
-      deps,
-      ctx.project.slug,
-      target,
-      rawContent,
-      messageOpts,
-    )
+    const message = canSteer
+      ? await executeLiveSteerMessage(
+          ctx,
+          resolved,
+          target,
+          rawContent,
+          messageOpts,
+        )
+      : await sendImmediateHumanMessage(
+          ctx,
+          project.slug,
+          target,
+          rawContent,
+          messageOpts,
+        )
     return {
-      projectSlug: ctx.project.slug,
+      projectSlug: project.slug,
       target,
       promoted: true,
-      delivery: 'delivered',
+      delivery: canSteer ? 'steered' : 'delivered',
       message,
-      queue: deps.wakeScheduler.getQueueState(ctx.project.slug, wakeTarget),
+      queue: ctx.wakeScheduler.getQueueState(project.slug, wakeTarget),
     }
   } catch (cause) {
-    deps.wakeScheduler.restoreQueuedHumanMessage(
-      ctx.project.slug,
+    ctx.wakeScheduler.restoreQueuedHumanMessage(
+      project.slug,
       wakeTarget,
       popped,
       {
@@ -748,29 +572,25 @@ export async function promoteQueuedProjectMessage(
 }
 
 export async function cancelQueuedProjectMessage(
-  deps: ProjectTurnControlDeps,
+  ctx: ProjectTurnContext,
   slug: string,
   target: 'channel' | string = 'channel',
   itemId?: string,
 ): Promise<ProjectCancelQueuedResult> {
-  const project = await deps.store.getProject(slug)
-  if (!project) {
-    throw new BridgeRpcError(
-      'invalid_request',
-      `Project "${slug}" does not exist.`,
-    )
-  }
-  const wakeTarget = toProjectWakeTarget(target)
-  const result = deps.wakeScheduler.cancelQueuedHumanMessage(
+  const project = await requireProject(ctx.store, slug, {
+    allowArchived: true,
+    rpcError: true,
+  })
+  const res = ctx.wakeScheduler.cancelQueuedHumanMessage(
     project.slug,
-    wakeTarget,
+    toProjectWakeTarget(target),
     itemId,
   )
   return {
     projectSlug: project.slug,
     target,
-    removedCount: result.removedCount,
-    ...(result.cancelledItem ? { cancelledItem: result.cancelledItem } : {}),
-    queue: result.queue,
+    removedCount: res.removedCount,
+    ...(res.cancelledItem ? { cancelledItem: res.cancelledItem } : {}),
+    queue: res.queue,
   }
 }

@@ -176,20 +176,34 @@ export function toProjectsBridgeEvent(
   event: ProjectRuntimeEvent,
 ): ProjectsBridgeEvent | null {
   switch (event.type) {
+    case 'disposed':
+    case 'project_created':
+    case 'project_updated':
+    case 'project_deleted':
+    case 'routine_run':
+    case 'project_notification':
+    case 'project_message_appended':
+    case 'project_messages_replaced':
+    case 'project_queue_changed':
+    case 'project_subscriptions_changed':
+    case 'project_turn_state_changed':
+    case 'proposal_created':
+    case 'proposal_updated':
+    case 'thread_resolved':
+    case 'thread_reopened':
+    case 'thread_worktree_cleaned':
+    case 'approval_resolved':
+    case 'p2p_approval_requested':
+    case 'p2p_message_delivered':
+    case 'p2p_grants_revoked':
+    case 'thread_todo_updated':
+      return event
     case 'started':
       return {
         type: 'started',
         owner: event.lock.owner,
         acquiredAt: event.lock.acquiredAt,
       }
-    case 'disposed':
-      return { type: 'disposed' }
-    case 'project_created':
-      return { type: 'project_created', project: event.project }
-    case 'project_updated':
-      return { type: 'project_updated', project: event.project }
-    case 'project_deleted':
-      return { type: 'project_deleted', slug: event.slug }
     case 'main_launched':
       return {
         type: 'main_launched',
@@ -207,112 +221,29 @@ export function toProjectsBridgeEvent(
         threadId: event.result.launched.threadId,
       }
     case 'thread_launched':
-      return {
-        type: 'thread_launched',
-        projectSlug: event.result.project.slug,
-        thread: event.result.thread,
-      }
     case 'thread_adopted':
       return {
-        type: 'thread_adopted',
+        type: event.type,
         projectSlug: event.result.project.slug,
         thread: event.result.thread,
       }
-    case 'reconciled': {
-      const projectSlugs = event.result.projects.map((p) => p.projectSlug)
-      const changedProjectSlugs = event.result.projects
-        .filter(
-          (p) =>
-            p.addedThreads.length > 0 ||
-            p.updatedThreads.length > 0 ||
-            p.disappearedThreads.length > 0,
-        )
-        .map((p) => p.projectSlug)
+    case 'reconciled':
       return {
         type: 'reconciled',
-        projectSlugs,
-        changedProjectSlugs,
+        projectSlugs: event.result.projects.map((p) => p.projectSlug),
+        changedProjectSlugs: event.result.projects
+          .filter(
+            (p) =>
+              p.addedThreads.length > 0 ||
+              p.updatedThreads.length > 0 ||
+              p.disappearedThreads.length > 0,
+          )
+          .map((p) => p.projectSlug),
       }
-    }
     case 'reconcile_error':
-      return {
-        type: 'reconcile_error',
-        message: event.error.message,
-      }
+      return { type: 'reconcile_error', message: event.error.message }
     case 'wake_events':
       return null
-    case 'routine_run':
-      return { type: 'routine_run', record: event.record }
-    case 'project_notification':
-      return {
-        type: 'project_notification',
-        notification: event.notification,
-      }
-    case 'project_message_appended':
-      return {
-        type: 'project_message_appended',
-        projectSlug: event.projectSlug,
-        target: event.target,
-        message: event.message,
-      }
-    case 'project_messages_replaced':
-      return {
-        type: 'project_messages_replaced',
-        projectSlug: event.projectSlug,
-        target: event.target,
-        messages: event.messages,
-        hasMore: event.hasMore,
-      }
-    case 'project_queue_changed':
-      return {
-        type: 'project_queue_changed',
-        projectSlug: event.projectSlug,
-        target: event.target,
-        queue: event.queue,
-      }
-    case 'project_subscriptions_changed':
-      return {
-        type: 'project_subscriptions_changed',
-        projectSlug: event.projectSlug,
-        subscriptions: event.subscriptions,
-      }
-    case 'project_turn_state_changed':
-      return {
-        type: 'project_turn_state_changed',
-        projectSlug: event.projectSlug,
-        target: event.target,
-        status: event.status,
-      }
-    case 'proposal_created':
-      return { type: 'proposal_created', proposal: event.proposal }
-    case 'proposal_updated':
-      return { type: 'proposal_updated', proposal: event.proposal }
-    case 'thread_resolved':
-      return {
-        type: 'thread_resolved',
-        projectSlug: event.projectSlug,
-        thread: event.thread,
-      }
-    case 'thread_reopened':
-      return {
-        type: 'thread_reopened',
-        projectSlug: event.projectSlug,
-        thread: event.thread,
-      }
-    case 'thread_worktree_cleaned':
-      return {
-        type: 'thread_worktree_cleaned',
-        projectSlug: event.projectSlug,
-        thread: event.thread,
-      }
-    case 'approval_resolved':
-      return {
-        type: 'approval_resolved',
-        projectSlug: event.projectSlug,
-        threadId: event.threadId,
-        resolvedVersion: event.resolvedVersion,
-        promptFingerprint: event.promptFingerprint,
-      }
     case 'thread_slept':
       return {
         type: 'thread_slept',
@@ -333,29 +264,11 @@ export function toProjectsBridgeEvent(
           : {}),
         mode: event.result.mode,
       }
-    case 'p2p_approval_requested':
-      return { type: 'p2p_approval_requested', request: event.request }
     case 'p2p_approval_resolved':
       return {
         type: 'p2p_approval_resolved',
         request: event.request,
         ...(event.grant ? { grant: event.grant } : {}),
-      }
-    case 'p2p_message_delivered':
-      return { type: 'p2p_message_delivered', receipt: event.receipt }
-    case 'p2p_grants_revoked':
-      return {
-        type: 'p2p_grants_revoked',
-        projectSlug: event.projectSlug,
-        removedGrants: event.removedGrants,
-      }
-    case 'thread_todo_updated':
-      return {
-        type: 'thread_todo_updated',
-        projectSlug: event.projectSlug,
-        threadId: event.threadId,
-        terminalAddress: event.terminalAddress,
-        todo: event.todo,
       }
   }
 }

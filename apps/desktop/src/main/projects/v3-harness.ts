@@ -2,10 +2,8 @@
  * Projects v3 Single-Core Harness Coordinator (`ProjectV3Harness`):
  *
  * Composes `ProjectChannelStore`, `ProjectPresenceTracker`, `ProjectEventWatcher`,
- * `ProjectWakeScheduler`, and loopback `ProjectMcpServer` (`vela-project-mcp`)
- * for `ProjectRuntime`, wiring all 25 MCP tools, Wake delivery (`turn-state.json`
- * reset before `lifecycle.deliverText`), P2P/Routine wake serialization, Unclosed Turn Guard,
- * physical `blocked` approval fallback, and human Channel/Thread messaging.
+ * `ProjectWakeScheduler`, `BlockedWakeRecoveryManager`, and loopback
+ * `ProjectMcpServer` around a shared typed `ProjectContext`.
  */
 
 import type {
@@ -22,10 +20,7 @@ import type {
   ProjectThreadProposal,
   ProjectThreadProposalItem,
 } from '../../shared/projects.ts'
-import {
-  type BlockedWakeRecoveryManager,
-  createV3BlockedWakeRecovery,
-} from './blocked-wake-recovery.ts'
+import { BlockedWakeRecoveryManager } from './blocked-wake-recovery.ts'
 import {
   ProjectChannelStore,
   type ReadProjectMessagesOptions,
@@ -44,18 +39,33 @@ import type {
   ProjectMcpServerHandle,
 } from './mcp-server.ts'
 import type { ProjectMemoryService } from './memory-service.ts'
-import type { ProjectOrchestrator } from './orchestrator.ts'
-import type { P2PWakeDeliveryFn, ProjectP2PGateway } from './p2p-gateway.ts'
-import { ProjectPresenceTracker } from './presence.ts'
-import type { ReconcileWakeEvent } from './reconciler.ts'
-import type { ProjectRpcAuthService } from './rpc-auth.ts'
 import {
-  forwardRemoteReconcileWakes,
+  appendProposalAnchorMessage,
+  buildProjectChannelNotification,
+  formatWatcherEventSummary,
+  projectHostProjectMessages,
+  toProjectSubscriptionSummary,
+  toQuotedSnapshot,
+  wrapProjectMessageEmitter,
+} from './message-projection.ts'
+import type { ProjectOrchestrator } from './orchestrator.ts'
+import {
+  createSerializedP2PWakeDeliverer,
+  type P2PWakeDeliveryFn,
+} from './p2p-delivery.ts'
+import type { ProjectP2PGateway } from './p2p-gateway.ts'
+import { ProjectPresenceTracker } from './presence.ts'
+import {
+  createProjectContextHelpers,
+  type ProjectContext,
   type ProjectHarnessCallbacks,
   type ProjectRuntimeEvent,
   type ProjectRuntimeHerdrHost,
   type ProjectV3HarnessOptions,
-} from './runtime-helpers.ts'
+  toProjectWakeTarget,
+} from './project-context.ts'
+import type { ReconcileWakeEvent } from './reconciler.ts'
+import type { ProjectRpcAuthService } from './rpc-auth.ts'
 import {
   disposeProjectSessionBundle,
   projectSessionIdFor,
@@ -67,45 +77,32 @@ import {
   recordStalledThreadFailure,
 } from './turn-status.ts'
 import {
-  appendProposalAnchorMessage,
-  createSerializedP2PWakeDeliverer,
-  observeV3HarnessSnapshot,
-  type PrevTerminalStateEntry,
-  ProjectRoutineWakeCoordinator,
-  projectHostProjectMessages,
-  startPersistedProjectMcpServer,
-  wrapProjectMessageEmitter,
-} from './v3-harness-extensions.ts'
-import {
-  buildProjectChannelNotification,
   buildV3McpRuntimePorts,
-  deliverProjectWakePacket,
-  formatWatcherEventSummary,
-  notifyPhysicalThreadBlocked,
-  type ProjectChannelNotificationInput,
-  toProjectSubscriptionSummary,
-} from './v3-harness-helpers.ts'
+  ProjectRoutineWakeCoordinator,
+  startPersistedProjectMcpServer,
+} from './v3-mcp-bridge.ts'
 import {
   executeProjectRewind,
   listProjectRewindPoints,
   previewProjectRewind,
 } from './v3-rewind.ts'
 import {
-  deliverInitialProjectThreadRelay,
-  handleV3SessionExited,
-} from './v3-session-lifecycle.ts'
-import {
   cancelQueuedProjectMessage,
   type HumanProjectMessageOptions,
-  type ProjectTurnControlDeps,
+  type ProjectTurnContext,
   promoteQueuedProjectMessage,
   sendOrSteerHumanProjectMessage,
   stopProjectTurn,
 } from './v3-turn-control.ts'
 import {
-  type ProjectWakePacket,
+  deliverProjectWakePacket,
+  forwardRemoteReconcileWakes,
+  observeV3Snapshot,
+  type PrevTerminalStateEntry,
+  type V3WakeDeliveryState,
+} from './v3-wake-delivery.ts'
+import {
   ProjectWakeScheduler,
-  type ProjectWakeTarget,
   type UnrecoverableTurnFailure,
 } from './wake-scheduler.ts'
 
@@ -138,10 +135,12 @@ export class ProjectV3Harness {
   readonly eventWatcher: ProjectEventWatcher
   readonly wakeScheduler: ProjectWakeScheduler
   readonly blockedWakeRecovery: BlockedWakeRecoveryManager
+  readonly context: ProjectContext
   readonly mcpSessionProvider: ProjectMcpSessionProvider
   readonly deliverP2PToMain: P2PWakeDeliveryFn
 
-  private readonly deps: ProjectV3HarnessDeps
+  private readonly turnContext: ProjectTurnContext
+  private readonly deliveryState: V3WakeDeliveryState
   private readonly routineCoordinator: ProjectRoutineWakeCoordinator
   private readonly activeChannelViews = new Set<string>()
   private readonly autoLaunchingMainSlugs = new Set<string>()
@@ -158,7 +157,6 @@ export class ProjectV3Harness {
 
   constructor(deps: ProjectV3HarnessDeps) {
     const emit = wrapProjectMessageEmitter(deps.emit)
-    this.deps = { ...deps, emit }
     const v3 = deps.v3Options
 
     this.channelStore = new ProjectChannelStore({
@@ -179,18 +177,17 @@ export class ProjectV3Harness {
           deps.store.getProject(slug).catch(() => null),
           deps.store.listThreads(slug).catch(() => []),
         ])
-        if (!project) return null
-        return {
-          mainTerminalAddress: project.mainTerminalAddress,
-          threads: threads.map((t) => ({
-            id: t.id,
-            terminalAddress: t.terminalAddress,
-          })),
-        }
+        return project
+          ? {
+              mainTerminalAddress: project.mainTerminalAddress,
+              threads: threads.map((t) => ({
+                id: t.id,
+                terminalAddress: t.terminalAddress,
+              })),
+            }
+          : null
       },
-      activeWindowMs: v3?.presence?.activeWindowMs,
-      awayThresholdMs: v3?.presence?.awayThresholdMs,
-      recentWindowMs: v3?.presence?.recentWindowMs,
+      ...v3?.presence,
       now: deps.now,
     })
 
@@ -201,7 +198,7 @@ export class ProjectV3Harness {
       onEvent: (ev) => this.handleWatcherEvent(ev),
       onChanged: (slug, subs) => {
         if (!deps.isDisposed()) {
-          deps.emit({
+          emit({
             type: 'project_subscriptions_changed',
             projectSlug: slug,
             subscriptions: subs.map(toProjectSubscriptionSummary),
@@ -213,7 +210,8 @@ export class ProjectV3Harness {
 
     this.wakeScheduler = new ProjectWakeScheduler({
       presenceTracker: this.presence,
-      deliverWake: (packet) => this.deliverWake(packet),
+      deliverWake: (packet) =>
+        deliverProjectWakePacket(this.context, this.deliveryState, packet),
       onUnrecoverableTurnFailure: (f) => this.handleUnrecoverableTurnFailure(f),
       ...createV3WakeWatchdogHooks({
         agentDir: deps.store.root.agentDir,
@@ -221,22 +219,24 @@ export class ProjectV3Harness {
         now: deps.now,
       }),
       onTurnStatus: (status) => {
-        if (deps.isDisposed()) return
-        deps.emit({
-          type: 'project_turn_state_changed',
-          projectSlug: status.projectSlug,
-          target: status.target,
-          status,
-        })
+        if (!deps.isDisposed()) {
+          emit({
+            type: 'project_turn_state_changed',
+            projectSlug: status.projectSlug,
+            target: status.target,
+            status,
+          })
+        }
       },
       onQueueChanged: (projectSlug, target, queue) => {
-        if (deps.isDisposed()) return
-        deps.emit({
-          type: 'project_queue_changed',
-          projectSlug,
-          target: target.role === 'coordinator' ? 'channel' : target.threadId,
-          queue,
-        })
+        if (!deps.isDisposed()) {
+          emit({
+            type: 'project_queue_changed',
+            projectSlug,
+            target: target.role === 'coordinator' ? 'channel' : target.threadId,
+            queue,
+          })
+        }
       },
       onError: (err) => deps.reportBackgroundError(err),
       ...v3?.wakeScheduler,
@@ -244,23 +244,47 @@ export class ProjectV3Harness {
       now: deps.now,
     })
 
-    this.blockedWakeRecovery = createV3BlockedWakeRecovery(
-      this.deps,
-      this.wakeScheduler,
-    )
+    this.context = {
+      ...deps,
+      emit,
+      channelStore: this.channelStore,
+      presence: this.presence,
+      eventWatcher: this.eventWatcher,
+      wakeScheduler: this.wakeScheduler,
+      ...createProjectContextHelpers({
+        store: deps.store,
+        herdr: deps.herdr,
+        sleepPolicy: deps.sleepPolicy,
+        channelStore: this.channelStore,
+        emit,
+      }),
+    }
 
+    this.blockedWakeRecovery = new BlockedWakeRecoveryManager(this.context)
     this.routineCoordinator = new ProjectRoutineWakeCoordinator({
       wakeScheduler: this.wakeScheduler,
       idGenerator: deps.idGenerator,
       now: deps.now,
     })
-
+    this.turnContext = {
+      ...this.context,
+      blockedWakeRecovery: this.blockedWakeRecovery,
+      routineCoordinator: this.routineCoordinator,
+    }
+    this.deliveryState = {
+      blockedWakeRecovery: this.blockedWakeRecovery,
+      autoLaunchingMainSlugs: this.autoLaunchingMainSlugs,
+      stalledThreads: this.stalledThreads,
+      prevTermStateByAddr: this.prevTermStateByAddr,
+    }
     this.deliverP2PToMain = createSerializedP2PWakeDeliverer({
       store: deps.store,
-      herdr: deps.herdr,
-      sleepPolicy: deps.sleepPolicy,
+      client: deps.herdr.client,
+      terminalLifecycle: deps.herdr.terminalLifecycle,
       wakeScheduler: this.wakeScheduler,
-      blockedWakeRecovery: this.blockedWakeRecovery,
+      isTerminalSleeping: (addr) => this.context.isTerminalSleeping(addr),
+      onDelivered: (slug) =>
+        this.blockedWakeRecovery.cancelTarget(slug, { role: 'coordinator' }),
       now: deps.now,
     })
 
@@ -296,51 +320,36 @@ export class ProjectV3Harness {
   }
 
   getMcpPorts(): ProjectMcpRuntimePorts {
-    this.mcpPorts ??= buildV3McpRuntimePorts({
-      store: this.deps.store,
-      channelStore: this.channelStore,
-      memoryService: this.deps.memoryService,
-      libraryService: this.deps.libraryService,
-      getP2PGateway: this.deps.getP2PGateway,
-      machineExec: this.deps.herdr.client.machineExec
-        ? (opts) => this.deps.herdr.client.machineExec!(opts)
-        : undefined,
-      eventWatcher: this.eventWatcher,
-      presence: this.presence,
-      wakeScheduler: this.wakeScheduler,
-      now: this.deps.now,
-      spawnThread: this.deps.spawnThread,
-      proposeThreads: this.deps.proposeThreads,
-      resolveThread: this.deps.resolveThread,
+    this.mcpPorts ??= buildV3McpRuntimePorts(this.context, {
       deliverInitialThreadRelay: (input) =>
         this.deliverInitialThreadRelay(input),
-      onRoutineMessagePosted: (claims, message) => {
+      onMessagePostedHook: (claims, message) => {
         this.blockedWakeRecovery.cancelForMcpMessage(claims)
         this.routineCoordinator.observeMessagePosted(claims, message)
       },
-      onRoutineTurnClosed: (event) => {
+      onTurnClosedHook: (event) => {
         this.blockedWakeRecovery.cancelForMcpTurnClose(event)
         this.routineCoordinator.observeTurnClosed(event)
       },
-      emitNotification: (project, input) =>
-        this.emitChannelNotification(project, input),
-      emit: this.deps.emit,
     })
     return this.mcpPorts
   }
 
   async start(): Promise<void> {
-    if (this.deps.isDisposed()) return
+    if (this.context.isDisposed()) return
     let startedHere: ProjectMcpServerHandle | null = null
-    if (this.deps.v3Options?.mcpServer?.enabled !== false && !this.mcpServer) {
+    if (
+      this.context.v3Options?.mcpServer?.enabled !== false &&
+      !this.mcpServer
+    ) {
       const srv = await startPersistedProjectMcpServer({
-        agentDir: this.deps.store.root.agentDir,
-        rpcAuth: this.deps.rpcAuth,
+        agentDir: this.context.store.root.agentDir,
+        rpcAuth: this.context.rpcAuth,
         ports: this.getMcpPorts(),
-        explicitPort: this.deps.v3Options?.mcpServer?.port,
-        onError: this.deps.reportBackgroundError,
+        explicitPort: this.context.v3Options?.mcpServer?.port,
+        onError: this.context.reportBackgroundError,
       })
-      if (this.deps.isDisposed() || this.mcpServer) {
+      if (this.context.isDisposed() || this.mcpServer) {
         await srv.close().catch(() => {})
         return
       }
@@ -357,7 +366,7 @@ export class ProjectV3Harness {
       throw error
     }
     if (
-      this.deps.isDisposed() &&
+      this.context.isDisposed() &&
       startedHere &&
       this.mcpServer === startedHere
     ) {
@@ -367,7 +376,9 @@ export class ProjectV3Harness {
   }
 
   async onMainSessionChanged(slug: string): Promise<void> {
-    if (this.deps.isDisposed() || this.autoLaunchingMainSlugs.has(slug)) return
+    if (this.context.isDisposed() || this.autoLaunchingMainSlugs.has(slug)) {
+      return
+    }
     this.blockedWakeRecovery.cancelTarget(slug, { role: 'coordinator' })
     this.routineCoordinator.cancelTargetWaiters(
       slug,
@@ -381,16 +392,8 @@ export class ProjectV3Harness {
     )
   }
 
-  async handleRemoteReconcileWakes(
-    events: readonly ReconcileWakeEvent[],
-  ): Promise<void> {
-    if (this.deps.isDisposed() || events.length === 0) return
-    await forwardRemoteReconcileWakes({
-      events,
-      wakeScheduler: this.wakeScheduler,
-      idGenerator: this.deps.idGenerator,
-    })
-  }
+  handleRemoteReconcileWakes = (events: readonly ReconcileWakeEvent[]) =>
+    forwardRemoteReconcileWakes(this.context, events)
 
   async dispose(): Promise<void> {
     this.blockedWakeRecovery.dispose()
@@ -411,18 +414,18 @@ export class ProjectV3Harness {
     terminal: HerdrTerminal,
   ): boolean {
     const stalled = this.stalledThreads.get(`${slug}:${threadId}`)
-    if (!stalled) return false
-    return (
-      terminal.state === 'live' &&
-      terminal.address === stalled.terminalAddress &&
-      terminal.turn <= stalled.turn
+    return Boolean(
+      stalled &&
+        terminal.state === 'live' &&
+        terminal.address === stalled.terminalAddress &&
+        terminal.turn <= stalled.turn,
     )
   }
 
   isFocusedViewingChannel(slug: string): boolean {
     if (!this.activeChannelViews.has(slug)) return false
-    return this.deps.herdr.isMainWindowFocused
-      ? this.deps.herdr.isMainWindowFocused()
+    return this.context.herdr.isMainWindowFocused
+      ? this.context.herdr.isMainWindowFocused()
       : true
   }
 
@@ -430,19 +433,7 @@ export class ProjectV3Harness {
     params,
   ) => this.routineCoordinator.dispatchRoutineWake(params)
 
-  private emitChannelNotification(
-    project: ProjectRecord,
-    input: ProjectChannelNotificationInput,
-  ): void {
-    const notification = buildProjectChannelNotification(
-      project,
-      this.deps.idGenerator,
-      input,
-    )
-    this.deps.emit({ type: 'project_notification', notification })
-  }
-
-  private deliverInitialThreadRelay(input: {
+  private async deliverInitialThreadRelay(input: {
     projectSlug: string
     threadId: string
     coordinatorThreadId?: string
@@ -450,23 +441,50 @@ export class ProjectV3Harness {
     quoteMessageId?: string
     quoted?: ProjectMessage | null
   }): Promise<void> {
-    return deliverInitialProjectThreadRelay(
-      {
-        channelStore: this.channelStore,
-        wakeScheduler: this.wakeScheduler,
-        emit: this.deps.emit,
+    const quoted =
+      input.quoted !== undefined
+        ? input.quoted
+        : input.quoteMessageId
+          ? await this.channelStore.getMessageById(
+              input.projectSlug,
+              input.quoteMessageId,
+            )
+          : null
+    const relayMsg = await this.channelStore.appendMessage(input.projectSlug, {
+      target: input.threadId,
+      author: {
+        kind: 'coordinator',
+        ...(input.coordinatorThreadId
+          ? { threadId: input.coordinatorThreadId }
+          : {}),
       },
-      input,
-    )
+      content: input.prompt,
+      quotedMessageId: input.quoteMessageId,
+    })
+    this.context.emit({
+      type: 'project_message_appended',
+      projectSlug: input.projectSlug,
+      target: input.threadId,
+      message: relayMsg,
+    })
+    await this.wakeScheduler.enqueueRelayWake({
+      projectSlug: input.projectSlug,
+      threadId: input.threadId,
+      messageId: relayMsg.id,
+      content: input.prompt,
+      quotedMessageId: input.quoteMessageId,
+      quotedMessage: quoted ? toQuotedSnapshot(quoted) : undefined,
+      timestamp: relayMsg.timestamp,
+    })
   }
 
   async handleProposalCreated(slug: string, proposal: ProjectThreadProposal) {
     await appendProposalAnchorMessage(
       this.channelStore,
-      this.deps.emit,
+      this.context.emit,
       slug,
       proposal,
-      this.deps.reportBackgroundError,
+      this.context.reportBackgroundError,
     )
   }
 
@@ -490,7 +508,7 @@ export class ProjectV3Harness {
   }
 
   private async handleWatcherEvent(event: ProjectWatcherEvent): Promise<void> {
-    if (this.deps.isDisposed()) return
+    if (this.context.isDisposed()) return
     const { summary, details } = formatWatcherEventSummary(event)
     await this.wakeScheduler.enqueueEventWake({
       projectSlug: event.projectSlug,
@@ -502,125 +520,47 @@ export class ProjectV3Harness {
     })
   }
 
-  private async deliverWake(packet: ProjectWakePacket) {
-    if (this.deps.isDisposed()) return undefined
-    return await deliverProjectWakePacket({
-      packet,
-      herdr: this.deps.herdr,
-      store: this.deps.store,
-      channelStore: this.channelStore,
-      emit: this.deps.emit,
-      sleepPolicy: this.deps.sleepPolicy,
-      launchMainAuto: async (slug, engineOverride) => {
-        this.autoLaunchingMainSlugs.add(slug)
-        try {
-          return await this.deps.launchMain(
-            slug,
-            engineOverride ? { engineOverride } : undefined,
-          )
-        } finally {
-          this.autoLaunchingMainSlugs.delete(slug)
-        }
-      },
-      onThreadWakeAttempt: (slug, id) =>
-        this.stalledThreads.delete(`${slug}:${id}`),
-      onWakeSendDispatched: () =>
-        this.wakeScheduler.markWakeSendDispatched(
-          packet.projectSlug,
-          packet.target,
-        ),
-      blockedWakeRecovery: this.blockedWakeRecovery,
-      now: this.deps.now,
-    })
-  }
-
-  private handleSessionExited(
-    slug: string,
-    target: ProjectWakeTarget,
-    term: Pick<HerdrTerminal, 'address' | 'exit_code' | 'signal' | 'reason'>,
-  ): Promise<void> {
-    return handleV3SessionExited(
-      {
-        isDisposed: this.deps.isDisposed,
-        blockedWakeRecovery: this.blockedWakeRecovery,
-        sleepPolicy: this.deps.sleepPolicy,
-        store: this.deps.store,
-        wakeScheduler: this.wakeScheduler,
-      },
-      slug,
-      target,
-      term,
-    )
-  }
-
   private async handleUnrecoverableTurnFailure(
     failure: UnrecoverableTurnFailure,
   ): Promise<void> {
     this.routineCoordinator.observeUnrecoverableTurnFailure(failure)
     await recordStalledThreadFailure({
       failure,
-      getSnapshot: () => this.deps.herdr.client.getSnapshot(),
+      getSnapshot: () => this.context.herdr.client.getSnapshot(),
       stalledThreads: this.stalledThreads,
-      store: this.deps.store,
-      now: this.deps.now,
-      onError: this.deps.reportBackgroundError,
+      store: this.context.store,
+      now: this.context.now,
+      onError: this.context.reportBackgroundError,
     })
   }
 
-  private async handlePhysicalThreadBlocked(
-    slug: string,
-    threadId: string,
-    term: HerdrTerminal,
-  ): Promise<void> {
-    if (this.deps.isDisposed()) return
-    await notifyPhysicalThreadBlocked({
-      slug,
-      threadId,
-      term,
-      store: this.deps.store,
-      getOrchestrator: this.deps.getOrchestrator,
-      wakeScheduler: this.wakeScheduler,
-      idGenerator: this.deps.idGenerator,
-      now: this.deps.now,
-      emitChannelNotification: (project, input) =>
-        this.emitChannelNotification(project, input),
-    })
-  }
-
-  observeSnapshot(snapshot: HerdrSnapshot): void {
-    if (this.deps.isDisposed()) return
-    observeV3HarnessSnapshot({
-      snapshot,
-      prevTermStateByAddr: this.prevTermStateByAddr,
-      stalledThreads: this.stalledThreads,
-      sleepPolicy: this.deps.sleepPolicy,
-      wakeScheduler: this.wakeScheduler,
-      onSessionExited: (slug, target, term) =>
-        this.handleSessionExited(slug, target, term),
-      onPhysicalThreadBlocked: (slug, threadId, term) =>
-        this.handlePhysicalThreadBlocked(slug, threadId, term),
-      reportBackgroundError: this.deps.reportBackgroundError,
-    })
-    this.blockedWakeRecovery.observeSnapshot(snapshot)
-  }
+  observeSnapshot = (snapshot: HerdrSnapshot) =>
+    observeV3Snapshot(this.context, this.deliveryState, snapshot)
 
   async handleRoutineNonSilentRun(
     project: ProjectRecord,
     routine: ProjectRoutine,
     record: ProjectRoutineRunRecord,
   ): Promise<void> {
-    if (this.deps.isDisposed() || project.archived) return
+    if (this.context.isDisposed() || project.archived) return
     const body = record.error?.trim() || record.output?.trim()
     if (!body) return
-    this.emitChannelNotification(project, {
-      kind: record.status === 'error' ? 'failed' : 'routine',
-      body: `${routine.name}: ${body}`,
-      routineId: routine.id,
-      routineName: routine.name,
-      threadId: record.threadId,
-      terminalAddress: record.terminalAddress,
-      engine: routine.engine?.engine,
-      observedAt: record.finishedAt,
+    this.context.emit({
+      type: 'project_notification',
+      notification: buildProjectChannelNotification(
+        project,
+        this.context.idGenerator,
+        {
+          kind: record.status === 'error' ? 'failed' : 'routine',
+          body: `${routine.name}: ${body}`,
+          routineId: routine.id,
+          routineName: routine.name,
+          threadId: record.threadId,
+          terminalAddress: record.terminalAddress,
+          engine: routine.engine?.engine,
+          observedAt: record.finishedAt,
+        },
+      ),
     })
   }
 
@@ -631,99 +571,50 @@ export class ProjectV3Harness {
   ) {
     const res = await this.channelStore.readMessages(slug, target, opts)
     const messages = await projectHostProjectMessages(res.messages, () =>
-      this.deps.store.listProposals(slug),
+      this.context.store.listProposals(slug),
     )
-    const wakeTarget: ProjectWakeTarget =
-      target === 'channel'
-        ? { role: 'coordinator' }
-        : { role: 'thread', threadId: target }
+    const wakeTarget = toProjectWakeTarget(target)
     const turnStatus = this.wakeScheduler.getTurnStatus(slug, wakeTarget)
-    const queue = this.wakeScheduler.getQueueState(slug, wakeTarget)
     return {
       projectSlug: slug,
       target,
       messages,
       hasMore: res.hasMore,
       ...(turnStatus ? { turnStatus } : {}),
-      queue,
+      queue: this.wakeScheduler.getQueueState(slug, wakeTarget),
     }
   }
 
-  private turnControlDeps(): ProjectTurnControlDeps {
-    return {
-      store: this.deps.store,
-      channelStore: this.channelStore,
-      presence: this.presence,
-      wakeScheduler: this.wakeScheduler,
-      blockedWakeRecovery: this.blockedWakeRecovery,
-      routineCoordinator: this.routineCoordinator,
-      herdr: this.deps.herdr,
-      sleepPolicy: this.deps.sleepPolicy,
-      emit: this.deps.emit,
-      idGenerator: this.deps.idGenerator,
-      now: this.deps.now,
-    }
-  }
-
-  private sendHumanMessage(
-    slug: string,
-    target: 'channel' | string,
-    content: string,
-    opts?: HumanProjectMessageOptions,
-  ) {
-    return sendOrSteerHumanProjectMessage(
-      this.turnControlDeps(),
-      slug,
-      target,
-      content,
-      opts,
-    )
-  }
-
-  sendChannelMessage = (
-    slug: string,
-    content: string,
-    opts?: HumanProjectMessageOptions,
-  ) => this.sendHumanMessage(slug, 'channel', content, opts)
-
+  sendChannelMessage = (s: string, c: string, o?: HumanProjectMessageOptions) =>
+    sendOrSteerHumanProjectMessage(this.turnContext, s, 'channel', c, o)
   sendThreadMessage = (
-    slug: string,
-    threadId: string,
-    content: string,
-    opts?: HumanProjectMessageOptions,
-  ) => this.sendHumanMessage(slug, threadId, content, opts)
-
-  stopTurn = (slug: string, target: 'channel' | string = 'channel') =>
-    stopProjectTurn(this.turnControlDeps(), slug, target)
-
+    s: string,
+    id: string,
+    c: string,
+    o?: HumanProjectMessageOptions,
+  ) => sendOrSteerHumanProjectMessage(this.turnContext, s, id, c, o)
+  stopTurn = (s: string, t: 'channel' | string = 'channel') =>
+    stopProjectTurn(this.turnContext, s, t)
   promoteQueuedMessage = (
-    slug: string,
-    target: 'channel' | string = 'channel',
-    itemId?: string,
-  ) => promoteQueuedProjectMessage(this.turnControlDeps(), slug, target, itemId)
-
+    s: string,
+    t: 'channel' | string = 'channel',
+    id?: string,
+  ) => promoteQueuedProjectMessage(this.turnContext, s, t, id)
   cancelQueuedMessage = (
-    slug: string,
-    target: 'channel' | string = 'channel',
-    itemId?: string,
-  ) => cancelQueuedProjectMessage(this.turnControlDeps(), slug, target, itemId)
-
-  listRewindPoints = (slug: string, target: 'channel' | string = 'channel') =>
-    listProjectRewindPoints(this.turnControlDeps(), slug, target)
-
-  previewRewind = (
-    slug: string,
-    target: 'channel' | string,
-    messageId: string,
-  ) => previewProjectRewind(this.turnControlDeps(), slug, target, messageId)
-
+    s: string,
+    t: 'channel' | string = 'channel',
+    id?: string,
+  ) => cancelQueuedProjectMessage(this.turnContext, s, t, id)
+  listRewindPoints = (s: string, t: 'channel' | string = 'channel') =>
+    listProjectRewindPoints(this.turnContext, s, t)
+  previewRewind = (s: string, t: 'channel' | string, id: string) =>
+    previewProjectRewind(this.turnContext, s, t, id)
   rewindMessage = (
-    slug: string,
-    target: 'channel' | string,
-    messageId: string,
+    s: string,
+    t: 'channel' | string,
+    id: string,
     mode: HerdrRewindMode = 'conversation',
-  ) =>
-    executeProjectRewind(this.turnControlDeps(), slug, target, messageId, mode)
+  ) => executeProjectRewind(this.turnContext, s, t, id, mode)
 
   async listSubscriptions(slug: string, threadId?: string) {
     const subs = await this.eventWatcher.listSubscriptions(slug, threadId)
@@ -747,10 +638,12 @@ export class ProjectV3Harness {
       slug,
       input.view === 'thread' ? input.threadId?.trim() || null : null,
     )
-    if (input.hasMainDraft !== undefined)
+    if (input.hasMainDraft !== undefined) {
       await this.wakeScheduler.onMainDraftChanged(slug, input.hasMainDraft)
-    if (input.view !== 'none')
+    }
+    if (input.view !== 'none') {
       await this.wakeScheduler.onUserReturnedToProject(slug)
+    }
     return { projectSlug: slug, ok: true }
   }
 
@@ -775,7 +668,7 @@ export class ProjectV3Harness {
       .catch(() => 0)
     if (opts?.disposeBundle) {
       await disposeProjectSessionBundle(
-        this.deps.store.root.agentDir,
+        this.context.store.root.agentDir,
         projectSessionIdFor(slug, threadId),
       ).catch(() => false)
     }
