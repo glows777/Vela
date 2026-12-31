@@ -134,10 +134,7 @@ export function createManagedTerminalLifecycle(
         if (input.beforeSpawn) await input.beforeSpawn()
         spawned = await spawn(input.baseRunInput)
       }
-      if (
-        input.notifyRelaunched !== false &&
-        spawned.address !== input.sourceTerminal.address
-      ) {
+      if (spawned.address !== input.sourceTerminal.address) {
         notifyRelaunched(input.sourceTerminal.address, spawned.address)
       }
       return spawned
@@ -188,9 +185,18 @@ export function createManagedTerminalLifecycle(
       if (replaceOps.has(address)) return { slept: false, reason: 'busy' }
       return await sleepBackend.sleepTerminal(address, opts)
     },
-    wake: (address, opts?: ManagedTerminalWakeOptions) =>
-      sleepBackend.wakeTerminal(address, opts),
-    ensureAwakeForSend: (address) => sleepBackend.ensureAwakeForSend(address),
+    wake: async (address, opts?: ManagedTerminalWakeOptions) => {
+      if (replaceOps.has(address)) return { woken: false, reason: 'busy' }
+      return await sleepBackend.wakeTerminal(address, opts)
+    },
+    ensureAwakeForSend: async (address) => {
+      if (replaceOps.has(address)) {
+        throw new Error(
+          `Cannot wake terminal ${address} while replacement is in progress.`,
+        )
+      }
+      return await sleepBackend.ensureAwakeForSend(address)
+    },
     deliverText,
     isSleeping: (address) => sleepBackend.isSleeping(address),
     isSleepingOrBusy: (address) =>

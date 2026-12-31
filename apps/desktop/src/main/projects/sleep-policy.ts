@@ -268,6 +268,7 @@ export class ProjectSleepPolicy {
     terminal: HerdrTerminal,
     mode: 'sleep_service' | 'zero_pty_resume',
     sessionLabel?: string,
+    afterPersist?: () => Promise<void>,
   ): Promise<Extract<ProjectWakeThreadResult, { woken: true }>> {
     const thread = (await this.patchThreadRecord(
       project.slug,
@@ -275,6 +276,7 @@ export class ProjectSleepPolicy {
       { terminalAddress: terminal.address, sessionLabel },
       true,
     ))!
+    await afterPersist?.()
     this.touchActivity(terminal.address)
     const result = { woken: true as const, mode, thread, terminal }
     this.opts.onEvent?.({
@@ -583,15 +585,17 @@ export class ProjectSleepPolicy {
         return { sessionLabel: spec.sessionLabel, spawned: launched }
       },
     })
-    if (currentTerm && currentTerm.address !== spawned.address) {
-      await this.herdrClient.rm?.(currentTerm.address).catch(() => {})
-    }
     return this.completeThreadWake(
       project,
       active.id,
       spawned,
       'zero_pty_resume',
       sessionLabel,
+      currentTerm && currentTerm.address !== spawned.address
+        ? async () => {
+            await this.herdrClient.rm?.(currentTerm.address).catch(() => {})
+          }
+        : undefined,
     )
   }
 

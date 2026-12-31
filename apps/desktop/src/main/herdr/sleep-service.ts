@@ -270,70 +270,74 @@ export class HerdrSleepService {
       return { slept: false, reason: 'busy' }
     }
 
-    const snapshot = this.opts.client.getSnapshot()
-    const terminal = await resolveTerminalSnapshotOrGet(
-      this.opts.client,
-      address,
-      { preferLiveGet: true, snapshot },
-    )
-    if (!terminal) return { slept: false, reason: 'not_found' }
-    if (terminal.machine !== null) return { slept: false, reason: 'remote' }
-    if (terminal.state !== 'live') return { slept: false, reason: 'not_live' }
-    if (snapshot.disconnected?.[address]) {
-      return { slept: false, reason: 'disconnected' }
-    }
-    if (
-      !options?.manual &&
-      terminal.labels[PROJECT_ROLE_LABEL_KEY]?.trim() === 'main'
-    ) {
-      return { slept: false, reason: 'project_main' }
-    }
+    return await this.sleepOps.run(address, async () => {
+      const snapshot = this.opts.client.getSnapshot()
+      const terminal = await resolveTerminalSnapshotOrGet(
+        this.opts.client,
+        address,
+        { preferLiveGet: true, snapshot },
+      )
+      if (!terminal) return { slept: false, reason: 'not_found' }
+      if (terminal.machine !== null) return { slept: false, reason: 'remote' }
+      if (terminal.state !== 'live') return { slept: false, reason: 'not_live' }
+      if (snapshot.disconnected?.[address]) {
+        return { slept: false, reason: 'disconnected' }
+      }
+      if (
+        !options?.manual &&
+        terminal.labels[PROJECT_ROLE_LABEL_KEY]?.trim() === 'main'
+      ) {
+        return { slept: false, reason: 'project_main' }
+      }
 
-    const preconditionError = await evaluateSleepPreconditions({
-      ...this.opts,
-      address,
-      terminal,
-      snapshot,
-      manual: options?.manual,
-    })
-    if (preconditionError) return { slept: false, reason: preconditionError }
+      const preconditionError = await evaluateSleepPreconditions({
+        ...this.opts,
+        address,
+        terminal,
+        snapshot,
+        manual: options?.manual,
+      })
+      if (preconditionError) return { slept: false, reason: preconditionError }
 
-    const ref = await resolveSleepSessionRef(
-      terminal,
-      this.opts.resolveActiveBinding,
-      this.opts.client.label?.bind(this.opts.client),
-    )
-    if (!ref) return { slept: false, reason: 'no_session' }
+      const ref = await resolveSleepSessionRef(
+        terminal,
+        this.opts.resolveActiveBinding,
+        this.opts.client.label?.bind(this.opts.client),
+      )
+      if (!ref) return { slept: false, reason: 'no_session' }
 
-    const safetyError = await checkSleepScreenAndBackgroundWork({
-      client: this.opts.client,
-      address,
-      terminal,
-      platform: this.platform,
-      manual: options?.manual,
-      psRunner: this.opts.psRunner,
-      onBackgroundWorkBusy: () => {
-        this.sleepBusyUntilMs.set(address, this.now() + SLEEP_BUSY_COOLDOWN_MS)
-      },
-    })
-    if (safetyError) return { slept: false, reason: safetyError }
+      const safetyError = await checkSleepScreenAndBackgroundWork({
+        client: this.opts.client,
+        address,
+        terminal,
+        platform: this.platform,
+        manual: options?.manual,
+        psRunner: this.opts.psRunner,
+        onBackgroundWorkBusy: () => {
+          this.sleepBusyUntilMs.set(
+            address,
+            this.now() + SLEEP_BUSY_COOLDOWN_MS,
+          )
+        },
+      })
+      if (safetyError) return { slept: false, reason: safetyError }
+      if (this.sweeper.isDisposed()) return { slept: false, reason: 'disposed' }
 
-    const shellHosted =
-      terminal.pid !== null &&
-      terminal.foreground?.pid !== undefined &&
-      terminal.foreground.pid !== terminal.pid
-    const draftRecord = buildSleepDraftRecord({
-      address,
-      terminal,
-      snapshot,
-      ref,
-      shellHosted,
-      nowMs: this.now(),
-    })
-    this.records.set(address, draftRecord)
+      const shellHosted =
+        terminal.pid !== null &&
+        terminal.foreground?.pid !== undefined &&
+        terminal.foreground.pid !== terminal.pid
+      const draftRecord = buildSleepDraftRecord({
+        address,
+        terminal,
+        snapshot,
+        ref,
+        shellHosted,
+        nowMs: this.now(),
+      })
+      this.records.set(address, draftRecord)
 
-    return await this.sleepOps.run(address, () =>
-      executeLocalAgentQuitAndCommit({
+      return await executeLocalAgentQuitAndCommit({
         client: this.opts.client,
         terminal,
         draftRecord,
@@ -350,8 +354,8 @@ export class HerdrSleepService {
         onAborted: () => {
           this.records.delete(address)
         },
-      }),
-    )
+      })
+    })
   }
 
   private isWakeBusy(address: string): boolean {

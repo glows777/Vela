@@ -758,7 +758,7 @@ export class HerdrDisconnectedService {
       this.relaunchedSuppressed.add(address)
     }
     this.clearEntry(address)
-    if (spawned.address !== address) {
+    if (!this.opts.lifecycle && spawned.address !== address) {
       this.opts.onRelaunched?.(address, spawned.address)
     }
     return { reconnected: true, terminal: spawned, mode: 'relaunch' }

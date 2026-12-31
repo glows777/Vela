@@ -62,8 +62,6 @@ export type ManagedTerminalReplaceInput = Omit<
 > & {
   /** Optional spawn override; defaults to `lifecycle.launch`. */
   readonly spawn?: ManagedTerminalSpawnFn
-  /** Whether the hub should invoke `onRelaunched` callbacks (defaults to `true`). */
-  readonly notifyRelaunched?: boolean
 }
 
 export type ManagedTerminalWakeOptions = {

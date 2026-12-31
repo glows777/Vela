@@ -314,7 +314,6 @@ export async function executeDisconnectedRelaunch(opts: {
       ...(safePiPath ? { piPath: safePiPath } : {}),
       baseRunInput,
       reason: 'disconnected',
-      notifyRelaunched: false,
       ...(opts.launchTerminal ? { spawn: opts.launchTerminal } : {}),
     })
   }

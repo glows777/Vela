@@ -348,7 +348,6 @@ export function createHerdrLifecycleServices(params: {
     resolveActiveBinding,
     getCachedBinding: (address) => transcriptService.getCachedBinding(address),
     getSettings,
-    onRelaunched: handleRelaunched,
     homeDir,
     psRunner: sleepOptions?.psRunner,
     pollMs: sleepOptions?.pollMs,

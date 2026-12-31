@@ -1,4 +1,9 @@
-import { describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { HerdrDisconnectedService } from '../src/main/herdr/disconnected-service.ts'
+import { HerdrSleepService } from '../src/main/herdr/sleep-service.ts'
 import {
   CoalescedOpTracker,
   createManagedTerminalLifecycle,
@@ -10,15 +15,26 @@ import {
   type StoredSleepRecord,
 } from '../src/main/herdr/terminal-lifecycle/index.ts'
 import type { ManagedSleepBackend } from '../src/main/herdr/terminal-lifecycle/types.ts'
+import { GitWorktreeService } from '../src/main/herdr/worktree-service.ts'
+import { ProjectSleepPolicy } from '../src/main/projects/sleep-policy.ts'
+import { ProjectStore } from '../src/main/projects/store.ts'
 import type {
   HerdrRunInput,
   HerdrSendOptions,
   HerdrSendResult,
+  HerdrSleepState,
   HerdrSleepTerminalResult,
   HerdrSnapshot,
   HerdrTerminal,
   HerdrWakeTerminalResult,
 } from '../src/shared/herdr.ts'
+
+const tempDirs: string[] = []
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
   return {
@@ -73,6 +89,7 @@ function makeSnapshot(
     features: ['automatic_input'],
     terminals,
     machines: [],
+    templates: [],
     docs: [],
     sessionTitles: {},
     ...overrides,
@@ -85,6 +102,7 @@ function createFakeSleepBackend() {
   const forgotten: string[] = []
   const sleepCalls: Array<{ address: string; manual?: boolean }> = []
   const wakeAlias = new Map<string, string>()
+  const wakeCalls: string[] = []
   let wakeDelegate:
     | ((address: string) => Promise<HerdrWakeTerminalResult | null>)
     | null = null
@@ -109,6 +127,7 @@ function createFakeSleepBackend() {
       }
     },
     async wakeTerminal(address: string): Promise<HerdrWakeTerminalResult> {
+      wakeCalls.push(address)
       if (wakeDelegate) {
         const delegated = await wakeDelegate(address)
         if (delegated !== null) return delegated
@@ -141,6 +160,7 @@ function createFakeSleepBackend() {
     touched,
     forgotten,
     sleepCalls,
+    wakeCalls,
     wakeAlias,
     getWakeDelegate: () => wakeDelegate,
   }
@@ -233,7 +253,7 @@ describe('ManagedTerminalLifecycle hub', () => {
     expect(beforeSpawnRan).toBe(false)
     expect(launched).toHaveLength(0)
 
-    // Non-project terminal falls back to beforeSpawn + bare spawn.
+    // Non-project terminal falls back to beforeSpawn + bare spawn and notifies relaunch.
     const events: string[] = []
     const standalone = makeTerminal({ address: 'plain-1', labels: {} })
     const replaced = await lifecycle.replace({
@@ -241,7 +261,6 @@ describe('ManagedTerminalLifecycle hub', () => {
       engine: 'claude',
       sessionId: null,
       baseRunInput,
-      notifyRelaunched: false,
       beforeSpawn: async () => {
         events.push('beforeSpawn')
       },
@@ -252,7 +271,8 @@ describe('ManagedTerminalLifecycle hub', () => {
     })
     expect(replaced.address).toBe('plain-2')
     expect(events).toEqual(['beforeSpawn', 'spawn'])
-    expect(relaunched).toHaveLength(5)
+    expect(relaunched).toHaveLength(6)
+    expect(leaseEvents).toHaveLength(6)
 
     unregister()
     lifecycle.dispose()
@@ -305,7 +325,15 @@ describe('ManagedTerminalLifecycle hub', () => {
       slept: false,
       reason: 'busy',
     })
+    expect(await lifecycle.wake('t1')).toEqual({
+      woken: false,
+      reason: 'busy',
+    })
+    await expect(lifecycle.ensureAwakeForSend('t1')).rejects.toThrow(
+      'while replacement is in progress',
+    )
     expect(fakeSleep.sleepCalls).toHaveLength(0)
+    expect(fakeSleep.wakeCalls).toHaveLength(0)
 
     // Queued second replace on t1 must wait for op1, while t2 runs immediately in parallel.
     const p2 = lifecycle.replace({
@@ -676,5 +704,238 @@ describe('shared terminal-lifecycle sleep primitives', () => {
     normalized!.forgetTerminal?.('t1')
     expect(normalized!.isSleeping('t1')).toBe(false)
     lifecycle.dispose()
+  })
+
+  test('overlapping HerdrSleepService.sleepTerminal calls preserve committed sleeping record without overwriting draft', async () => {
+    let liveTerm = makeTerminal({
+      address: 't-race',
+      pid: 100,
+      foreground: {
+        pid: 200,
+        name: 'claude',
+        argv: ['claude'],
+        cwd: '/workspace/app',
+      },
+    })
+    let releasePrecheck!: () => void
+    const precheckGate = new Promise<void>((r) => {
+      releasePrecheck = r
+    })
+    let screenReads = 0
+    let published: Readonly<Record<string, HerdrSleepState>> = {}
+
+    const sleepService = new HerdrSleepService({
+      client: {
+        getSnapshot: () => makeSnapshot([liveTerm]),
+        get: async () => liveTerm,
+        kill: async () => {
+          liveTerm = { ...liveTerm, state: 'finished', foreground: null }
+          return liveTerm
+        },
+        rm: async () => {},
+        keys: async () => {
+          liveTerm = {
+            ...liveTerm,
+            foreground: {
+              pid: 100,
+              name: 'zsh',
+              argv: ['/bin/zsh', '-l'],
+              cwd: '/workspace/app',
+            },
+          }
+          return { delivered: true }
+        },
+        readScreen: async () => {
+          screenReads += 1
+          if (screenReads === 1) await precheckGate
+          return { text: '❯ ', cols: 80, rows: 24 }
+        },
+        attach: async () => ({
+          write: () => {},
+          close: async () => {},
+          automaticInput: true,
+        }),
+        setSleeping: (next) => {
+          published = next
+        },
+        setPtyHeadroom: () => {},
+      },
+      launchTerminal: async () => liveTerm,
+      platform: 'win32',
+      pollMs: 10,
+      quitGraceMs: 100,
+      sleep: async () => {},
+      sweepIntervalMs: 0,
+    })
+
+    const first = sleepService.sleepTerminal('t-race', { manual: true })
+    await Promise.resolve()
+    const second = sleepService.sleepTerminal('t-race', { manual: false })
+    releasePrecheck()
+
+    const [res1, res2] = await Promise.all([first, second])
+    expect(res1.slept).toBe(true)
+    expect(res2).toEqual({ slept: false, reason: 'busy' })
+    expect(screenReads).toBe(1)
+    expect(sleepService.isSleeping('t-race')).toBe(true)
+    expect(sleepService.getRecord('t-race')?.asleep).toBe(true)
+    expect(published['t-race']).toBeDefined()
+    sleepService.dispose()
+  })
+
+  test('HerdrDisconnectedService respects mid-replace busy guard and routes relaunch notifications through TerminalOwnerLease', async () => {
+    const fakeSleep = createFakeSleepBackend()
+    const bareTerm = makeTerminal({
+      address: 't-disc',
+      labels: {
+        'vela.session': 'claude:id:11111111-2222-3333-4444-555555555501',
+      },
+      argv: ['pwsh.exe'],
+      foreground: {
+        pid: 100,
+        name: 'pwsh.exe',
+        argv: ['pwsh.exe'],
+        cwd: '/workspace/app',
+      },
+    })
+    const hubRelaunched: Array<[string, string]> = []
+    const leaseRelaunched: Array<[string, string]> = []
+    const standaloneRelaunched: Array<[string, string]> = []
+
+    const lifecycle = createManagedTerminalLifecycle({
+      client: { getSnapshot: () => makeSnapshot([bareTerm]) },
+      sleepBackend: fakeSleep.backend,
+      launchTerminal: async () => makeTerminal({ address: 't-disc-new' }),
+      onRelaunched: (oldAddr, newAddr) =>
+        hubRelaunched.push([oldAddr, newAddr]),
+    })
+    lifecycle.registerOwnerLease({
+      id: 'observer',
+      onTerminalRelaunched: (oldAddr, newAddr) =>
+        leaseRelaunched.push([oldAddr, newAddr]),
+    })
+
+    const disconnectedService = new HerdrDisconnectedService({
+      client: {
+        getSnapshot: () => makeSnapshot([bareTerm]),
+        get: async () => bareTerm,
+        readScreen: async () => ({ text: 'PS C:\\> ', cols: 80, rows: 24 }),
+        attach: async () => ({
+          write: () => {},
+          close: async () => {},
+          automaticInput: true,
+        }),
+        setDisconnected: () => {},
+      },
+      lifecycle,
+      onRelaunched: (oldAddr, newAddr) =>
+        standaloneRelaunched.push([oldAddr, newAddr]),
+      pollMs: 10,
+      sleep: async () => {},
+    })
+
+    // Mid-replace reconnect returns busy instead of returning the doomed pre-replace terminal.
+    let releaseReplace!: () => void
+    const gate = new Promise<void>((r) => {
+      releaseReplace = r
+    })
+    const inFlight = lifecycle.replace({
+      sourceTerminal: bareTerm,
+      engine: 'claude',
+      sessionId: '11111111-2222-3333-4444-555555555501',
+      baseRunInput: { argv: ['claude'] },
+      spawn: async () => {
+        await gate
+        return makeTerminal({ address: 't-disc-replaced' })
+      },
+    })
+    await Promise.resolve()
+    const midReconnect =
+      await disconnectedService.reconnectDisconnected('t-disc')
+    expect(midReconnect).toEqual({ reconnected: false, reason: 'busy' })
+    expect(fakeSleep.wakeCalls).toHaveLength(0)
+
+    releaseReplace()
+    await inFlight
+    hubRelaunched.length = 0
+    leaseRelaunched.length = 0
+
+    // Disconnected relaunch notifies hub + lease once without double-firing standalone onRelaunched.
+    const relaunchRes =
+      await disconnectedService.reconnectDisconnected('t-disc')
+    expect(relaunchRes.reconnected).toBe(true)
+    expect(hubRelaunched).toEqual([['t-disc', 't-disc-new']])
+    expect(leaseRelaunched).toEqual([['t-disc', 't-disc-new']])
+    expect(standaloneRelaunched).toHaveLength(0)
+
+    disconnectedService.dispose()
+    lifecycle.dispose()
+  })
+
+  test('ProjectSleepPolicy zero-PTY wake persists new terminalAddress before removing old terminal', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'vela-sleep-order-'))
+    tempDirs.push(dir)
+    const store = new ProjectStore({ agentDir: dir })
+    const project = await store.createProject({ name: 'OrderCheck' })
+    await store.upsertThread(project.slug, {
+      id: 'thr_1',
+      title: 'Worker',
+      terminalAddress: 't-old',
+      machine: null,
+      engine: 'claude',
+      status: 'done',
+      pinned: false,
+      sessionLabel: 'claude:id:11111111-2222-3333-4444-555555555501',
+      createdAt: 1_000,
+      updatedAt: 1_000,
+    })
+
+    const oldFinished = makeTerminal({
+      address: 't-old',
+      state: 'finished',
+      labels: {
+        'vela.project': project.slug,
+        'vela.thread': 'thr_1',
+        'vela.session': 'claude:id:11111111-2222-3333-4444-555555555501',
+      },
+    })
+    const events: string[] = []
+    let failPersist = true
+    const origMutate = store.mutateThreads.bind(store)
+    store.mutateThreads = (async (slug, fn) => {
+      events.push('persist')
+      if (failPersist) throw new Error('disk full')
+      return await origMutate(slug, fn)
+    }) as typeof store.mutateThreads
+
+    const policy = new ProjectSleepPolicy({
+      store,
+      herdrClient: {
+        getSnapshot: () => makeSnapshot([oldFinished]),
+        get: async () => oldFinished,
+        run: async () => makeTerminal({ address: 't-new' }),
+        label: async () => oldFinished,
+        rm: async (addr) => {
+          events.push(`rm:${addr}`)
+        },
+      },
+      worktreeService: new GitWorktreeService(),
+      launchOptions: { home: dir },
+      sweepIntervalMs: 0,
+    })
+
+    // Failure during threads.json persistence must NOT destroy old terminal in hc.
+    await expect(policy.wakeThread(project.slug, 'thr_1')).rejects.toThrow(
+      'disk full',
+    )
+    expect(events).toEqual(['persist'])
+
+    // Successful persistence removes old terminal strictly AFTER threads.json commits.
+    events.length = 0
+    failPersist = false
+    const woken = await policy.wakeThread(project.slug, 'thr_1')
+    expect(woken.woken).toBe(true)
+    expect(events).toEqual(['persist', 'rm:t-old'])
+    policy.dispose()
   })
 })
