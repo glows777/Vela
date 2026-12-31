@@ -22,6 +22,31 @@ function visibleText(html: string): string {
     .replace(/&amp;/g, '&')
 }
 
+function expectStreamedFenceFixtureClean(
+  fixture: string,
+  doneMarker: string,
+  language: string,
+): void {
+  for (const chunkSize of [1, 3, 7]) {
+    const flashes: string[] = []
+    for (let end = 1; end <= fixture.length; end += chunkSize) {
+      const prefix = fixture.slice(0, Math.min(end, fixture.length))
+      const visible = visibleText(renderReply(prefix, true))
+      if (/[`~]/.test(visible)) {
+        flashes.push(
+          `chunk ${chunkSize} end ${end}: ${JSON.stringify(prefix.slice(-24))} -> ${JSON.stringify(visible)}`,
+        )
+      }
+    }
+    expect(flashes).toEqual([])
+  }
+  const settled = renderReply(fixture, false)
+  expect(visibleText(settled)).toContain(doneMarker)
+  expect(settled).toContain('<pre')
+  expect(settled).toContain(`data-language="${language}"`)
+  expect(visibleText(settled)).not.toMatch(/[`~]/)
+}
+
 describe('ReplyText streaming fence holdback across blockquotes, nested lists, and MDX prose', () => {
   test('#1208 blockquote fences (``` and ~~~) stream in small chunks without raw fence markers and settle intact', () => {
     const fixtures = [
@@ -64,24 +89,7 @@ describe('ReplyText streaming fence holdback across blockquotes, nested lists, a
     ]
 
     for (const fixture of fixtures) {
-      for (const chunkSize of [1, 3, 7]) {
-        const flashes: string[] = []
-        for (let end = 1; end <= fixture.length; end += chunkSize) {
-          const prefix = fixture.slice(0, Math.min(end, fixture.length))
-          const visible = visibleText(renderReply(prefix, true))
-          if (/[`~]/.test(visible)) {
-            flashes.push(
-              `chunk ${chunkSize} end ${end}: ${JSON.stringify(prefix.slice(-24))} -> ${JSON.stringify(visible)}`,
-            )
-          }
-        }
-        expect(flashes).toEqual([])
-      }
-      const settled = renderReply(fixture, false)
-      expect(visibleText(settled)).toContain('QUOTE_DONE')
-      expect(settled).toContain('<pre')
-      expect(settled).toContain('data-language="py"')
-      expect(visibleText(settled)).not.toMatch(/[`~]/)
+      expectStreamedFenceFixtureClean(fixture, 'QUOTE_DONE', 'py')
     }
 
     for (const header of ['> ```py', '> ~~~py', '> > ```py', '>```py']) {
@@ -164,24 +172,7 @@ describe('ReplyText streaming fence holdback across blockquotes, nested lists, a
     ]
 
     for (const fixture of fixtures) {
-      for (const chunkSize of [1, 3, 7]) {
-        const flashes: string[] = []
-        for (let end = 1; end <= fixture.length; end += chunkSize) {
-          const prefix = fixture.slice(0, Math.min(end, fixture.length))
-          const visible = visibleText(renderReply(prefix, true))
-          if (/[`~]/.test(visible)) {
-            flashes.push(
-              `chunk ${chunkSize} end ${end}: ${JSON.stringify(prefix.slice(-24))} -> ${JSON.stringify(visible)}`,
-            )
-          }
-        }
-        expect(flashes).toEqual([])
-      }
-      const settled = renderReply(fixture, false)
-      expect(visibleText(settled)).toContain('NEST_DONE')
-      expect(settled).toContain('<pre')
-      expect(settled).toContain('data-language="sh"')
-      expect(visibleText(settled)).not.toMatch(/[`~]/)
+      expectStreamedFenceFixtureClean(fixture, 'NEST_DONE', 'sh')
     }
 
     for (const header of [

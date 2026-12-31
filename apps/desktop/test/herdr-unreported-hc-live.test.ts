@@ -9,17 +9,13 @@ import {
 import { HerdrClient } from '../src/main/herdr/client.ts'
 import { closeClaudeLimitMenu } from '../src/main/herdr/limit-menu.ts'
 import { waitFor } from './herdr-fake-core.ts'
+import { waitUntil as waitUntilCondition } from './support/fixtures.ts'
 
 async function waitUntil(
   predicate: () => Promise<boolean> | boolean,
   timeoutMs = 5_000,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (await predicate()) return
-    await new Promise((resolve) => setTimeout(resolve, 25))
-  }
-  throw new Error(`Timed out after ${timeoutMs}ms`)
+  return waitUntilCondition(predicate, 'condition', timeoutMs, 25)
 }
 
 const HC_BINARY = Bun.which('hc')

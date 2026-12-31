@@ -24,6 +24,7 @@ import {
   ProjectsControllerLockError,
   resolveProjectsControllerLockPath,
 } from '../../src/main/projects/socket-lock.ts'
+import { cleanupTrackedTempDirs } from '../support/fixtures.ts'
 
 const scratchDirs: string[] = []
 const spawnedPids: number[] = []
@@ -43,10 +44,7 @@ afterEach(() => {
       // Already exited.
     }
   }
-  while (scratchDirs.length > 0) {
-    const dir = scratchDirs.pop()!
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(scratchDirs)
 })
 
 describe('Projects single-controller PID lock (socket-lock)', () => {

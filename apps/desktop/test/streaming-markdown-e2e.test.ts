@@ -1,15 +1,17 @@
 import { expect, test } from 'bun:test'
 import type { Page } from 'playwright'
-import type {
-  DesktopBridge,
-  Event,
-  Message,
-  SettingsState,
-} from '../src/shared/bridge.ts'
+import type { Event, Message, SettingsState } from '../src/shared/bridge.ts'
 import {
   initialSettings,
   setupRendererHarness,
 } from './renderer-test-harness.ts'
+import {
+  makeLocalSpaceDocs,
+  makeSnapshot,
+  makeTerminal,
+  makeTranscriptState,
+} from './support/fixtures.ts'
+import { installHerdrUiBridge } from './support/herdr-ui-bridge.ts'
 
 declare global {
   interface Window {
@@ -64,89 +66,77 @@ const A3_SHOWCASE_MARKDOWN = [
 ].join('\n')
 
 test('Slice A3 real Electron 45 E2E: single-tilde, ExtDashRules, table Copy+CSV, 5 GitHub Alerts (Light/Dark/HC), CodeLink, and safe <details>', async () => {
-  const script = await page.addInitScript(
-    ({ settings, markdown }: { settings: SettingsState; markdown: string }) => {
+  const messages: Message[] = [
+    {
+      id: 'u-a3',
+      sessionId: 'sess-a3-1',
+      role: 'user',
+      text: 'Render A3 markdown showcase.',
+      createdAt: '2026-12-25T04:00:00.000Z',
+    },
+    {
+      id: 'a-a3',
+      sessionId: 'sess-a3-1',
+      role: 'assistant',
+      text: A3_SHOWCASE_MARKDOWN,
+      createdAt: '2026-12-25T04:00:01.000Z',
+    },
+  ]
+  const herdrSnapshot = makeSnapshot(
+    [
+      makeTerminal('t-a3', {
+        title: 'Slice A3 E2E',
+        labels: { 'herdr.space': 'sp-a3', 'vela.title': 'Slice A3 E2E' },
+        cwd: '/fixture/a3',
+        rows: 36,
+        keep: false,
+        turn: 2,
+        status: { state: 'idle', app: 'claude' },
+        foreground: {
+          pid: 1002,
+          name: 'claude',
+          argv: ['claude'],
+          cwd: '/fixture/a3',
+        },
+        identity: 't-a3',
+      }),
+    ],
+    {
+      socketPath: '/tmp/herdr.sock',
+      version: '0.1.23',
+      coreName: 'herdr-core',
+      features: ['v1'],
+      herdrAppAvailable: true,
+      docs: makeLocalSpaceDocs(['t-a3'], {
+        spaceId: 'sp-a3',
+        spaceName: 'Slice A3 E2E',
+        folder: '/fixture/a3',
+        tabId: 'tab-a3',
+        tabName: '1',
+      }),
+    },
+  )
+
+  const script = await installHerdrUiBridge(
+    page,
+    {
+      settings: initialSettings,
+      snapshot: herdrSnapshot,
+      transcripts: {
+        't-a3': makeTranscriptState('t-a3', {
+          binding: {
+            kind: 'file',
+            engine: 'claude',
+            sessionId: 'sess-a3-1',
+            source: 'label',
+          },
+          messages,
+        }),
+      },
+    },
+    () => {
+      const tb = window.__velaTestBridge!
       const listeners = new Set<(event: Event) => void>()
-      const messages: Message[] = [
-        {
-          id: 'u-a3',
-          sessionId: 'sess-a3-1',
-          role: 'user',
-          text: 'Render A3 markdown showcase.',
-          createdAt: '2026-12-25T04:00:00.000Z',
-        },
-        {
-          id: 'a-a3',
-          sessionId: 'sess-a3-1',
-          role: 'assistant',
-          text: markdown,
-          createdAt: '2026-12-25T04:00:01.000Z',
-        },
-      ]
-      const herdrSnapshot = {
-        connection: 'connected' as const,
-        socketPath: '/tmp/herdr.sock',
-        version: '0.1.23',
-        coreName: 'herdr-core',
-        features: ['v1'],
-        herdrAppAvailable: true,
-        machines: [],
-        templates: [],
-        docs: {
-          '': {
-            machine: null,
-            spaces: [
-              {
-                id: 'sp-a3',
-                name: 'Slice A3 E2E',
-                folder: '/fixture/a3',
-                tabs: [{ id: 'tab-a3', name: '1', terminals: ['t-a3'] }],
-              },
-            ],
-          },
-        },
-        terminals: [
-          {
-            address: 't-a3',
-            machine: null,
-            engine: 'claude' as const,
-            name: null,
-            title: 'Slice A3 E2E',
-            labels: { 'herdr.space': 'sp-a3', 'vela.title': 'Slice A3 E2E' },
-            argv: ['claude'],
-            cwd: '/fixture/a3',
-            state: 'live' as const,
-            created_ms: 1_700_000_000_000,
-            finished_ms: null,
-            pid: 1001,
-            parent: null,
-            cols: 120,
-            rows: 36,
-            keep: false,
-            reason: null,
-            exit_code: null,
-            signal: null,
-            turn: 2,
-            reported: true,
-            status: { state: 'idle', app: 'claude' },
-            status_ms: 1_700_000_010_000,
-            records: {},
-            foreground: {
-              pid: 1002,
-              name: 'claude',
-              argv: ['claude'],
-              cwd: '/fixture/a3',
-            },
-            first_message: null,
-            template: null,
-            identity: 't-a3',
-          },
-        ],
-        sessionTitles: {},
-      }
-      const noopAsync = async () => {}
-      const noopSub = () => () => {}
-      let currentSettings = { ...settings }
       const copied: string[] = []
       const openedLinks: string[] = []
       const savedCsvs: Array<{ csv: string; suggestedName?: string }> = []
@@ -155,102 +145,49 @@ test('Slice A3 real Electron 45 E2E: single-tilde, ExtDashRules, table Copy+CSV,
       }
       window.__a3E2e = { copied, openedLinks, savedCsvs, emit }
 
-      const bridge: Partial<DesktopBridge> = {
-        settings: async () => currentSettings,
-        savePreferences: async (patch) => {
-          currentSettings = {
-            ...currentSettings,
+      tb.patchBridge({
+        savePreferences: async (patch: Partial<SettingsState>) => {
+          const prev = tb.getSettings()
+          const next: SettingsState = {
+            ...prev,
             ...patch,
             resolvedLocale:
               patch.locale === 'zh-Hans'
                 ? 'zh-Hans'
                 : patch.locale === 'en'
                   ? 'en'
-                  : currentSettings.resolvedLocale,
+                  : prev.resolvedLocale,
           }
-          emit({ type: 'settings', value: currentSettings })
+          tb.setSettings(next)
+          emit({ type: 'settings', value: next })
           if (patch.locale) {
             emit({
               type: 'locale_changed',
               locale: patch.locale,
-              resolvedLocale: currentSettings.resolvedLocale,
+              resolvedLocale: next.resolvedLocale,
             })
           }
-          return currentSettings
+          return next
         },
-        openMessageLink: async (url) => {
+        openMessageLink: async (url: string) => {
           openedLinks.push(url)
         },
-        copyMessageCode: async (text) => {
+        copyMessageCode: async (text: string) => {
           copied.push(text)
         },
-        saveMessageTableCsv: async (input) => {
+        saveMessageTableCsv: async (input: {
+          csv: string
+          suggestedName?: string
+        }) => {
           savedCsvs.push(input)
           return { saved: true, path: '/tmp/table.csv' }
         },
-        onEvent: (listener) => {
+        onEvent: (listener: (event: Event) => void) => {
           listeners.add(listener)
           return () => listeners.delete(listener)
         },
-        herdr: {
-          getSnapshot: async () => herdrSnapshot,
-          onSnapshot: noopSub,
-          reconnect: noopAsync,
-          get: async () => herdrSnapshot.terminals[0]!,
-          markSeen: noopAsync,
-          setActiveTerminal: noopAsync,
-          onNavigateTerminal: noopSub,
-          getTranscript: async () => ({
-            terminal: 't-a3',
-            binding: {
-              kind: 'file',
-              engine: 'claude',
-              sessionId: 'sess-a3-1',
-              source: 'label',
-            },
-            messages,
-            hasEarlier: false,
-            totalLines: messages.length,
-          }),
-          unwatchTranscript: noopAsync,
-          loadEarlierTranscript: async () => ({
-            terminal: 't-a3',
-            binding: {
-              kind: 'file',
-              engine: 'claude',
-              sessionId: 'sess-a3-1',
-              source: 'label',
-            },
-            messages,
-            hasEarlier: false,
-            totalLines: messages.length,
-          }),
-          listTranscriptCandidates: async () => [],
-          onTranscriptUpdate: noopSub,
-          onLivePreview: noopSub,
-          getApproval: async () => null,
-          getSettings: async () => ({
-            notificationsEnabled: true,
-            suppressWhenHerdrFrontmost: true,
-            defaultBypassPermissions: false,
-            mutedTerminals: [],
-          }),
-          saveSettings: async () => ({
-            notificationsEnabled: true,
-            suppressWhenHerdrFrontmost: true,
-            defaultBypassPermissions: false,
-            mutedTerminals: [],
-          }),
-          getModelControl: async () => null,
-          listCommands: async () => [],
-        } as DesktopBridge['herdr'],
-      }
-      window.vela = {
-        ...window.vela,
-        ...bridge,
-      } as DesktopBridge
+      })
     },
-    { settings: initialSettings, markdown: A3_SHOWCASE_MARKDOWN },
   )
 
   const pageErrors: string[] = []
@@ -409,186 +346,106 @@ test('regression #1272: settled Collapsible, ThinkingBlock, rise-slot, and iui-s
     '```',
   ].join('\n')
 
-  const script = await page.addInitScript(
-    ({
-      settings,
-      thinking,
-      shellCmd,
-    }: {
-      settings: SettingsState
-      thinking: string
-      shellCmd: string
-    }) => {
-      const messages: Message[] = [
-        {
-          id: 'u-1272-1',
-          sessionId: 'sess-1272',
-          role: 'user',
-          text: 'Inspect standalone thinking block',
-          createdAt: '2026-12-28T03:00:00.000Z',
-        },
-        {
-          id: 'a-1272-1',
-          sessionId: 'sess-1272',
-          role: 'assistant',
-          text: 'Standalone thinking complete.',
-          thinking,
-          blocks: [
-            { type: 'thinking', text: thinking },
-            { type: 'text', text: 'Standalone thinking complete.' },
-          ],
-          createdAt: '2026-12-28T03:00:02.000Z',
-        },
-        {
-          id: 'u-1272-2',
-          sessionId: 'sess-1272',
-          role: 'user',
-          text: 'Run shell and draft client in step block',
-          createdAt: '2026-12-28T03:00:10.000Z',
-        },
-        {
-          id: 'a-1272-2',
-          sessionId: 'sess-1272',
-          role: 'assistant',
-          text: '',
-          thinking,
-          tools: [
-            {
-              id: 'tool-shell-1272',
-              name: 'Bash',
-              input: { command: shellCmd },
-              output: '{"name":"cmb"}',
-              status: 'done',
-            },
-          ],
-          blocks: [
-            { type: 'tool', id: 'tool-shell-1272' },
-            { type: 'thinking', text: thinking },
-          ],
-          createdAt: '2026-12-28T03:00:12.000Z',
-        },
-      ]
-      const herdrSnapshot = {
-        connection: 'connected' as const,
-        socketPath: '/tmp/herdr.sock',
-        version: '0.1.23',
-        coreName: 'herdr-core',
-        features: ['v1'],
-        herdrAppAvailable: true,
-        machines: [],
-        templates: [],
-        docs: {
-          '': {
-            machine: null,
-            spaces: [
-              {
-                id: 'sp-1272',
-                name: 'Overflow Guard',
-                folder: '/fixture/1272',
-                tabs: [{ id: 'tab-1272', name: '1', terminals: ['t-1272'] }],
-              },
-            ],
-          },
-        },
-        terminals: [
-          {
-            address: 't-1272',
-            machine: null,
-            engine: 'claude' as const,
-            name: null,
-            title: 'Overflow Guard',
-            labels: {
-              'herdr.space': 'sp-1272',
-              'vela.title': 'Overflow Guard',
-            },
-            argv: ['claude'],
-            cwd: '/fixture/1272',
-            state: 'live' as const,
-            created_ms: 1_700_000_000_000,
-            finished_ms: null,
-            pid: 1010,
-            parent: null,
-            cols: 120,
-            rows: 36,
-            keep: false,
-            reason: null,
-            exit_code: null,
-            signal: null,
-            turn: 2,
-            reported: true,
-            status: { state: 'idle', app: 'claude' },
-            status_ms: 1_700_000_010_000,
-            records: {},
-            foreground: {
-              pid: 1011,
-              name: 'claude',
-              argv: ['claude'],
-              cwd: '/fixture/1272',
-            },
-            first_message: null,
-            template: null,
-            identity: 't-1272',
-          },
-        ],
-        sessionTitles: {},
-      }
-      const noopAsync = async () => {}
-      const noopSub = () => () => {}
-      const transcript = {
-        terminal: 't-1272',
-        binding: {
-          kind: 'file' as const,
-          engine: 'claude' as const,
-          sessionId: 'sess-1272',
-          source: 'label' as const,
-        },
-        messages,
-        hasEarlier: false,
-        totalLines: messages.length,
-      }
-      window.vela = {
-        ...window.vela,
-        settings: async () => settings,
-        savePreferences: async (patch) => ({ ...settings, ...patch }),
-        onEvent: noopSub,
-        herdr: {
-          getSnapshot: async () => herdrSnapshot,
-          onSnapshot: noopSub,
-          reconnect: noopAsync,
-          get: async () => herdrSnapshot.terminals[0]!,
-          markSeen: noopAsync,
-          setActiveTerminal: noopAsync,
-          onNavigateTerminal: noopSub,
-          getTranscript: async () => transcript,
-          unwatchTranscript: noopAsync,
-          loadEarlierTranscript: async () => transcript,
-          listTranscriptCandidates: async () => [],
-          onTranscriptUpdate: noopSub,
-          onLivePreview: noopSub,
-          getApproval: async () => null,
-          getSettings: async () => ({
-            notificationsEnabled: true,
-            suppressWhenHerdrFrontmost: true,
-            defaultBypassPermissions: false,
-            mutedTerminals: [],
-          }),
-          saveSettings: async () => ({
-            notificationsEnabled: true,
-            suppressWhenHerdrFrontmost: true,
-            defaultBypassPermissions: false,
-            mutedTerminals: [],
-          }),
-          getModelControl: async () => null,
-          listCommands: async () => [],
-        } as DesktopBridge['herdr'],
-      } as DesktopBridge
+  const messages: Message[] = [
+    {
+      id: 'u-1272-1',
+      sessionId: 'sess-1272',
+      role: 'user',
+      text: 'Inspect standalone thinking block',
+      createdAt: '2026-12-28T03:00:00.000Z',
     },
     {
-      settings: initialSettings,
+      id: 'a-1272-1',
+      sessionId: 'sess-1272',
+      role: 'assistant',
+      text: 'Standalone thinking complete.',
       thinking: wideThinking,
-      shellCmd: longShellCmd,
+      blocks: [
+        { type: 'thinking', text: wideThinking },
+        { type: 'text', text: 'Standalone thinking complete.' },
+      ],
+      createdAt: '2026-12-28T03:00:02.000Z',
+    },
+    {
+      id: 'u-1272-2',
+      sessionId: 'sess-1272',
+      role: 'user',
+      text: 'Run shell and draft client in step block',
+      createdAt: '2026-12-28T03:00:10.000Z',
+    },
+    {
+      id: 'a-1272-2',
+      sessionId: 'sess-1272',
+      role: 'assistant',
+      text: '',
+      thinking: wideThinking,
+      tools: [
+        {
+          id: 'tool-shell-1272',
+          name: 'Bash',
+          input: { command: longShellCmd },
+          output: '{"name":"cmb"}',
+          status: 'done',
+        },
+      ],
+      blocks: [
+        { type: 'tool', id: 'tool-shell-1272' },
+        { type: 'thinking', text: wideThinking },
+      ],
+      createdAt: '2026-12-28T03:00:12.000Z',
+    },
+  ]
+  const herdrSnapshot = makeSnapshot(
+    [
+      makeTerminal('t-1272', {
+        title: 'Overflow Guard',
+        labels: { 'herdr.space': 'sp-1272', 'vela.title': 'Overflow Guard' },
+        cwd: '/fixture/1272',
+        pid: 1010,
+        rows: 36,
+        keep: false,
+        turn: 2,
+        status: { state: 'idle', app: 'claude' },
+        foreground: {
+          pid: 1011,
+          name: 'claude',
+          argv: ['claude'],
+          cwd: '/fixture/1272',
+        },
+        identity: 't-1272',
+      }),
+    ],
+    {
+      socketPath: '/tmp/herdr.sock',
+      version: '0.1.23',
+      coreName: 'herdr-core',
+      features: ['v1'],
+      herdrAppAvailable: true,
+      docs: makeLocalSpaceDocs(['t-1272'], {
+        spaceId: 'sp-1272',
+        spaceName: 'Overflow Guard',
+        folder: '/fixture/1272',
+        tabId: 'tab-1272',
+        tabName: '1',
+      }),
     },
   )
+
+  const script = await installHerdrUiBridge(page, {
+    settings: initialSettings,
+    snapshot: herdrSnapshot,
+    transcripts: {
+      't-1272': makeTranscriptState('t-1272', {
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: 'sess-1272',
+          source: 'label',
+        },
+        messages,
+      }),
+    },
+  })
 
   const pageErrors: string[] = []
   const onPageError = (err: Error) => pageErrors.push(err.message)

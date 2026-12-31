@@ -1,162 +1,44 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import {
   projectHostProjectMessage,
   wrapProjectMessageEmitter,
 } from '../../src/main/projects/message-projection.ts'
-import { physicalPath } from '../../src/main/projects/paths.ts'
 import {
   ProjectRuntime,
   type ProjectRuntimeEvent,
-  type ProjectRuntimeHerdrHost,
 } from '../../src/main/projects/runtime.ts'
 import { matchInlineCodeArtifact } from '../../src/renderer/artifacts/artifact-discovery.ts'
 import { discoverProjectMessageArtifacts } from '../../src/renderer/artifacts/project-message-artifacts.ts'
 import { projectMessageDisplaySegments } from '../../src/renderer/projects/project-message-helpers.ts'
 import { projectMarkdownDisplaySegments } from '../../src/shared/display-projection/projector.ts'
-import type {
-  HerdrRunInput,
-  HerdrSnapshot,
-  HerdrTerminal,
-} from '../../src/shared/herdr.ts'
 import type { ProjectMessage } from '../../src/shared/projects.ts'
 import { ProjectMessageSchema } from '../../src/shared/protocol/projects-wire-schemas.ts'
 import {
+  createCleanupStack,
   createTempDirTracker,
-  initGitRepo as initFixtureGitRepo,
-  makeSnapshot,
-  makeTerminal,
 } from '../support/fixtures.ts'
+import {
+  callProjectMcp as callMcp,
+  createFakeProjectHerdrHost,
+} from '../support/project-herdr-host.ts'
+import {
+  initProjectGitRepo,
+  trackWorktreeCleanup,
+} from './projects-test-helpers.ts'
 import { readProjectSessionToken } from './test-token-helper.ts'
 
 const dirs = createTempDirTracker()
-const cleanupCallbacks: Array<() => Promise<void> | void> = []
+const cleanups = createCleanupStack()
+const cleanupCallbacks = {
+  push: (fn: () => Promise<void> | void) => cleanups.track(fn),
+}
 
 function initGitRepo(name = 'proj-disp-repo'): string {
-  return physicalPath(
-    initFixtureGitRepo(dirs.makeTempDir(`vela-${name}-`), {
-      readmeContent: '# display projection\n',
-    }),
-  )
-}
-
-async function callMcp(
-  url: string,
-  token: string,
-  method: string,
-  params: Record<string, unknown>,
-) {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json, text/event-stream',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  return initProjectGitRepo(dirs, `vela-${name}-`, {
+    readmeContent: '# display projection\n',
   })
-  return {
-    status: res.status,
-    json: (await res.json()) as {
-      result?: {
-        content?: Array<{ type: string; text: string }>
-        isError?: boolean
-      }
-      error?: { code: number; message: string }
-    },
-  }
-}
-
-function createMinimalHerdrHost(home: string) {
-  let seq = 1
-  const terminals = new Map<string, HerdrTerminal>()
-  const snapshotListeners = new Set<(s: HerdrSnapshot) => void>()
-  const worktreeService = new GitWorktreeService({ home })
-
-  const buildSnapshot = (): HerdrSnapshot =>
-    makeSnapshot([...terminals.values()], {
-      socketPath: '/tmp/proj-disp-hc.sock',
-      version: '0.1.23',
-      features: [],
-    })
-
-  const emitSnapshot = () => {
-    const snap = buildSnapshot()
-    for (const listener of snapshotListeners) listener(snap)
-  }
-
-  const host: ProjectRuntimeHerdrHost = {
-    worktreeService,
-    client: {
-      getSnapshot: buildSnapshot,
-      async run(input: HerdrRunInput): Promise<HerdrTerminal> {
-        const address = `t${seq++}`
-        const term = makeTerminal(address, {
-          machine: input.on ?? null,
-          engine: input.argv?.[0] ?? 'claude',
-          name: input.name ?? null,
-          title: input.name ?? '',
-          labels: { ...(input.labels ?? {}) },
-          argv: [...(input.argv ?? [])],
-          cwd: input.cwd ?? '',
-          created_ms: Date.now(),
-          pid: 9100 + seq,
-          keep: input.keep === true,
-          turn: 0,
-          reported: false,
-          status: { state: 'idle' },
-          status_ms: Date.now(),
-          identity: '',
-        })
-        terminals.set(address, term)
-        emitSnapshot()
-        return term
-      },
-      async get(address: string) {
-        const found = terminals.get(address)
-        if (!found) throw new Error(`Terminal not found: ${address}`)
-        return found
-      },
-      async label(address: string, labels: Record<string, string>) {
-        const cur = terminals.get(address)
-        if (!cur) throw new Error(`Terminal not found: ${address}`)
-        const updated = { ...cur, labels: { ...cur.labels, ...labels } }
-        terminals.set(address, updated)
-        emitSnapshot()
-        return updated
-      },
-      async send(terminal: string) {
-        const cur = terminals.get(terminal)
-        return { turn: (cur?.turn ?? 0) + 1, started: true, status: 'working' }
-      },
-      async kill(address: string) {
-        const cur = terminals.get(address)
-        if (!cur) throw new Error(`Terminal not found: ${address}`)
-        const next = { ...cur, state: 'finished', exit_code: 0 }
-        terminals.set(address, next)
-        emitSnapshot()
-        return next
-      },
-      async rm(address: string) {
-        terminals.delete(address)
-        emitSnapshot()
-      },
-    },
-    subscribeSnapshot(listener) {
-      snapshotListeners.add(listener)
-      return () => snapshotListeners.delete(listener)
-    },
-  }
-
-  return {
-    host,
-    dispose() {
-      worktreeService.dispose()
-      snapshotListeners.clear()
-    },
-  }
 }
 
 const SAMPLE_HTML_DOC = [
@@ -174,9 +56,7 @@ const SAMPLE_MERMAID = [
 ].join('\n')
 
 afterEach(async () => {
-  while (cleanupCallbacks.length > 0) {
-    await cleanupCallbacks.pop()!()
-  }
+  await cleanups.flush()
   dirs.cleanup()
 })
 
@@ -189,8 +69,12 @@ async function setupProjectedProjectRuntime(opts: {
   const agentDir = dirs.makeTempDir(`vela-${opts.prefix}-agent-`)
   const home = dirs.makeTempDir(`vela-${opts.prefix}-home-`)
   const repo = initGitRepo(opts.prefix)
-  const herdr = createMinimalHerdrHost(home)
-  cleanupCallbacks.push(() => herdr.dispose())
+  const herdr = createFakeProjectHerdrHost(home, {
+    socketPath: '/tmp/proj-disp-hc.sock',
+    pidBase: 9100,
+    initialStatus: { state: 'idle' },
+  })
+  cleanups.track(() => herdr.dispose())
 
   const runtime = new ProjectRuntime({
     herdr: herdr.host,
@@ -244,16 +128,13 @@ describe('Host ProjectMessage.displaySegments projection (read/emit without JSON
       repoId: 'r1',
       runSetupScript: false,
     })
-    cleanupCallbacks.push(async () => {
-      await herdr.host.worktreeService
-        .removeWorktree({
-          machine: null,
-          worktreePath: worker.worktree.worktreePath,
-          deleteBranch: true,
-          force: true,
-        })
-        .catch(() => {})
-    })
+    const cleanupList: Array<() => Promise<void> | void> = []
+    trackWorktreeCleanup(
+      cleanupList,
+      herdr.host.worktreeService,
+      worker.worktree.worktreePath,
+    )
+    for (const fn of cleanupList) cleanups.track(fn)
     const workerToken = readProjectSessionToken({
       env: worker.env,
       argv: worker.argv,

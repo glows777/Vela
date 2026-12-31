@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, mock, test } from 'bun:test'
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createLocalExecutionEnv } from '../../../packages/vela/src/driver/execution/local.ts'
@@ -24,7 +24,10 @@ import {
   getArtifactMimeType,
 } from '../src/shared/artifacts.ts'
 import { buildZipBuffer } from './fixtures/office-zip-fixtures.ts'
-import { makeLocalWorkspaceResolverDeps } from './support/fixtures.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeLocalWorkspaceResolverDeps,
+} from './support/fixtures.ts'
 
 mock.module('@glows777/vela/internal/driver/execution/local', () => ({
   createLocalExecutionEnv,
@@ -159,9 +162,7 @@ function makeSampleZip(): Uint8Array {
 
 const tempDirs: string[] = []
 afterEach(() => {
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('built-in node:zlib Office & ZIP parsers and HTML preview renderer', () => {

@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -48,13 +47,15 @@ import {
   makeMinimalXlsx,
   makeMinimalZip,
 } from '../fixtures/office-zip-fixtures.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from '../support/fixtures.ts'
 
 const scratchDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(scratchDirs, prefix)
 }
 
 const makeProjectMessage = (
@@ -94,9 +95,7 @@ const makeArtifactsContext = (
 })
 
 afterEach(() => {
-  while (scratchDirs.length > 0) {
-    rmSync(scratchDirs.pop()!, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(scratchDirs)
 })
 
 describe('Project-scoped previewable file attachedOutputs discovery & deduplication', () => {

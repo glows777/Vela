@@ -19,6 +19,7 @@ import {
   parseCompactedMessage,
 } from '../src/shared/herdr-compaction.ts'
 import { parseSlashEchoMessage } from '../src/shared/herdr-slash-echo.ts'
+import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 const UUID_OLD = '01967511-1111-7111-8111-111111111111'
 const UUID_NEW = '01967522-2222-7222-8222-222222222222'
@@ -31,16 +32,11 @@ function jsonl(entries: unknown[]) {
 }
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address: 't1',
-    state: 'live',
     machine: null,
     cwd: '/repo',
     argv: ['codex'],
-    cols: 120,
-    rows: 40,
-    created_ms: 1_700_000_000_000,
-    pid: 1001,
     foreground: {
       pid: 1002,
       name: 'codex',
@@ -49,12 +45,9 @@ function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
     },
     labels: { 'vela.gui_launch': '1' },
     status: { state: 'idle', app: 'codex' },
-    records: {},
     turn: 2,
-    first_message: null,
-    finished_ms: null,
     ...overrides,
-  }
+  })
 }
 
 describe('Slice 3 G12: Structured AskUserQuestion / ask_question / ask Q&A Card parser', () => {

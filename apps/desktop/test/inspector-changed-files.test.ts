@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createElement } from 'react'
@@ -15,13 +15,14 @@ import { resolveWorkspaceTarget } from '../src/main/workspace-inspector/resolve.
 import { ChangedFileGroup } from '../src/renderer/inspector/change-branch-diff.tsx'
 import { shouldStageAllOnCommit } from '../src/renderer/inspector/change-panel.tsx'
 import type { WorkspaceChangedFile } from '../src/shared/workspace-inspector.ts'
-import { makeLocalWorkspaceResolverDeps } from './support/fixtures.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeLocalWorkspaceResolverDeps,
+} from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 const runGit = (cwd: string, args: string[]) =>

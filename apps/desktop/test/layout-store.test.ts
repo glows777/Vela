@@ -11,36 +11,21 @@ import {
   useLayoutSelector,
 } from '../src/renderer/frame/layout-store.ts'
 import { saveHerdrSidebarSortMode } from '../src/renderer/herdr/herdr-sidebar-sort.ts'
+import { installMockLocalStorage as installGlobalMockLocalStorage } from './support/test-utils.ts'
 
-const originalLocalStorage = Object.getOwnPropertyDescriptor(
-  globalThis,
-  'localStorage',
-)
+let restoreLocalStorage: (() => void) | null = null
 
 function installMockLocalStorage(initial?: Record<string, string>) {
-  const store = new Map<string, string>(Object.entries(initial ?? {}))
-  Object.defineProperty(globalThis, 'localStorage', {
-    configurable: true,
-    value: {
-      getItem: (key: string) => store.get(key) ?? null,
-      setItem: (key: string, value: string) => {
-        store.set(key, value)
-      },
-      removeItem: (key: string) => {
-        store.delete(key)
-      },
-    },
-  })
-  return store
+  restoreLocalStorage?.()
+  const mock = installGlobalMockLocalStorage(initial)
+  restoreLocalStorage = mock.restore
+  return mock.store
 }
 
 afterEach(() => {
   resetLayoutStoreForTest()
-  if (originalLocalStorage) {
-    Object.defineProperty(globalThis, 'localStorage', originalLocalStorage)
-  } else {
-    Reflect.deleteProperty(globalThis, 'localStorage')
-  }
+  restoreLocalStorage?.()
+  restoreLocalStorage = null
 })
 
 describe('LayoutStore (vela:layout:v1)', () => {

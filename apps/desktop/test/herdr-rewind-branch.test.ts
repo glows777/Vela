@@ -1,13 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { requireHerdrEngineAdapter } from '../src/main/herdr/adapters/registry.ts'
 import {
@@ -42,13 +35,28 @@ import {
   HERDR_SPACE_LABEL,
   HERDR_TITLE_LABEL,
   type HerdrRunInput,
-  type HerdrSnapshot,
   type HerdrTerminal,
 } from '../src/shared/herdr.ts'
 import { defaultReadyScreenForEngine } from './herdr-fake-core.ts'
-import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import {
+  createTempDirTracker,
+  makeLocalSpaceDocs,
+  makeSnapshot,
+} from './support/fixtures.ts'
+import {
+  initRewindGitRepo,
+  makeRewindTerminal,
+  writeAgyRewindFixture,
+  writeClaudeRewindFixture,
+  writeCodexRewindFixture,
+  writePiRewindFixture,
+} from './support/herdr-rewind-helpers.ts'
 
-const tempDirs: string[] = []
+const dirs = createTempDirTracker()
+const makeTempDir = (prefix: string) => dirs.makeTempDir(prefix)
+const createGitRepo = () =>
+  initRewindGitRepo(makeTempDir('vela-herdr-rw-repo-'))
+const makeTerminal = makeRewindTerminal
 
 const discoverBytePoints = (
   engine: 'claude' | 'codex' | 'pi' | 'agy',
@@ -64,60 +72,29 @@ const discoverBytePoints = (
     idMode: 'byte',
   })
 
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
-}
+const makeMapTranscriptService = (bindings: Map<string, SessionBinding>) => ({
+  resolveActiveBinding: async (address: string) => {
+    const binding = bindings.get(address)
+    return binding ? { binding } : null
+  },
+  notifySent: () => {},
+})
 
-function git(cwd: string, args: string[]): string {
-  return execFileSync('git', args, {
-    cwd,
-    encoding: 'utf8',
-    env: {
-      ...process.env,
-      GIT_AUTHOR_NAME: 'Test User',
-      GIT_AUTHOR_EMAIL: 'test@example.com',
-      GIT_COMMITTER_NAME: 'Test User',
-      GIT_COMMITTER_EMAIL: 'test@example.com',
-      GIT_TERMINAL_PROMPT: '0',
+const makeSingleClaudeTranscriptService = (
+  sessionId: string,
+  path: string,
+) => ({
+  resolveActiveBinding: async () => ({
+    binding: {
+      kind: 'file' as const,
+      engine: 'claude' as const,
+      sessionId,
+      path,
+      source: 'pid' as const,
     },
-  }).trim()
-}
-
-function createGitRepo(): string {
-  const repo = makeTempDir('vela-herdr-rw-repo-')
-  git(repo, ['init', '-q', '-b', 'main'])
-  writeFileSync(join(repo, 'app.ts'), 'export const version = 1\n', 'utf8')
-  git(repo, ['add', '.'])
-  git(repo, ['commit', '-q', '-m', 'init'])
-  return repo
-}
-
-function makeTerminal(
-  address: string,
-  engine: string,
-  cwd: string,
-  overrides: Partial<HerdrTerminal> = {},
-): HerdrTerminal {
-  const now = Date.UTC(2026, 11, 20, 12, 0, 0)
-  return makeBaseTerminal({
-    address,
-    machine: null,
-    engine,
-    title: `${engine} session`,
-    labels: { [HERDR_SPACE_LABEL]: 'sp-1' },
-    argv: [engine],
-    cwd,
-    created_ms: now - 60_000,
-    pid: 3100,
-    turn: 2,
-    status: { state: 'done', app: engine },
-    status_ms: now - 1_000,
-    identity: `id-${address}`,
-    ...overrides,
-  })
-}
+  }),
+  notifySent: () => {},
+})
 
 function createFakeClient(initialTerminals: HerdrTerminal[]) {
   let terminals = initialTerminals.map((t) => ({ ...t }))
@@ -151,72 +128,51 @@ function createFakeClient(initialTerminals: HerdrTerminal[]) {
   })
   let onKeysHandler: ((a: string, k: string[]) => Promise<void> | void) | null =
     null
-
-  const snapshot = (): HerdrSnapshot => ({
-    connection: 'connected',
-    socketPath: '/tmp/herdr-test.sock',
-    version: '0.1.24',
-    coreName: 'default',
-    features: ['automatic_input'],
-    herdrAppAvailable: false,
-    sessionTitles: {},
-    machines: [],
-    templates: [],
-    docs: {
-      '': {
-        machine: null,
-        version: 1,
-        spaces: [
-          {
-            id: 'sp-1',
-            name: 'workspace',
-            folder: initialTerminals[0]?.cwd ?? '/tmp',
-            tabs: [
-              {
-                id: 'tab-1',
-                name: 'main',
-                terminals: terminals.map((t) => t.address),
-              },
-            ],
-          },
-        ],
-      },
-    },
-    terminals,
-  })
+  const patch = (addr: string, fn: (t: HerdrTerminal) => HerdrTerminal) => {
+    terminals = terminals.map((t) => (t.address === addr ? fn(t) : t))
+    return terminals.find((t) => t.address === addr)!
+  }
+  const noop = () => {}
 
   const client: HerdrRewindClient & {
     setFailSend: (count: number, message?: string) => void
     setFailRunOnce: (value: boolean) => void
     setKeepWorkingOnInterrupt: (value: boolean) => void
     setTerminalStatus: (address: string, state: string) => void
-    setReadScreen: (
-      fn: (address: string) => Promise<{
-        text: string
-        complete: boolean
-        how: string
-        why: string | null
-      }>,
-    ) => void
+    setReadScreen: (fn: NonNullable<HerdrRewindClient['readScreen']>) => void
     setOnKeys: (
       fn: ((address: string, keys: string[]) => Promise<void> | void) | null,
     ) => void
   } = {
-    getSnapshot: snapshot,
+    getSnapshot: () =>
+      makeSnapshot(terminals, {
+        socketPath: '/tmp/herdr-test.sock',
+        coreName: 'default',
+        docs: makeLocalSpaceDocs(
+          terminals.map((t) => t.address),
+          {
+            spaceId: 'sp-1',
+            spaceName: 'workspace',
+            folder: initialTerminals[0]?.cwd ?? '/tmp',
+            tabId: 'tab-1',
+            tabName: 'main',
+          },
+        ),
+      }),
     run: async (input) => {
       runCalls.push(input)
       if (failRunOnce) {
         failRunOnce = false
         throw new Error('simulated spawn failure')
       }
-      const addr = `t-spawned-${seq++}`
-      const engine = input.argv[0] ?? 'claude'
-      const spawned = makeTerminal(addr, engine, input.cwd ?? '/tmp', {
-        argv: [...input.argv],
-        labels: { ...(input.labels ?? {}) },
-      })
-      terminals = [...terminals, spawned]
-      return spawned
+      const next = makeTerminal(
+        `t-spawned-${seq++}`,
+        input.argv[0] ?? 'claude',
+        input.cwd ?? '/tmp',
+        { argv: [...input.argv], labels: { ...(input.labels ?? {}) } },
+      )
+      terminals.push(next)
+      return next
     },
     get: async (addr) => {
       const found = terminals.find((t) => t.address === addr)
@@ -225,10 +181,7 @@ function createFakeClient(initialTerminals: HerdrTerminal[]) {
     },
     kill: async (addr) => {
       killed.push(addr)
-      terminals = terminals.map((t) =>
-        t.address === addr ? { ...t, state: 'finished' } : t,
-      )
-      return terminals.find((t) => t.address === addr)!
+      return patch(addr, (t) => ({ ...t, state: 'finished' }))
     },
     rm: async (addr) => {
       removed.push(addr)
@@ -237,11 +190,7 @@ function createFakeClient(initialTerminals: HerdrTerminal[]) {
     interrupt: async (addr) => {
       interrupted.push(addr)
       if (!keepWorkingOnInterrupt) {
-        terminals = terminals.map((t) =>
-          t.address === addr
-            ? { ...t, status: { state: 'done', app: t.engine } }
-            : t,
-        )
+        patch(addr, (t) => ({ ...t, status: { state: 'done', app: t.engine } }))
       }
       return { outcome: 'sent', key: 'ctrl+c' }
     },
@@ -251,10 +200,7 @@ function createFakeClient(initialTerminals: HerdrTerminal[]) {
     },
     send: async (terminal, text) => {
       sendCalls.push({ terminal, text })
-      if (failSendCount > 0) {
-        failSendCount--
-        throw new Error(failSendError)
-      }
+      if (failSendCount-- > 0) throw new Error(failSendError)
       return { turn: 3, started: true, status: 'working' }
     },
     keys: async (terminal, keys) => {
@@ -262,26 +208,22 @@ function createFakeClient(initialTerminals: HerdrTerminal[]) {
       await onKeysHandler?.(terminal, keys)
       return { turn: 3, status: 'idle' }
     },
-    attach: async (opts) => {
-      const found =
-        terminals.find((t) => t.address === opts.terminal) ?? terminals[0]!
-      return {
-        terminal: found,
-        automaticInput: true,
-        resizeNotifications: false,
-        write: (data) => {
-          const text =
-            typeof data === 'string' ? data : Buffer.from(data).toString('utf8')
-          attachWrites.push({ terminal: opts.terminal, data: text })
-        },
-        resize: () => {},
-        focus: () => {},
-        ack: () => {},
-        flush: () => {},
-        close: async () => {},
-      }
-    },
-    readScreen: async (address) => readScreenHandler(address),
+    attach: async ({ terminal }) => ({
+      terminal: terminals.find((t) => t.address === terminal) ?? terminals[0]!,
+      automaticInput: true,
+      resizeNotifications: false,
+      write: (data) => {
+        const text =
+          typeof data === 'string' ? data : Buffer.from(data).toString('utf8')
+        attachWrites.push({ terminal, data: text })
+      },
+      resize: noop,
+      focus: noop,
+      ack: noop,
+      flush: noop,
+      close: async () => {},
+    }),
+    readScreen: (address) => readScreenHandler(address),
     setFailSend: (count, message = 'not ready') => {
       failSendCount = count
       failSendError = message
@@ -293,9 +235,7 @@ function createFakeClient(initialTerminals: HerdrTerminal[]) {
       keepWorkingOnInterrupt = value
     },
     setTerminalStatus: (address, state) => {
-      terminals = terminals.map((t) =>
-        t.address === address ? { ...t, status: { state, app: t.engine } } : t,
-      )
+      patch(address, (t) => ({ ...t, status: { state, app: t.engine } }))
     },
     setReadScreen: (fn) => {
       readScreenHandler = fn
@@ -318,247 +258,22 @@ function createFakeClient(initialTerminals: HerdrTerminal[]) {
   }
 }
 
-function writeClaudeTranscript(homeDir: string, sessionId: string) {
-  const dir = join(homeDir, '.claude', 'projects', '-tmp-repo')
-  mkdirSync(dir, { recursive: true })
-  const path = join(dir, `${sessionId}.jsonl`)
-  const lines = [
-    JSON.stringify({
-      type: 'user',
-      uuid: 'u-1',
-      sessionId,
-      timestamp: '2026-12-20T10:00:00.000Z',
-      message: { role: 'user', content: 'First prompt' },
-    }),
-    JSON.stringify({
-      type: 'assistant',
-      uuid: 'a-1',
-      sessionId,
-      timestamp: '2026-12-20T10:00:10.000Z',
-      message: {
-        id: 'msg_1',
-        role: 'assistant',
-        content: [{ type: 'text', text: 'First answer' }],
-      },
-    }),
-    JSON.stringify({
-      type: 'file-history-snapshot',
-      messageId: 'u-2',
-      snapshot: { messageId: 'u-2', trackedFileBackups: {} },
-    }),
-    JSON.stringify({
-      type: 'queue-operation',
-      operation: 'enqueue',
-    }),
-    JSON.stringify({
-      type: 'user',
-      uuid: 'u-2',
-      sessionId,
-      timestamp: '2026-12-20T10:01:00.000Z',
-      message: { role: 'user', content: 'Second prompt' },
-    }),
-    JSON.stringify({
-      type: 'assistant',
-      uuid: 'a-2',
-      sessionId,
-      timestamp: '2026-12-20T10:01:10.000Z',
-      message: {
-        id: 'msg_2',
-        role: 'assistant',
-        content: [{ type: 'text', text: 'Second answer' }],
-      },
-    }),
-  ]
-  writeFileSync(path, `${lines.join('\n')}\n`, 'utf8')
-  return path
-}
-
-function writeCodexTranscript(homeDir: string, sessionId: string) {
-  const dir = join(homeDir, '.codex', 'sessions', '2026', '12', '20')
-  mkdirSync(dir, { recursive: true })
-  const path = join(dir, `rollout-2026-12-20T10-00-00-${sessionId}.jsonl`)
-  const lines = [
-    JSON.stringify({
-      type: 'session_meta',
-      timestamp: '2026-12-20T10:00:00.000Z',
-      payload: { id: sessionId, cwd: '/tmp/repo' },
-    }),
-    JSON.stringify({
-      type: 'event_msg',
-      timestamp: '2026-12-20T10:00:01.000Z',
-      payload: { type: 'task_started' },
-    }),
-    JSON.stringify({
-      type: 'event_msg',
-      timestamp: '2026-12-20T10:00:02.000Z',
-      payload: { type: 'user_message', message: 'Codex turn 1' },
-    }),
-    JSON.stringify({
-      type: 'response_item',
-      timestamp: '2026-12-20T10:00:05.000Z',
-      payload: {
-        type: 'message',
-        role: 'assistant',
-        content: [{ type: 'output_text', text: 'Codex reply 1' }],
-      },
-    }),
-    JSON.stringify({
-      type: 'event_msg',
-      timestamp: '2026-12-20T10:01:00.000Z',
-      payload: { type: 'task_started' },
-    }),
-    JSON.stringify({
-      type: 'event_msg',
-      timestamp: '2026-12-20T10:01:01.000Z',
-      payload: { type: 'user_message', message: 'Codex turn 2' },
-    }),
-    JSON.stringify({
-      type: 'response_item',
-      timestamp: '2026-12-20T10:01:05.000Z',
-      payload: {
-        type: 'message',
-        role: 'assistant',
-        content: [{ type: 'output_text', text: 'Codex reply 2' }],
-      },
-    }),
-  ]
-  writeFileSync(path, `${lines.join('\n')}\n`, 'utf8')
-  return path
-}
-
-function writePiTranscript(homeDir: string, sessionId: string) {
-  const dir = join(homeDir, '.pi', 'agent', 'sessions', '--tmp-repo--')
-  mkdirSync(dir, { recursive: true })
-  const path = join(dir, `2026-12-20T10-00-00-000Z_${sessionId}.jsonl`)
-  const lines = [
-    JSON.stringify({
-      type: 'session',
-      version: 3,
-      id: sessionId,
-      timestamp: '2026-12-20T10:00:00.000Z',
-      cwd: '/tmp/repo',
-    }),
-    JSON.stringify({
-      type: 'message',
-      id: 'e1',
-      parentId: null,
-      timestamp: '2026-12-20T10:00:01.000Z',
-      message: { role: 'user', content: 'Pi turn 1' },
-    }),
-    JSON.stringify({
-      type: 'message',
-      id: 'e2',
-      parentId: 'e1',
-      timestamp: '2026-12-20T10:00:05.000Z',
-      message: {
-        role: 'assistant',
-        content: [{ type: 'text', text: 'Pi reply 1' }],
-      },
-    }),
-    // Abandoned sibling branch off e1 must NOT leak into forked ancestor chain of e3.
-    JSON.stringify({
-      type: 'message',
-      id: 'e-sibling',
-      parentId: 'e1',
-      timestamp: '2026-12-20T10:00:06.000Z',
-      message: { role: 'user', content: 'Abandoned branch' },
-    }),
-    JSON.stringify({
-      type: 'message',
-      id: 'e3',
-      parentId: 'e2',
-      timestamp: '2026-12-20T10:01:00.000Z',
-      message: { role: 'user', content: 'Pi turn 2' },
-    }),
-    JSON.stringify({
-      type: 'message',
-      id: 'e4',
-      parentId: 'e3',
-      timestamp: '2026-12-20T10:01:05.000Z',
-      message: {
-        role: 'assistant',
-        content: [{ type: 'text', text: 'Pi reply 2' }],
-      },
-    }),
-  ]
-  writeFileSync(path, `${lines.join('\n')}\n`, 'utf8')
-  return path
-}
-
-function writeAgyTranscript(
+const writeClaudeTranscript = (homeDir: string, sessionId: string) =>
+  writeClaudeRewindFixture(homeDir, sessionId, { withPrePromptMeta: true }).abs
+const writeCodexTranscript = (homeDir: string, sessionId: string) =>
+  writeCodexRewindFixture(homeDir, sessionId).abs
+const writePiTranscript = (homeDir: string, sessionId: string) =>
+  writePiRewindFixture(homeDir, sessionId, {
+    abandonedSibling: { id: 'e-sibling', content: 'Abandoned branch' },
+  }).abs
+const writeAgyTranscript = (
   homeDir: string,
   sessionId: string,
   options?: { withAbandonedBranch?: boolean },
-) {
-  const dir = join(
-    homeDir,
-    '.gemini',
-    'antigravity-cli',
-    'brain',
-    sessionId,
-    '.system_generated',
-    'logs',
-  )
-  mkdirSync(dir, { recursive: true })
-  const path = join(dir, 'transcript.jsonl')
-  const lines = [
-    JSON.stringify({
-      type: 'USER_INPUT',
-      step_index: 1,
-      status: 'DONE',
-      created_at: '2026-12-20T10:00:00.000Z',
-      content: '<USER_REQUEST>Agy turn 1</USER_REQUEST>',
-    }),
-    JSON.stringify({
-      type: 'PLANNER_RESPONSE',
-      step_index: 2,
-      status: 'DONE',
-      created_at: '2026-12-20T10:00:10.000Z',
-      content: 'Agy reply 1',
-    }),
-    ...(options?.withAbandonedBranch
-      ? [
-          JSON.stringify({
-            type: 'USER_INPUT',
-            step_index: 3,
-            status: 'DONE',
-            created_at: '2026-12-20T10:00:20.000Z',
-            content: '<USER_REQUEST>Abandoned branch prompt</USER_REQUEST>',
-          }),
-          JSON.stringify({
-            type: 'PLANNER_RESPONSE',
-            step_index: 4,
-            status: 'DONE',
-            created_at: '2026-12-20T10:00:25.000Z',
-            content: 'Abandoned reply',
-          }),
-        ]
-      : []),
-    JSON.stringify({
-      type: 'USER_INPUT',
-      step_index: 3,
-      status: 'DONE',
-      created_at: '2026-12-20T10:01:00.000Z',
-      content:
-        '<USER_REQUEST>Agy turn 2 edit app.ts</USER_REQUEST>\n<ADDITIONAL_METADATA>ignored</ADDITIONAL_METADATA>',
-    }),
-    JSON.stringify({
-      type: 'PLANNER_RESPONSE',
-      step_index: 4,
-      status: 'DONE',
-      created_at: '2026-12-20T10:01:10.000Z',
-      content: 'Agy reply 2',
-    }),
-  ]
-  writeFileSync(path, `${lines.join('\n')}\n`, 'utf8')
-  return path
-}
+) => writeAgyRewindFixture(homeDir, sessionId, options).abs
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!
-    rmSync(dir, { recursive: true, force: true })
-  }
+  dirs.cleanup()
 })
 
 describe('rewind-fork JSONL discovery & forking', () => {
@@ -804,49 +519,45 @@ describe('HerdrRewindService & branchHerdrSession', () => {
       position: 'before' | 'at'
     }> = []
 
-    const transcriptService = {
-      resolveActiveBinding: async (address: string) => {
-        const binding = bindings.get(address)
-        return binding ? { binding } : null
+    const transcriptService = makeMapTranscriptService(bindings)
+
+    const velaMessages = (r1: string, r2: string): Message[] => [
+      {
+        id: 'vu1',
+        sessionId: 'vela-sess-1',
+        role: 'user',
+        text: 'Vela turn 1',
+        createdAt: '2026-12-20T10:00:00.000Z',
       },
-      notifySent: () => {},
-    }
+      {
+        id: 'va1',
+        sessionId: 'vela-sess-1',
+        role: 'assistant',
+        text: r1,
+        createdAt: '2026-12-20T10:00:10.000Z',
+      },
+      {
+        id: 'vu2',
+        sessionId: 'vela-sess-1',
+        role: 'user',
+        text: 'Vela turn 2',
+        createdAt: '2026-12-20T10:01:00.000Z',
+      },
+      {
+        id: 'va2',
+        sessionId: 'vela-sess-1',
+        role: 'assistant',
+        text: r2,
+        createdAt: '2026-12-20T10:01:10.000Z',
+      },
+    ]
 
     const service = new HerdrRewindService({
       client: fake.client,
       checkpoints,
       transcriptService,
       fetchVelaMessages: async () => ({
-        messages: [
-          {
-            id: 'vu1',
-            sessionId: 'vela-sess-1',
-            role: 'user',
-            text: 'Vela turn 1',
-            createdAt: '2026-12-20T10:00:00.000Z',
-          },
-          {
-            id: 'va1',
-            sessionId: 'vela-sess-1',
-            role: 'assistant',
-            text: 'Vela reply 1',
-            createdAt: '2026-12-20T10:00:10.000Z',
-          },
-          {
-            id: 'vu2',
-            sessionId: 'vela-sess-1',
-            role: 'user',
-            text: 'Vela turn 2',
-            createdAt: '2026-12-20T10:01:00.000Z',
-          },
-          {
-            id: 'va2',
-            sessionId: 'vela-sess-1',
-            role: 'assistant',
-            text: 'Vela reply 2',
-            createdAt: '2026-12-20T10:01:10.000Z',
-          },
-        ] satisfies Message[],
+        messages: velaMessages('Vela reply 1', 'Vela reply 2'),
       }),
       forkLocalVelaSession: async (input) => {
         velaForkCalls.push(input)
@@ -946,36 +657,7 @@ describe('HerdrRewindService & branchHerdrSession', () => {
       checkpoints,
       transcriptService,
       fetchVelaMessages: async () => ({
-        messages: [
-          {
-            id: 'vu1',
-            sessionId: 'vela-sess-1',
-            role: 'user',
-            text: 'Vela turn 1',
-            createdAt: '2026-12-20T10:00:00.000Z',
-          },
-          {
-            id: 'va1',
-            sessionId: 'vela-sess-1',
-            role: 'assistant',
-            text: 'Done 1',
-            createdAt: '2026-12-20T10:00:05.000Z',
-          },
-          {
-            id: 'vu2',
-            sessionId: 'vela-sess-1',
-            role: 'user',
-            text: 'Vela turn 2',
-            createdAt: '2026-12-20T10:01:00.000Z',
-          },
-          {
-            id: 'va2',
-            sessionId: 'vela-sess-1',
-            role: 'assistant',
-            text: 'Done 2',
-            createdAt: '2026-12-20T10:01:05.000Z',
-          },
-        ],
+        messages: velaMessages('Done 1', 'Done 2'),
       }),
       homeDir,
       sleep: async () => {},
@@ -1064,14 +746,11 @@ describe('HerdrRewindService & branchHerdrSession', () => {
 
   test('executeRewind(mode: both) leaves live terminal unharmed when code restore or spawn fails', async () => {
     const outer = makeTempDir('vela-herdr-fail-safe-')
-    const repo = join(outer, 'repo')
-    mkdirSync(repo, { recursive: true })
     const secret = join(outer, 'secret.txt')
     writeFileSync(secret, 'SECRET', 'utf8')
-    git(repo, ['init', '-q', '-b', 'main'])
-    writeFileSync(join(repo, 'app.ts'), 'export const v = 1\n', 'utf8')
-    git(repo, ['add', '.'])
-    git(repo, ['commit', '-q', '-m', 'init'])
+    const repo = initRewindGitRepo(join(outer, 'repo'), {
+      'app.ts': 'export const v = 1\n',
+    })
 
     const homeDir = makeTempDir('vela-herdr-fail-home-')
     const shadowDir = makeTempDir('vela-herdr-fail-shadow-')
@@ -1094,20 +773,18 @@ describe('HerdrRewindService & branchHerdrSession', () => {
     const service = new HerdrRewindService({
       client: fake.client,
       checkpoints,
-      transcriptService: {
-        resolveActiveBinding: async () => ({
-          binding: {
-            kind: 'file',
-            engine: 'claude',
-            sessionId: sid,
-            path: claudePath,
-            source: 'pid',
-          },
-        }),
-        notifySent: () => {},
-      },
+      transcriptService: makeSingleClaudeTranscriptService(sid, claudePath),
       homeDir,
     })
+
+    const assertLiveUnharmed = () => {
+      expect(fake.killed).toEqual([])
+      expect(fake.removed).toEqual([])
+      expect(
+        fake.client.getSnapshot().terminals.find((t) => t.address === 't-live')
+          ?.state,
+      ).toBe('live')
+    }
 
     const discovered = discoverBytePoints('claude', sid, claudePath, homeDir)
     clock = Date.parse('2026-12-20T10:05:00.000Z')
@@ -1118,12 +795,7 @@ describe('HerdrRewindService & branchHerdrSession', () => {
     })
     expect(failedRestore.ok).toBe(false)
     if (!failedRestore.ok) expect(failedRestore.code).toBe('unsafe_path')
-    expect(fake.killed).toEqual([])
-    expect(fake.removed).toEqual([])
-    expect(
-      fake.client.getSnapshot().terminals.find((t) => t.address === 't-live')
-        ?.state,
-    ).toBe('live')
+    assertLiveUnharmed()
 
     // Spawn failure on conversation rewind also leaves live terminal unharmed.
     fake.client.setFailRunOnce(true)
@@ -1133,12 +805,7 @@ describe('HerdrRewindService & branchHerdrSession', () => {
       mode: 'conversation',
     })
     expect(failedSpawn.ok).toBe(false)
-    expect(fake.killed).toEqual([])
-    expect(fake.removed).toEqual([])
-    expect(
-      fake.client.getSnapshot().terminals.find((t) => t.address === 't-live')
-        ?.state,
-    ).toBe('live')
+    assertLiveUnharmed()
   })
 
   test('rewindForResend stops working agent, leaves code untouched, uploads attachments, retries delivery, and falls back when non-git agy lacks chat-only picker', async () => {
@@ -1251,18 +918,7 @@ describe('HerdrRewindService & branchHerdrSession', () => {
     const service2 = new HerdrRewindService({
       client: fake2.client,
       checkpoints,
-      transcriptService: {
-        resolveActiveBinding: async () => ({
-          binding: {
-            kind: 'file',
-            engine: 'claude',
-            sessionId: sid,
-            path: claudePath,
-            source: 'pid',
-          },
-        }),
-        notifySent: () => {},
-      },
+      transcriptService: makeSingleClaudeTranscriptService(sid, claudePath),
       homeDir,
       sleep: async () => {},
       resendInitialSettleMs: 0,
@@ -1453,13 +1109,7 @@ describe('HerdrRewindService & branchHerdrSession', () => {
         },
       ],
     ])
-    const transcriptService = {
-      resolveActiveBinding: async (address: string) => {
-        const binding = bindings.get(address)
-        return binding ? { binding } : null
-      },
-      notifySent: () => {},
-    }
+    const transcriptService = makeMapTranscriptService(bindings)
 
     const service = new HerdrRewindService({
       client: fake.client,
@@ -1512,23 +1162,36 @@ describe('HerdrRewindService & branchHerdrSession', () => {
     let agyRevertsDiskOnConfirm = true
     const pickerRows = ['Agy turn 1', 'Agy turn 2 edit app.ts', '(current)']
 
-    fake.client.setOnKeys((_addr, keys) => {
-      if (keys.length === 1 && keys[0] === 'enter') {
-        if (!pickerOpen) {
-          pickerOpen = true
-          pickerCursor = 2
-        } else {
-          pickerOpen = false
-          if (agyRevertsDiskOnConfirm) {
-            writeFileSync(join(repo, 'app.ts'), 'export const version = 1\n')
+    const makePickerOnKeys = (opts?: { failTrailingCtrlU?: boolean }) => {
+      let confirmedEnterSeen = false
+      return (_addr: string, keys: string[]) => {
+        if (keys.length === 1 && keys[0] === 'enter') {
+          if (!pickerOpen) {
+            pickerOpen = true
+            pickerCursor = 2
+          } else {
+            pickerOpen = false
+            confirmedEnterSeen = true
+            if (agyRevertsDiskOnConfirm) {
+              writeFileSync(join(repo, 'app.ts'), 'export const version = 1\n')
+            }
           }
+        } else if (keys.every((k) => k === 'up') && pickerOpen) {
+          pickerCursor = Math.max(0, pickerCursor - keys.length)
+        } else if (keys.length === 1 && keys[0] === 'esc') {
+          pickerOpen = false
+        } else if (
+          opts?.failTrailingCtrlU &&
+          confirmedEnterSeen &&
+          keys.length === 1 &&
+          keys[0] === 'ctrl+u'
+        ) {
+          throw new Error('simulated transient ctrl+u failure')
         }
-      } else if (keys.every((k) => k === 'up') && pickerOpen) {
-        pickerCursor = Math.max(0, pickerCursor - keys.length)
-      } else if (keys.length === 1 && keys[0] === 'esc') {
-        pickerOpen = false
       }
-    })
+    }
+
+    fake.client.setOnKeys(makePickerOnKeys())
     fake.client.setReadScreen(async () => {
       if (!pickerOpen) {
         return { text: 'agy > ', complete: true, how: 'screen', why: null }
@@ -1592,32 +1255,7 @@ describe('HerdrRewindService & branchHerdrSession', () => {
       'utf8',
     )
     clock += 100
-    let confirmedEnterSeen = false
-    const prevOnKeys = (_addr: string, keys: string[]) => {
-      if (keys.length === 1 && keys[0] === 'enter') {
-        if (!pickerOpen) {
-          pickerOpen = true
-          pickerCursor = 2
-        } else {
-          pickerOpen = false
-          confirmedEnterSeen = true
-          if (agyRevertsDiskOnConfirm) {
-            writeFileSync(join(repo, 'app.ts'), 'export const version = 1\n')
-          }
-        }
-      } else if (keys.every((k) => k === 'up') && pickerOpen) {
-        pickerCursor = Math.max(0, pickerCursor - keys.length)
-      } else if (keys.length === 1 && keys[0] === 'esc') {
-        pickerOpen = false
-      } else if (
-        confirmedEnterSeen &&
-        keys.length === 1 &&
-        keys[0] === 'ctrl+u'
-      ) {
-        throw new Error('simulated transient ctrl+u failure')
-      }
-    }
-    fake.client.setOnKeys(prevOnKeys)
+    fake.client.setOnKeys(makePickerOnKeys({ failTrailingCtrlU: true }))
     const trailingErrRes = await service.executeRewind({
       terminal: 't-agy-git',
       messageId: gitNoCpInfo.points[1]!.id,
@@ -1627,25 +1265,8 @@ describe('HerdrRewindService & branchHerdrSession', () => {
     expect(readFileSync(join(repo, 'app.ts'), 'utf8')).toBe(
       'export const version = 2.5 // keep after trailing ctrl+u error\n',
     )
-    confirmedEnterSeen = false
     // Restore clean handler for remaining assertions.
-    fake.client.setOnKeys((_addr, keys) => {
-      if (keys.length === 1 && keys[0] === 'enter') {
-        if (!pickerOpen) {
-          pickerOpen = true
-          pickerCursor = 2
-        } else {
-          pickerOpen = false
-          if (agyRevertsDiskOnConfirm) {
-            writeFileSync(join(repo, 'app.ts'), 'export const version = 1\n')
-          }
-        }
-      } else if (keys.every((k) => k === 'up') && pickerOpen) {
-        pickerCursor = Math.max(0, pickerCursor - keys.length)
-      } else if (keys.length === 1 && keys[0] === 'esc') {
-        pickerOpen = false
-      }
-    })
+    fake.client.setOnKeys(makePickerOnKeys())
     writeFileSync(
       join(repo, 'app.ts'),
       'export const version = 2 // keep me\n',

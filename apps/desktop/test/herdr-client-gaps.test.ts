@@ -36,7 +36,10 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../src/shared/herdr.ts'
-import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import {
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+} from './support/fixtures.ts'
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
   return makeBaseTerminal({
@@ -56,14 +59,12 @@ function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
 }
 
 function makeSnapshot(terminals: HerdrTerminal[]): HerdrSnapshot {
-  return {
-    connection: 'connected',
+  return makeBaseSnapshot({
     socketPath: '/tmp/test.sock',
     version: '0.1.23',
     coreName: 'default',
     features: [],
     terminals,
-    machines: [],
     docs: {
       '': {
         machine: null,
@@ -90,10 +91,8 @@ function makeSnapshot(terminals: HerdrTerminal[]): HerdrSnapshot {
         ],
       },
     },
-    templates: [],
     herdrAppAvailable: true,
-    sessionTitles: {},
-  }
+  })
 }
 
 describe('Herdr sidebar sorting, status grouping, and attention navigation', () => {

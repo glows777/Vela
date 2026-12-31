@@ -1,27 +1,20 @@
 import { afterEach, describe, expect, it } from 'bun:test'
-import {
-  existsSync,
-  linkSync,
-  mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, linkSync, mkdirSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
   withReadonlySqliteFile,
   withReadonlyVelaDb,
 } from '../src/main/herdr/sqlite-ro.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 function seedSqliteDb(
@@ -44,9 +37,7 @@ function seedSqliteDb(
 }
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('withReadonlySqliteFile & withReadonlyVelaDb', () => {

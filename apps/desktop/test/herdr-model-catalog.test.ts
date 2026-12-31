@@ -32,26 +32,12 @@ import type {
   HerdrModelChoice,
   HerdrTerminal,
 } from '../src/shared/herdr.ts'
-import { makeTerminal } from './support/fixtures.ts'
+import { makeHerdrExecResult, makeTerminal } from './support/fixtures.ts'
 
 function makeExecResult(
   overrides: Partial<HerdrExecResult> = {},
 ): HerdrExecResult {
-  const stdout = overrides.stdout ?? ''
-  const stderr = overrides.stderr ?? ''
-  return {
-    stdout,
-    stderr,
-    stdoutBytes: Buffer.from(stdout, 'utf8'),
-    stderrBytes: Buffer.from(stderr, 'utf8'),
-    stdoutBase64: Buffer.from(stdout, 'utf8').toString('base64'),
-    stderrBase64: Buffer.from(stderr, 'utf8').toString('base64'),
-    code: overrides.code ?? 0,
-    signal: null,
-    truncated: false,
-    timed_out: overrides.timed_out ?? false,
-    ms: 12,
-  }
+  return makeHerdrExecResult(overrides)
 }
 
 describe('sortEfforts', () => {

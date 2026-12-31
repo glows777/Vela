@@ -1,19 +1,10 @@
-import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-} from 'node:fs'
+import { describe, expect, test } from 'bun:test'
+import { existsSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { createServer } from 'node:net'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { VELA_DESKTOP_HOST_CONTEXT } from '../../src/main/herdr/host-context.ts'
 import type { HerdrProjectTerminalReplacer } from '../../src/main/herdr/project-relaunch.ts'
-import { HerdrSleepService } from '../../src/main/herdr/sleep-service.ts'
-import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
+import type { HerdrSleepService } from '../../src/main/herdr/sleep-service.ts'
 import { attachProjectSessionBundleToArgv } from '../../src/main/projects/launcher-argv.ts'
 import {
   readProjectTurnState,
@@ -27,63 +18,24 @@ import {
   projectTurnStateLocation,
   snapshotProjectSessionBundleConfig,
 } from '../../src/main/projects/session-bundle.ts'
-import type {
-  HerdrRunInput,
-  HerdrSleepState,
-  HerdrSnapshot,
-  HerdrTerminal,
-} from '../../src/shared/herdr.ts'
+import type { HerdrTerminal } from '../../src/shared/herdr.ts'
+import { waitUntil as waitUntilCondition } from '../support/fixtures.ts'
+import { createFakeProjectHerdrHost } from '../support/project-herdr-host.ts'
+import {
+  createFakeHerdrSleepService,
+  createProjectsTestScope,
+  initProjectGitRepo,
+  trackWorktreeCleanup,
+} from './projects-test-helpers.ts'
 
-const tempDirs: string[] = []
-const cleanupCallbacks: Array<() => void | Promise<void>> = []
-
-afterEach(async () => {
-  const errors: unknown[] = []
-  for (const fn of cleanupCallbacks.splice(0).reverse()) {
-    try {
-      await fn()
-    } catch (error) {
-      errors.push(error)
-    }
-  }
-  for (const dir of tempDirs.splice(0)) {
-    try {
-      rmSync(dir, { recursive: true, force: true })
-    } catch (error) {
-      errors.push(error)
-    }
-  }
-  if (errors.length === 1) throw errors[0]
-  if (errors.length > 1) {
-    throw new AggregateError(
-      errors,
-      'v3-runtime-regressions teardown encountered multiple cleanup failures',
-    )
-  }
+const scope = createProjectsTestScope({
+  aggregateLabel:
+    'v3-runtime-regressions teardown encountered multiple cleanup failures',
 })
-
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
-}
+const { dirs, callbacks: cleanupCallbacks, makeTempDir } = scope
 
 function initGitRepo(name: string): string {
-  const dir = makeTempDir(`vela-p3-reg-repo-${name}-`)
-  execFileSync('git', ['init', '-b', 'main'], { cwd: dir, stdio: 'ignore' })
-  execFileSync('git', ['config', 'user.email', 'test@vela.dev'], {
-    cwd: dir,
-    stdio: 'ignore',
-  })
-  execFileSync('git', ['config', 'user.name', 'Vela Test'], {
-    cwd: dir,
-    stdio: 'ignore',
-  })
-  execFileSync('git', ['commit', '--allow-empty', '-m', 'init'], {
-    cwd: dir,
-    stdio: 'ignore',
-  })
-  return dir
+  return initProjectGitRepo(dirs, `vela-p3-reg-repo-${name}-`)
 }
 
 async function waitUntil(
@@ -91,14 +43,7 @@ async function waitUntil(
   label: string,
   timeoutMs = 3_000,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (predicate()) return
-    await Bun.sleep(15)
-  }
-  if (!predicate()) {
-    throw new Error(`Timed out waiting for: ${label}`)
-  }
+  return waitUntilCondition(predicate, label, timeoutMs, 25)
 }
 
 function createFakeHost(
@@ -109,97 +54,24 @@ function createFakeHost(
     failSend?: (address: string, text: string) => Error | null
   },
 ) {
-  let seq = 1
-  const terminals = new Map<string, HerdrTerminal>()
-  const snapshotListeners = new Set<(s: HerdrSnapshot) => void>()
-  const runInputsByAddr = new Map<string, HerdrRunInput>()
   const sent: Array<{ terminal: string; text: string }> = []
   const uploaded: Array<{ terminal: string; name: string; size: number }> = []
-  let sleepingMap: Record<string, HerdrSleepState> = {}
   let replacer: HerdrProjectTerminalReplacer | null = null
-  const worktreeService = new GitWorktreeService({ home })
 
-  const buildSnapshot = (): HerdrSnapshot => ({
-    connection: 'connected',
+  const base = createFakeProjectHerdrHost(home, {
     socketPath: '/tmp/v3-reg-hc.sock',
-    version: '0.1.23',
-    coreName: 'local',
-    features: [],
-    terminals: [...terminals.values()],
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
-    ...(Object.keys(sleepingMap).length > 0 ? { sleeping: sleepingMap } : {}),
+    pidBase: 7400,
+    initialStatus: { state: 'idle' },
   })
-
-  const emitSnapshot = () => {
-    const snap = buildSnapshot()
-    for (const listener of snapshotListeners) listener(snap)
-  }
-
   const client: ProjectRuntimeHerdrHost['client'] = {
-    getSnapshot: buildSnapshot,
-    async run(input: HerdrRunInput): Promise<HerdrTerminal> {
-      const address = `t${seq++}`
-      const term: HerdrTerminal = {
-        address,
-        machine: input.on ?? null,
-        engine: input.argv?.[0] ?? 'claude',
-        name: input.name ?? null,
-        title: input.name ?? '',
-        labels: { ...(input.labels ?? {}) },
-        argv: [...(input.argv ?? [])],
-        cwd: input.cwd ?? '',
-        state: 'live',
-        created_ms: Date.now(),
-        finished_ms: null,
-        pid: 7400 + seq,
-        parent: null,
-        cols: 120,
-        rows: 40,
-        keep: input.keep === true,
-        reason: null,
-        exit_code: null,
-        signal: null,
-        turn: 0,
-        reported: false,
-        status: { state: 'idle' },
-        status_ms: Date.now(),
-        records: {},
-        foreground: null,
-        first_message: null,
-        template: null,
-        identity: '',
-      }
-      terminals.set(address, term)
-      runInputsByAddr.set(address, input)
-      emitSnapshot()
-      return term
-    },
-    async get(address: string) {
-      const found = terminals.get(address)
-      if (!found) throw new Error(`Terminal not found: ${address}`)
-      return found
-    },
-    async label(address: string, labels: Record<string, string>) {
-      const cur = terminals.get(address)
-      if (!cur) throw new Error(`Terminal not found: ${address}`)
-      const updated = { ...cur, labels: { ...cur.labels, ...labels } }
-      terminals.set(address, updated)
-      emitSnapshot()
-      return updated
-    },
+    ...base.client,
     async send(address: string, text: string) {
       const failErr = opts?.failSend?.(address, text)
       if (failErr) throw failErr
       sent.push({ terminal: address, text })
-      const cur = terminals.get(address)
-      if (cur) {
-        terminals.set(address, { ...cur, turn: cur.turn + 1 })
-      }
-      return { ok: true }
+      const cur = base.terminals.get(address)
+      if (cur) base.terminals.set(address, { ...cur, turn: cur.turn + 1 })
+      return { ok: true } as never
     },
     async put(address: string, name: string, dataBase64: string) {
       const bytes = Buffer.from(dataBase64, 'base64')
@@ -210,33 +82,16 @@ function createFakeHost(
         size: bytes.length,
       }
     },
-    async kill(address: string) {
-      const cur = terminals.get(address)
-      if (!cur) throw new Error(`Terminal not found: ${address}`)
-      const finished: HerdrTerminal = {
-        ...cur,
-        state: 'finished',
-        exit_code: 0,
-        finished_ms: Date.now(),
-      }
-      terminals.set(address, finished)
-      emitSnapshot()
-      return finished
-    },
-    async rm(address: string) {
-      terminals.delete(address)
-      emitSnapshot()
-    },
     async keys(address: string, keys: string[]) {
-      const cur = terminals.get(address)
+      const cur = base.terminals.get(address)
       if (cur && keys.some((k) => k === 'ctrl+c' || k === 'ctrl+d')) {
-        terminals.set(address, {
+        base.terminals.set(address, {
           ...cur,
           state: 'finished',
           exit_code: 0,
           finished_ms: Date.now(),
         })
-        emitSnapshot()
+        base.emitSnapshot()
       }
       return { ok: true }
     },
@@ -244,107 +99,75 @@ function createFakeHost(
 
   let sleepService: HerdrSleepService | undefined
   if (opts?.withSleepService) {
-    sleepService = new HerdrSleepService({
-      client: {
-        getSnapshot: buildSnapshot,
-        get: client.get,
-        kill: async (addr: string) => {
-          await client.kill!(addr)
-        },
-        rm: async (addr: string) => {
-          await client.rm!(addr)
-        },
-        run: (input: HerdrRunInput) => client.run(input),
-        label: (addr: string, labels: Record<string, string>) =>
-          client.label(addr, labels),
-        keys: async (addr: string) => {
-          const cur = terminals.get(addr)
-          if (cur) {
-            terminals.set(addr, {
-              ...cur,
-              state: 'finished',
-              exit_code: 0,
-              finished_ms: Date.now(),
-            })
-            emitSnapshot()
-          }
-          return { ok: true }
-        },
-        readScreen: async () => ({ text: '', lines: 40, cols: 120 }),
-        attach: async () => ({
-          automaticInput: true,
-          write() {},
-          resize() {},
-          async close() {},
-        }),
-        setSleeping(next: Readonly<Record<string, HerdrSleepState>>) {
-          sleepingMap = { ...next }
-          emitSnapshot()
-        },
-        setPtyHeadroom() {},
-      } as never,
-      stateDir: join(agentDir, 'sleep-state'),
-      homeDir: home,
-      launchTerminal: (input) => client.run(input),
-      sweepIntervalMs: 0,
-      pollMs: 5,
-      quitGraceMs: 50,
-      psRunner: async () => '',
+    sleepService = createFakeHerdrSleepService({
+      client,
+      terminals: base.terminals,
+      agentDir,
+      home,
+      setSleeping: base.setSleeping,
+      emitSnapshot: base.emitSnapshot,
     })
   }
 
   const host: ProjectRuntimeHerdrHost = {
+    ...base.host,
     client,
-    worktreeService,
     ...(sleepService ? { sleepService } : {}),
     setProjectTerminalReplacer: (fn) => {
       replacer = fn
-    },
-    subscribeSnapshot(listener) {
-      snapshotListeners.add(listener)
-      return () => {
-        snapshotListeners.delete(listener)
-      }
     },
   }
 
   return {
     host,
     sleepService,
-    terminals,
-    runInputsByAddr,
+    terminals: base.terminals,
+    runInputsByAddr: base.runInputsByAddr,
     sent,
     uploaded,
     getReplacer: () => replacer,
     updateTerminal(address: string, patch: Partial<HerdrTerminal>) {
-      const cur = terminals.get(address)
+      const cur = base.terminals.get(address)
       if (!cur) throw new Error(`Terminal not found: ${address}`)
-      terminals.set(address, { ...cur, ...patch })
-      emitSnapshot()
+      base.terminals.set(address, { ...cur, ...patch })
+      base.emitSnapshot()
     },
     dispose() {
       sleepService?.dispose()
+      base.dispose()
     },
   }
 }
 
+async function setupRegRuntime(
+  prefix: string,
+  opts?: {
+    hostOpts?: Parameters<typeof createFakeHost>[2]
+    runtimeOpts?: Partial<ConstructorParameters<typeof ProjectRuntime>[0]>
+    start?: boolean
+  },
+) {
+  const agentDir = makeTempDir(`vela-${prefix}-agent-`)
+  const home = makeTempDir(`vela-${prefix}-home-`)
+  const repo = initGitRepo(prefix)
+  const harness = createFakeHost(home, agentDir, opts?.hostOpts)
+  cleanupCallbacks.push(() => harness.dispose())
+  const runtime = new ProjectRuntime({
+    herdr: harness.host,
+    paths: { agentDir, env: {} },
+    launchOptions: { home, env: {} },
+    sleepPolicyOptions: { sweepIntervalMs: 0 },
+    routinePollIntervalMs: 0,
+    ...opts?.runtimeOpts,
+  })
+  cleanupCallbacks.push(() => runtime.dispose())
+  if (opts?.start !== false) await runtime.start()
+  return { agentDir, home, repo, harness, runtime }
+}
+
 describe('Projects v3 Slice 3 P1 adversarial regressions', () => {
   test('P1 #1: crashed Main/Thread, handoffMain, and killThread clear wakeScheduler.inFlight without deadlocking', async () => {
-    const agentDir = makeTempDir('vela-p1-1-agent-')
-    const home = makeTempDir('vela-p1-1-home-')
-    const repo = initGitRepo('p1-1')
-    const harness = createFakeHost(home, agentDir)
-    cleanupCallbacks.push(() => harness.dispose())
-
-    const runtime = new ProjectRuntime({
-      herdr: harness.host,
-      paths: { agentDir, env: {} },
-      launchOptions: { home, env: {} },
-      sleepPolicyOptions: { sweepIntervalMs: 0 },
-      routinePollIntervalMs: 0,
-    })
-    cleanupCallbacks.push(() => runtime.dispose())
-    await runtime.start()
+    const { repo, harness, runtime } = await setupRegRuntime('p1-1')
 
     const proj = await runtime.createProject({
       name: 'Deadlock Guard',
@@ -417,16 +240,11 @@ describe('Projects v3 Slice 3 P1 adversarial regressions', () => {
       repoId: 'r1',
       runSetupScript: false,
     })
-    cleanupCallbacks.push(async () => {
-      await harness.host.worktreeService
-        .removeWorktree({
-          machine: null,
-          worktreePath: worker.worktree.worktreePath,
-          deleteBranch: true,
-          force: true,
-        })
-        .catch(() => {})
-    })
+    trackWorktreeCleanup(
+      cleanupCallbacks,
+      harness.host.worktreeService,
+      worker.worktree.worktreePath,
+    )
     await runtime.sendThreadMessage(proj.slug, worker.thread.id, 'Start task')
     await waitUntil(
       () => harness.sent.some((s) => s.terminal === worker.terminal.address),
@@ -465,16 +283,11 @@ describe('Projects v3 Slice 3 P1 adversarial regressions', () => {
       repoId: 'r1',
       runSetupScript: false,
     })
-    cleanupCallbacks.push(async () => {
-      await harness.host.worktreeService
-        .removeWorktree({
-          machine: null,
-          worktreePath: worker2.worktree.worktreePath,
-          deleteBranch: true,
-          force: true,
-        })
-        .catch(() => {})
-    })
+    trackWorktreeCleanup(
+      cleanupCallbacks,
+      harness.host.worktreeService,
+      worker2.worktree.worktreePath,
+    )
     await runtime.sendThreadMessage(proj.slug, worker2.thread.id, 'Do work')
     await waitUntil(
       () =>
@@ -494,26 +307,14 @@ describe('Projects v3 Slice 3 P1 adversarial regressions', () => {
   })
 
   test('P1 #2: failed hc send rolls back turn-state.json cleanly via locked mutation', async () => {
-    const agentDir = makeTempDir('vela-p1-2-agent-')
-    const home = makeTempDir('vela-p1-2-home-')
-    const repo = initGitRepo('p1-2')
     let shouldFailSend = true
-    const harness = createFakeHost(home, agentDir, {
-      failSend: () =>
-        shouldFailSend ? new Error('EPIPE terminal died') : null,
+    const { agentDir, repo, harness, runtime } = await setupRegRuntime('p1-2', {
+      hostOpts: {
+        failSend: () =>
+          shouldFailSend ? new Error('EPIPE terminal died') : null,
+      },
+      runtimeOpts: { onBackgroundError: () => {} },
     })
-    cleanupCallbacks.push(() => harness.dispose())
-
-    const runtime = new ProjectRuntime({
-      herdr: harness.host,
-      paths: { agentDir, env: {} },
-      launchOptions: { home, env: {} },
-      sleepPolicyOptions: { sweepIntervalMs: 0 },
-      routinePollIntervalMs: 0,
-      onBackgroundError: () => {},
-    })
-    cleanupCallbacks.push(() => runtime.dispose())
-    await runtime.start()
 
     const proj = await runtime.createProject({
       name: 'Rollback Turn State',
@@ -735,16 +536,11 @@ describe('Projects v3 Slice 3 P1 adversarial regressions', () => {
       repoId: 'r1',
       runSetupScript: false,
     })
-    cleanupCallbacks.push(async () => {
-      await harness.host.worktreeService
-        .removeWorktree({
-          machine: null,
-          worktreePath: worker.worktree.worktreePath,
-          deleteBranch: true,
-          force: true,
-        })
-        .catch(() => {})
-    })
+    trackWorktreeCleanup(
+      cleanupCallbacks,
+      harness.host.worktreeService,
+      worker.worktree.worktreePath,
+    )
     const origClaudeMcp = readFileSync(
       worker.sessionBundle!.claudeMcpConfigFile!,
       'utf8',
@@ -959,21 +755,7 @@ describe('Projects v3 Slice 3 P1 adversarial regressions', () => {
   })
 
   test('Codex P1 #3: remote SSH worker completion wakes Coordinator via reconciler while local workers stay pure MCP', async () => {
-    const agentDir = makeTempDir('vela-codex-p1-3-agent-')
-    const home = makeTempDir('vela-codex-p1-3-home-')
-    const repo = initGitRepo('codex-p1-3')
-    const harness = createFakeHost(home, agentDir)
-    cleanupCallbacks.push(() => harness.dispose())
-
-    const runtime = new ProjectRuntime({
-      herdr: harness.host,
-      paths: { agentDir, env: {} },
-      launchOptions: { home, env: {} },
-      sleepPolicyOptions: { sweepIntervalMs: 0 },
-      routinePollIntervalMs: 0,
-    })
-    cleanupCallbacks.push(() => runtime.dispose())
-    await runtime.start()
+    const { repo, harness, runtime } = await setupRegRuntime('codex-p1-3')
 
     const proj = await runtime.createProject({
       name: 'Remote Completion',
@@ -1069,20 +851,9 @@ describe('Projects v3 Slice 3 P1 adversarial regressions', () => {
   })
 
   test('listMessages hydrates turnStatus, mid-turn Coordinator crash emits error, and sendMessage uploads attachments for live & cold-start terminals', async () => {
-    const agentDir = makeTempDir('vela-p3-status-agent-')
-    const home = makeTempDir('vela-p3-status-home-')
-    const repo = initGitRepo('p3-status')
-    const harness = createFakeHost(home, agentDir)
-    cleanupCallbacks.push(() => harness.dispose())
-
-    const runtime = new ProjectRuntime({
-      herdr: harness.host,
-      paths: { agentDir, env: {} },
-      launchOptions: { home, env: {} },
-      sleepPolicyOptions: { sweepIntervalMs: 0 },
-      routinePollIntervalMs: 0,
+    const { repo, harness, runtime } = await setupRegRuntime('p3-status', {
+      start: false,
     })
-    cleanupCallbacks.push(() => runtime.dispose())
     const turnEvents: Array<{ target: string; phase: string; error?: string }> =
       []
     const messageEvents: Array<{ id: string; paths: string[] }> = []

@@ -1,12 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createElement } from 'react'
@@ -46,6 +40,10 @@ import {
   type ProjectTurnStatus,
   STARTUP_BLOCKED_RECOVERING_REASON,
 } from '../../src/shared/projects.ts'
+import {
+  cleanupTrackedTempDirs,
+  waitUntil as waitUntilCondition,
+} from '../support/fixtures.ts'
 
 const CODEX_TRUST_DIALOG = [
   '  Folder access',
@@ -79,9 +77,7 @@ afterEach(async () => {
   setMainLocale('en')
   applyLocalePreference('en', undefined, false)
   while (cleanups.length > 0) await cleanups.pop()!()
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 function createControlledClock() {
@@ -135,14 +131,7 @@ async function waitUntil(
   timeoutMs = 15_000,
   stepMs = 100,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (await check()) return
-    await Bun.sleep(stepMs)
-  }
-  if (!(await check())) {
-    throw new Error(`Timed out after ${timeoutMs}ms waiting for: ${label}`)
-  }
+  return waitUntilCondition(check, label, timeoutMs, stepMs)
 }
 
 function renderBannerHtml(

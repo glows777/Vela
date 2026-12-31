@@ -1,6 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { HerdrClient } from '../src/main/herdr/client.ts'
 import {
@@ -22,33 +21,25 @@ import {
   type HerdrTerminal,
   type HerdrTranscriptState,
 } from '../src/shared/herdr.ts'
-import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import {
+  createTempDirTracker,
+  makeTerminal as makeBaseTerminal,
+  makeHerdrExecResult,
+  makeSnapshot,
+  waitUntil as waitUntilCondition,
+} from './support/fixtures.ts'
+import { makeFakeTranscriptClient as makeFakeClient } from './support/herdr-test-client.ts'
 
 const UUID_A = '11111111-2222-3333-4444-555555555555'
-const tempDirs: string[] = []
-function makeHome(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'vela-herdr-tsvc-'))
-  tempDirs.push(dir)
-  return dir
-}
+const dirs = createTempDirTracker()
+const makeHome = () => dirs.makeTempDir('vela-herdr-tsvc-')
 
 afterAll(() => {
-  for (const dir of tempDirs) rmSync(dir, { recursive: true, force: true })
+  dirs.cleanup()
 })
 
-async function waitUntil(
-  check: () => boolean,
-  label: string,
-  timeoutMs = 2_000,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (check()) return
-    await Bun.sleep(5)
-  }
-  if (check()) return
-  throw new Error(`Timed out waiting for: ${label}`)
-}
+const waitUntil = (check: () => boolean, label: string, timeoutMs = 2_000) =>
+  waitUntilCondition(check, label, timeoutMs, 25)
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
   return makeBaseTerminal({
@@ -75,83 +66,79 @@ function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
   })
 }
 
-function makeFakeClient(
-  initial: HerdrTerminal[],
-  files: Record<string, string>,
+const makeClaudeUserLine = (n: number) =>
+  `${JSON.stringify({
+    type: 'user',
+    uuid: `u${n}`,
+    timestamp: `2026-12-17T00:00:${String(n).padStart(2, '0')}Z`,
+    message: { role: 'user', content: `m${n}` },
+  })}\n`
+
+const makeAgyTranscript = (prompt: string, reply: string) =>
+  `${[
+    JSON.stringify({
+      type: 'USER_INPUT',
+      content: prompt,
+      timestamp: '2026-12-23T10:00:00.000Z',
+    }),
+    JSON.stringify({
+      type: 'PLANNER_RESPONSE',
+      content: reply,
+      created_at: '2026-12-23T10:00:01.000Z',
+    }),
+  ].join('\n')}\n`
+
+const makeRemoteAgyTerminal = (address: string, sessionId: string) =>
+  makeTerminal({
+    address,
+    machine: 'devbox',
+    engine: 'agy',
+    title: '',
+    cwd: '/home/bob/app',
+    pid: 100,
+    created_ms: Date.now(),
+    labels: {
+      [HERDR_GUI_LAUNCH_LABEL]: '1',
+      'vela.session': `agy:id:${sessionId}`,
+    },
+    argv: ['agy'],
+    foreground: {
+      pid: 200,
+      name: 'agy',
+      argv: ['agy'],
+      cwd: '/home/bob/app',
+    },
+    status: { state: 'idle', app: 'agy' },
+  })
+
+function readJsonlSlice(rows: string[], offset = 1, limit = 200) {
+  if (offset > rows.length) {
+    return {
+      text: '',
+      first: offset,
+      last: rows.length,
+      lines: rows.length,
+    }
+  }
+  const end = Math.min(rows.length, offset - 1 + limit)
+  return {
+    text: `${rows.slice(offset - 1, end).join('\n')}\n`,
+    first: offset,
+    last: end,
+    lines: rows.length,
+  }
+}
+
+function makeFakeSnapshot(
+  terminals: HerdrTerminal[],
+  extra: Partial<HerdrSnapshot> = {},
 ) {
-  let snapshot: HerdrSnapshot = {
-    connection: 'connected',
+  return makeSnapshot(terminals, {
     socketPath: '/tmp/fake.sock',
     version: '0.1.23',
-    coreName: 'local',
     features: [],
-    terminals: initial,
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
-  }
-  const listeners = new Set<(snap: HerdrSnapshot) => void>()
-  const readCalls: string[] = []
-
-  const client = {
-    getSnapshot: () => snapshot,
-    subscribe(listener: (snap: HerdrSnapshot) => void) {
-      listeners.add(listener)
-      return () => {
-        listeners.delete(listener)
-      }
-    },
-    async fileRead({
-      path: filePath,
-      offset = 1,
-      limit = 200,
-    }: {
-      path: string
-      offset?: number
-      limit?: number
-    }) {
-      readCalls.push(filePath)
-      const content = files[filePath] ?? ''
-      if (!content) return { text: '', first: 1, last: 0, lines: 0 }
-      const rows = (
-        content.endsWith('\n') ? content.slice(0, -1) : content
-      ).split('\n')
-      if (offset > rows.length) {
-        throw new Error(`offset ${offset}: the file has ${rows.length} lines`)
-      }
-      const end = Math.min(rows.length, offset + limit - 1)
-      return {
-        text: `${rows.slice(offset - 1, end).join('\n')}\n`,
-        first: offset,
-        last: end,
-        lines: rows.length,
-      }
-    },
-    async machineExec() {
-      return {
-        stdout: '',
-        stderr: '',
-        stdoutBytes: new Uint8Array(),
-        stderrBytes: new Uint8Array(),
-        stdoutBase64: '',
-        stderrBase64: '',
-        code: 1,
-        signal: null,
-        truncated: false,
-        timed_out: false,
-        ms: 1,
-      }
-    },
-  }
-
-  const pushTerminals = (terminals: HerdrTerminal[]) => {
-    snapshot = { ...snapshot, terminals }
-    for (const listener of listeners) listener(snapshot)
-  }
-
-  return { client, readCalls, pushTerminals }
+    ...extra,
+  })
 }
 
 describe('HerdrTranscriptService & IPC wiring', () => {
@@ -672,108 +659,50 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     let codexReady = false
     const codexRel = `.codex/sessions/2026/12/17/rollout-2026-12-17T00-00-00-${UUID_A}.jsonl`
     let velaReady = false
-    const snapshot: HerdrSnapshot = {
-      connection: 'connected',
-      socketPath: '/tmp/fake.sock',
-      version: '0.1.23',
-      coreName: 'local',
-      features: [],
-      terminals: [claudeTerm, piTerm, codexRemote, velaTerm],
-      machines: [],
-      docs: {},
-      templates: [],
-      herdrAppAvailable: false,
-      sessionTitles: {},
-    }
+    const baseFake = makeFakeClient(
+      [claudeTerm, piTerm, codexRemote, velaTerm],
+      files,
+      {
+        onMachineExec: ({ argv }) => {
+          if (argv?.[0] === 'printenv' && argv[1] === 'HOME') {
+            return makeHerdrExecResult({ stdout: '/home/bob\n', code: 0 })
+          }
+          if (
+            codexReady &&
+            argv?.[0] === 'sh' &&
+            argv[1] === '-c' &&
+            argv[3] === '_' &&
+            argv[4] === '888'
+          ) {
+            return makeHerdrExecResult({
+              stdout: `0100002\t/home/bob/${codexRel}\n`,
+              code: 0,
+            })
+          }
+          return makeHerdrExecResult({ code: 1 })
+        },
+      },
+    )
     const client = {
-      getSnapshot: () => snapshot,
-      subscribe: () => () => {},
+      ...baseFake.client,
       async label(terminal: string, labels: Record<string, string>) {
         labelWrites.push([terminal, labels])
         return codexRemote
       },
-      async fileRead({
-        path: filePath,
-        offset = 1,
-        limit = 200,
-      }: {
+      async fileRead(params: {
         path: string
         offset?: number
         limit?: number
       }) {
         readCount++
-        if (!(filePath in files)) {
+        if (!(params.path in files)) {
           const err = new Error(
-            `ENOENT: no such file or directory, open '${filePath}'`,
+            `ENOENT: no such file or directory, open '${params.path}'`,
           ) as NodeJS.ErrnoException
           err.code = 'ENOENT'
           throw err
         }
-        const content = files[filePath]!
-        const rows = (
-          content.endsWith('\n') ? content.slice(0, -1) : content
-        ).split('\n')
-        if (offset > rows.length) {
-          throw new Error(`offset ${offset}: the file has ${rows.length} lines`)
-        }
-        const end = Math.min(rows.length, offset + limit - 1)
-        return {
-          text: `${rows.slice(offset - 1, end).join('\n')}\n`,
-          first: offset,
-          last: end,
-          lines: rows.length,
-        }
-      },
-      async machineExec({ argv }: { argv?: string[] }) {
-        if (argv?.[0] === 'printenv' && argv[1] === 'HOME') {
-          return {
-            stdout: '/home/bob\n',
-            stderr: '',
-            stdoutBytes: new Uint8Array(),
-            stderrBytes: new Uint8Array(),
-            stdoutBase64: '',
-            stderrBase64: '',
-            code: 0,
-            signal: null,
-            truncated: false,
-            timed_out: false,
-            ms: 1,
-          }
-        }
-        if (
-          codexReady &&
-          argv?.[0] === 'sh' &&
-          argv[1] === '-c' &&
-          argv[3] === '_' &&
-          argv[4] === '888'
-        ) {
-          return {
-            stdout: `0100002\t/home/bob/${codexRel}\n`,
-            stderr: '',
-            stdoutBytes: new Uint8Array(),
-            stderrBytes: new Uint8Array(),
-            stdoutBase64: '',
-            stderrBase64: '',
-            code: 0,
-            signal: null,
-            truncated: false,
-            timed_out: false,
-            ms: 1,
-          }
-        }
-        return {
-          stdout: '',
-          stderr: '',
-          stdoutBytes: new Uint8Array(),
-          stderrBytes: new Uint8Array(),
-          stdoutBase64: '',
-          stderrBase64: '',
-          code: 1,
-          signal: null,
-          truncated: false,
-          timed_out: false,
-          ms: 1,
-        }
+        return baseFake.client.fileRead(params)
       },
     }
 
@@ -975,22 +904,19 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     })
     let raceExecCalls = 0
     let eaccesReadCalls = 0
-    const snapshot: HerdrSnapshot = {
-      connection: 'connected',
-      socketPath: '/tmp/fake.sock',
-      version: '0.1.23',
-      coreName: 'local',
-      features: [],
-      terminals: [raceTerm, lockedTerm],
-      machines: [],
-      docs: {},
-      templates: [],
-      herdrAppAvailable: false,
-      sessionTitles: {},
-    }
+    const baseFake = makeFakeClient(
+      [raceTerm, lockedTerm],
+      {},
+      {
+        onMachineExec: async () => {
+          raceExecCalls++
+          if (raceExecCalls === 1) await raceExecGate
+          return makeHerdrExecResult({ code: 1 })
+        },
+      },
+    )
     const client = {
-      getSnapshot: () => snapshot,
-      subscribe: () => () => {},
+      ...baseFake.client,
       async fileRead({ path: filePath }: { path: string }) {
         if (filePath === eaccesRel) {
           eaccesReadCalls++
@@ -1001,25 +927,6 @@ describe('HerdrTranscriptService & IPC wiring', () => {
           throw err
         }
         return { text: '', first: 1, last: 0, lines: 0 }
-      },
-      async machineExec() {
-        raceExecCalls++
-        if (raceExecCalls === 1) {
-          await raceExecGate
-        }
-        return {
-          stdout: '',
-          stderr: '',
-          stdoutBytes: new Uint8Array(),
-          stderrBytes: new Uint8Array(),
-          stdoutBase64: '',
-          stderrBase64: '',
-          code: 1,
-          signal: null,
-          truncated: false,
-          timed_out: false,
-          ms: 1,
-        }
       },
     }
 
@@ -1117,15 +1024,8 @@ describe('HerdrTranscriptService & IPC wiring', () => {
   test('silently prefetches strictly 1 earlier page after open and loadEarlier with zero extra reads on cache hit or hasEarlier=false', async () => {
     const home = makeHome()
     const rel = `.claude/projects/${encodeClaudeCwd('/workspace/app')}/${UUID_A}.jsonl`
-    const mkUser = (n: number) =>
-      `${JSON.stringify({
-        type: 'user',
-        uuid: `u${n}`,
-        timestamp: `2026-12-17T00:00:0${n}Z`,
-        message: { role: 'user', content: `m${n}` },
-      })}\n`
     const files: Record<string, string> = {
-      [rel]: [1, 2, 3, 4, 5, 6].map(mkUser).join(''),
+      [rel]: [1, 2, 3, 4, 5, 6].map(makeClaudeUserLine).join(''),
     }
     const term = makeTerminal({
       address: 'box/t-pre',
@@ -1135,63 +1035,19 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     })
 
     const readOps: Array<{ offset: number; limit: number }> = []
-    let snapshot: HerdrSnapshot = {
-      connection: 'connected',
-      socketPath: '/tmp/fake.sock',
-      version: '0.1.23',
-      coreName: 'local',
-      features: [],
-      terminals: [term],
-      machines: [],
-      docs: {},
-      templates: [],
-      herdrAppAvailable: false,
-      sessionTitles: {},
-    }
-    const listeners = new Set<(snap: HerdrSnapshot) => void>()
+    const fake = makeFakeClient([term], files)
     const client = {
-      getSnapshot: () => snapshot,
-      subscribe(listener: (snap: HerdrSnapshot) => void) {
-        listeners.add(listener)
-        return () => listeners.delete(listener)
-      },
-      async fileRead({
-        path: filePath,
-        offset = 1,
-        limit = 200,
-      }: {
+      ...fake.client,
+      async fileRead(params: {
         path: string
         offset?: number
         limit?: number
       }) {
-        readOps.push({ offset, limit })
-        const content = files[filePath] ?? ''
-        const rows = content.trimEnd().split('\n')
-        if (offset > rows.length) {
-          throw new Error(`offset ${offset}: the file has ${rows.length} lines`)
-        }
-        const end = Math.min(rows.length, offset + limit - 1)
-        return {
-          text: `${rows.slice(offset - 1, end).join('\n')}\n`,
-          first: offset,
-          last: end,
-          lines: rows.length,
-        }
-      },
-      async machineExec() {
-        return {
-          stdout: '',
-          stderr: '',
-          stdoutBytes: new Uint8Array(),
-          stderrBytes: new Uint8Array(),
-          stdoutBase64: '',
-          stderrBase64: '',
-          code: 1,
-          signal: null,
-          truncated: false,
-          timed_out: false,
-          ms: 1,
-        }
+        readOps.push({
+          offset: params.offset ?? 1,
+          limit: params.limit ?? 200,
+        })
+        return fake.client.fileRead(params)
       },
     }
 
@@ -1223,8 +1079,7 @@ describe('HerdrTranscriptService & IPC wiring', () => {
 
     // Subsequent EOF tail refresh neither leaks prefetched lines nor re-prefetches 3..4.
     const readsBeforeTurn2 = readOps.length
-    snapshot = { ...snapshot, terminals: [{ ...term, turn: 2 }] }
-    for (const listener of listeners) listener(snapshot)
+    fake.pushTerminals([{ ...term, turn: 2 }])
     await waitUntil(
       () => readOps.length > readsBeforeTurn2,
       'EOF tail refresh on turn 2',
@@ -1271,13 +1126,7 @@ describe('HerdrTranscriptService & IPC wiring', () => {
   test('single-flight deduplicates in-flight prefetch with concurrent loadEarlier and invalidates on unwatch, pause, reset, and dispose', async () => {
     const home = makeHome()
     const rel = `.claude/projects/${encodeClaudeCwd('/workspace/app')}/${UUID_A}.jsonl`
-    const mkUser = (n: number) =>
-      `${JSON.stringify({
-        type: 'user',
-        uuid: `u${n}`,
-        timestamp: `2026-12-17T00:00:0${n}Z`,
-        message: { role: 'user', content: `m${n}` },
-      })}\n`
+    const mkUser = makeClaudeUserLine
     const files: Record<string, string> = {
       [rel]: [1, 2, 3, 4, 5, 6].map(mkUser).join(''),
     }
@@ -1292,35 +1141,16 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     let gateOffset3 = true
     let failOffset1 = false
     const readOps: Array<{ offset: number; limit: number }> = []
-    let snapshot: HerdrSnapshot = {
-      connection: 'connected',
-      socketPath: '/tmp/fake.sock',
-      version: '0.1.23',
-      coreName: 'local',
-      features: [],
-      terminals: [term],
-      machines: [],
-      docs: {},
-      templates: [],
-      herdrAppAvailable: false,
-      sessionTitles: {},
-    }
-    const listeners = new Set<(snap: HerdrSnapshot) => void>()
+    const fake = makeFakeClient([term], files)
     const client = {
-      getSnapshot: () => snapshot,
-      subscribe(listener: (snap: HerdrSnapshot) => void) {
-        listeners.add(listener)
-        return () => listeners.delete(listener)
-      },
-      async fileRead({
-        path: filePath,
-        offset = 1,
-        limit = 200,
-      }: {
+      ...fake.client,
+      async fileRead(params: {
         path: string
         offset?: number
         limit?: number
       }) {
+        const offset = params.offset ?? 1
+        const limit = params.limit ?? 200
         readOps.push({ offset, limit })
         if (offset === 3 && limit === 2 && gateOffset3) {
           gateOffset3 = false
@@ -1331,33 +1161,7 @@ describe('HerdrTranscriptService & IPC wiring', () => {
         if (offset === 1 && limit === 2 && failOffset1) {
           throw new Error('SSH read failed')
         }
-        const content = files[filePath] ?? ''
-        const rows = content.trimEnd().split('\n')
-        if (offset > rows.length) {
-          throw new Error(`offset ${offset}: the file has ${rows.length} lines`)
-        }
-        const end = Math.min(rows.length, offset + limit - 1)
-        return {
-          text: `${rows.slice(offset - 1, end).join('\n')}\n`,
-          first: offset,
-          last: end,
-          lines: rows.length,
-        }
-      },
-      async machineExec() {
-        return {
-          stdout: '',
-          stderr: '',
-          stdoutBytes: new Uint8Array(),
-          stderrBytes: new Uint8Array(),
-          stdoutBase64: '',
-          stderrBase64: '',
-          code: 1,
-          signal: null,
-          truncated: false,
-          timed_out: false,
-          ms: 1,
-        }
+        return fake.client.fileRead(params)
       },
     }
 
@@ -1410,8 +1214,7 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     expect(offset1AttemptsAfterFail).toBe(1)
     for (const turn of [2, 3, 4]) {
       const readsBeforeTurn = readOps.length
-      snapshot = { ...snapshot, terminals: [{ ...term, turn }] }
-      for (const listener of listeners) listener(snapshot)
+      fake.pushTerminals([{ ...term, turn }])
       await waitUntil(
         () => readOps.length > readsBeforeTurn,
         `watched tail refresh for turn ${turn}`,
@@ -1479,8 +1282,7 @@ describe('HerdrTranscriptService & IPC wiring', () => {
       'service3 initial prefetch of lines 3..4',
     )
     files[rel] = [10, 11, 12, 13].map(mkUser).join('')
-    snapshot = { ...snapshot, terminals: [{ ...term, turn: 2 }] }
-    for (const listener of listeners) listener(snapshot)
+    fake.pushTerminals([{ ...term, turn: 2 }])
     await waitUntil(
       () =>
         service3Updates
@@ -1555,37 +1357,18 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     let releaseEarlierRead: (() => void) | null = null
     let gateTruncateProbe = false
     let releaseTruncateProbe: (() => void) | null = null
-    let snapshot: HerdrSnapshot = {
-      connection: 'connected',
-      socketPath: '/tmp/fake.sock',
-      version: '0.1.23',
-      coreName: 'local',
-      features: [],
-      terminals: [termA, termVela],
-      machines: [],
-      docs: {},
-      templates: [],
-      herdrAppAvailable: false,
-      sessionTitles: {},
-    }
-    const listeners = new Set<(snap: HerdrSnapshot) => void>()
+    const fake = makeFakeClient([termA, termVela], files)
     const client = {
-      getSnapshot: () => snapshot,
-      subscribe(listener: (snap: HerdrSnapshot) => void) {
-        listeners.add(listener)
-        return () => listeners.delete(listener)
-      },
-      async fileRead({
-        path: filePath,
-        offset = 1,
-        limit = 200,
-      }: {
+      ...fake.client,
+      async fileRead(params: {
         path: string
         offset?: number
         limit?: number
       }) {
+        const offset = params.offset ?? 1
+        const limit = params.limit ?? 200
         if (
-          filePath === relA &&
+          params.path === relA &&
           offset === 3 &&
           limit === 2 &&
           gateEarlierRead
@@ -1596,7 +1379,7 @@ describe('HerdrTranscriptService & IPC wiring', () => {
           })
         }
         if (
-          filePath === relA &&
+          params.path === relA &&
           offset === 1 &&
           limit === 1 &&
           gateTruncateProbe
@@ -1606,33 +1389,7 @@ describe('HerdrTranscriptService & IPC wiring', () => {
             releaseTruncateProbe = resolve
           })
         }
-        const content = files[filePath] ?? ''
-        const rows = content.trimEnd().split('\n')
-        if (offset > rows.length) {
-          throw new Error(`offset ${offset}: the file has ${rows.length} lines`)
-        }
-        const end = Math.min(rows.length, offset + limit - 1)
-        return {
-          text: `${rows.slice(offset - 1, end).join('\n')}\n`,
-          first: offset,
-          last: end,
-          lines: rows.length,
-        }
-      },
-      async machineExec() {
-        return {
-          stdout: '',
-          stderr: '',
-          stdoutBytes: new Uint8Array(),
-          stderrBytes: new Uint8Array(),
-          stdoutBase64: '',
-          stderrBase64: '',
-          code: 1,
-          signal: null,
-          truncated: false,
-          timed_out: false,
-          ms: 1,
-        }
+        return fake.client.fileRead(params)
       },
     }
 
@@ -1690,8 +1447,7 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     files[relA] = [20, 21, 22].map(mkUser).join('')
     gateTruncateProbe = true
     releaseTruncateProbe = null
-    snapshot = { ...snapshot, terminals: [{ ...termA, turn: 2 }, termVela] }
-    for (const listener of listeners) listener(snapshot)
+    fake.pushTerminals([{ ...termA, turn: 2 }, termVela])
     await waitUntil(
       () => releaseTruncateProbe !== null,
       'gated truncation probe',
@@ -1779,39 +1535,23 @@ describe('HerdrTranscriptService & IPC wiring', () => {
         cwd: '/home/bob/app',
       },
     })
-    let snapshot: HerdrSnapshot = {
-      connection: 'connected',
-      socketPath: '/tmp/fake.sock',
-      version: '0.1.23',
-      coreName: 'local',
-      features: [],
-      terminals: [term],
-      machines: [],
-      docs: {},
-      templates: [],
-      herdrAppAvailable: false,
-      sessionTitles: {},
-    }
-    const listeners = new Set<(snap: HerdrSnapshot) => void>()
     let execCalls = 0
     let fileReads = 0
     let completedTranscriptReads = 0
-    const client = {
-      getSnapshot: () => snapshot,
-      subscribe(listener: (snap: HerdrSnapshot) => void) {
-        listeners.add(listener)
-        return () => listeners.delete(listener)
+    const fake = makeFakeClient([term], files, {
+      onMachineExec: () => {
+        execCalls += 1
+        return makeHerdrExecResult({ code: 1 })
       },
-      async fileRead({
-        path: filePath,
-        offset = 1,
-        limit = 200,
-      }: {
+    })
+    const client = {
+      ...fake.client,
+      async fileRead(params: {
         path: string
         offset?: number
         limit?: number
       }) {
-        if (filePath === '.claude/sessions/4242.json') {
+        if (params.path === '.claude/sessions/4242.json') {
           execCalls += 1
           await Bun.sleep(15)
           fileReads += 1
@@ -1824,32 +1564,7 @@ describe('HerdrTranscriptService & IPC wiring', () => {
         await Bun.sleep(15)
         fileReads += 1
         completedTranscriptReads += 1
-        const content = files[filePath] ?? ''
-        if (!content) return { text: '', first: 1, last: 0, lines: 0 }
-        const rows = content.trimEnd().split('\n')
-        const end = Math.min(rows.length, offset + limit - 1)
-        return {
-          text: `${rows.slice(offset - 1, end).join('\n')}\n`,
-          first: offset,
-          last: end,
-          lines: rows.length,
-        }
-      },
-      async machineExec() {
-        execCalls += 1
-        return {
-          stdout: '',
-          stderr: '',
-          stdoutBytes: new Uint8Array(),
-          stderrBytes: new Uint8Array(),
-          stdoutBase64: '',
-          stderrBase64: '',
-          code: 1,
-          signal: null,
-          truncated: false,
-          timed_out: false,
-          ms: 1,
-        }
+        return fake.client.fileRead(params)
       },
     }
 
@@ -1884,8 +1599,7 @@ describe('HerdrTranscriptService & IPC wiring', () => {
 
       // Advancing turn forces binding re-probe cleanly.
       term = { ...term, turn: 2 }
-      snapshot = { ...snapshot, terminals: [term] }
-      for (const listener of listeners) listener(snapshot)
+      fake.pushTerminals([term])
       await waitUntil(
         () => execCalls > bindingProbesBeforePoll,
         'binding re-probe after turn change',
@@ -1933,37 +1647,21 @@ describe('HerdrTranscriptService & IPC wiring', () => {
       },
       status: { state: 'working', app: 'claude-code' },
     })
-    let snapshot: HerdrSnapshot = {
-      connection: 'connected',
-      socketPath: '/tmp/fake.sock',
-      version: '0.1.23',
-      coreName: 'local',
-      features: [],
-      terminals: [term],
-      machines: [],
-      docs: {},
-      templates: [],
-      herdrAppAvailable: false,
-      sessionTitles: {},
-    }
-    const listeners = new Set<(snap: HerdrSnapshot) => void>()
     let bindingProbes = 0
-    const client = {
-      getSnapshot: () => snapshot,
-      subscribe: (fn: (snap: HerdrSnapshot) => void) => {
-        listeners.add(fn)
-        return () => listeners.delete(fn)
+    const fake = makeFakeClient([term], files, {
+      onMachineExec: () => {
+        bindingProbes += 1
+        return makeHerdrExecResult({ code: 1 })
       },
-      async fileRead({
-        path: filePath,
-        offset = 1,
-        limit = 200,
-      }: {
+    })
+    const client = {
+      ...fake.client,
+      async fileRead(params: {
         path: string
         offset?: number
         limit?: number
       }) {
-        if (filePath === '.claude/sessions/4242.json') {
+        if (params.path === '.claude/sessions/4242.json') {
           bindingProbes += 1
           const text = JSON.stringify({
             sessionId: UUID_A,
@@ -1971,32 +1669,7 @@ describe('HerdrTranscriptService & IPC wiring', () => {
           })
           return { text: `${text}\n`, first: 1, last: 1, lines: 1 }
         }
-        const content = files[filePath] ?? ''
-        if (!content) return { text: '', first: 1, last: 0, lines: 0 }
-        const rows = content.trimEnd().split('\n')
-        const end = Math.min(rows.length, offset + limit - 1)
-        return {
-          text: `${rows.slice(offset - 1, end).join('\n')}\n`,
-          first: offset,
-          last: end,
-          lines: rows.length,
-        }
-      },
-      async machineExec() {
-        bindingProbes += 1
-        return {
-          stdout: '',
-          stderr: '',
-          stdoutBytes: new Uint8Array(),
-          stderrBytes: new Uint8Array(),
-          stdoutBase64: '',
-          stderrBase64: '',
-          code: 1,
-          signal: null,
-          truncated: false,
-          timed_out: false,
-          ms: 1,
-        }
+        return fake.client.fileRead(params)
       },
     }
 
@@ -2029,8 +1702,7 @@ describe('HerdrTranscriptService & IPC wiring', () => {
         turn: 2,
         status: { state: 'done', app: 'claude-code' },
       }
-      snapshot = { ...snapshot, terminals: [term] }
-      for (const fn of listeners) fn(snapshot)
+      fake.pushTerminals([term])
 
       await waitUntil(
         () =>
@@ -2130,7 +1802,20 @@ describe('HerdrTranscriptService & IPC wiring', () => {
       foreground: { pid: 200, name: 'codex', argv: ['codex'], cwd },
       status: { state: 'idle', app: 'codex' },
     })
-    const { client, pushTerminals } = makeFakeClient([termInit], files)
+    const { client, pushTerminals } = makeFakeClient([termInit], files, {
+      onMachineExec: ({ argv }) => {
+        if (argv?.[0] === 'printenv' && argv[1] === 'HOME') {
+          return makeHerdrExecResult({ stdout: '/home/bob\n', code: 0 })
+        }
+        if (argv?.[0] === 'sh' && argv[1] === '-c') {
+          return makeHerdrExecResult({
+            stdout: `0100002\t/home/bob/${activeRel}\n0100002\t/home/bob/.codex/thread-writer-locks/${activeLockId}.lock\n`,
+            code: 0,
+          })
+        }
+        return makeHerdrExecResult({ code: 1 })
+      },
+    })
     const labelWrites: Array<{
       terminal: string
       labels: Record<string, string>
@@ -2139,30 +1824,6 @@ describe('HerdrTranscriptService & IPC wiring', () => {
       ...client,
       async label(terminal: string, labels: Record<string, string>) {
         labelWrites.push({ terminal, labels })
-      },
-      async machineExec({ argv }: { argv: string[] }) {
-        let stdout = ''
-        let code = 1
-        if (argv[0] === 'printenv' && argv[1] === 'HOME') {
-          stdout = '/home/bob\n'
-          code = 0
-        } else if (argv[0] === 'sh' && argv[1] === '-c') {
-          stdout = `0100002\t/home/bob/${activeRel}\n0100002\t/home/bob/.codex/thread-writer-locks/${activeLockId}.lock\n`
-          code = 0
-        }
-        return {
-          stdout,
-          stderr: '',
-          stdoutBytes: new Uint8Array(),
-          stderrBytes: new Uint8Array(),
-          stdoutBase64: '',
-          stderrBase64: '',
-          code,
-          signal: null,
-          truncated: false,
-          timed_out: false,
-          ms: 1,
-        }
       },
     }
 
@@ -2220,19 +1881,6 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     const home = makeHome()
     const oldId = 'aaaaaaaa-1111-4111-8111-111111111111'
     const newId = 'bbbbbbbb-2222-4222-8222-222222222222'
-    const makeAgyTranscript = (prompt: string, reply: string) =>
-      `${[
-        JSON.stringify({
-          type: 'USER_INPUT',
-          content: prompt,
-          timestamp: '2026-12-23T10:00:00.000Z',
-        }),
-        JSON.stringify({
-          type: 'PLANNER_RESPONSE',
-          content: reply,
-          created_at: '2026-12-23T10:00:01.000Z',
-        }),
-      ].join('\n')}\n`
 
     const files: Record<string, string> = {
       [`.gemini/antigravity-cli/brain/${oldId}/.system_generated/logs/transcript.jsonl`]:
@@ -2242,28 +1890,23 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     }
 
     let activeLockId: string | null = oldId
-    const termInit = makeTerminal({
-      address: 'devbox/t-agy-resume',
-      machine: 'devbox',
-      engine: 'agy',
-      title: '',
-      cwd: '/home/bob/app',
-      pid: 100,
-      created_ms: Date.now(),
-      labels: {
-        [HERDR_GUI_LAUNCH_LABEL]: '1',
-        'vela.session': `agy:id:${oldId}`,
+    const termInit = makeRemoteAgyTerminal('devbox/t-agy-resume', oldId)
+    const { client } = makeFakeClient([termInit], files, {
+      onMachineExec: ({ argv }) => {
+        if (argv?.[0] === 'uname' && argv[1] === '-s') {
+          return makeHerdrExecResult({ stdout: 'Linux\n', code: 0 })
+        }
+        if (argv?.[0] === 'python3') {
+          return makeHerdrExecResult({
+            stdout: activeLockId
+              ? `.gemini/antigravity-cli/presence/${activeLockId}.lock\n`
+              : '',
+            code: 0,
+          })
+        }
+        return makeHerdrExecResult({ code: 1 })
       },
-      argv: ['agy'],
-      foreground: {
-        pid: 200,
-        name: 'agy',
-        argv: ['agy'],
-        cwd: '/home/bob/app',
-      },
-      status: { state: 'idle', app: 'agy' },
     })
-    const { client } = makeFakeClient([termInit], files)
     const labelWrites: Array<{
       terminal: string
       labels: Record<string, string>
@@ -2272,32 +1915,6 @@ describe('HerdrTranscriptService & IPC wiring', () => {
       ...client,
       async label(terminal: string, labels: Record<string, string>) {
         labelWrites.push({ terminal, labels })
-      },
-      async machineExec({ argv }: { argv: string[] }) {
-        let stdout = ''
-        let code = 1
-        if (argv[0] === 'uname' && argv[1] === '-s') {
-          stdout = 'Linux\n'
-          code = 0
-        } else if (argv[0] === 'python3') {
-          stdout = activeLockId
-            ? `.gemini/antigravity-cli/presence/${activeLockId}.lock\n`
-            : ''
-          code = 0
-        }
-        return {
-          stdout,
-          stderr: '',
-          stdoutBytes: new Uint8Array(),
-          stderrBytes: new Uint8Array(),
-          stdoutBase64: '',
-          stderrBase64: '',
-          code,
-          signal: null,
-          truncated: false,
-          timed_out: false,
-          ms: 1,
-        }
       },
     }
 
@@ -2362,19 +1979,6 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     const oldId = 'cccccccc-1111-4111-8111-111111111111'
     const newId = 'dddddddd-2222-4222-8222-222222222222'
     const manualId = 'eeeeeeee-3333-4333-8333-333333333333'
-    const makeAgyTranscript = (prompt: string, reply: string) =>
-      `${[
-        JSON.stringify({
-          type: 'USER_INPUT',
-          content: prompt,
-          timestamp: '2026-12-23T10:00:00.000Z',
-        }),
-        JSON.stringify({
-          type: 'PLANNER_RESPONSE',
-          content: reply,
-          created_at: '2026-12-23T10:00:01.000Z',
-        }),
-      ].join('\n')}\n`
 
     const manualRel = `.gemini/antigravity-cli/brain/${manualId}/.system_generated/logs/transcript.jsonl`
     const newRel = `.gemini/antigravity-cli/brain/${newId}/.system_generated/logs/transcript.jsonl`
@@ -2389,28 +1993,21 @@ describe('HerdrTranscriptService & IPC wiring', () => {
     let releaseSlowRead: (() => void) | null = null
     let holdNewRead = false
 
-    const termInit = makeTerminal({
-      address: 'devbox/t-agy-race',
-      machine: 'devbox',
-      engine: 'agy',
-      title: '',
-      cwd: '/home/bob/app',
-      pid: 100,
-      created_ms: Date.now(),
-      labels: {
-        [HERDR_GUI_LAUNCH_LABEL]: '1',
-        'vela.session': `agy:id:${oldId}`,
+    const termInit = makeRemoteAgyTerminal('devbox/t-agy-race', oldId)
+    const { client } = makeFakeClient([termInit], files, {
+      onMachineExec: ({ argv }) => {
+        if (argv?.[0] === 'uname' && argv[1] === '-s') {
+          return makeHerdrExecResult({ stdout: 'Linux\n', code: 0 })
+        }
+        if (argv?.[0] === 'python3') {
+          return makeHerdrExecResult({
+            stdout: `.gemini/antigravity-cli/presence/${activeLockId}.lock\n`,
+            code: 0,
+          })
+        }
+        return makeHerdrExecResult({ code: 1 })
       },
-      argv: ['agy'],
-      foreground: {
-        pid: 200,
-        name: 'agy',
-        argv: ['agy'],
-        cwd: '/home/bob/app',
-      },
-      status: { state: 'idle', app: 'agy' },
     })
-    const { client } = makeFakeClient([termInit], files)
     const labelWrites: Array<Record<string, string>> = []
     const racedClient = {
       ...client,
@@ -2428,30 +2025,6 @@ describe('HerdrTranscriptService & IPC wiring', () => {
           })
         }
         return client.fileRead(params)
-      },
-      async machineExec({ argv }: { argv: string[] }) {
-        let stdout = ''
-        let code = 1
-        if (argv[0] === 'uname' && argv[1] === '-s') {
-          stdout = 'Linux\n'
-          code = 0
-        } else if (argv[0] === 'python3') {
-          stdout = `.gemini/antigravity-cli/presence/${activeLockId}.lock\n`
-          code = 0
-        }
-        return {
-          stdout,
-          stderr: '',
-          stdoutBytes: new Uint8Array(),
-          stderrBytes: new Uint8Array(),
-          stdoutBase64: '',
-          stderrBase64: '',
-          code,
-          signal: null,
-          truncated: false,
-          timed_out: false,
-          ms: 1,
-        }
       },
     }
 
@@ -2573,19 +2146,14 @@ describe('HerdrTranscriptService & IPC wiring', () => {
         message: { role: 'user', content: [{ type: 'text', text: 'hi' }] },
       }),
     ]
-    const snap: HerdrSnapshot = {
-      connection: 'connected',
-      socketPath: '/tmp/herdr.sock',
-      version: '0.1.23',
-      coreName: 'herdr-core',
-      features: [],
-      terminals: [unboundTerm, remoteClaudeTerm, remotePiTerm],
-      machines: [],
-      docs: {},
-      templates: [],
-      herdrAppAvailable: false,
-      sessionTitles: {},
-    }
+    const snap = makeFakeSnapshot(
+      [unboundTerm, remoteClaudeTerm, remotePiTerm],
+      {
+        socketPath: '/tmp/herdr.sock',
+        coreName: 'herdr-core',
+      },
+    )
+    const noop = () => {}
     let trackPolls = false
     const service = new HerdrTranscriptService({
       homeDir: '/home/dev',
@@ -2603,10 +2171,10 @@ describe('HerdrTranscriptService & IPC wiring', () => {
             terminal: remotePiTerm,
             automaticInput: false,
             resizeNotifications: false,
-            write: () => {},
-            resize: () => {},
-            focus: () => {},
-            ack: () => {},
+            write: noop,
+            resize: noop,
+            focus: noop,
+            ack: noop,
             close: async () => {},
           }
         },
@@ -2617,37 +2185,11 @@ describe('HerdrTranscriptService & IPC wiring', () => {
             await Bun.sleep(90)
             slowReadEnds.push(Date.now())
           }
-          if (offset > jsonlRows.length) {
-            return {
-              text: '',
-              first: offset,
-              last: jsonlRows.length,
-              lines: jsonlRows.length,
-            }
-          }
-          const end = Math.min(jsonlRows.length, offset - 1 + limit)
-          return {
-            text: `${jsonlRows.slice(offset - 1, end).join('\n')}\n`,
-            first: offset,
-            last: end,
-            lines: jsonlRows.length,
-          }
+          return readJsonlSlice(jsonlRows, offset, limit)
         },
         machineExec: async () => {
           execCalls++
-          return {
-            stdout: '',
-            stderr: '',
-            stdoutBytes: new Uint8Array(),
-            stderrBytes: new Uint8Array(),
-            stdoutBase64: '',
-            stderrBase64: '',
-            code: 0,
-            signal: null,
-            truncated: false,
-            timed_out: false,
-            ms: 1,
-          }
+          return makeHerdrExecResult({ code: 0 })
         },
       },
     })
@@ -2685,35 +2227,9 @@ describe('HerdrTranscriptService & IPC wiring', () => {
         subscribe: () => () => {},
         fileRead: async ({ offset = 1, limit = 200 }) => {
           defaultPollCount++
-          if (offset > jsonlRows.length) {
-            return {
-              text: '',
-              first: offset,
-              last: jsonlRows.length,
-              lines: jsonlRows.length,
-            }
-          }
-          const end = Math.min(jsonlRows.length, offset - 1 + limit)
-          return {
-            text: `${jsonlRows.slice(offset - 1, end).join('\n')}\n`,
-            first: offset,
-            last: end,
-            lines: jsonlRows.length,
-          }
+          return readJsonlSlice(jsonlRows, offset, limit)
         },
-        machineExec: async () => ({
-          stdout: '',
-          stderr: '',
-          stdoutBytes: new Uint8Array(),
-          stderrBytes: new Uint8Array(),
-          stdoutBase64: '',
-          stderrBase64: '',
-          code: 0,
-          signal: null,
-          truncated: false,
-          timed_out: false,
-          ms: 1,
-        }),
+        machineExec: async () => makeHerdrExecResult({ code: 0 }),
       },
     })
     try {

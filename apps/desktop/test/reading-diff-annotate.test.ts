@@ -1,13 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { Buffer } from 'node:buffer'
-import {
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  symlinkSync,
-  utimesSync,
-  writeFileSync,
-} from 'node:fs'
+import { mkdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -48,13 +41,15 @@ import {
   parseApplyPatchHunks,
   relativeDisplayPath,
 } from '../src/shared/turn-changes.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 
 function makeTempDir(prefix = '.tmp-a4-'): string {
-  const dir = mkdtempSync(path.join(import.meta.dir, prefix))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix)
 }
 
 function makePng(width: number, height: number, extraBytes = 0): Buffer {
@@ -69,9 +64,7 @@ function makePng(width: number, height: number, extraBytes = 0): Buffer {
 
 afterEach(() => {
   resetThinkingState()
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('Slice A4: Thinking Markdown rendering', () => {

@@ -37,28 +37,84 @@ afterAll(() => {
 })
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
+  const cwd = overrides.cwd ?? '/workspace/vela'
   return makeBaseTerminal({
     title: 'Claude',
-    cwd: '/workspace/vela',
+    cwd,
     pid: 100,
     rows: 36,
     turn: 2,
     status_ms: 1_700_000_050_000,
-    foreground: {
-      pid: 101,
-      name: 'claude',
-      argv: ['claude'],
-      cwd: '/workspace/vela',
-    },
+    foreground: { pid: 101, name: 'claude', argv: ['claude'], cwd },
     ...overrides,
   })
 }
 
-function makeSnapshot(terminals: HerdrTerminal[]): HerdrSnapshot {
-  return makeBaseSnapshot(terminals, {
+function makeRemoteSearchService(opts: {
+  localHome: string
+  remoteHome: string
+  terminals: HerdrTerminal[]
+  bindings: Map<string, SessionBinding>
+  pyBin?: string | null
+  isMissingPython?: () => boolean
+  onExec?: (argv: string[]) => void
+  getTranscript?: ConstructorParameters<
+    typeof HerdrTranscriptSearchService
+  >[0]['getTranscript']
+}) {
+  const snapshot: HerdrSnapshot = makeBaseSnapshot(opts.terminals, {
     socketPath: '/tmp/fake.sock',
     version: '0.1.23',
     features: [],
+    machines: [
+      {
+        name: 'gpu-box',
+        host: 'gpu-box.internal',
+        state: 'connected',
+        version: '0.1.23',
+      },
+    ],
+  })
+  return new HerdrTranscriptSearchService({
+    homeDir: opts.localHome,
+    client: {
+      getSnapshot: () => snapshot,
+      fileRead: async () => ({
+        content: '',
+        total_lines: 0,
+        lines_returned: 0,
+      }),
+      machineExec: async ({ argv }) => {
+        opts.onExec?.([...argv])
+        if (opts.isMissingPython?.() && argv[0] === 'python3') {
+          return {
+            stdout: '',
+            stderr: 'not found',
+            code: 127,
+            timed_out: false,
+            truncated: false,
+          }
+        }
+        const bin = argv[0] === 'python3' && opts.pyBin ? opts.pyBin : argv[0]!
+        const res = spawnSync(bin, argv.slice(1), {
+          env: { ...process.env, HOME: opts.remoteHome },
+          encoding: 'utf8',
+          timeout: 5_000,
+        })
+        return {
+          stdout: res.stdout ?? '',
+          stderr: res.stderr ?? '',
+          code: res.status ?? 1,
+          timed_out: false,
+          truncated: false,
+        }
+      },
+    },
+    resolveActiveBinding: async (address) => {
+      const b = opts.bindings.get(address)
+      return b ? { binding: b } : null
+    },
+    ...(opts.getTranscript ? { getTranscript: opts.getTranscript } : {}),
   })
 }
 
@@ -289,62 +345,20 @@ describe('Cross-host Herdr transcript search + snippet/highlight', () => {
     const execArgsSeen: string[][] = []
     const pyBin = Bun.which('python3')
 
-    const snapshot: HerdrSnapshot = {
-      ...makeSnapshot([
+    const service = makeRemoteSearchService({
+      localHome,
+      remoteHome,
+      terminals: [
         localTerm,
         remoteTerm,
         remoteSymTerm,
         remoteHardTerm,
         velaTerm,
-      ]),
-      machines: [
-        {
-          name: 'gpu-box',
-          host: 'gpu-box.internal',
-          state: 'connected',
-          version: '0.1.23',
-        },
       ],
-    }
-    const service = new HerdrTranscriptSearchService({
-      homeDir: localHome,
-      client: {
-        getSnapshot: () => snapshot,
-        fileRead: async () => ({
-          content: '',
-          total_lines: 0,
-          lines_returned: 0,
-        }),
-        machineExec: async ({ argv }) => {
-          execArgsSeen.push([...argv])
-          if (forceMissingPython && argv[0] === 'python3') {
-            return {
-              stdout: '',
-              stderr: 'not found',
-              code: 127,
-              timed_out: false,
-              truncated: false,
-            }
-          }
-          const bin = argv[0] === 'python3' && pyBin ? pyBin : argv[0]!
-          const res = spawnSync(bin, argv.slice(1), {
-            env: { ...process.env, HOME: remoteHome },
-            encoding: 'utf8',
-            timeout: 5_000,
-          })
-          return {
-            stdout: res.stdout ?? '',
-            stderr: res.stderr ?? '',
-            code: res.status ?? 1,
-            timed_out: false,
-            truncated: false,
-          }
-        },
-      },
-      resolveActiveBinding: async (address) => {
-        const b = bindings.get(address)
-        return b ? { binding: b } : null
-      },
+      bindings,
+      pyBin,
+      isMissingPython: () => forceMissingPython,
+      onExec: (argv) => execArgsSeen.push(argv),
       getTranscript: async (address) => ({
         terminal: address,
         binding: bindings.get(address) ?? { kind: 'unbound', engine: 'vela' },
@@ -516,56 +530,13 @@ describe('Cross-host Herdr transcript search + snippet/highlight', () => {
 
     const pyBin = Bun.which('python3')
     let forceMissingPython = false
-    const snapshot: HerdrSnapshot = {
-      ...makeSnapshot([tHomeRel, tTilde, tSymHomeAbs, tTraversal]),
-      machines: [
-        {
-          name: 'gpu-box',
-          host: 'gpu-box.internal',
-          state: 'connected',
-          version: '0.1.23',
-        },
-      ],
-    }
-
-    const service = new HerdrTranscriptSearchService({
-      homeDir: localHome,
-      client: {
-        getSnapshot: () => snapshot,
-        fileRead: async () => ({
-          content: '',
-          total_lines: 0,
-          lines_returned: 0,
-        }),
-        machineExec: async ({ argv }) => {
-          if (forceMissingPython && argv[0] === 'python3') {
-            return {
-              stdout: '',
-              stderr: 'not found',
-              code: 127,
-              timed_out: false,
-              truncated: false,
-            }
-          }
-          const bin = argv[0] === 'python3' && pyBin ? pyBin : argv[0]!
-          const res = spawnSync(bin, argv.slice(1), {
-            env: { ...process.env, HOME: symRemoteHome },
-            encoding: 'utf8',
-            timeout: 5_000,
-          })
-          return {
-            stdout: res.stdout ?? '',
-            stderr: res.stderr ?? '',
-            code: res.status ?? 1,
-            timed_out: false,
-            truncated: false,
-          }
-        },
-      },
-      resolveActiveBinding: async (address) => {
-        const b = bindings.get(address)
-        return b ? { binding: b } : null
-      },
+    const service = makeRemoteSearchService({
+      localHome,
+      remoteHome: symRemoteHome,
+      terminals: [tHomeRel, tTilde, tSymHomeAbs, tTraversal],
+      bindings,
+      pyBin,
+      isMissingPython: () => forceMissingPython,
     })
 
     try {
@@ -922,47 +893,12 @@ describe('Cross-host Herdr transcript search + snippet/highlight', () => {
       ],
     ])
 
-    const snapshot: HerdrSnapshot = {
-      ...makeSnapshot(terms),
-      machines: [
-        {
-          name: 'gpu-box',
-          host: 'gpu-box.internal',
-          state: 'connected',
-          version: '0.1.23',
-        },
-      ],
-    }
-
-    const service = new HerdrTranscriptSearchService({
-      homeDir: localHome,
-      client: {
-        getSnapshot: () => snapshot,
-        fileRead: async () => ({
-          content: '',
-          total_lines: 0,
-          lines_returned: 0,
-        }),
-        machineExec: async ({ argv }) => {
-          const bin = argv[0] === 'python3' ? pyBin : argv[0]!
-          const res = spawnSync(bin, argv.slice(1), {
-            env: { ...process.env, HOME: remoteHome },
-            encoding: 'utf8',
-            timeout: 5_000,
-          })
-          return {
-            stdout: res.stdout ?? '',
-            stderr: res.stderr ?? '',
-            code: res.status ?? 1,
-            timed_out: false,
-            truncated: false,
-          }
-        },
-      },
-      resolveActiveBinding: async (address) => {
-        const b = bindings.get(address)
-        return b ? { binding: b } : null
-      },
+    const service = makeRemoteSearchService({
+      localHome,
+      remoteHome,
+      terminals: terms,
+      bindings,
+      pyBin,
     })
 
     try {
@@ -1102,47 +1038,12 @@ describe('Cross-host Herdr transcript search + snippet/highlight', () => {
         },
       ],
     ])
-    const snapshot: HerdrSnapshot = {
-      ...makeSnapshot(terms),
-      machines: [
-        {
-          name: 'gpu-box',
-          host: 'gpu-box.internal',
-          state: 'connected',
-          version: '0.1.23',
-        },
-      ],
-    }
-
-    const service = new HerdrTranscriptSearchService({
-      homeDir: localHome,
-      client: {
-        getSnapshot: () => snapshot,
-        fileRead: async () => ({
-          content: '',
-          total_lines: 0,
-          lines_returned: 0,
-        }),
-        machineExec: async ({ argv }) => {
-          const bin = argv[0] === 'python3' ? pyBin : argv[0]!
-          const res = spawnSync(bin, argv.slice(1), {
-            env: { ...process.env, HOME: remoteHome },
-            encoding: 'utf8',
-            timeout: 5_000,
-          })
-          return {
-            stdout: res.stdout ?? '',
-            stderr: res.stderr ?? '',
-            code: res.status ?? 1,
-            timed_out: false,
-            truncated: false,
-          }
-        },
-      },
-      resolveActiveBinding: async (address) => {
-        const b = bindings.get(address)
-        return b ? { binding: b } : null
-      },
+    const service = makeRemoteSearchService({
+      localHome,
+      remoteHome,
+      terminals: terms,
+      bindings,
+      pyBin,
     })
 
     try {

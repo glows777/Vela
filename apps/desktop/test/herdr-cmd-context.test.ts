@@ -16,11 +16,10 @@ import {
   buildNewAgentPrefillForTerminal,
   matchHerdrShortcut,
 } from '../src/renderer/herdr/use-herdr-shortcuts.ts'
-import type { DesktopBridge, SettingsState } from '../src/shared/bridge.ts'
+import type { Message } from '../src/shared/bridge.ts'
 import type {
   HerdrContextUsage,
   HerdrSlashCommand,
-  HerdrSnapshot,
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../src/shared/herdr.ts'
@@ -33,24 +32,23 @@ import {
   initialSettings,
   setupRendererHarness,
 } from './renderer-test-harness.ts'
-import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import {
+  makeTerminal as makeBaseTerminal,
+  makeLocalSpaceDocs,
+  makeSnapshot,
+} from './support/fixtures.ts'
+import { installHerdrUiBridge } from './support/herdr-ui-bridge.ts'
 
 function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  const slash = address.indexOf('/')
-  return makeBaseTerminal({
-    address,
-    machine: slash > 0 ? address.slice(0, slash) : null,
-    title: address,
+  return makeBaseTerminal(address, {
     labels: { 'herdr.space': 'sp-alpha', 'vela.gui': '1' },
-    argv: ['claude'],
     cwd: '/fixture/vela',
     pid: 4200,
     status: { state: 'idle', app: 'claude' },
     status_ms: 1_700_000_000_000,
-    identity: `id-${address}`,
     ...overrides,
   })
 }
@@ -258,70 +256,58 @@ describe('HerdrContextRing, slash command helpers, and shortcut classifier', () 
       cwd: '/srv/real',
       labels: { 'vela.gui': '1' },
     })
-    const prefillSnapshot: HerdrSnapshot = {
-      connection: 'connected',
-      socketPath: '/tmp/test.sock',
-      version: '0.1',
-      coreName: 'herdr',
-      features: [],
-      terminals: [remoteInLocalDoc, spacelessBg, remoteInRemoteDoc],
-      machines: [
-        {
-          name: 'buildbox',
-          target: 'buildbox',
-          id: 'm1',
-          host: 'buildbox',
-          version: '0.1',
-          state: 'connected',
-          session: null,
-          temporary: false,
-          via: false,
-          since_ms: null,
-          why: null,
-        },
-      ],
-      docs: {
-        '': {
-          machine: null,
-          version: 1,
-          spaces: [
-            {
-              id: 'sp-local-only',
-              name: 'Local Space',
-              folder: '/fixture/vela',
-              tabs: [
-                {
-                  id: 'tab-l',
-                  name: 'Tab',
-                  terminals: ['buildbox/t9'],
-                },
-              ],
-            },
-          ],
-        },
-        buildbox: {
-          machine: 'buildbox',
-          version: 1,
-          spaces: [
-            {
-              id: 'sp-remote-real',
-              name: 'Remote Space',
-              folder: '/srv/real',
-              tabs: [
-                {
-                  id: 'tab-r',
-                  name: 'Tab',
-                  terminals: ['buildbox/t10'],
-                },
-              ],
-            },
-          ],
+    const prefillSnapshot = makeSnapshot(
+      [remoteInLocalDoc, spacelessBg, remoteInRemoteDoc],
+      {
+        socketPath: '/tmp/test.sock',
+        version: '0.1',
+        coreName: 'herdr',
+        features: [],
+        herdrAppAvailable: true,
+        machines: [
+          {
+            name: 'buildbox',
+            target: 'buildbox',
+            id: 'm1',
+            host: 'buildbox',
+            version: '0.1',
+            state: 'connected',
+            session: null,
+            temporary: false,
+            via: false,
+            since_ms: null,
+            why: null,
+          },
+        ],
+        docs: {
+          ...makeLocalSpaceDocs(['buildbox/t9'], {
+            spaceId: 'sp-local-only',
+            spaceName: 'Local Space',
+            folder: '/fixture/vela',
+            tabId: 'tab-l',
+            tabName: 'Tab',
+          }),
+          buildbox: {
+            machine: 'buildbox',
+            version: 1,
+            spaces: [
+              {
+                id: 'sp-remote-real',
+                name: 'Remote Space',
+                folder: '/srv/real',
+                tabs: [
+                  {
+                    id: 'tab-r',
+                    name: 'Tab',
+                    terminals: ['buildbox/t10'],
+                  },
+                ],
+              },
+            ],
+          },
         },
       },
-      templates: [],
-      herdrAppAvailable: true,
-      sessionTitles: {},
-    }
+    )
     expect(
       buildNewAgentPrefillForTerminal(remoteInLocalDoc, prefillSnapshot),
     ).toEqual({
@@ -405,38 +391,19 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
     }),
   ]
 
-  const herdrSnapshot: HerdrSnapshot = {
-    connection: 'connected',
+  const herdrSnapshot = makeSnapshot(terminals, {
     socketPath: '/tmp/herdr-cmd-ctx.sock',
     version: '0.1.0',
     coreName: 'herdr-test',
-    features: ['automatic_input'],
-    terminals,
-    machines: [],
-    docs: {
-      '': {
-        machine: null,
-        version: 1,
-        spaces: [
-          {
-            id: 'sp-vela',
-            name: 'Vela Workspace',
-            folder: '/fixture/vela-app',
-            tabs: [
-              {
-                id: 'tab-1',
-                name: 'Agents',
-                terminals: ['t-claude', 't-pi', 't-agy', 't-vela'],
-              },
-            ],
-          },
-        ],
-      },
-    },
-    templates: [],
     herdrAppAvailable: true,
-    sessionTitles: {},
-  }
+    docs: makeLocalSpaceDocs(['t-claude', 't-pi', 't-agy', 't-vela'], {
+      spaceId: 'sp-vela',
+      spaceName: 'Vela Workspace',
+      folder: '/fixture/vela-app',
+      tabId: 'tab-1',
+      tabName: 'Agents',
+    }),
+  })
 
   const claudeModelState: HerdrModelState = {
     terminal: 't-claude',
@@ -516,30 +483,28 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
     },
   ]
 
-  await page.addInitScript(
+  const handle = await installHerdrUiBridge(
+    page,
+    {
+      settings: initialSettings,
+      snapshot: herdrSnapshot,
+      defaultBypassPermissions: true,
+    },
     ({
-      settings,
-      snapshot,
       modelState,
       commands,
       velaCmds,
       nowMs,
     }: {
-      settings: SettingsState
-      snapshot: HerdrSnapshot
       modelState: HerdrModelState
       commands: HerdrSlashCommand[]
       velaCmds: HerdrSlashCommand[]
       nowMs: number
     }) => {
+      const tb = window.__velaTestBridge!
       const sendCalls: Array<{ terminal: string; text: string }> = []
       const applyCalls: HerdrModelChangeInput[] = []
       const listCommandsCalls: string[] = []
-      const snapshotListeners = new Set<(snap: HerdrSnapshot) => void>()
-      const transcriptListeners = new Set<
-        (state: HerdrTranscriptState) => void
-      >()
-      const liveSnapshot = structuredClone(snapshot)
       const pendingRunTerminals = new Map<string, HerdrTerminal>()
       let failNextSend: string | null = null
       const liveModel = structuredClone(modelState)
@@ -549,20 +514,14 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
         ['t-agy', undefined],
         ['t-vela', { usedTokens: 84_000, maxTokens: 200_000, percent: 42 }],
       ])
-      const extraMessagesByAddress = new Map<
-        string,
-        Array<{
-          id: string
-          sessionId: string
-          role: 'user' | 'assistant' | 'system'
-          text: string
-          createdAt: string
-        }>
-      >()
+      const extraMessagesByAddress = new Map<string, Message[]>()
 
-      const buildTranscript = (address: string): HerdrTranscriptState => {
+      const buildTranscript = (
+        address: string,
+      ): HerdrTranscriptState<Message> => {
+        const snap = tb.getSnapshot()
         const term =
-          liveSnapshot.terminals.find((t) => t.address === address) ??
+          snap.terminals.find((t) => t.address === address) ??
           pendingRunTerminals.get(address)
         const usage = usageByAddress.get(address)
         if (address === 't-vela') {
@@ -624,8 +583,7 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
         listCommandsCalls,
         pushUsage(address, usage) {
           usageByAddress.set(address, usage)
-          const next = buildTranscript(address)
-          for (const listener of transcriptListeners) listener(next)
+          tb.emitTranscript(buildTranscript(address))
         },
         pushSystemNotice(address, seq, text) {
           const list = extraMessagesByAddress.get(address) ?? []
@@ -637,8 +595,7 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
             createdAt: new Date(nowMs + seq * 1_000).toISOString(),
           })
           extraMessagesByAddress.set(address, list)
-          const next = buildTranscript(address)
-          for (const listener of transcriptListeners) listener(next)
+          tb.emitTranscript(buildTranscript(address))
         },
         setFailNextSend(message) {
           failNextSend = message
@@ -646,24 +603,22 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
         addLaunchedTerminalToSnapshot(address) {
           const pending = pendingRunTerminals.get(address)
           if (!pending) return
-          if (!liveSnapshot.terminals.some((t) => t.address === address)) {
-            liveSnapshot.terminals.push(pending)
+          const snap = structuredClone(tb.getSnapshot())
+          if (!snap.terminals.some((t) => t.address === address)) {
+            snap.terminals.push(pending)
           }
-          const copy = structuredClone(liveSnapshot)
-          for (const listener of snapshotListeners) listener(copy)
+          tb.emitSnapshot(snap)
         },
       }
 
-      const herdrBridge = {
-        getSnapshot: async () => structuredClone(liveSnapshot),
-        onSnapshot: (listener: (snap: HerdrSnapshot) => void) => {
-          snapshotListeners.add(listener)
-          return () => snapshotListeners.delete(listener)
-        },
-        reconnect: async () => {},
+      const baseAttach = tb.herdrBridge.attach as (opts: {
+        terminal: string
+      }) => Promise<Record<string, unknown>>
+
+      tb.patchHerdr({
         run: async (input: { cwd?: string; name?: string }) => {
           const launched: HerdrTerminal = {
-            ...structuredClone(liveSnapshot.terminals[0]!),
+            ...structuredClone(tb.getSnapshot().terminals[0]!),
             address: 't-launched',
             name: input.name ?? 't-launched',
             title: input.name || 'Launched Claude',
@@ -675,19 +630,10 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
           return structuredClone(launched)
         },
         get: async (addr: string) =>
-          (liveSnapshot.terminals.find((t) => t.address === addr) ??
-            pendingRunTerminals.get(addr))!,
-        kill: async (addr: string) =>
-          liveSnapshot.terminals.find((t) => t.address === addr)!,
-        rm: async () => {},
-        label: async (addr: string) =>
-          liveSnapshot.terminals.find((t) => t.address === addr)!,
-        rename: async (addr: string) =>
-          liveSnapshot.terminals.find((t) => t.address === addr)!,
-        markSeen: async () => {},
-        markUnread: async () => {},
-        setPinned: async (addr: string) =>
-          liveSnapshot.terminals.find((t) => t.address === addr)!,
+          structuredClone(
+            (tb.getSnapshot().terminals.find((t) => t.address === addr) ??
+              pendingRunTerminals.get(addr))!,
+          ),
         send: async (terminal: string, text: string) => {
           if (failNextSend) {
             const msg = failNextSend
@@ -697,90 +643,20 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
           sendCalls.push({ terminal, text })
           return { turn: 2, started: true, status: 'working' }
         },
-        keys: async () => ({ turn: 2, status: 'idle' }),
-        interrupt: async () => ({ outcome: 'sent', key: 'ctrl+c' }),
-        put: async (_t: string, name: string) => ({
-          path: `/tmp/${name}`,
-          bytes: 8,
-        }),
-        readAttachmentImage: async () => undefined,
-        readScreen: async () => ({
-          text: '',
-          complete: true,
-          how: 'screen',
-          why: null,
-        }),
-        openInHerdr: async () => {},
-        renameSpace: async () => {},
-        machineConnect: async () => {
-          throw new Error('no remote')
+        attach: async (opts: { terminal: string }) => {
+          const handle = await baseAttach(opts)
+          return {
+            ...handle,
+            terminal:
+              tb
+                .getSnapshot()
+                .terminals.find((t) => t.address === opts.terminal) ??
+              pendingRunTerminals.get(opts.terminal)!,
+          }
         },
-        machineAdd: async () => {
-          throw new Error('no remote')
-        },
-        machineRename: async () => {
-          throw new Error('no remote')
-        },
-        machineRm: async () => {},
-        attach: async (opts: { terminal: string }) => ({
-          terminal: (liveSnapshot.terminals.find(
-            (t) => t.address === opts.terminal,
-          ) ?? pendingRunTerminals.get(opts.terminal))!,
-          automaticInput: true,
-          resizeNotifications: true,
-          write: () => {},
-          resize: () => {},
-          focus: () => {},
-          ack: () => {},
-          close: async () => {},
-        }),
         getTranscript: async (addr: string) => buildTranscript(addr),
-        unwatchTranscript: async () => {},
         loadEarlierTranscript: async (addr: string) => buildTranscript(addr),
-        listTranscriptCandidates: async () => [],
         bindTranscript: async (addr: string) => buildTranscript(addr),
-        onTranscriptUpdate: (
-          listener: (state: HerdrTranscriptState) => void,
-        ) => {
-          transcriptListeners.add(listener)
-          return () => transcriptListeners.delete(listener)
-        },
-        onLivePreview: () => () => {},
-        getApproval: async () => null,
-        resolveApproval: async () => ({
-          ok: true as const,
-          via: 'keys' as const,
-        }),
-        setActiveTerminal: async () => {},
-        onNavigateTerminal: () => () => {},
-        getSettings: async () => ({
-          suppressWhenHerdrFrontmost: true,
-          bypassPermissionsByDefault: true,
-          notifyOnTurnComplete: true,
-          mutedTerminals: [],
-          mutedSpaces: [],
-        }),
-        saveSettings: async (patch: {
-          suppressWhenHerdrFrontmost?: boolean
-          bypassPermissionsByDefault?: boolean
-          notifyOnTurnComplete?: boolean
-          mutedTerminals?: string[]
-          mutedSpaces?: string[]
-        }) => ({
-          suppressWhenHerdrFrontmost: patch.suppressWhenHerdrFrontmost ?? true,
-          bypassPermissionsByDefault: patch.bypassPermissionsByDefault ?? true,
-          notifyOnTurnComplete: patch.notifyOnTurnComplete ?? true,
-          mutedTerminals: patch.mutedTerminals ?? [],
-          mutedSpaces: patch.mutedSpaces ?? [],
-        }),
-        askSideChat: async () => ({
-          ok: true as const,
-          answer: 'ok',
-          via: 'fork' as const,
-          thread: null,
-        }),
-        cancelSideChat: async () => {},
-        closeSideChat: async () => {},
         getModelControl: async (addr: string) =>
           addr === 't-claude' ? structuredClone(liveModel) : null,
         applyModelChange: async (
@@ -794,7 +670,7 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
         },
         listCommands: async (addr: string) => {
           listCommandsCalls.push(addr)
-          if (!liveSnapshot.terminals.some((t) => t.address === addr)) {
+          if (!tb.getSnapshot().terminals.some((t) => t.address === addr)) {
             return []
           }
           if (addr === 't-vela') return structuredClone(velaCmds)
@@ -802,46 +678,12 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
             ? structuredClone(commands)
             : []
         },
-      }
+      })
 
-      const bridge: Partial<DesktopBridge> = {
-        channels: async () => [{ name: 'local', description: 'Local' }],
-        connection: async (channel) => ({
-          channel,
-          connected: channel === 'local',
-        }),
-        legacyProjects: async () => [],
-        sessions: async () => [],
-        messages: async () => ({ messages: [] }),
-        listApprovals: async () => [],
-        settings: async () => ({ ...settings, homeDir: '/fixture/home' }),
-        savePreferences: async (patch) => ({ ...settings, ...patch }),
-        listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
-        listMemory: async () => [],
-        listDrivers: async () => [
-          { id: 'vela', label: 'Vela', available: true },
-        ],
-        driverModels: async () => ({
-          driver: 'vela',
-          models: [{ id: 'test-provider/original', name: 'Original' }],
-          thinkingLevels: ['off', 'medium', 'high'],
-        }),
-        listEnvironments: async () => [],
-        showContextMenu: async () => null,
-        onEvent: () => () => {},
-        onNavigateSession: () => () => {},
-        onOpenSettings: () => () => {},
-        herdr: herdrBridge as unknown as DesktopBridge['herdr'],
-      }
-
-      window.vela = { ...window.vela, ...bridge } as DesktopBridge
-      localStorage.removeItem('vela:herdr-sidebar-collapsed')
       localStorage.removeItem('vela:rail-width')
       localStorage.removeItem('vela:theme')
     },
     {
-      settings: initialSettings,
-      snapshot: herdrSnapshot,
       modelState: claudeModelState,
       commands: claudeCommands,
       velaCmds: velaCommands,
@@ -1239,5 +1081,6 @@ test('HerdrContextRing, / commands + Skills + TUI auto-drawer, and global Herdr 
     expect(pageErrors).toEqual([])
   } finally {
     page.off('pageerror', onPageError)
+    await handle.dispose()
   }
 }, 45_000)

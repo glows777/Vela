@@ -10,7 +10,6 @@ import {
   linkSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   symlinkSync,
@@ -18,7 +17,6 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
 import { requireHerdrEngineAdapter } from '../src/main/herdr/adapters/registry.ts'
@@ -59,19 +57,16 @@ import {
 import { parseEngineDeltaLines } from '../src/main/usage/parsers.ts'
 import { RemoteUsageSyncer } from '../src/main/usage/remote-sync.ts'
 import { UsageStore } from '../src/main/usage/store.ts'
-import { createRealPythonMachineExec } from './support/fixtures.ts'
+import {
+  createRealPythonMachineExec,
+  createTempDirTracker,
+} from './support/fixtures.ts'
 
-const tempRoots: string[] = []
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempRoots.push(dir)
-  return dir
-}
+const tempDirs = createTempDirTracker()
+const makeTempDir = (prefix: string) => tempDirs.makeTempDir(prefix)
 
 afterAll(() => {
-  for (const dir of tempRoots) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  tempDirs.cleanup()
 })
 
 function hasPython3(): boolean {

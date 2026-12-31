@@ -5,24 +5,17 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { _electron, type ElectronApplication, type Page } from 'playwright'
 import { bundleDesktopMain } from '../../../../scripts/preload-vela-internal.ts'
-import { PROJECT_LABEL_KEY } from '../../src/shared/projects.ts'
-import {
-  ensureTestRendererBundle,
-  initialSettings,
-} from '../renderer-test-harness.ts'
+import { ensureTestRendererBundle } from '../renderer-test-harness.ts'
 import { installUpdates } from '../renderer-updates.ts'
+import { waitUntil as waitUntilCondition } from '../support/fixtures.ts'
+import { buildProjectsE2EInitArgs } from './projects-e3-e2e-seed.ts'
 
 export async function waitUntil(
   check: () => Promise<boolean>,
   label: string,
   timeoutMs = 8_000,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (await check()) return
-    await Bun.sleep(40)
-  }
-  throw new Error(`Timed out waiting for: ${label}`)
+  return waitUntilCondition(check, label, timeoutMs, 25)
 }
 
 export type ProjectLibraryElectronHarness = {
@@ -249,12 +242,8 @@ export function createProjectLibraryE2EBridgeArgs(options: {
   branch: string
 }) {
   const { slug, name, goal, now, repoId, branch } = options
-  return {
-    settingsArg: initialSettings,
-    nowMs: now,
-    projLabelKey: PROJECT_LABEL_KEY,
-    baseProject: {
-      schemaVersion: 1 as const,
+  const args = buildProjectsE2EInitArgs(now, {
+    project: {
       id: `proj-${slug}`,
       slug,
       name,
@@ -268,87 +257,31 @@ export function createProjectLibraryE2EBridgeArgs(options: {
         },
       ],
       engineDefaults: {
-        coordinator: { engine: 'claude' as const, model: 'claude-sonnet-4-6' },
-        defaultThread: { engine: 'codex' as const, model: 'gpt-5.4' },
+        coordinator: { engine: 'claude', model: 'claude-sonnet-4-6' },
+        defaultThread: { engine: 'codex', model: 'gpt-5.4' },
       },
-      useAccountMemory: true,
       p2pEnabled: false,
-      autoSleepIdleThreads: true,
-      worktreeSetupScript: '',
       pinned: true,
-      archived: false,
       mainTerminalAddress: `main-${slug}`,
-      createdAt: now - 300_000,
-      updatedAt: now - 60_000,
-    },
-    baseTerminal: {
-      address: 'base',
-      machine: null,
-      engine: 'claude' as const,
-      name: 'base',
-      title: 'base',
-      labels: { 'herdr.space': 'sp-1', 'vela.gui': '1' },
-      argv: ['claude'],
-      cwd: '/Users/dev/codes/Vela',
-      state: 'live' as const,
-      created_ms: now - 60_000,
-      finished_ms: null,
-      pid: 100,
-      parent: null,
-      cols: 120,
-      rows: 36,
-      keep: true,
-      reason: null,
-      exit_code: null,
-      signal: null,
-      turn: 1,
-      reported: true,
-      status: { state: 'idle' as const, app: 'claude' },
-      status_ms: now - 5_000,
-      records: {},
-      foreground: {
-        pid: 101,
-        name: 'claude',
-        argv: ['claude'],
-        cwd: '/Users/dev/codes/Vela',
-      },
-      first_message: null,
-      template: null,
-      identity: 'id-base',
     },
     dirtyInspection: {
-      machine: null,
-      isGitRepo: true,
-      isWorktree: true,
-      repoRoot: '/Users/dev/codes/Vela',
       worktreePath: `/fixture/wt/${slug}/th-1`,
       branchName: branch,
-      detached: false,
-      defaultBranch: 'main',
-      headSha: 'abc1234',
-      dirty: false,
-      dirtyCount: 0,
-      stagedCount: 0,
-      unstagedCount: 0,
-      untrackedCount: 0,
-      dirtyFiles: [],
-      unpushedCount: 0,
-      aheadOfDefaultCount: 0,
-      landed: false,
-      landedState: {
-        landed: false,
-        reason: 'unmerged' as const,
-        headSha: 'abc1234',
-        baseRef: 'main',
-        baseSha: 'def5678',
-        cached: false,
-      },
     },
     gitStatus: {
       branch,
       ahead: 0,
       behind: 0,
       files: [],
-    },
+    } as never,
+  })
+  return {
+    settingsArg: args.settingsArg,
+    nowMs: args.nowMs,
+    projLabelKey: args.projLabelKey,
+    baseProject: args.baseProject,
+    baseTerminal: args.baseTerminal,
+    dirtyInspection: args.dirtyInspection,
+    gitStatus: args.gitStatus,
   }
 }

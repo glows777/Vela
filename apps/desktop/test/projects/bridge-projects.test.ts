@@ -1,230 +1,88 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { execFile } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { promisify } from 'node:util'
 import { createBridgeServer } from '../../src/bridge/server.ts'
-import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
+import { ProjectRuntime } from '../../src/main/projects/runtime.ts'
+import { FakeHerdrCore, waitFor } from '../herdr-fake-core.ts'
 import {
-  ProjectRuntime,
-  type ProjectRuntimeHerdrHost,
-} from '../../src/main/projects/runtime.ts'
-import type {
-  HerdrApprovalSnapshot,
-  HerdrRunInput,
-  HerdrSnapshot,
-  HerdrTerminal,
-} from '../../src/shared/herdr.ts'
-import {
-  defaultReadyScreenForEngine,
-  FakeHerdrCore,
-  waitFor,
-} from '../herdr-fake-core.ts'
+  createCleanupStack,
+  createTempDirTracker,
+  initGitRepo,
+} from '../support/fixtures.ts'
+import { createFakeProjectHerdrHost } from '../support/project-herdr-host.ts'
 import { openProjectsBridgeWs } from './bridge-projects-helper.ts'
 import { readProjectSessionToken } from './test-token-helper.ts'
 
-const scratchDirs: string[] = []
-const cleanupFns: Array<() => Promise<void> | void> = []
-
-function makeShortTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
-}
-
-const execFileAsync = promisify(execFile)
-
-async function initGitRepo(repoDir: string): Promise<void> {
-  mkdirSync(repoDir, { recursive: true })
-  await execFileAsync('git', ['init', '-q', '-b', 'main'], { cwd: repoDir })
-  await execFileAsync('git', ['config', 'user.email', 'test@example.com'], {
-    cwd: repoDir,
-  })
-  await execFileAsync('git', ['config', 'user.name', 'Test User'], {
-    cwd: repoDir,
-  })
-  writeFileSync(join(repoDir, 'README.md'), '# bridge projects test\n')
-  await execFileAsync('git', ['add', 'README.md'], { cwd: repoDir })
-  await execFileAsync('git', ['commit', '-q', '-m', 'init'], { cwd: repoDir })
-}
-
-function createFakeProjectHerdrHost(home: string) {
-  let seq = 1
-  const terminals = new Map<string, HerdrTerminal>()
-  const runEnvs: Array<{ address: string; env: Record<string, string> }> = []
-  const sentMessages: Array<{ terminal: string; text: string }> = []
-  let activeApproval: HerdrApprovalSnapshot | null = null
-  const worktreeService = new GitWorktreeService({ home })
-
-  const buildSnapshot = (): HerdrSnapshot => ({
-    connection: 'connected',
-    socketPath: '/tmp/bp-fake-hc.sock',
-    version: '0.1.23',
-    coreName: 'local',
-    features: [],
-    terminals: [...terminals.values()],
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
-  })
-
-  const host: ProjectRuntimeHerdrHost = {
-    worktreeService,
-    approval: {
-      async getApproval(address: string) {
-        if (activeApproval && activeApproval.address === address) {
-          return activeApproval
-        }
-        return null
-      },
-      async resolveApproval(input) {
-        if (!activeApproval || activeApproval.address !== input.terminal) {
-          return { ok: false, stale: true, reason: 'no_pending_approval' }
-        }
-        return { ok: true, via: 'keys' }
-      },
-    },
-    client: {
-      getSnapshot: buildSnapshot,
-      async run(input: HerdrRunInput): Promise<HerdrTerminal> {
-        const address = `t${seq++}`
-        const term: HerdrTerminal = {
-          address,
-          machine: input.on ?? null,
-          engine: input.argv?.[0] ?? 'claude',
-          name: input.name ?? null,
-          title: input.name ?? '',
-          labels: { ...(input.labels ?? {}) },
-          argv: [...(input.argv ?? [])],
-          cwd: input.cwd ?? '',
-          state: 'live',
-          created_ms: Date.now(),
-          finished_ms: null,
-          pid: 9200 + seq,
-          parent: null,
-          cols: 120,
-          rows: 40,
-          keep: input.keep === true,
-          reason: null,
-          exit_code: null,
-          signal: null,
-          turn: 0,
-          reported: false,
-          status: { state: 'done' },
-          status_ms: Date.now(),
-          records: {},
-          foreground: null,
-          first_message: null,
-          template: null,
-          identity: '',
-        }
-        terminals.set(address, term)
-        runEnvs.push({ address, env: { ...(input.env ?? {}) } })
-        return term
-      },
-      async get(address: string) {
-        const found = terminals.get(address)
-        if (!found) throw new Error(`Terminal not found: ${address}`)
-        return found
-      },
-      async label(address: string, labels: Record<string, string>) {
-        const existing = terminals.get(address)
-        if (!existing) throw new Error(`Terminal not found: ${address}`)
-        const updated = {
-          ...existing,
-          labels: { ...existing.labels, ...labels },
-        }
-        terminals.set(address, updated)
-        return updated
-      },
-      async send(terminal: string, text: string) {
-        sentMessages.push({ terminal, text })
-        return { turn: 1, started: true, status: 'working' }
-      },
-      async readScreen(terminal: string) {
-        const term = terminals.get(terminal)
-        return {
-          text: defaultReadyScreenForEngine(
-            term?.argv?.[0] ?? term?.engine,
-            `screen:${terminal}`,
-          ),
-          cols: 120,
-          rows: 40,
-          cursor: [0, 0],
-        }
-      },
-      async rm(address: string) {
-        terminals.delete(address)
-      },
-    },
-    subscribeSnapshot: () => () => {},
-  }
-
-  return {
-    host,
-    terminals,
-    runEnvs,
-    sentMessages,
-    setApproval(snap: HerdrApprovalSnapshot | null) {
-      activeApproval = snap
-    },
-    dispose() {
-      worktreeService.dispose()
-    },
-  }
-}
+const dirs = createTempDirTracker()
+const cleanups = createCleanupStack()
 
 afterEach(async () => {
-  for (const fn of cleanupFns.splice(0).reverse()) await fn()
-  for (const dir of scratchDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  await cleanups.flush()
+  dirs.cleanup()
 })
+
+async function setupBridgeProjectsEnv(opts: {
+  prefix: string
+  serverName: string
+  routineExecutor?: ConstructorParameters<
+    typeof ProjectRuntime
+  >[0]['routineExecutor']
+}) {
+  const root = dirs.makeTempDir(opts.prefix)
+  const home = join(root, 'h')
+  const repoDir = join(root, 'repo')
+  initGitRepo(repoDir, { readmeContent: '# bridge projects test\n' })
+
+  const core = new FakeHerdrCore()
+  cleanups.track(() => core.close())
+  await core.listen()
+
+  const harness = createFakeProjectHerdrHost(home, {
+    socketPath: '/tmp/bp-fake-hc.sock',
+    withApproval: true,
+    emitOnMutate: false,
+  })
+  cleanups.track(() => harness.dispose())
+  const projectRuntime = new ProjectRuntime({
+    herdr: harness.host,
+    paths: { agentDir: join(root, 'a') },
+    launchOptions: { home, env: {} },
+    routineExecutor: opts.routineExecutor,
+    p2pOptions: { defaultAskTimeoutMs: 3_000, sendRetryDelaysMs: [10] },
+    sleepPolicyOptions: { sweepIntervalMs: 0 },
+    routinePollIntervalMs: 0,
+  })
+  cleanups.track(() => projectRuntime.dispose())
+  await projectRuntime.start()
+
+  const bridge = await createBridgeServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName: opts.serverName,
+    projectRuntime,
+    configOptions: { configPath: join(root, 'bridge.json') },
+    herdrOptions: { socketPath: core.socketPath, home },
+    userDataDir: home,
+    heartbeatIntervalMs: 0,
+  })
+  cleanups.track(() => bridge.dispose())
+
+  const wsCleanups: Array<() => Promise<void> | void> = []
+  const ws = await openProjectsBridgeWs(bridge, wsCleanups)
+  for (const fn of wsCleanups) cleanups.track(fn)
+  return { root, home, repoDir, harness, projectRuntime, bridge, ws }
+}
 
 describe('Mobile Bridge WS Projects domain (Slice F2)', () => {
   test('drives end-to-end projects RPCs, live project delta events, and zero VELA_PROJECT_TOKEN leaks over WS', async () => {
-    const root = makeShortTempDir('vp-f2-')
-    const home = join(root, 'h')
-    const repoDir = join(root, 'repo')
-    await initGitRepo(repoDir)
-
-    const core = new FakeHerdrCore()
-    cleanupFns.push(() => core.close())
-    await core.listen()
-
-    const harness = createFakeProjectHerdrHost(home)
-    cleanupFns.push(() => harness.dispose())
-    const projectRuntime = new ProjectRuntime({
-      herdr: harness.host,
-      paths: { agentDir: join(root, 'a') },
-      launchOptions: { home, env: {} },
-      routineExecutor: async ({ routine }) => ({
-        status: 'ok',
-        output: `Ran ${routine.name}`,
-      }),
-      p2pOptions: { defaultAskTimeoutMs: 3_000, sendRetryDelaysMs: [10] },
-      sleepPolicyOptions: { sweepIntervalMs: 0 },
-      routinePollIntervalMs: 0,
-    })
-    cleanupFns.push(() => projectRuntime.dispose())
-    await projectRuntime.start()
-
-    const bridge = await createBridgeServer({
-      host: '127.0.0.1',
-      port: 0,
-      serverName: 'F2 Bridge Projects',
-      projectRuntime,
-      configOptions: { configPath: join(root, 'bridge.json') },
-      herdrOptions: { socketPath: core.socketPath, home },
-      userDataDir: home,
-      heartbeatIntervalMs: 0,
-    })
-    cleanupFns.push(() => bridge.dispose())
-
-    const ws = await openProjectsBridgeWs(bridge, cleanupFns)
+    const { repoDir, harness, projectRuntime, ws } =
+      await setupBridgeProjectsEnv({
+        prefix: 'vp-f2-',
+        serverName: 'F2 Bridge Projects',
+        routineExecutor: async ({ routine }) => ({
+          status: 'ok',
+          output: `Ran ${routine.name}`,
+        }),
+      })
 
     // 1. Project CRUD + instructions + memory + library (inline) over Bridge WS
     const created = await ws.request('projects', {
@@ -484,41 +342,10 @@ describe('Mobile Bridge WS Projects domain (Slice F2)', () => {
   })
 
   test('enforces Ask 409 fingerprint lock and 3-button P2P approval workflow over Bridge WS', async () => {
-    const root = makeShortTempDir('vp-f2-p2p-')
-    const home = join(root, 'h')
-    const repoDir = join(root, 'repo')
-    await initGitRepo(repoDir)
-
-    const core = new FakeHerdrCore()
-    cleanupFns.push(() => core.close())
-    await core.listen()
-
-    const harness = createFakeProjectHerdrHost(home)
-    cleanupFns.push(() => harness.dispose())
-    const projectRuntime = new ProjectRuntime({
-      herdr: harness.host,
-      paths: { agentDir: join(root, 'a') },
-      launchOptions: { home, env: {} },
-      p2pOptions: { defaultAskTimeoutMs: 3_000, sendRetryDelaysMs: [10] },
-      sleepPolicyOptions: { sweepIntervalMs: 0 },
-      routinePollIntervalMs: 0,
-    })
-    cleanupFns.push(() => projectRuntime.dispose())
-    await projectRuntime.start()
-
-    const bridge = await createBridgeServer({
-      host: '127.0.0.1',
-      port: 0,
+    const { repoDir, harness, ws } = await setupBridgeProjectsEnv({
+      prefix: 'vp-f2-p2p-',
       serverName: 'F2 P2P + 409 Bridge',
-      projectRuntime,
-      configOptions: { configPath: join(root, 'bridge.json') },
-      herdrOptions: { socketPath: core.socketPath, home },
-      userDataDir: home,
-      heartbeatIntervalMs: 0,
     })
-    cleanupFns.push(() => bridge.dispose())
-
-    const ws = await openProjectsBridgeWs(bridge, cleanupFns)
 
     await ws.request('projects', {
       method: 'createProject',

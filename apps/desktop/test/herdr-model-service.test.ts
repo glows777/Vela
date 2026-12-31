@@ -25,7 +25,11 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../src/shared/herdr.ts'
-import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import {
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+  makeHerdrExecResult,
+} from './support/fixtures.ts'
 
 function jsonl(entries: unknown[]): IndexedLine[] {
   return entries.map((entry, idx) => ({
@@ -56,21 +60,72 @@ function makeTerminal(
   })
 }
 
-function execOk(stdout: string): HerdrExecResult {
+const execOk = (stdout: string): HerdrExecResult =>
+  makeHerdrExecResult({ stdout, code: 0, ms: 10 })
+
+const makeModelSnapshot = (terminals: HerdrTerminal[]): HerdrSnapshot =>
+  makeBaseSnapshot(terminals, {
+    socketPath: '/tmp/herdr.sock',
+    version: '0.1.23',
+    features: [],
+  })
+
+function makeNoopAttachHandle(terminal: HerdrTerminal, onClose?: () => void) {
+  const noop = () => {}
   return {
-    stdout,
-    stderr: '',
-    stdoutBytes: Buffer.from(stdout, 'utf8'),
-    stderrBytes: Buffer.alloc(0),
-    stdoutBase64: Buffer.from(stdout, 'utf8').toString('base64'),
-    stderrBase64: '',
-    code: 0,
-    signal: null,
-    truncated: false,
-    timed_out: false,
-    ms: 10,
+    terminal,
+    automaticInput: false,
+    resizeNotifications: false,
+    write: noop,
+    resize: noop,
+    focus: noop,
+    ack: noop,
+    close: async () => {
+      onClose?.()
+    },
   }
 }
+
+function makeSingleTermModelClient(
+  getTerm: () => HerdrTerminal,
+  overrides: Partial<HerdrModelClient> = {},
+): HerdrModelClient {
+  return {
+    getSnapshot: () => makeModelSnapshot([getTerm()]),
+    get: async () => getTerm(),
+    readScreen: async () => ({
+      text: '',
+      complete: true,
+      how: 'screen',
+      why: null,
+    }),
+    send: async () => ({ turn: 1, started: true, status: 'idle' }),
+    keys: async () => ({ turn: 1, status: 'idle' }),
+    machineExec: async () => execOk(CLAUDE_CATALOG_STDOUT),
+    ...overrides,
+  }
+}
+
+const makeClaudeControlService = (
+  client: HerdrModelClient,
+  extra: Partial<
+    ConstructorParameters<typeof HerdrModelControlService>[0]
+  > = {},
+) =>
+  new HerdrModelControlService({
+    client,
+    readTranscriptMeta: async () => ({
+      model: 'flashway/claude-opus-5-5',
+      effort: 'medium',
+    }),
+    catalogOptions: { resolveBinary: () => null },
+    pollIntervalMs: 5,
+    confirmTimeoutMs: 40,
+    sleep: async () => {
+      await Promise.resolve()
+    },
+    ...extra,
+  })
 
 const CLAUDE_CATALOG_STDOUT = JSON.stringify({
   type: 'control_response',
@@ -1068,19 +1123,7 @@ describe('HerdrModelControlService', () => {
     const term = makeTerminal('t-adv')
     let getCount = 0
     const events: string[] = []
-    const client: HerdrModelClient = {
-      getSnapshot: (): HerdrSnapshot => ({
-        connection: 'connected',
-        socketPath: '/tmp/herdr.sock',
-        version: '0.1.23',
-        coreName: 'local',
-        features: [],
-        terminals: [term],
-        machines: [],
-        docs: {},
-        templates: [],
-        herdrAppAvailable: false,
-      }),
+    const client = makeSingleTermModelClient(() => term, {
       get: async () => {
         getCount++
         return term
@@ -1108,22 +1151,11 @@ describe('HerdrModelControlService', () => {
         screen = 'Allow running tool?\n❯ 1. Yes\n  2. No\nEnter to confirm'
         return { turn: 1, status: 'blocked' }
       },
-      machineExec: async () => execOk(CLAUDE_CATALOG_STDOUT),
-    }
-    const service = new HerdrModelControlService({
-      client,
-      readTranscriptMeta: async () => ({
-        model: 'flashway/claude-opus-5-5',
-        effort: 'medium',
-      }),
-      catalogOptions: { resolveBinary: () => null },
-      pollIntervalMs: 5,
+    })
+    const service = makeClaudeControlService(client, {
       confirmTimeoutMs: 50,
       modeStepDelayMs: 0,
       modeStepPollMs: 20,
-      sleep: async () => {
-        await Promise.resolve()
-      },
     })
 
     const state = (await service.read('t-adv'))!
@@ -1178,20 +1210,7 @@ describe('HerdrModelControlService', () => {
     const sends: string[] = []
     const term = makeTerminal('t-hard')
 
-    const client: HerdrModelClient = {
-      getSnapshot: (): HerdrSnapshot => ({
-        connection: 'connected',
-        socketPath: '/tmp/herdr.sock',
-        version: '0.1.23',
-        coreName: 'local',
-        features: [],
-        terminals: [term],
-        machines: [],
-        docs: {},
-        templates: [],
-        herdrAppAvailable: false,
-      }),
-      get: async () => term,
+    const client = makeSingleTermModelClient(() => term, {
       readScreen: async () => {
         if (failReadScreen) throw new Error('socket closed')
         return { text: screen, complete: true, how: 'screen', why: null }
@@ -1200,23 +1219,9 @@ describe('HerdrModelControlService', () => {
         sends.push(text)
         return { turn: 1, started: true, status: 'idle' }
       },
-      keys: async () => ({ turn: 1, status: 'idle' }),
-      machineExec: async () => execOk(CLAUDE_CATALOG_STDOUT),
-    }
-
-    const service = new HerdrModelControlService({
-      client,
-      readTranscriptMeta: async () => ({
-        model: 'flashway/claude-opus-5-5',
-        effort: 'medium',
-      }),
-      catalogOptions: { resolveBinary: () => null },
-      pollIntervalMs: 5,
-      confirmTimeoutMs: 40,
-      sleep: async () => {
-        await Promise.resolve()
-      },
     })
+
+    const service = makeClaudeControlService(client)
 
     const binding = (await service.read('t-hard'))!.binding
 
@@ -1248,26 +1253,14 @@ describe('HerdrModelControlService', () => {
     const catalogStarted = new Promise<void>((resolve) => {
       notifyCatalogStarted = resolve
     })
-    const toctouService = new HerdrModelControlService({
-      client: {
-        ...client,
-        machineExec: async () => {
-          notifyCatalogStarted()
-          await new Promise<void>((resolve) => {
-            toctouResolve = resolve
-          })
-          return execOk(CLAUDE_CATALOG_STDOUT)
-        },
-      },
-      readTranscriptMeta: async () => ({
-        model: 'flashway/claude-opus-5-5',
-        effort: 'medium',
-      }),
-      catalogOptions: { resolveBinary: () => null },
-      pollIntervalMs: 5,
-      confirmTimeoutMs: 40,
-      sleep: async () => {
-        await Promise.resolve()
+    const toctouService = makeClaudeControlService({
+      ...client,
+      machineExec: async () => {
+        notifyCatalogStarted()
+        await new Promise<void>((resolve) => {
+          toctouResolve = resolve
+        })
+        return execOk(CLAUDE_CATALOG_STDOUT)
       },
     })
     screen = '────────────\n❯ \n────────────\n? for shortcuts'
@@ -1527,20 +1520,7 @@ describe('HerdrModelControlService', () => {
     const sends: string[] = []
     const term = makeTerminal('t-ds')
 
-    const client: HerdrModelClient = {
-      getSnapshot: (): HerdrSnapshot => ({
-        connection: 'connected',
-        socketPath: '/tmp/herdr.sock',
-        version: '0.1.23',
-        coreName: 'local',
-        features: [],
-        terminals: [term],
-        machines: [],
-        docs: {},
-        templates: [],
-        herdrAppAvailable: false,
-      }),
-      get: async () => term,
+    const client = makeSingleTermModelClient(() => term, {
       readScreen: async () => ({
         text: plainScreen,
         complete: true,
@@ -1561,7 +1541,6 @@ describe('HerdrModelControlService', () => {
         }
         return { turn: 1, started: true, status: 'idle' }
       },
-      keys: async () => ({ turn: 1, status: 'idle' }),
       machineExec: async () => execOk(deepseekCatalog),
       attach: async (opts, handlers) => {
         expect(opts.observe).toBe(true)
@@ -1573,20 +1552,11 @@ describe('HerdrModelControlService', () => {
             handlers.onData(Buffer.from(styledPaint, 'utf8'))
           }
         })
-        return {
-          terminal: term,
-          automaticInput: false,
-          resizeNotifications: false,
-          write: () => {},
-          resize: () => {},
-          focus: () => {},
-          ack: () => {},
-          close: async () => {
-            attachCloseCount++
-          },
-        }
+        return makeNoopAttachHandle(term, () => {
+          attachCloseCount++
+        })
       },
-    }
+    })
 
     const service = new HerdrModelControlService({
       client,
@@ -1679,56 +1649,35 @@ describe('HerdrModelControlService', () => {
     const writes: string[] = []
     const keyWrites: string[][] = []
 
-    const makeClient = (): HerdrModelClient => ({
-      getSnapshot: (): HerdrSnapshot => ({
-        connection: 'connected',
-        socketPath: '/tmp/herdr.sock',
-        version: '0.1.23',
-        coreName: 'local',
-        features: [],
-        terminals: [liveTerm],
-        machines: [],
-        docs: {},
-        templates: [],
-        herdrAppAvailable: false,
-      }),
-      get: async () => liveTerm,
-      readScreen: async () => ({
-        text: currentScreen,
-        complete: true,
-        how: 'screen',
-        why: null,
-      }),
-      send: async (_t, text) => {
-        writes.push(text)
-        return { turn: 1, started: true, status: 'idle' }
-      },
-      keys: async (_t, keys) => {
-        keyWrites.push([...keys])
-        currentScreen = currentScreen.replace(
-          '⏵⏵ bypass permissions on (shift+tab to cycle)',
-          '⏸ plan mode on (shift+tab to cycle)',
-        )
-        return { turn: 1, status: 'idle' }
-      },
-      attach: async (opts, handlers) => {
-        if (attachOverride) return attachOverride(opts, handlers)
-        onAttachHook?.()
-        queueMicrotask(() => {
-          handlers.onData(Buffer.from(dimGhostStyled, 'utf8'))
-        })
-        return {
-          terminal: liveTerm,
-          automaticInput: false,
-          resizeNotifications: false,
-          write: () => {},
-          resize: () => {},
-          focus: () => {},
-          ack: () => {},
-          close: async () => {},
-        }
-      },
-    })
+    const makeClient = (): HerdrModelClient =>
+      makeSingleTermModelClient(() => liveTerm, {
+        readScreen: async () => ({
+          text: currentScreen,
+          complete: true,
+          how: 'screen',
+          why: null,
+        }),
+        send: async (_t, text) => {
+          writes.push(text)
+          return { turn: 1, started: true, status: 'idle' }
+        },
+        keys: async (_t, keys) => {
+          keyWrites.push([...keys])
+          currentScreen = currentScreen.replace(
+            '⏵⏵ bypass permissions on (shift+tab to cycle)',
+            '⏸ plan mode on (shift+tab to cycle)',
+          )
+          return { turn: 1, status: 'idle' }
+        },
+        attach: async (opts, handlers) => {
+          if (attachOverride) return attachOverride(opts, handlers)
+          onAttachHook?.()
+          queueMicrotask(() => {
+            handlers.onData(Buffer.from(dimGhostStyled, 'utf8'))
+          })
+          return makeNoopAttachHandle(liveTerm)
+        },
+      })
 
     const service = new HerdrModelControlService({
       client: makeClient(),
@@ -1836,16 +1785,7 @@ describe('HerdrModelControlService', () => {
         head.copy(oversize, 0)
         handlers.onData(oversize)
       })
-      return {
-        terminal: liveTerm,
-        automaticInput: false,
-        resizeNotifications: false,
-        write: () => {},
-        resize: () => {},
-        focus: () => {},
-        ack: () => {},
-        close: async () => {},
-      }
+      return makeNoopAttachHandle(liveTerm)
     }
     const cappedRes = await service.apply({
       terminal: 't-race',
@@ -1887,18 +1827,11 @@ describe('HerdrModelControlService', () => {
     expect(Date.now() - t0).toBeLessThan(250)
     expect(timeoutRes.ok).toBe(false)
     if (!timeoutRes.ok) expect(timeoutRes.code).toBe('draft_present')
-    resolveLateAttach!({
-      terminal: liveTerm,
-      automaticInput: false,
-      resizeNotifications: false,
-      write: () => {},
-      resize: () => {},
-      focus: () => {},
-      ack: () => {},
-      close: async () => {
+    resolveLateAttach!(
+      makeNoopAttachHandle(liveTerm, () => {
         lateCloseCount++
-      },
-    })
+      }),
+    )
     await Promise.resolve()
     await Promise.resolve()
     expect(lateCloseCount).toBe(1)
@@ -1934,18 +1867,11 @@ describe('HerdrModelControlService', () => {
     expect(Date.now() - t1).toBeLessThan(250)
     expect(disposedRes.ok).toBe(false)
     if (!disposedRes.ok) expect(disposedRes.code).toBe('failed')
-    resolveDisposeAttach!({
-      terminal: liveTerm,
-      automaticInput: false,
-      resizeNotifications: false,
-      write: () => {},
-      resize: () => {},
-      focus: () => {},
-      ack: () => {},
-      close: async () => {
+    resolveDisposeAttach!(
+      makeNoopAttachHandle(liveTerm, () => {
         disposeLateCloseCount++
-      },
-    })
+      }),
+    )
     await Promise.resolve()
     await Promise.resolve()
     expect(disposeLateCloseCount).toBe(1)
@@ -1981,75 +1907,46 @@ describe('HerdrModelControlService', () => {
       },
     }
 
-    await expect(
-      dispatchHerdrRequest(
-        client,
-        seen,
-        registry,
-        sender,
-        { method: 'getModelControl', terminal: 't1', refresh: 'yes' },
-        undefined,
-        extras,
-      ),
-    ).rejects.toThrow()
-
-    await expect(
-      dispatchHerdrRequest(
-        client,
-        seen,
-        registry,
-        sender,
-        {
-          method: 'applyModelChange',
-          input: {
-            terminal: 't1',
-            binding: 'b1',
-            change: { kind: 'model', model: 'bad model with spaces' },
-          },
+    for (const invalidReq of [
+      { method: 'getModelControl', terminal: 't1', refresh: 'yes' },
+      {
+        method: 'applyModelChange',
+        input: {
+          terminal: 't1',
+          binding: 'b1',
+          change: { kind: 'model', model: 'bad model with spaces' },
         },
-        undefined,
-        extras,
-      ),
-    ).rejects.toThrow()
-
-    await expect(
-      dispatchHerdrRequest(
-        client,
-        seen,
-        registry,
-        sender,
-        {
-          method: 'applyModelChange',
-          input: {
-            terminal: 't1',
-            binding: 'b1',
-            change: { kind: 'effort', effort: 'high\nrm -rf /' },
-          },
+      },
+      {
+        method: 'applyModelChange',
+        input: {
+          terminal: 't1',
+          binding: 'b1',
+          change: { kind: 'effort', effort: 'high\nrm -rf /' },
         },
-        undefined,
-        extras,
-      ),
-    ).rejects.toThrow()
-
-    // Rejects C1 8-bit CSI control character (\x9b)
-    await expect(
-      dispatchHerdrRequest(
-        client,
-        seen,
-        registry,
-        sender,
-        {
-          method: 'applyModelChange',
-          input: {
-            terminal: 't1',
-            binding: 'b1',
-            change: { kind: 'model', model: 'claude\u009b31m' },
-          },
+      },
+      // Rejects C1 8-bit CSI control character (\x9b)
+      {
+        method: 'applyModelChange',
+        input: {
+          terminal: 't1',
+          binding: 'b1',
+          change: { kind: 'model', model: 'claude\u009b31m' },
         },
-        undefined,
-        extras,
-      ),
-    ).rejects.toThrow()
+      },
+    ]) {
+      await expect(
+        dispatchHerdrRequest(
+          client,
+          seen,
+          registry,
+          sender,
+          invalidReq,
+          undefined,
+          extras,
+        ),
+      ).rejects.toThrow()
+    }
 
     expect(
       await dispatchHerdrRequest(

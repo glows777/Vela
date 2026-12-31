@@ -1,25 +1,10 @@
 import { describe, expect, test } from 'bun:test'
 import type { Page } from 'playwright'
-import { PROJECT_LABEL_KEY } from '../../src/shared/projects.ts'
-import {
-  initialSettings,
-  setupRendererHarness,
-} from '../renderer-test-harness.ts'
+import { setupRendererHarness } from '../renderer-test-harness.ts'
+import { waitUntil } from '../support/fixtures.ts'
 import { installParityProbeOverlay } from './project-artifacts-e2e-fixture.ts'
 import { installProjectsE2EBridge } from './projects-e2e-fixture.ts'
-
-async function waitUntil(
-  check: () => Promise<boolean>,
-  label: string,
-  timeoutMs = 8_000,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (await check()) return
-    await Bun.sleep(40)
-  }
-  throw new Error(`Timed out waiting for: ${label}`)
-}
+import { buildProjectsE2EInitArgs } from './projects-e3-e2e-seed.ts'
 
 async function sampleHerdrTopbarSlotChurn(
   page: Page,
@@ -64,125 +49,53 @@ describe('Projects Artifacts & Intelligent UI parity Electron E2E', () => {
   test('verifies Main Messages/Session modal (disableDrawer fix), Thread Split Modal, ThreadDrilldown Session IUI steer, Library routing, scope disposal, and remote OA suppression', async () => {
     const now = Date.UTC(2026, 11, 30, 14, 0, 0)
 
-    const initA = await page.addInitScript(installProjectsE2EBridge, {
-      settingsArg: initialSettings,
-      nowMs: now,
-      projLabelKey: PROJECT_LABEL_KEY,
-      baseProject: {
-        schemaVersion: 1,
-        id: 'proj-vela-core',
-        slug: 'vela-core',
-        name: 'Vela Core',
-        goal: 'Full Artifacts & Intelligent UI parity',
-        repos: [
-          {
-            id: 'r-core',
-            path: '/Users/dev/codes/Vela',
-            machine: null,
-            defaultBranch: 'main',
+    const initA = await page.addInitScript(
+      installProjectsE2EBridge,
+      buildProjectsE2EInitArgs(now, {
+        project: {
+          goal: 'Full Artifacts & Intelligent UI parity',
+          repos: [
+            {
+              id: 'r-core',
+              path: '/Users/dev/codes/Vela',
+              machine: null,
+              defaultBranch: 'main',
+            },
+          ],
+          engineDefaults: {
+            coordinator: { engine: 'claude', model: 'claude-sonnet-4-6' },
+            defaultThread: { engine: 'codex', model: 'gpt-5.4' },
           },
-        ],
-        engineDefaults: {
-          coordinator: { engine: 'claude', model: 'claude-sonnet-4-6' },
-          defaultThread: { engine: 'codex', model: 'gpt-5.4' },
+          pinned: true,
+          mainTerminalAddress: 'main-vela-core',
         },
-        useAccountMemory: true,
-        p2pEnabled: true,
-        autoSleepIdleThreads: true,
-        worktreeSetupScript: '',
-        pinned: true,
-        archived: false,
-        mainTerminalAddress: 'main-vela-core',
-        createdAt: now - 300_000,
-        updatedAt: now - 60_000,
-      },
-      baseTerminal: {
-        address: 'base',
-        machine: null,
-        engine: 'claude',
-        name: 'base',
-        title: 'base',
-        labels: { 'herdr.space': 'sp-1', 'vela.gui': '1' },
-        argv: ['claude'],
-        cwd: '/Users/dev/codes/Vela',
-        state: 'live',
-        created_ms: now - 60_000,
-        finished_ms: null,
-        pid: 100,
-        parent: null,
-        cols: 120,
-        rows: 36,
-        keep: true,
-        reason: null,
-        exit_code: null,
-        signal: null,
-        turn: 1,
-        reported: true,
-        status: { state: 'idle', app: 'claude' },
-        status_ms: now - 5_000,
-        records: {},
-        foreground: {
-          pid: 101,
-          name: 'claude',
-          argv: ['claude'],
-          cwd: '/Users/dev/codes/Vela',
+        dirtyInspection: {
+          branchName: 'feat/artifacts-parity',
+          aheadOfDefaultCount: 1,
         },
-        first_message: null,
-        template: null,
-        identity: 'id-base',
-      },
-      dirtyInspection: {
-        machine: null,
-        isGitRepo: true,
-        isWorktree: true,
-        repoRoot: '/Users/dev/codes/Vela',
-        worktreePath: '/fixture/wt/vela-core/th-1',
-        branchName: 'feat/artifacts-parity',
-        detached: false,
-        defaultBranch: 'main',
-        headSha: 'abc1234',
-        dirty: false,
-        dirtyCount: 0,
-        stagedCount: 0,
-        unstagedCount: 0,
-        untrackedCount: 0,
-        dirtyFiles: [],
-        unpushedCount: 0,
-        aheadOfDefaultCount: 1,
-        landed: false,
-        landedState: {
-          landed: false,
-          reason: 'unmerged',
-          headSha: 'abc1234',
-          baseRef: 'main',
-          baseSha: 'def5678',
-          cached: false,
-        },
-        safeToRemove: true,
-        warnings: [],
-      },
-      prStatus: {
-        available: true,
-        branch: 'feat/artifacts-parity',
-        pr: {
-          number: 1388,
-          title: 'Projects Artifacts Parity',
-          url: 'https://github.com/glows777/Vela/pull/1388',
-          state: 'OPEN',
-          isDraft: false,
-          mergedAt: null,
-          ci: 'passing',
-        },
-        stale: false,
-      },
-      gitStatus: {
-        isGitRepo: true,
-        branch: 'feat/artifacts-parity',
-        ahead: 1,
-        behind: 0,
-        files: [],
-      },
-    })
+        prStatus: {
+          available: true,
+          branch: 'feat/artifacts-parity',
+          pr: {
+            number: 1388,
+            title: 'Projects Artifacts Parity',
+            url: 'https://github.com/glows777/Vela/pull/1388',
+            state: 'OPEN',
+            isDraft: false,
+            mergedAt: null,
+            ci: 'passing',
+          },
+          stale: false,
+        } as never,
+        gitStatus: {
+          isGitRepo: true,
+          branch: 'feat/artifacts-parity',
+          ahead: 1,
+          behind: 0,
+          files: [],
+        } as never,
+      }),
+    )
 
     const initB = await page.addInitScript(installParityProbeOverlay)
 

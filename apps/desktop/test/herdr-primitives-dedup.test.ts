@@ -1,13 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import {
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   findVisibleCharOffset,
@@ -20,19 +13,18 @@ import {
   isStrictlyInside,
   readLocalBoundedNoFollow,
 } from '../src/main/herdr/safe-fs.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 function makeTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'vela-herdr-prim-'))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, 'vela-herdr-prim-')
 }
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('Herdr ANSI primitives (ansi.ts)', () => {

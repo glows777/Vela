@@ -2,7 +2,6 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import {
   linkSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   rmSync,
   statSync,
@@ -10,7 +9,6 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   ensurePrivateDir,
@@ -23,21 +21,12 @@ import {
   writeFileAtomic,
   writeJsonAtomic,
 } from '../../src/main/projects/atomic-fs.ts'
+import { createTempDirTracker } from '../support/fixtures.ts'
 
-const scratchDirs: string[] = []
+const dirs = createTempDirTracker()
+const makeTempDir = (prefix: string) => dirs.makeTempDir(prefix)
 
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
-}
-
-afterEach(() => {
-  while (scratchDirs.length > 0) {
-    const dir = scratchDirs.pop()!
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
+afterEach(() => dirs.cleanup())
 
 describe('atomic-fs primitives', () => {
   test('writes files atomically with 0600 files, 0700 dirs, and zero leftover temp files', async () => {

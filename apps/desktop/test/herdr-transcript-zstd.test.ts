@@ -3,14 +3,12 @@ import { spawnSync } from 'node:child_process'
 import {
   linkSync,
   mkdirSync,
-  mkdtempSync,
   rmSync,
   symlinkSync,
   truncateSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { zstdCompressSync } from 'node:zlib'
@@ -46,6 +44,10 @@ import {
 } from '../src/main/herdr/transcript-store/zstd.ts'
 import { createTranscriptTailReader } from '../src/main/herdr/transcript-tail.ts'
 import type { HerdrArchivedChat, HerdrSnapshot } from '../src/shared/herdr.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
 
 const {
   cleanUserPrompt: cleanPiUserPromptTitle,
@@ -56,17 +58,38 @@ const tempDirs: string[] = []
 const activeServices: HerdrArchiveService[] = []
 
 function makeTempDir(prefix = 'vela-zstd-'): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix)
+}
+
+function makeRemotePythonPastSessionsScanner(
+  localHomeDir: string,
+  remoteHomeDir: string,
+  nowMs: number,
+): RemotePastSessionsScanner {
+  return new RemotePastSessionsScanner({
+    homeDir: localHomeDir,
+    now: () => nowMs,
+    machineExec: async (opts) => {
+      const proc = spawnSync(opts.argv![0]!, opts.argv!.slice(1), {
+        input: typeof opts.input === 'string' ? opts.input : '',
+        encoding: 'utf8',
+        env: { ...process.env, HOME: remoteHomeDir },
+      })
+      return {
+        stdout: proc.stdout ?? '',
+        stderr: proc.stderr ?? '',
+        code: proc.status ?? 1,
+        timed_out: false,
+        truncated: false,
+      }
+    },
+  })
 }
 
 afterEach(() => {
   for (const svc of activeServices.splice(0)) svc.dispose()
   clearPastHeadCacheForTest()
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 function buildCodexRolloutLines(
@@ -969,24 +992,11 @@ describe('Pi <skill ...>...</skill> title cleanup (local + real python3 remote)'
     })
 
     // Remote real python3 discovery
-    const scanner = new RemotePastSessionsScanner({
-      homeDir: join(root, 'local-home'),
-      now: () => nowMs,
-      machineExec: async (opts) => {
-        const proc = spawnSync(opts.argv![0]!, opts.argv!.slice(1), {
-          input: typeof opts.input === 'string' ? opts.input : '',
-          encoding: 'utf8',
-          env: { ...process.env, HOME: homeDir },
-        })
-        return {
-          stdout: proc.stdout ?? '',
-          stderr: proc.stderr ?? '',
-          code: proc.status ?? 1,
-          timed_out: false,
-          truncated: false,
-        }
-      },
-    })
+    const scanner = makeRemotePythonPastSessionsScanner(
+      join(root, 'local-home'),
+      homeDir,
+      nowMs,
+    )
     const remoteRes = await scanner.discoverAll(
       new Map([['pi-box', [{ cwd: wsPath, machine: 'pi-box' }]]]),
       new Set(['pi-box']),
@@ -1083,24 +1093,11 @@ describe('Pi <skill ...>...</skill> title cleanup (local + real python3 remote)'
       [idTruncatedGt, '/skill:foo'],
     ])
 
-    const scanner = new RemotePastSessionsScanner({
-      homeDir: join(root, 'local-home'),
-      now: () => nowMs,
-      machineExec: async (opts) => {
-        const proc = spawnSync(opts.argv![0]!, opts.argv!.slice(1), {
-          input: typeof opts.input === 'string' ? opts.input : '',
-          encoding: 'utf8',
-          env: { ...process.env, HOME: homeDir },
-        })
-        return {
-          stdout: proc.stdout ?? '',
-          stderr: proc.stderr ?? '',
-          code: proc.status ?? 1,
-          timed_out: false,
-          truncated: false,
-        }
-      },
-    })
+    const scanner = makeRemotePythonPastSessionsScanner(
+      join(root, 'local-home'),
+      homeDir,
+      nowMs,
+    )
 
     const pyStart = performance.now()
     const remoteRes = await scanner.discoverAll(

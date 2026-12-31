@@ -1,158 +1,29 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   type BridgeServerHandle,
   createBridgeServer,
 } from '../../src/bridge/server.ts'
-import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
-import {
-  ProjectRuntime,
-  type ProjectRuntimeHerdrHost,
-} from '../../src/main/projects/runtime.ts'
-import type {
-  HerdrRunInput,
-  HerdrSnapshot,
-  HerdrTerminal,
-} from '../../src/shared/herdr.ts'
+import { ProjectRuntime } from '../../src/main/projects/runtime.ts'
 import { FakeHerdrCore } from '../herdr-fake-core.ts'
+import {
+  createCleanupStack,
+  createTempDirTracker,
+  initGitRepo,
+} from '../support/fixtures.ts'
+import { createFakeProjectHerdrHost } from '../support/project-herdr-host.ts'
+import { postProjectMcpRaw } from './projects-test-helpers.ts'
 import { readProjectSessionToken } from './test-token-helper.ts'
 
-const scratchDirs: string[] = []
-const cleanupFns: Array<() => Promise<void> | void> = []
-
-function makeShortTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
-}
-
-function createSimpleHerdrHost(home: string): {
-  host: ProjectRuntimeHerdrHost
-  sentMessages: Array<{ terminal: string; text: string }>
-  runEnvs: Array<{ address: string; env: Record<string, string> }>
-} {
-  let seq = 1
-  const terminals = new Map<string, HerdrTerminal>()
-  const sentMessages: Array<{ terminal: string; text: string }> = []
-  const runEnvs: Array<{ address: string; env: Record<string, string> }> = []
-  const worktreeService = new GitWorktreeService({ home })
-  const buildSnapshot = (): HerdrSnapshot => ({
-    connection: 'connected',
-    socketPath: '/tmp/rpc-http-test-hc.sock',
-    version: '0.1.23',
-    coreName: 'local',
-    features: [],
-    terminals: [...terminals.values()],
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
-  })
-
-  const host: ProjectRuntimeHerdrHost = {
-    worktreeService,
-    client: {
-      getSnapshot: buildSnapshot,
-      async run(input: HerdrRunInput): Promise<HerdrTerminal> {
-        const address = `t${seq++}`
-        const term: HerdrTerminal = {
-          address,
-          machine: input.on ?? null,
-          engine: input.argv?.[0] ?? null,
-          name: input.name ?? null,
-          title: input.name ?? '',
-          labels: { ...(input.labels ?? {}) },
-          argv: [...(input.argv ?? [])],
-          cwd: input.cwd ?? '',
-          state: 'live',
-          created_ms: Date.now(),
-          finished_ms: null,
-          pid: 8400 + seq,
-          parent: null,
-          cols: 120,
-          rows: 40,
-          keep: input.keep === true,
-          reason: null,
-          exit_code: null,
-          signal: null,
-          turn: 0,
-          reported: false,
-          status: { state: 'done' },
-          status_ms: Date.now(),
-          records: {},
-          foreground: null,
-          first_message: null,
-          template: null,
-          identity: '',
-        }
-        terminals.set(address, term)
-        runEnvs.push({ address, env: { ...(input.env ?? {}) } })
-        return term
-      },
-      async get(address: string) {
-        const found = terminals.get(address)
-        if (!found) throw new Error(`Terminal not found: ${address}`)
-        return found
-      },
-      async label(address: string, labels: Record<string, string>) {
-        const existing = terminals.get(address)
-        if (!existing) throw new Error(`Terminal not found: ${address}`)
-        const updated = {
-          ...existing,
-          labels: { ...existing.labels, ...labels },
-        }
-        terminals.set(address, updated)
-        return updated
-      },
-      async send(terminal: string, text: string) {
-        sentMessages.push({ terminal, text })
-        return { turn: 1, started: true, status: 'working' }
-      },
-      async rm(address: string) {
-        terminals.delete(address)
-      },
-    },
-    subscribeSnapshot: () => () => {},
-  }
-  return { host, sentMessages, runEnvs }
-}
+const dirs = createTempDirTracker()
+const cleanups = createCleanupStack()
 
 async function postBridgeMcp(
   baseUrl: string,
   body: unknown,
   authHeader?: string,
 ) {
-  const res = await fetch(`${baseUrl}/v1/projects/mcp`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json, text/event-stream',
-      ...(authHeader ? { Authorization: authHeader } : {}),
-    },
-    body: typeof body === 'string' ? body : JSON.stringify(body),
-  })
-  const json = (await res.json()) as {
-    result?: {
-      content?: Array<{ type: string; text: string }>
-      isError?: boolean
-      serverInfo?: { name?: string }
-    }
-    error?: {
-      code: number
-      message: string
-      data?: { statusCode?: number; code?: string }
-    }
-  }
-  const text = json.result?.content?.[0]?.text
-  const payload =
-    typeof text === 'string'
-      ? (JSON.parse(text) as Record<string, unknown>)
-      : undefined
-  return { status: res.status, json, payload }
+  return postProjectMcpRaw(`${baseUrl}/v1/projects/mcp`, body, authHeader)
 }
 
 async function callBridgeMcpTool(
@@ -161,7 +32,7 @@ async function callBridgeMcpTool(
   args: Record<string, unknown>,
   authHeader?: string,
 ) {
-  return await postBridgeMcp(
+  return postBridgeMcp(
     baseUrl,
     {
       jsonrpc: '2.0',
@@ -174,43 +45,55 @@ async function callBridgeMcpTool(
 }
 
 afterEach(async () => {
-  for (const fn of cleanupFns.splice(0).reverse()) await fn()
-  for (const dir of scratchDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  await cleanups.flush()
+  dirs.cleanup()
 })
+
+async function setupRpcBridge(prefix: string, serverName: string) {
+  const root = dirs.makeTempDir(prefix)
+  const home = join(root, 'h')
+  const core = new FakeHerdrCore()
+  cleanups.track(() => core.close())
+  await core.listen()
+
+  const harness = createFakeProjectHerdrHost(home, {
+    socketPath: '/tmp/rpc-http-test-hc.sock',
+    defaultEngine: null,
+    pidBase: 8400,
+    emitOnMutate: false,
+  })
+  cleanups.track(() => harness.dispose())
+  const runtime = new ProjectRuntime({
+    herdr: harness.host,
+    paths: { agentDir: join(root, 'a') },
+    launchOptions: { home, env: {} },
+    p2pOptions: { defaultAskTimeoutMs: 3_000, sendRetryDelaysMs: [10] },
+    sleepPolicyOptions: { sweepIntervalMs: 0 },
+    routinePollIntervalMs: 0,
+  })
+  cleanups.track(() => runtime.dispose())
+  await runtime.start()
+
+  const bridge: BridgeServerHandle = await createBridgeServer({
+    host: '127.0.0.1',
+    port: 0,
+    serverName,
+    projectRuntime: runtime,
+    configOptions: { configPath: join(root, 'bridge.json') },
+    herdrOptions: { socketPath: core.socketPath, home },
+    userDataDir: home,
+    heartbeatIntervalMs: 0,
+  })
+  cleanups.track(() => bridge.dispose())
+  return { root, home, harness, runtime, bridge }
+}
 
 describe('Remote Host Bridge HTTP POST /v1/projects/mcp (and retired /v1/projects/rpc -> 404)', () => {
   test('returns 404 for retired /v1/projects/rpc while /v1/projects/mcp enforces scoped Bearer tokens, ACL, and drives end-to-end P2P + Library CRUD over real HTTP', async () => {
-    const root = makeShortTempDir('vp-br-')
-    const home = join(root, 'h')
-    const core = new FakeHerdrCore()
-    cleanupFns.push(() => core.close())
-    await core.listen()
-
-    const harness = createSimpleHerdrHost(home)
-    const runtime = new ProjectRuntime({
-      herdr: harness.host,
-      paths: { agentDir: join(root, 'a') },
-      launchOptions: { home, env: {} },
-      p2pOptions: { defaultAskTimeoutMs: 3_000, sendRetryDelaysMs: [10] },
-      sleepPolicyOptions: { sweepIntervalMs: 0 },
-      routinePollIntervalMs: 0,
-    })
-    cleanupFns.push(() => runtime.dispose())
-    await runtime.start()
-
-    const bridge: BridgeServerHandle = await createBridgeServer({
-      host: '127.0.0.1',
-      port: 0,
-      serverName: 'v3 MCP Bridge',
-      projectRuntime: runtime,
-      configOptions: { configPath: join(root, 'bridge.json') },
-      herdrOptions: { socketPath: core.socketPath, home },
-      userDataDir: home,
-      heartbeatIntervalMs: 0,
-    })
-    cleanupFns.push(() => bridge.dispose())
+    const { harness, runtime, bridge } = await setupRpcBridge(
+      'vp-br-',
+      'v3 MCP Bridge',
+    )
 
     await runtime.createProject({ name: 'Alpha', slug: 'proj-a' })
     await runtime.createProject({ name: 'Beta', slug: 'proj-b' })
@@ -396,7 +279,7 @@ describe('Remote Host Bridge HTTP POST /v1/projects/mcp (and retired /v1/project
     )
     expect(closeNotifyTurn.status).toBe(200)
 
-    const sentBeforeAsk = harness.sentMessages.length
+    const sentBeforeAsk = harness.sent.length
     const askReqPromise = callBridgeMcpTool(
       bridge.baseUrl,
       'message_ask',
@@ -409,10 +292,7 @@ describe('Remote Host Bridge HTTP POST /v1/projects/mcp (and retired /v1/project
       `Bearer ${tokA}`,
     )
     const askDeadline = Date.now() + 2_000
-    while (
-      harness.sentMessages.length <= sentBeforeAsk &&
-      Date.now() < askDeadline
-    ) {
+    while (harness.sent.length <= sentBeforeAsk && Date.now() < askDeadline) {
       await new Promise((r) => setTimeout(r, 10))
     }
 
@@ -448,46 +328,13 @@ describe('Remote Host Bridge HTTP POST /v1/projects/mcp (and retired /v1/project
   })
 
   test('redacts VELA_PROJECT_TOKEN and vpt_ secrets from every HostServiceRouter & MCP response (launchMain, create_thread, startProposedThread, startAllProposedThreads, handoff)', async () => {
-    const root = makeShortTempDir('vp-red-')
-    const home = join(root, 'h')
-    const core = new FakeHerdrCore()
-    cleanupFns.push(() => core.close())
-    await core.listen()
-
-    const harness = createSimpleHerdrHost(home)
-    const runtime = new ProjectRuntime({
-      herdr: harness.host,
-      paths: { agentDir: join(root, 'a') },
-      launchOptions: { home, env: {} },
-      p2pOptions: { defaultAskTimeoutMs: 3_000, sendRetryDelaysMs: [10] },
-      sleepPolicyOptions: { sweepIntervalMs: 0 },
-      routinePollIntervalMs: 0,
-    })
-    cleanupFns.push(() => runtime.dispose())
-    await runtime.start()
-
-    const bridge: BridgeServerHandle = await createBridgeServer({
-      host: '127.0.0.1',
-      port: 0,
-      serverName: 'v3 Redaction Bridge',
-      projectRuntime: runtime,
-      configOptions: { configPath: join(root, 'bridge.json') },
-      herdrOptions: { socketPath: core.socketPath, home },
-      userDataDir: home,
-      heartbeatIntervalMs: 0,
-    })
-    cleanupFns.push(() => bridge.dispose())
+    const { root, harness, runtime, bridge } = await setupRpcBridge(
+      'vp-red-',
+      'v3 Redaction Bridge',
+    )
 
     const repoDir = join(root, 'repo')
-    mkdirSync(repoDir, { recursive: true })
-    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repoDir })
-    execFileSync('git', ['config', 'user.email', 'test@example.com'], {
-      cwd: repoDir,
-    })
-    execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repoDir })
-    writeFileSync(join(repoDir, 'README.md'), '# redaction test\n')
-    execFileSync('git', ['add', 'README.md'], { cwd: repoDir })
-    execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repoDir })
+    initGitRepo(repoDir, { readmeContent: '# redaction test\n' })
 
     await runtime.createProject({
       name: 'Redacted',

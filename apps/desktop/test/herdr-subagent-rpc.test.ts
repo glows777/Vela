@@ -1,13 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import {
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { HerdrArchiveService } from '../src/main/herdr/archive-service.ts'
 import { dispatchHerdrRequest } from '../src/main/herdr/ipc-dispatch.ts'
@@ -25,21 +18,19 @@ import type { HerdrTerminal } from '../src/shared/herdr.ts'
 import { herdrRpcContract } from '../src/shared/protocol/herdr-contract.ts'
 import { HERDR_SUBAGENT_MODELS } from '../src/shared/protocol/herdr-subagent-schemas.ts'
 import {
+  cleanupTrackedTempDirs,
   makeLocalIO as makeBaseLocalIO,
   makeTerminal as makeBaseTerminal,
+  makeTrackedTempDir,
 } from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 function makeTempDir(prefix = 'vela-subagent-rpc-'): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix)
 }
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 function makeLocalIO(homeDir: string): TranscriptIO {

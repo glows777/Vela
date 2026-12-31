@@ -1,19 +1,10 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync, statSync, symlinkSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { mergeClaudeSettingsWithTelemetry } from '../../src/main/herdr/adapters/claude/launch.ts'
 import { prepareEngineLaunch } from '../../src/main/herdr/adapters/launch-prep.ts'
-import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import { ProjectChannelStore } from '../../src/main/projects/channel-store.ts'
 import {
   buildProjectEngineArgv,
@@ -36,27 +27,14 @@ import {
   materializeProjectSessionBundle,
 } from '../../src/main/projects/session-bundle.ts'
 import { ProjectStore } from '../../src/main/projects/store.ts'
-import type {
-  HerdrRunInput,
-  HerdrSnapshot,
-  HerdrTerminal,
-} from '../../src/shared/herdr.ts'
+import { createFakeProjectHerdrHost } from '../support/project-herdr-host.ts'
+import { createProjectsTestScope } from './projects-test-helpers.ts'
 
-const cleanupDirs: string[] = []
-const closeables: Array<() => Promise<void> | void> = []
-
-afterEach(async () => {
-  for (const fn of closeables.splice(0).reverse()) await fn()
-  for (const dir of cleanupDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  cleanupDirs.push(dir)
-  return dir
-}
+const {
+  cleanups,
+  callbacks: closeables,
+  makeTempDir,
+} = createProjectsTestScope()
 
 function runShellHook(
   scriptPath: string,
@@ -434,74 +412,25 @@ describe('5-engine zero-pollution per-session bundles, merged Claude settings, h
     const fakeHome = makeTempDir('vela-iso-home-')
     const store = new ProjectStore({ agentDir, env: {} })
     const libraryService = new ProjectLibraryService({ store })
-    const worktreeService = new GitWorktreeService({ home: fakeHome })
-    closeables.push(() => worktreeService.dispose())
 
     let failNextRun = false
-    const terminals = new Map<string, HerdrTerminal>()
-    const herdrClient: ProjectHerdrClient = {
-      getSnapshot: (): HerdrSnapshot => ({
-        connection: 'connected',
-        socketPath: '/tmp/isolated-iso-hc.sock',
-        version: '0.1.23',
-        coreName: 'local',
-        features: [],
-        terminals: [...terminals.values()],
-        machines: [],
-        docs: {},
-        templates: [],
-        herdrAppAvailable: false,
-        sessionTitles: {},
-      }),
-      async run(input: HerdrRunInput): Promise<HerdrTerminal> {
+    const herdr = createFakeProjectHerdrHost(fakeHome, {
+      socketPath: '/tmp/isolated-iso-hc.sock',
+      defaultEngine: null,
+      pidBase: 5000,
+      initialStatus: null,
+      emitOnMutate: false,
+      onRun: () => {
         if (failNextRun) {
           failNextRun = false
           throw new Error('simulated hc failure')
         }
-        const addr = `t${terminals.size + 1}`
-        const t: HerdrTerminal = {
-          address: addr,
-          machine: null,
-          engine: input.argv?.[0] ?? null,
-          name: null,
-          title: '',
-          labels: { ...(input.labels ?? {}) },
-          argv: [...(input.argv ?? [])],
-          cwd: input.cwd ?? '',
-          state: 'live',
-          created_ms: Date.now(),
-          finished_ms: null,
-          pid: 5000,
-          parent: null,
-          cols: 120,
-          rows: 40,
-          keep: true,
-          reason: null,
-          exit_code: null,
-          signal: null,
-          turn: 0,
-          reported: false,
-          status: null,
-          status_ms: null,
-          records: {},
-          foreground: null,
-          first_message: null,
-          template: null,
-          identity: '',
-        }
-        terminals.set(addr, t)
-        return t
+        return undefined
       },
-      async get(addr) {
-        return terminals.get(addr)!
-      },
-      async label(addr, labels) {
-        const cur = terminals.get(addr)!
-        const next = { ...cur, labels: { ...cur.labels, ...labels } }
-        terminals.set(addr, next)
-        return next
-      },
-    }
+    })
+    cleanups.track(() => herdr.dispose())
+    const { worktreeService } = herdr
+    const herdrClient: ProjectHerdrClient = herdr.client
 
     const proj = await store.createProject({ name: 'Iso Project' })
     const launcher = new ProjectLauncher({

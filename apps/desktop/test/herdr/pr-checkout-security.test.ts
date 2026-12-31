@@ -1,16 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
 import {
   chmodSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
-  realpathSync,
-  rmSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { sanitizeGitRefSlug } from '../../src/main/herdr/worktree-checkout.ts'
 import type { WorktreeCommandExec } from '../../src/main/herdr/worktree-pr.ts'
@@ -26,31 +21,28 @@ import {
   parseGitRemoteUrl,
   selectRemoteForExpectedPrRepo,
 } from '../../src/shared/pr-ref.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from '../support/fixtures.ts'
+import { gitExec } from '../support/test-utils.ts'
 
 const tempDirs: string[] = []
 const disposables: Array<{ dispose(): void }> = []
 
-const GIT_ENV: NodeJS.ProcessEnv = {
-  ...process.env,
+const GIT_SECURITY_ENV: NodeJS.ProcessEnv = {
   GIT_AUTHOR_NAME: 'Vela Security Test',
   GIT_AUTHOR_EMAIL: 'security@vela.local',
   GIT_COMMITTER_NAME: 'Vela Security Test',
   GIT_COMMITTER_EMAIL: 'security@vela.local',
-  GIT_TERMINAL_PROMPT: '0',
 }
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 function git(cwd: string, args: string[]): string {
-  return execFileSync('git', args, {
-    cwd,
-    env: GIT_ENV,
-    encoding: 'utf8',
-  }).trim()
+  return gitExec(cwd, args, GIT_SECURITY_ENV)
 }
 
 function initRepoWithOrigin(
@@ -101,9 +93,7 @@ function publishPrCommit(
 
 afterEach(() => {
   for (const item of disposables.splice(0)) item.dispose()
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('PR checkout security & remote binding regressions (A5a review blockers)', () => {

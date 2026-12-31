@@ -18,6 +18,10 @@ import {
   parseNonJsonlSlashCommand,
   parseSlashEchoMessage,
 } from '../src/shared/herdr-slash-echo.ts'
+import {
+  makeTerminal as makeBaseTerminal,
+  waitUntil as waitUntilCondition,
+} from './support/fixtures.ts'
 
 const UUID_OLD = '01967511-1111-7111-8111-111111111111'
 const UUID_NEW = '01967522-2222-7222-8222-222222222222'
@@ -27,26 +31,15 @@ async function waitUntil(
   label: string,
   timeoutMs = 3_000,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (!predicate()) {
-    if (Date.now() >= deadline) {
-      throw new Error(`Timed out waiting for ${label}`)
-    }
-    await Bun.sleep(10)
-  }
+  return waitUntilCondition(predicate, label, timeoutMs, 25)
 }
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
-  return {
+  return makeBaseTerminal({
     address: 't1',
-    state: 'live',
     machine: null,
     cwd: '/repo',
     argv: ['claude'],
-    cols: 120,
-    rows: 40,
-    created_ms: 1_700_000_000_000,
-    pid: 1001,
     foreground: {
       pid: 1002,
       name: 'claude',
@@ -55,12 +48,9 @@ function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
     },
     labels: { 'vela.gui_launch': '1' },
     status: { state: 'idle', app: 'claude-code' },
-    records: {},
     turn: 2,
-    first_message: null,
-    finished_ms: null,
     ...overrides,
-  }
+  })
 }
 
 describe('Slice 3 G9: Flag-preserving Ask <-> Bypass & Restart agent', () => {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type BridgeServer, createBridgeServer } from '../src/bridge/server.ts'
@@ -17,6 +17,7 @@ import {
   makeTerminalRecord,
   waitFor,
 } from './herdr-fake-core.ts'
+import { cleanupTrackedTempDirs } from './support/fixtures.ts'
 
 const activeClients: RemoteHostBridgeClient[] = []
 const activeBridges: BridgeServer[] = []
@@ -27,8 +28,7 @@ afterEach(async () => {
   for (const c of activeClients.splice(0)) c.dispose()
   for (const b of activeBridges.splice(0)) await b.dispose()
   for (const core of activeCores.splice(0)) await core.close()
-  for (const d of tempDirs.splice(0))
-    rmSync(d, { recursive: true, force: true })
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('P2-11: BridgeClient transient SendWait during reconnecting & herdr-proxy reconnect re-fetch retry', () => {

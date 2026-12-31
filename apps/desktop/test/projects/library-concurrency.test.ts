@@ -1,84 +1,30 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { spawn } from 'node:child_process'
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { ProjectLibraryService } from '../../src/main/projects/library-service.ts'
 import { ProjectStore } from '../../src/main/projects/store.ts'
+import { createTempDirTracker } from '../support/fixtures.ts'
+import { runBunWorker } from './projects-test-helpers.ts'
 
-const scratchDirs: string[] = []
+const dirs = createTempDirTracker()
+const makeTempDir = (prefix: string) => dirs.makeTempDir(prefix)
 const DESKTOP_ROOT = resolve(import.meta.dir, '../..')
 
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
-}
-
 afterEach(() => {
-  while (scratchDirs.length > 0) {
-    const dir = scratchDirs.pop()!
-    rmSync(dir, { recursive: true, force: true })
-  }
+  dirs.cleanup()
 })
-
-function runBunWorker(
-  scriptPath: string,
-  args: string[],
-  timeoutMs = 20_000,
-): Promise<{ code: number; stdout: string; stderr: string }> {
-  return new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn(process.execPath, [scriptPath, ...args], {
-      cwd: DESKTOP_ROOT,
-      env: { ...process.env },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
-    let stdout = ''
-    let stderr = ''
-    let settled = false
-    const timer = setTimeout(() => {
-      if (settled) return
-      settled = true
-      child.kill('SIGKILL')
-      rejectPromise(
-        new Error(`Worker timed out after ${timeoutMs}ms: ${stderr}`),
-      )
-    }, timeoutMs)
-
-    child.stdout.on('data', (chunk: Buffer) => {
-      stdout += chunk.toString('utf8')
-    })
-    child.stderr.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString('utf8')
-    })
-    child.on('error', (error) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      rejectPromise(error)
-    })
-    child.on('close', (code) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolvePromise({ code: code ?? 1, stdout, stderr })
-    })
-  })
-}
 
 describe('ProjectLibraryService real multi-process OS concurrency tests', () => {
   test('6 real OS processes concurrently registering artifacts, uploading files, and linking folders lose 0 updates', async () => {
-    const agentDir = makeTempDir('vela-mp-lib-')
-    const scriptDir = makeTempDir('vela-mp-lib-script-')
-    const extRoot = makeTempDir('vela-mp-lib-ext-')
+    const agentDir = dirs.makeTempDir('vela-mp-lib-')
+    const scriptDir = dirs.makeTempDir('vela-mp-lib-script-')
+    const extRoot = dirs.makeTempDir('vela-mp-lib-ext-')
     const store = new ProjectStore({ agentDir, env: {} })
     const library = new ProjectLibraryService({ agentDir, env: {}, store })
     const proj = await store.createProject({ name: 'Concurrent Library' })

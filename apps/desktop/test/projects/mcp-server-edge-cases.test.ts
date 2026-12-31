@@ -1,13 +1,6 @@
-import { afterEach, describe, expect, test } from 'bun:test'
-import {
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs'
+import { describe, expect, test } from 'bun:test'
+import { readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer, request as httpRequest, type Server } from 'node:http'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ProjectChannelStore } from '../../src/main/projects/channel-store.ts'
 import { ProjectEventWatcher } from '../../src/main/projects/event-watcher.ts'
@@ -22,24 +15,13 @@ import { ProjectMemoryService } from '../../src/main/projects/memory-service.ts'
 import { ProjectRpcAuthService } from '../../src/main/projects/rpc-auth.ts'
 import { ProjectStore } from '../../src/main/projects/store.ts'
 import { BRIDGE_MAX_JSON_BYTES } from '../../src/shared/protocol/bridge-contract.ts'
+import { makeThread } from '../support/fixtures.ts'
+import {
+  callProjectMcpTool,
+  createProjectsTestScope,
+} from './projects-test-helpers.ts'
 
-const cleanupDirs: string[] = []
-const closeables: Array<() => Promise<void> | void> = []
-
-afterEach(async () => {
-  for (const fn of closeables.splice(0).reverse()) {
-    await fn()
-  }
-  for (const dir of cleanupDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
-
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  cleanupDirs.push(dir)
-  return dir
-}
+const { callbacks: closeables, makeTempDir } = createProjectsTestScope()
 
 async function callTool(
   url: string,
@@ -47,32 +29,13 @@ async function callTool(
   name: string,
   args: Record<string, unknown> = {},
 ) {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'tools/call',
-      params: { name, arguments: args },
-    }),
-  })
-  const json = (await res.json()) as Record<string, unknown>
-  const result = json.result as
-    | {
-        content?: Array<{ type: string; text: string }>
-        isError?: boolean
-        _meta?: { terminateTurn?: boolean }
-      }
-    | undefined
-  const payload =
-    result?.content?.[0]?.text !== undefined
-      ? (JSON.parse(result.content[0].text) as Record<string, unknown>)
-      : null
-  return { httpStatus: res.status, result, payload, error: json.error }
+  const res = await callProjectMcpTool(url, token, name, args)
+  return {
+    httpStatus: res.httpStatus,
+    result: res.result,
+    payload: res.payload ?? null,
+    error: res.error,
+  }
 }
 
 function postRawHttp(params: {
@@ -128,17 +91,13 @@ describe('vela-project-mcp edge cases and security regressions', () => {
     const proj = await store.createProject({ name: 'Resolve Guard' })
     await store.mutateThreads(proj.slug, () => ({
       next: [
-        {
-          id: 'thr_1',
+        makeThread('thr_1', {
           title: 'Worker',
           terminalAddress: 't1',
-          machine: null,
           engine: 'claude',
-          status: 'working',
-          pinned: false,
           createdAt: 1000,
           updatedAt: 1000,
-        },
+        }),
       ],
       result: undefined,
     }))

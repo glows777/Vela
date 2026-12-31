@@ -1,51 +1,30 @@
-import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
-import {
-  type ProjectHerdrClient,
-  ProjectLauncher,
-} from '../../src/main/projects/launcher.ts'
+import { describe, expect, test } from 'bun:test'
+import type { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
+import { ProjectLauncher } from '../../src/main/projects/launcher.ts'
 import { ProjectLibraryService } from '../../src/main/projects/library-service.ts'
 import {
   type ProjectApprovalAdapter,
   ProjectOrchestrator,
   type ProjectOrchestratorEvent,
 } from '../../src/main/projects/orchestrator.ts'
-import { physicalPath } from '../../src/main/projects/paths.ts'
 import { ProjectStore } from '../../src/main/projects/store.ts'
 import type { Message } from '../../src/shared/bridge-messages.ts'
 import type {
   HerdrApprovalSnapshot,
-  HerdrRunInput,
-  HerdrSnapshot,
-  HerdrTerminal,
   HerdrTranscriptState,
 } from '../../src/shared/herdr.ts'
+import { createFakeProjectHerdrHost } from '../support/project-herdr-host.ts'
+import {
+  createProjectsTestScope,
+  initProjectGitRepo,
+} from './projects-test-helpers.ts'
 
-const scratchDirs: string[] = []
-const cleanupCallbacks: Array<() => Promise<void> | void> = []
-
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
-}
-
-function initGitRepo(name = 'orch-repo'): string {
-  const dir = makeTempDir(`vela-${name}-`)
-  execFileSync('git', ['init', '-b', 'main'], { cwd: dir })
-  execFileSync('git', ['config', 'user.email', 'test@example.com'], {
-    cwd: dir,
-  })
-  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: dir })
-  writeFileSync(join(dir, 'README.md'), '# orchestrator test\n')
-  execFileSync('git', ['add', 'README.md'], { cwd: dir })
-  execFileSync('git', ['commit', '-m', 'init'], { cwd: dir })
-  return physicalPath(dir)
-}
+const {
+  dirs,
+  cleanups,
+  callbacks: cleanupCallbacks,
+  makeTempDir,
+} = createProjectsTestScope()
 
 function createOrchestratorHarness(opts?: {
   onRunEnter?: (activeRuns: number) => Promise<void> | void
@@ -57,110 +36,40 @@ function createOrchestratorHarness(opts?: {
 }) {
   const agentDir = makeTempDir('vela-orch-agent-')
   const fakeHome = makeTempDir('vela-orch-home-')
-  const repo = initGitRepo('orch-main')
+  const repo = initProjectGitRepo(dirs, 'vela-orch-main-')
   const store = new ProjectStore({ agentDir, env: {} })
   const libraryService = new ProjectLibraryService({ store })
-  const worktreeService = new GitWorktreeService({ home: fakeHome })
-  cleanupCallbacks.push(() => worktreeService.dispose())
 
-  let seq = 1
   let activeRuns = 0
   let maxConcurrentRuns = 0
-  const terminals = new Map<string, HerdrTerminal>()
-  const sentMessages: Array<{ terminal: string; text: string }> = []
   const errors: Error[] = []
   const transcripts = new Map<string, HerdrTranscriptState<Message>>()
   const approvals = new Map<string, HerdrApprovalSnapshot | null>()
 
-  const getSnapshot = (): HerdrSnapshot => ({
-    connection: 'connected',
+  const herdr = createFakeProjectHerdrHost(fakeHome, {
     socketPath: '/tmp/orch-hc.sock',
-    version: '0.1.23',
-    coreName: 'local',
-    features: ['automatic_input'],
-    terminals: [...terminals.values()],
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
-  })
-
-  const herdrClient: ProjectHerdrClient = {
-    getSnapshot,
-    async run(input: HerdrRunInput): Promise<HerdrTerminal> {
+    defaultEngine: null,
+    pidBase: 6000,
+    initialStatus: { state: 'working' },
+    emitOnMutate: false,
+    onRun: async () => {
       activeRuns++
       maxConcurrentRuns = Math.max(maxConcurrentRuns, activeRuns)
       try {
         if (opts?.onRunEnter) await opts.onRunEnter(activeRuns)
-        const address = `t${seq++}`
-        const term: HerdrTerminal = {
-          address,
-          machine: input.on ?? null,
-          engine: input.argv?.[0] ?? null,
-          name: input.name ?? null,
-          title: input.name ?? '',
-          labels: { ...(input.labels ?? {}) },
-          argv: [...(input.argv ?? [])],
-          cwd: input.cwd ?? '',
-          state: 'live',
-          created_ms: Date.now(),
-          finished_ms: null,
-          pid: 6000 + seq,
-          parent: null,
-          cols: 120,
-          rows: 40,
-          keep: input.keep === true,
-          reason: null,
-          exit_code: null,
-          signal: null,
-          turn: 0,
-          reported: false,
-          status: { state: 'working' },
-          status_ms: Date.now(),
-          records: {},
-          foreground: null,
-          first_message: null,
-          template: null,
-          identity: '',
-        }
-        terminals.set(address, term)
-        return term
       } finally {
         activeRuns--
       }
+      return undefined
     },
-    async get(address: string): Promise<HerdrTerminal> {
-      const found = terminals.get(address)
-      if (!found) throw new Error(`Terminal not found: ${address}`)
-      return found
-    },
-    async label(
-      address: string,
-      labels: Record<string, string>,
-    ): Promise<HerdrTerminal> {
-      const found = terminals.get(address)
-      if (!found) throw new Error(`Terminal not found: ${address}`)
-      const updated = { ...found, labels: { ...found.labels, ...labels } }
-      terminals.set(address, updated)
-      return updated
-    },
-    async send(terminal: string, text: string) {
-      if (opts?.onSend) await opts.onSend(terminal, text)
-      sentMessages.push({ terminal, text })
-      return { turn: 1, started: true, status: 'working' }
-    },
-    async kill(address: string) {
-      const found = terminals.get(address)
-      if (!found) throw new Error(`Terminal not found: ${address}`)
-      const next = { ...found, state: 'finished', exit_code: 0 }
-      terminals.set(address, next)
-      return next
-    },
-    async rm(address: string) {
-      terminals.delete(address)
-    },
-  }
+    onSend: opts?.onSend
+      ? async (terminal, text) => {
+          await opts.onSend!(terminal, text)
+          return undefined
+        }
+      : undefined,
+  })
+  cleanups.track(() => herdr.dispose())
 
   const approvalAdapter: ProjectApprovalAdapter = {
     async getApproval(address) {
@@ -174,15 +83,15 @@ function createOrchestratorHarness(opts?: {
   const launcher = new ProjectLauncher({
     store,
     libraryService,
-    worktreeService,
-    herdrClient,
+    worktreeService: herdr.worktreeService,
+    herdrClient: herdr.client,
     launchOptions: { home: fakeHome, env: {} },
   })
 
   const orchestrator = new ProjectOrchestrator({
     store,
     launcher,
-    herdrClient,
+    herdrClient: herdr.client,
     transcriptService: {
       async getTranscript(address) {
         return (
@@ -204,18 +113,16 @@ function createOrchestratorHarness(opts?: {
     },
   })
 
-  cleanupCallbacks.push(async () => {
-    await orchestrator.dispose()
-  })
+  cleanups.track(() => orchestrator.dispose())
 
   return {
     repo,
     store,
     launcher,
     orchestrator,
-    worktreeService,
-    terminals,
-    sentMessages,
+    worktreeService: herdr.worktreeService,
+    terminals: herdr.terminals,
+    sentMessages: herdr.sent,
     errors,
     transcripts,
     approvals,
@@ -227,30 +134,17 @@ function trackWorktreeCleanup(
   worktreeService: GitWorktreeService,
   worktreePath: string,
 ): void {
-  cleanupCallbacks.push(async () => {
-    await worktreeService.removeWorktree({
-      machine: null,
-      worktreePath,
-      deleteBranch: true,
-      force: true,
-    })
+  cleanups.track(async () => {
+    await worktreeService
+      .removeWorktree({
+        machine: null,
+        worktreePath,
+        deleteBranch: true,
+        force: true,
+      })
+      .catch(() => {})
   })
 }
-
-afterEach(async () => {
-  let firstError: unknown
-  while (cleanupCallbacks.length > 0) {
-    try {
-      await cleanupCallbacks.pop()!()
-    } catch (error) {
-      firstError ??= error
-    }
-  }
-  while (scratchDirs.length > 0) {
-    rmSync(scratchDirs.pop()!, { recursive: true, force: true })
-  }
-  if (firstError) throw firstError
-})
 
 describe('ProjectOrchestrator dual-mode propose/spawn and coalesced all-state wakes', () => {
   test('supports proposeThreads, single-row start/dismiss, parallel startAll, and immediate spawnThread', async () => {
@@ -316,16 +210,7 @@ describe('ProjectOrchestrator dual-mode propose/spawn and coalesced all-state wa
       { runSetupScript: false },
     )
     for (const launched of batch.started) {
-      cleanupCallbacks.push(async () => {
-        await h.worktreeService
-          .removeWorktree({
-            machine: null,
-            worktreePath: launched.worktree.worktreePath,
-            deleteBranch: true,
-            force: true,
-          })
-          .catch(() => {})
-      })
+      trackWorktreeCleanup(h.worktreeService, launched.worktree.worktreePath)
     }
 
     expect(batch.started).toHaveLength(2)
@@ -347,16 +232,10 @@ describe('ProjectOrchestrator dual-mode propose/spawn and coalesced all-state wa
       'single-1',
       { runSetupScript: false },
     )
-    cleanupCallbacks.push(async () => {
-      await h.worktreeService
-        .removeWorktree({
-          machine: null,
-          worktreePath: singleStart.launched.worktree.worktreePath,
-          deleteBranch: true,
-          force: true,
-        })
-        .catch(() => {})
-    })
+    trackWorktreeCleanup(
+      h.worktreeService,
+      singleStart.launched.worktree.worktreePath,
+    )
     expect(singleStart.item.status).toBe('started')
     expect(singleStart.item.threadId).toBe(singleStart.launched.thread.id)
 
@@ -365,16 +244,7 @@ describe('ProjectOrchestrator dual-mode propose/spawn and coalesced all-state wa
       repoId: 'r1',
       runSetupScript: false,
     })
-    cleanupCallbacks.push(async () => {
-      await h.worktreeService
-        .removeWorktree({
-          machine: null,
-          worktreePath: spawned.worktree.worktreePath,
-          deleteBranch: true,
-          force: true,
-        })
-        .catch(() => {})
-    })
+    trackWorktreeCleanup(h.worktreeService, spawned.worktree.worktreePath)
     expect(spawned.thread.title).toBe('Immediate Unambiguous Task')
     expect(
       (await h.store.listThreads(proj.slug)).some(
@@ -435,16 +305,7 @@ describe('ProjectOrchestrator dual-mode propose/spawn and coalesced all-state wa
       { runSetupScript: false },
     )
     for (const launched of batch.started) {
-      cleanupCallbacks.push(async () => {
-        await h.worktreeService
-          .removeWorktree({
-            machine: null,
-            worktreePath: launched.worktree.worktreePath,
-            deleteBranch: true,
-            force: true,
-          })
-          .catch(() => {})
-      })
+      trackWorktreeCleanup(h.worktreeService, launched.worktree.worktreePath)
     }
     expect(batch.failed).toEqual([])
     expect(batch.started).toHaveLength(2)

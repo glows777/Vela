@@ -44,6 +44,49 @@ afterEach(async () => {
 
 const DECODER = new TextDecoder()
 const instantSleep = async () => {}
+const screenRes = (text: string) => ({
+  text,
+  complete: true,
+  how: 'screen' as const,
+  why: null,
+})
+const pushWorkingSend = (
+  sent: Array<{ terminal: string; text: string }>,
+  params: Record<string, unknown>,
+) => {
+  sent.push({ terminal: String(params.terminal), text: String(params.text) })
+  return { turn: 1, started: true, status: 'working' }
+}
+
+async function startDeliveryCore(opts: {
+  features?: string[]
+  attachAutomaticInput?: boolean
+  onRpc: NonNullable<ConstructorParameters<typeof FakeHerdrCore>[0]>['onRpc']
+  terminals: Array<[string, Parameters<typeof makeTerminalRecord>[1]]>
+  waitForTerminals?: boolean
+}) {
+  const core = new FakeHerdrCore({
+    ...(opts.features ? { features: opts.features } : {}),
+    ...(opts.attachAutomaticInput !== undefined
+      ? { attachAutomaticInput: opts.attachAutomaticInput }
+      : {}),
+    onRpc: opts.onRpc,
+  })
+  activeCores.push(core)
+  for (const [addr, rec] of opts.terminals) {
+    core.terminals.set(addr, makeTerminalRecord(addr, rec))
+  }
+  await core.listen()
+  const client = new HerdrClient({ socketPath: core.socketPath })
+  activeClients.push(client)
+  client.start()
+  await waitFor(() =>
+    opts.waitForTerminals
+      ? client.getSnapshot().terminals.length === opts.terminals.length
+      : client.getSnapshot().connection === 'connected',
+  )
+  return { core, client }
+}
 
 const HELD_SCREEN = [
   '› first from the tui',
@@ -379,18 +422,13 @@ describe('Slice 2: end-to-end FakeHerdrCore multi-engine delivery hardening', ()
 
     const sendCalls: Array<{ terminal: string; text: string; force: boolean }> =
       []
-    const core = new FakeHerdrCore({
+    const { client } = await startDeliveryCore({
       features: ['automatic_input'],
       attachAutomaticInput: true,
       onRpc: (call) => {
         if (call.method === 'terminal.read') {
           const addr = String(call.params.terminal)
-          return {
-            text: addr === 't-agy' ? agyScreen : claudeScreen,
-            complete: true,
-            how: 'screen',
-            why: null,
-          }
+          return screenRes(addr === 't-agy' ? agyScreen : claudeScreen)
         }
         if (call.method === 'terminal.send') {
           const addr = String(call.params.terminal)
@@ -402,36 +440,40 @@ describe('Slice 2: end-to-end FakeHerdrCore multi-engine delivery hardening', ()
         }
         return undefined
       },
+      terminals: [
+        [
+          't-agy',
+          {
+            turn: 1,
+            argv: ['agy'],
+            status: {
+              state: 'blocked',
+              kind: 'permission',
+              app: 'antigravity',
+            },
+            foreground: { pid: 401, name: 'agy', argv: ['agy'], cwd: '/repo' },
+          },
+        ],
+        [
+          't-claude',
+          {
+            turn: 1,
+            argv: ['claude'],
+            status: {
+              state: 'blocked',
+              kind: 'permission',
+              app: 'claude-code',
+            },
+            foreground: {
+              pid: 402,
+              name: 'claude',
+              argv: ['claude'],
+              cwd: '/repo',
+            },
+          },
+        ],
+      ],
     })
-    activeCores.push(core)
-    core.terminals.set(
-      't-agy',
-      makeTerminalRecord('t-agy', {
-        turn: 1,
-        argv: ['agy'],
-        status: { state: 'blocked', kind: 'permission', app: 'antigravity' },
-        foreground: { pid: 401, name: 'agy', argv: ['agy'], cwd: '/repo' },
-      }),
-    )
-    core.terminals.set(
-      't-claude',
-      makeTerminalRecord('t-claude', {
-        turn: 1,
-        argv: ['claude'],
-        status: { state: 'blocked', kind: 'permission', app: 'claude-code' },
-        foreground: {
-          pid: 402,
-          name: 'claude',
-          argv: ['claude'],
-          cwd: '/repo',
-        },
-      }),
-    )
-    await core.listen()
-    const client = new HerdrClient({ socketPath: core.socketPath })
-    activeClients.push(client)
-    client.start()
-    await waitFor(() => client.getSnapshot().connection === 'connected')
 
     const agyRes = await deliverTerminalPrompt(
       client,
@@ -492,35 +534,34 @@ describe('Slice 2: end-to-end FakeHerdrCore multi-engine delivery hardening', ()
     let openGoalAfterR = false
     const sentTexts: string[] = []
 
-    const core = new FakeHerdrCore({
+    const { core, client } = await startDeliveryCore({
       features: ['automatic_input'],
       attachAutomaticInput: true,
       onRpc: (call) => {
-        if (call.method === 'terminal.read') {
-          return { text: codexScreen, complete: true, how: 'screen', why: null }
-        }
+        if (call.method === 'terminal.read') return screenRes(codexScreen)
         if (call.method === 'terminal.send') {
           sentTexts.push(String(call.params.text))
           return { turn: 2, started: true, status: 'working' }
         }
         return undefined
       },
+      terminals: [
+        [
+          't-codex',
+          {
+            turn: 1,
+            argv: ['codex'],
+            status: { state: 'idle', app: 'codex' },
+            foreground: {
+              pid: 501,
+              name: 'codex',
+              argv: ['codex'],
+              cwd: '/repo',
+            },
+          },
+        ],
+      ],
     })
-    activeCores.push(core)
-    core.terminals.set(
-      't-codex',
-      makeTerminalRecord('t-codex', {
-        turn: 1,
-        argv: ['codex'],
-        status: { state: 'idle', app: 'codex' },
-        foreground: { pid: 501, name: 'codex', argv: ['codex'], cwd: '/repo' },
-      }),
-    )
-    await core.listen()
-    const client = new HerdrClient({ socketPath: core.socketPath })
-    activeClients.push(client)
-    client.start()
-    await waitFor(() => client.getSnapshot().connection === 'connected')
 
     const origPush = core.acceptedViewerInput.push.bind(
       core.acceptedViewerInput,
@@ -588,22 +629,21 @@ describe('Slice 2: end-to-end FakeHerdrCore multi-engine delivery hardening', ()
     let piTalk: string[] = []
     const sent: Array<{ terminal: string; text: string }> = []
 
-    const core = new FakeHerdrCore({
+    const { core, client } = await startDeliveryCore({
       features: ['automatic_input'],
       attachAutomaticInput: true,
+      waitForTerminals: true,
       onRpc: (call) => {
         if (call.method === 'terminal.read') {
           const addr = String(call.params.terminal)
-          if (addr === 't-pi') {
-            return { text: piScreen, complete: true, how: 'screen', why: null }
-          }
+          if (addr === 't-pi') return screenRes(piScreen)
           if (addr === 't-pi-old') {
             const topRule =
               dropClock < retryEnd
                 ? '── ⠋ Retrying (1/3) in 2s... (escape to cancel) ──────'
                 : '────────────────────────────────────────'
-            return {
-              text: [
+            return screenRes(
+              [
                 ' pi v0.70.2',
                 ...piTalk,
                 topRule,
@@ -611,18 +651,12 @@ describe('Slice 2: end-to-end FakeHerdrCore multi-engine delivery hardening', ()
                 '────────────────────────────────────────',
                 '~/repo',
               ].join('\n'),
-              complete: true,
-              how: 'screen',
-              why: null,
-            }
+            )
           }
           if (addr === 't-pi-drop') {
-            return {
-              text: 'Earlier answer.\n────────────────────\n\n────────────────────\n~/repo',
-              complete: true,
-              how: 'screen',
-              why: null,
-            }
+            return screenRes(
+              'Earlier answer.\n────────────────────\n\n────────────────────\n~/repo',
+            )
           }
           agyReads += 1
           if (agyShowTrust) {
@@ -632,7 +666,7 @@ describe('Slice 2: end-to-end FakeHerdrCore multi-engine delivery hardening', ()
             agyScreen =
               'Welcome\n────────────────────\n> \n────────────────────\n? for shortcuts'
           }
-          return { text: agyScreen, complete: true, how: 'screen', why: null }
+          return screenRes(agyScreen)
         }
         if (call.method === 'terminal.send') {
           const addr = String(call.params.terminal)
@@ -653,17 +687,16 @@ describe('Slice 2: end-to-end FakeHerdrCore multi-engine delivery hardening', ()
         }
         return undefined
       },
-    })
-    activeCores.push(core)
-    for (const [addr, engine, pid, turn] of [
-      ['t-pi', 'pi', 601, 1],
-      ['t-agy', 'agy', 602, 0],
-      ['t-pi-old', 'pi', 603, 1],
-      ['t-pi-drop', 'pi', 604, 1],
-    ] as const) {
-      core.terminals.set(
+      terminals: (
+        [
+          ['t-pi', 'pi', 601, 1],
+          ['t-agy', 'agy', 602, 0],
+          ['t-pi-old', 'pi', 603, 1],
+          ['t-pi-drop', 'pi', 604, 1],
+        ] as const
+      ).map(([addr, engine, pid, turn]) => [
         addr,
-        makeTerminalRecord(addr, {
+        {
           turn,
           argv: [engine],
           status: {
@@ -671,14 +704,9 @@ describe('Slice 2: end-to-end FakeHerdrCore multi-engine delivery hardening', ()
             app: engine === 'agy' ? 'antigravity' : 'pi',
           },
           foreground: { pid, name: engine, argv: [engine], cwd: '/repo' },
-        }),
-      )
-    }
-    await core.listen()
-    const client = new HerdrClient({ socketPath: core.socketPath })
-    activeClients.push(client)
-    client.start()
-    await waitFor(() => client.getSnapshot().terminals.length === 4)
+        },
+      ]),
+    })
 
     let escSentToPi = 0
     const origPush = core.acceptedViewerInput.push.bind(
@@ -829,71 +857,61 @@ describe('Slice 2: end-to-end FakeHerdrCore multi-engine delivery hardening', ()
       '~/repo',
     ].join('\n')
 
-    const core = new FakeHerdrCore({
+    const { core, client } = await startDeliveryCore({
+      waitForTerminals: true,
       onRpc: (call) => {
         if (call.method === 'terminal.read') {
           const addr = String(call.params.terminal)
           if (addr === 't-claude') {
             claudeReads += 1
-            const text =
+            return screenRes(
               claudeMode === 'trust'
                 ? claudeTrust
                 : claudeMode === 'signing-in'
                   ? claudeSignIn
                   : claudeReads >= 3
                     ? claudeReady
-                    : 'Initializing Claude Code...'
-            return { text, complete: true, how: 'screen', why: null }
+                    : 'Initializing Claude Code...',
+            )
           }
           if (addr === 't-codex') {
             codexReads += 1
-            const text =
+            return screenRes(
               codexMode === 'goal-popup'
                 ? codexEscSent
                   ? CODEX_FREE_SCREEN
                   : GOAL_PROMPT_WIDE
                 : codexReads >= 3
                   ? CODEX_FREE_SCREEN
-                  : codexSplash
-            return { text, complete: true, how: 'screen', why: null }
+                  : codexSplash,
+            )
           }
           if (addr === 't-vela') {
             velaReads += 1
-            const text = velaReads >= 3 ? velaIdle : 'Loading Vela...'
-            return { text, complete: true, how: 'screen', why: null }
+            return screenRes(velaReads >= 3 ? velaIdle : 'Loading Vela...')
           }
         }
         if (call.method === 'terminal.send') {
-          sent.push({
-            terminal: String(call.params.terminal),
-            text: String(call.params.text),
-          })
-          return { turn: 1, started: true, status: 'working' }
+          return pushWorkingSend(sent, call.params)
         }
         return undefined
       },
-    })
-    activeCores.push(core)
-    for (const [addr, engine, pid] of [
-      ['t-claude', 'claude', 701],
-      ['t-codex', 'codex', 702],
-      ['t-vela', 'vela', 703],
-    ] as const) {
-      core.terminals.set(
+      terminals: (
+        [
+          ['t-claude', 'claude', 701],
+          ['t-codex', 'codex', 702],
+          ['t-vela', 'vela', 703],
+        ] as const
+      ).map(([addr, engine, pid]) => [
         addr,
-        makeTerminalRecord(addr, {
+        {
           turn: 0,
           argv: [engine],
           status: { state: 'idle', app: engine },
           foreground: { pid, name: engine, argv: [engine], cwd: '/repo' },
-        }),
-      )
-    }
-    await core.listen()
-    const client = new HerdrClient({ socketPath: core.socketPath })
-    activeClients.push(client)
-    client.start()
-    await waitFor(() => client.getSnapshot().terminals.length === 3)
+        },
+      ]),
+    })
 
     const origPush = core.acceptedViewerInput.push.bind(
       core.acceptedViewerInput,

@@ -1,7 +1,4 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { BridgeWebhookNotifier } from '../src/bridge/notify-webhook.ts'
 import {
   type BridgeServerHandle,
@@ -24,7 +21,12 @@ import {
   makeTerminalRecord,
   waitFor,
 } from './herdr-fake-core.ts'
-import { makeSnapshot, makeTerminal } from './support/fixtures.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeSnapshot,
+  makeTerminal,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
 
 const activeBridges: BridgeServerHandle[] = []
 const activeRuntimes: HerdrRuntime[] = []
@@ -32,18 +34,14 @@ const activeCores: FakeHerdrCore[] = []
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix)
 }
 
 afterEach(async () => {
   while (activeBridges.length > 0) await activeBridges.pop()!.dispose()
   while (activeRuntimes.length > 0) activeRuntimes.pop()!.dispose()
   while (activeCores.length > 0) await activeCores.pop()!.close()
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('Approval notification preview with sanitized Run/Edit details (P2-2)', () => {

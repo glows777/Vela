@@ -5,14 +5,12 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { createServer, type Socket } from 'node:net'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import {
@@ -57,41 +55,17 @@ import {
   type HerdrTerminal,
 } from '../src/shared/herdr.ts'
 import {
+  createTempDirTracker,
   makeSnapshot as makeBaseSnapshot,
-  makeTerminal as makeBaseTerminal,
 } from './support/fixtures.ts'
+import { makeBareHerdrTerminal as makeTerminal } from './support/test-utils.ts'
 
-const tempDirs: string[] = []
-
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
-}
+const tempDirs = createTempDirTracker()
+const makeTempDir = (prefix: string) => tempDirs.makeTempDir(prefix)
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
+  tempDirs.cleanup()
 })
-
-function makeTerminal(address: string, argv: string[]): HerdrTerminal {
-  return makeBaseTerminal({
-    address,
-    machine: null,
-    cwd: '/tmp/project',
-    argv,
-    pid: 4242,
-    name: '',
-    title: '',
-    turn: 0,
-    reported: false,
-    status_ms: null,
-    status: null,
-    engine: null,
-    identity: 'test-id',
-  })
-}
 
 function makeSnapshot(
   templates: HerdrSnapshot['templates'] = [],

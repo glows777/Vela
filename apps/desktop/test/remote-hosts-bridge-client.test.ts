@@ -1,10 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildPairingUri } from '../src/bridge/pair-model.ts'
 import { bootstrapBridgeProjectRuntime } from '../src/bridge/projects-bootstrap.ts'
@@ -57,6 +54,11 @@ import {
   makeTerminalRecord,
   waitFor,
 } from './herdr-fake-core.ts'
+import {
+  cleanupTrackedTempDirs,
+  initGitRepo,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
 
 const activeClients: RemoteHostBridgeClient[] = []
 const activeBridges: BridgeServerHandle[] = []
@@ -68,9 +70,7 @@ const activeHttpServers: Server[] = []
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 function trackClient(client: RemoteHostBridgeClient): RemoteHostBridgeClient {
@@ -86,15 +86,6 @@ function trackBridge(bridge: BridgeServerHandle): BridgeServerHandle {
 function trackCore(core: FakeHerdrCore): FakeHerdrCore {
   activeCores.push(core)
   return core
-}
-
-function initTempGitRepo(dir: string): void {
-  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir })
-  execFileSync('git', ['config', 'user.email', 'test@example.com'], {
-    cwd: dir,
-  })
-  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: dir })
-  writeFileSync(join(dir, 'README.md'), '# Remote Projects Test\n', 'utf8')
 }
 
 async function startTempHttpServer(
@@ -125,9 +116,7 @@ afterEach(async () => {
       srv.closeAllConnections?.()
     })
   }
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('Remote host IDs, fail-closed URL policy, pairing URI parsing, and secret redaction', () => {
@@ -264,8 +253,7 @@ describe('RemoteHostBridgeClient against real createBridgeServer', () => {
   test('exercises WS ?delta=1 snapshot+delta, projects/herdr/workspace RPC, live project events, and binary PTY round-trip', async () => {
     const dir = makeTempDir('vela-rp-bc-e2e-')
     const repoDir = join(dir, 'repo')
-    execFileSync('mkdir', ['-p', repoDir])
-    initTempGitRepo(repoDir)
+    initGitRepo(repoDir, { readmeContent: '# Remote Projects Test\n' })
 
     const core = trackCore(new FakeHerdrCore())
     core.terminals.set(

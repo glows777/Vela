@@ -6,9 +6,11 @@ import {
   buildWorkspaceGitStatusMap,
   formatHerdrDrawerMeta,
 } from '../src/renderer/herdr/herdr-inspector-state.ts'
-import type { DesktopBridge, ProjectSummary } from '../src/shared/bridge.ts'
+import type { Project } from '../src/shared/bridge.ts'
 import type {
-  HerdrSnapshot,
+  HerdrAttachEvent,
+  HerdrAttachOptions,
+  HerdrSideChatAskInput,
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../src/shared/herdr.ts'
@@ -20,6 +22,15 @@ import {
   initialSettings,
   setupRendererHarness,
 } from './renderer-test-harness.ts'
+import {
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+  makeTranscriptState,
+} from './support/fixtures.ts'
+import {
+  installHerdrUiBridge,
+  settleFrames,
+} from './support/herdr-ui-bridge.ts'
 
 declare global {
   interface Window {
@@ -124,53 +135,33 @@ const { openRenderer } = setupRendererHarness((readyPage) => {
   page = readyPage
 })
 
-async function settleFrames(p: Page) {
-  await p.evaluate(
-    () =>
-      new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      ),
-  )
-}
-
 test('Herdr 1A + 2A + 4B inspector integration works end to end', async () => {
-  const project: ProjectSummary = {
+  const project: Project = {
     channel: 'local',
     id: 'proj-vela',
     name: 'Vela',
     cwd: '/fixture/vela',
     hubSessionId: 'hub-1',
-    defaultEngine: { driver: 'vela' },
   }
 
   const makeTerm = (
     address: string,
     overrides: Partial<HerdrTerminal> = {},
-  ): HerdrTerminal => ({
-    address,
-    machine: null,
-    id: address,
-    name: null,
-    title: address,
-    state: 'live',
-    cwd: '/fixture/vela',
-    argv: ['claude'],
-    pid: 1001,
-    cols: 120,
-    rows: 36,
-    parent: null,
-    created_ms: 1_700_000_000_000,
-    exit_code: null,
-    turn: 2,
-    engine: 'claude',
-    status: { state: 'idle', app: 'claude' },
-    status_ms: 1_700_000_010_000,
-    foreground: { name: 'claude', argv: ['claude'], cwd: '/fixture/vela' },
-    labels: { 'herdr.space': 'sp-vela', 'git.branch': 'main' },
-    records: {},
-    unread: false,
-    ...overrides,
-  })
+  ): HerdrTerminal =>
+    makeBaseTerminal(address, {
+      cwd: '/fixture/vela',
+      rows: 36,
+      turn: 2,
+      status: { state: 'idle', app: 'claude' },
+      foreground: {
+        pid: 1001,
+        name: 'claude',
+        argv: ['claude'],
+        cwd: '/fixture/vela',
+      },
+      labels: { 'herdr.space': 'sp-vela', 'git.branch': 'main' },
+      ...overrides,
+    })
 
   const liveAgent = makeTerm('t-agent', {
     title: 'Implement Inspector',
@@ -194,6 +185,7 @@ test('Herdr 1A + 2A + 4B inspector integration works end to end', async () => {
     engine: null,
     status: null,
     foreground: {
+      pid: 1002,
       name: 'bun',
       argv: ['bun', 'run', 'dev'],
       cwd: '/fixture/vela',
@@ -205,7 +197,12 @@ test('Herdr 1A + 2A + 4B inspector integration works end to end', async () => {
     argv: ['zsh'],
     engine: null,
     status: null,
-    foreground: { name: 'zsh', argv: ['zsh'], cwd: '/fixture/vela' },
+    foreground: {
+      pid: 1003,
+      name: 'zsh',
+      argv: ['zsh'],
+      cwd: '/fixture/vela',
+    },
     labels: { 'herdr.space': 'sp-vela' },
   })
   const finishedAgent = makeTerm('t-finished', {
@@ -215,39 +212,84 @@ test('Herdr 1A + 2A + 4B inspector integration works end to end', async () => {
     labels: { 'herdr.space': 'sp-vela', 'vela.title': 'Done Agent' },
   })
 
-  const snapshot: HerdrSnapshot = {
-    connection: 'connected',
-    socketPath: '/tmp/herdr.sock',
-    version: '0.1.23',
-    coreName: 'herdr-core',
-    features: ['v1'],
-    herdrAppAvailable: true,
-    machines: [],
-    templates: [],
-    docs: {
-      '': {
-        machine: null,
-        spaces: [
-          {
-            id: 'sp-vela',
-            name: 'Vela',
-            folder: '/fixture/vela',
-            tabs: [
-              { id: 'tab-1', name: '1', terminals: ['t-agent'] },
-              { id: 'tab-2', name: '2', terminals: ['t-dev'] },
-              { id: 'tab-3', name: '3', terminals: ['t-shell'] },
-              { id: 'tab-4', name: '4', terminals: ['t-finished'] },
-            ],
-          },
-        ],
+  const snapshot = makeBaseSnapshot(
+    [liveAgent, devProc, pureShell, finishedAgent],
+    {
+      socketPath: '/tmp/herdr.sock',
+      version: '0.1.23',
+      coreName: 'herdr-core',
+      features: ['v1'],
+      herdrAppAvailable: true,
+      docs: {
+        '': {
+          machine: null,
+          version: 1,
+          spaces: [
+            {
+              id: 'sp-vela',
+              name: 'Vela',
+              folder: '/fixture/vela',
+              tabs: [
+                { id: 'tab-1', name: '1', terminals: ['t-agent'] },
+                { id: 'tab-2', name: '2', terminals: ['t-dev'] },
+                { id: 'tab-3', name: '3', terminals: ['t-shell'] },
+                { id: 'tab-4', name: '4', terminals: ['t-finished'] },
+              ],
+            },
+          ],
+        },
       },
     },
-    terminals: [liveAgent, devProc, pureShell, finishedAgent],
-    sessionTitles: {},
+  )
+
+  const makeAgentTranscript = (address: string): HerdrTranscriptState =>
+    makeTranscriptState(address, {
+      binding: {
+        kind: 'file',
+        engine: 'claude',
+        sessionId: `sess-${address}`,
+        source: 'label',
+      },
+      messages: [
+        {
+          id: `${address}-u1`,
+          sessionId: `sess-${address}`,
+          role: 'user',
+          text: 'Inspect repository changes',
+          createdAt: '2026-12-19T03:00:00.000Z',
+        },
+        {
+          id: `${address}-a1`,
+          sessionId: `sess-${address}`,
+          role: 'assistant',
+          text: 'Ready to inspect.',
+          createdAt: '2026-12-19T03:00:02.000Z',
+        },
+      ],
+    })
+
+  const transcripts: Record<string, HerdrTranscriptState> = {
+    't-agent': makeAgentTranscript('t-agent'),
+    't-finished': makeAgentTranscript('t-finished'),
+    't-dev': makeTranscriptState('t-dev', {
+      binding: { kind: 'unbound', engine: 'shell' },
+    }),
+    't-shell': makeTranscriptState('t-shell', {
+      binding: { kind: 'unbound', engine: 'shell' },
+    }),
   }
 
-  const script = await page.addInitScript(
-    ({ baseSettings, proj, seed }) => {
+  const script = await installHerdrUiBridge(
+    page,
+    {
+      settings: initialSettings,
+      snapshot,
+      transcripts,
+      legacyProjects: [project],
+      clearSidebarCollapsed: false,
+    },
+    () => {
+      const api = window.__velaTestBridge!
       const openInHerdrCalls: string[] = []
       const copiedTexts: string[] = []
       let gitStatusCalls = 0
@@ -310,45 +352,6 @@ test('Herdr 1A + 2A + 4B inspector integration works end to end', async () => {
         },
       }
 
-      const transcriptFor = (address: string): HerdrTranscriptState => {
-        if (address === 't-agent' || address === 't-finished') {
-          return {
-            terminal: address,
-            binding: {
-              kind: 'file',
-              engine: 'claude',
-              sessionId: `sess-${address}`,
-              source: 'label',
-            },
-            messages: [
-              {
-                id: `${address}-u1`,
-                sessionId: `sess-${address}`,
-                role: 'user',
-                text: 'Inspect repository changes',
-                createdAt: '2026-12-19T03:00:00.000Z',
-              },
-              {
-                id: `${address}-a1`,
-                sessionId: `sess-${address}`,
-                role: 'assistant',
-                text: 'Ready to inspect.',
-                createdAt: '2026-12-19T03:00:02.000Z',
-              },
-            ],
-            hasEarlier: false,
-            totalLines: 2,
-          }
-        }
-        return {
-          terminal: address,
-          binding: { kind: 'unbound', engine: 'shell' },
-          messages: [],
-          hasEarlier: false,
-          totalLines: 0,
-        }
-      }
-
       const emptyStatus = (): WorkspaceGitStatus => ({
         isRepo: true,
         branch: 'main',
@@ -359,43 +362,7 @@ test('Herdr 1A + 2A + 4B inspector integration works end to end', async () => {
         totalDeletions: 0,
       })
 
-      const fail = async () => {
-        throw new Error('unused')
-      }
-      const noopAsync = async () => {}
-      const noopSub = () => () => {}
-      const defaultHerdrSettings = {
-        notificationsEnabled: true,
-        suppressWhenHerdrFrontmost: true,
-        defaultBypassPermissions: false,
-        mutedTerminals: [] as string[],
-      }
-
-      const noopGet = async () => seed.terminals[0]!
-      const bridge: Partial<DesktopBridge> = {
-        settings: async () => ({ ...baseSettings, homeDir: '/fixture/home' }),
-        savePreferences: async (patch) => ({ ...baseSettings, ...patch }),
-        channels: async () => [{ name: 'local', description: 'Local' }],
-        legacyProjects: async () => [proj],
-        sessions: async () => [],
-        messages: async () => ({ messages: [] }),
-        searchMessages: async () => [],
-        connection: async (channel) => ({
-          channel,
-          connected: channel === 'local',
-        }),
-        listDrivers: async () => [
-          { id: 'vela', label: 'Vela', available: true },
-        ],
-        driverModels: async () => ({
-          driver: 'vela',
-          models: [{ id: 'test-provider/original', name: 'Original' }],
-          thinkingLevels: ['off'],
-        }),
-        listApprovals: async () => [],
-        listEnvironments: async () => [],
-        listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
-        listMemory: async () => [],
+      api.patchBridge({
         getProjectUsage: async () => ({
           runs: 0,
           records: 0,
@@ -406,9 +373,6 @@ test('Herdr 1A + 2A + 4B inspector integration works end to end', async () => {
           knownCostUsd: 0,
           unknownCostRecords: 0,
         }),
-        onEvent: noopSub,
-        onNavigateSession: noopSub,
-        onOpenSettings: noopSub,
         copyMessageCode: async (text: string) => {
           copiedTexts.push(text)
         },
@@ -417,7 +381,7 @@ test('Herdr 1A + 2A + 4B inspector integration works end to end', async () => {
             gitStatusCalls += 1
             return { ...currentStatus, files: [...currentStatus.files] }
           },
-          gitDiff: async (_target, options) => ({
+          gitDiff: async (_target: unknown, options: { path: string }) => ({
             path: options.path,
             text: `--- a/${options.path}\n+++ b/${options.path}\n@@ -1,2 +1,3 @@\n export const ok = true\n+export const inspected = true\n`,
             binary: false,
@@ -426,7 +390,7 @@ test('Herdr 1A + 2A + 4B inspector integration works end to end', async () => {
           stage: async () => ({ ...currentStatus }),
           unstage: async () => ({ ...currentStatus }),
           discard: async () => ({ ...currentStatus }),
-          commit: async (_target, message) => {
+          commit: async (_target: unknown, message: string) => {
             const newSha = '2222222bbbbbbb'
             commits = [
               {
@@ -453,7 +417,7 @@ test('Herdr 1A + 2A + 4B inspector integration works end to end', async () => {
               commits: [...commits],
             }
           },
-          gitCommitDetail: async (_target, sha) => ({
+          gitCommitDetail: async (_target: unknown, sha: string) => ({
             commit: commits.find((c) => c.sha === sha) ?? commits[0]!,
             files: [
               {
@@ -465,13 +429,17 @@ test('Herdr 1A + 2A + 4B inspector integration works end to end', async () => {
               },
             ],
           }),
-          gitCommitDiff: async (_target, _sha, path) => ({
+          gitCommitDiff: async (
+            _target: unknown,
+            _sha: string,
+            path: string,
+          ) => ({
             path,
             text: `--- a/${path}\n+++ b/${path}\n@@ -1 +1,2 @@\n export const ok = true\n+export const committed = true\n`,
             binary: false,
             truncated: false,
           }),
-          listDir: async (_target, dir) => {
+          listDir: async (_target: unknown, dir?: string) => {
             listDirCalls += 1
             return {
               rootName: 'vela',
@@ -511,7 +479,7 @@ test('Herdr 1A + 2A + 4B inspector integration works end to end', async () => {
             ],
             truncated: false,
           }),
-          readFile: async (_target, path) => ({
+          readFile: async (_target: unknown, path: string) => ({
             path,
             content: `// ${path}\nexport const inspected = true\n`,
             size: 40,
@@ -520,93 +488,44 @@ test('Herdr 1A + 2A + 4B inspector integration works end to end', async () => {
             lineCount: 2,
           }),
         },
-        herdr: {
-          getSnapshot: async () => seed,
-          onSnapshot: noopSub,
-          reconnect: noopAsync,
-          run: noopGet,
-          get: noopGet,
-          kill: noopGet,
-          rm: noopAsync,
-          label: noopGet,
-          rename: noopGet,
-          markSeen: noopAsync,
-          markUnread: noopAsync,
-          setPinned: noopGet,
-          send: async () => ({
-            terminal: 't-agent',
-            sent: true,
-            bytes: 0,
-            turn: 2,
-          }),
-          keys: async () => ({ terminal: 't-agent', sent: true }),
-          interrupt: async () => ({ terminal: 't-agent', interrupted: true }),
-          put: async () => ({ path: '/tmp/file', bytes: 0 }),
-          readAttachmentImage: async () => undefined,
-          readScreen: async () => ({
-            terminal: 't-agent',
-            lines: ['$ ready'],
-            cols: 120,
-            rows: 36,
-          }),
-          openInHerdr: async (address: string) => {
-            openInHerdrCalls.push(address)
-          },
-          renameSpace: noopAsync,
-          machineConnect: fail,
-          machineAdd: fail,
-          machineRename: fail,
-          machineRm: noopAsync,
-          attach: async (opts, onEvent) => {
-            const matched =
-              seed.terminals.find((t) => t.address === opts.terminal) ??
-              seed.terminals[0]!
-            queueMicrotask(() => {
-              onEvent({
-                type: 'data',
-                data: new TextEncoder().encode('$ ready\r\n'),
-              })
-            })
-            return {
-              terminal: matched,
-              automaticInput: false,
-              resizeNotifications: Boolean(opts.resizeNotifications),
-              write: () => {},
-              resize: () => {},
-              focus: () => {},
-              ack: () => {},
-              close: async () => {},
-            }
-          },
-          getTranscript: async (address) => transcriptFor(address),
-          unwatchTranscript: async () => {},
-          loadEarlierTranscript: async (address) => transcriptFor(address),
-          listTranscriptCandidates: async () => [],
-          bindTranscript: async (address) => transcriptFor(address),
-          onTranscriptUpdate: () => () => {},
-          onLivePreview: () => () => {},
-          getApproval: async () => null,
-          resolveApproval: async () => ({ ok: true }),
-          setActiveTerminal: async () => {},
-          onNavigateTerminal: () => () => {},
-          getSettings: async () => defaultHerdrSettings,
-          saveSettings: async () => defaultHerdrSettings,
-          askSideChat: async (input) => ({
-            ok: true,
-            answer: `Answered: ${input.question}`,
-            via: 'fork',
-            thread: null,
-          }),
-          cancelSideChat: async () => {},
-          closeSideChat: async () => {},
-          getModelControl: async () => null,
-          applyModelChange: async () => ({ ok: true, applied: false }),
-          listCommands: async () => [],
+      })
+      api.patchHerdr({
+        openInHerdr: async (address: string) => {
+          openInHerdrCalls.push(address)
         },
-      }
-      window.vela = { ...window.vela, ...bridge } as DesktopBridge
+        attach: async (
+          opts: HerdrAttachOptions,
+          onEvent: (event: HerdrAttachEvent) => void,
+        ) => {
+          const snap = api.getSnapshot()
+          const matched =
+            snap.terminals.find((t) => t.address === opts.terminal) ??
+            snap.terminals[0]!
+          queueMicrotask(() => {
+            onEvent({
+              type: 'data',
+              data: new TextEncoder().encode('$ ready\r\n'),
+            })
+          })
+          return {
+            terminal: matched,
+            automaticInput: false,
+            resizeNotifications: Boolean(opts.resizeNotifications),
+            write: () => {},
+            resize: () => {},
+            focus: () => {},
+            ack: () => {},
+            close: async () => {},
+          }
+        },
+        askSideChat: async (input: HerdrSideChatAskInput) => ({
+          ok: true,
+          answer: `Answered: ${input.question}`,
+          via: 'fork',
+          thread: null,
+        }),
+      })
     },
-    { baseSettings: initialSettings, proj: project, seed: snapshot },
   )
 
   const pageErrors: string[] = []

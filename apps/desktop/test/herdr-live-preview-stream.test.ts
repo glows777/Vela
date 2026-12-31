@@ -14,27 +14,27 @@ import {
 import { HerdrTranscriptService } from '../src/main/herdr/transcript-service.ts'
 import type { Message } from '../src/shared/bridge.ts'
 import type {
-  HerdrAttachHandle,
   HerdrLivePreview,
   HerdrSnapshot,
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../src/shared/herdr.ts'
-import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import {
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+  makeHerdrExecResult,
+  waitUntil as waitUntilCondition,
+} from './support/fixtures.ts'
+import { makeNoopAttachHandle } from './support/test-utils.ts'
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-async function waitUntil(
+function waitUntil(
   check: () => boolean,
   label: string,
   timeoutMs = 1000,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (check()) return
-    await wait(5)
-  }
-  if (!check()) throw new Error(`Timed out waiting for: ${label}`)
+  return waitUntilCondition(check, label, timeoutMs, 5)
 }
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
@@ -109,16 +109,7 @@ describe('HerdrLivePreviewStream (OSC 7599 zero-emulation byte-stream tap)', () 
       attach: async (opts) => {
         attachCalls++
         attached.push(opts.terminal)
-        return {
-          terminal: terminals.get(opts.terminal)!,
-          automaticInput: false,
-          resizeNotifications: false,
-          write: () => {},
-          resize: () => {},
-          focus: () => {},
-          ack: () => {},
-          close: async () => {},
-        }
+        return makeNoopAttachHandle(terminals.get(opts.terminal)!)
       },
       findTerminal: (addr) => terminals.get(addr),
       isStopped: () => false,
@@ -158,20 +149,14 @@ describe('HerdrLivePreviewStream (OSC 7599 zero-emulation byte-stream tap)', () 
         expect(opts.resizeNotifications).toBe(false)
         attachCount++
         activeHandlers = handlers
-        return {
-          terminal,
-          automaticInput: false,
-          resizeNotifications: false,
-          write: () => {},
-          resize: () => {},
-          focus: () => {},
+        return makeNoopAttachHandle(terminal, {
           ack: (bytes) => {
             totalAcked += bytes
           },
           close: async () => {
             closeCount++
           },
-        }
+        })
       },
       findTerminal: () => terminal,
       getContext: () => ctx,
@@ -237,18 +222,13 @@ describe('HerdrLivePreviewStream (OSC 7599 zero-emulation byte-stream tap)', () 
     expect(stream.activeCount).toBe(1)
     stream.close('t-pi')
     expect(stream.activeCount).toBe(0)
-    resolveAttach!({
-      terminal,
-      automaticInput: false,
-      resizeNotifications: false,
-      write: () => {},
-      resize: () => {},
-      focus: () => {},
-      ack: () => {},
-      close: async () => {
-        lateClosed++
-      },
-    })
+    resolveAttach!(
+      makeNoopAttachHandle(terminal, {
+        close: async () => {
+          lateClosed++
+        },
+      }),
+    )
     await Promise.resolve()
     await Promise.resolve()
     expect(lateClosed).toBe(1)
@@ -263,16 +243,7 @@ describe('HerdrLivePreviewStream (OSC 7599 zero-emulation byte-stream tap)', () 
         queueMicrotask(() => {
           handlers.onClose?.(null)
         })
-        return {
-          terminal,
-          automaticInput: false,
-          resizeNotifications: false,
-          write: () => {},
-          resize: () => {},
-          focus: () => {},
-          ack: () => {},
-          close: async () => {},
-        }
+        return makeNoopAttachHandle(terminal)
       },
       findTerminal: () => terminal,
       getContext: () => ctx,
@@ -462,16 +433,7 @@ describe('HerdrLiveStreamHub 16ms per-terminal IPC coalescing', () => {
       now: () => nowMs,
       attach: async (_opts, handlers): Promise<HerdrAttachHandle> => {
         activeHandlers = handlers
-        return {
-          terminal,
-          automaticInput: false,
-          resizeNotifications: false,
-          write: () => {},
-          resize: () => {},
-          focus: () => {},
-          ack: () => {},
-          close: async () => {},
-        }
+        return makeNoopAttachHandle(terminal)
       },
       findTerminal: () => terminal,
       getContext: () => ctx,
@@ -564,39 +526,24 @@ describe('Herdr local vela-rpc direct daemon live stream', () => {
         hasEarlier: false,
       }),
       client: {
-        getSnapshot: (): HerdrSnapshot => ({
-          connection: 'connected',
-          socketPath: '/tmp/herdr.sock',
-          version: '0.1.23',
-          coreName: 'herdr-core',
-          features: [],
-          terminals: [terminal, remoteVelaTerminal],
-          machines: [],
-          docs: {},
-          templates: [],
-          herdrAppAvailable: false,
-          sessionTitles: {},
-        }),
+        getSnapshot: (): HerdrSnapshot =>
+          makeBaseSnapshot([terminal, remoteVelaTerminal], {
+            socketPath: '/tmp/herdr.sock',
+            version: '0.1.23',
+            coreName: 'herdr-core',
+            features: [],
+          }),
         subscribe: () => () => {},
         fileRead: async () => {
           throw new Error('vela-rpc does not read transcript files')
         },
-        machineExec: async () => ({
-          stdout: JSON.stringify({
-            messages: persistedMessages,
-            hasEarlier: false,
+        machineExec: async () =>
+          makeHerdrExecResult({
+            stdout: JSON.stringify({
+              messages: persistedMessages,
+              hasEarlier: false,
+            }),
           }),
-          stderr: '',
-          stdoutBytes: new Uint8Array(),
-          stderrBytes: new Uint8Array(),
-          stdoutBase64: '',
-          stderrBase64: '',
-          code: 0,
-          signal: null,
-          truncated: false,
-          timed_out: false,
-          ms: 1,
-        }),
         readScreen: async () => {
           readScreenCalls++
           return { text: '', complete: true, how: 'screen', why: null }
@@ -605,28 +552,10 @@ describe('Herdr local vela-rpc direct daemon live stream', () => {
           attachedTerminals.push(opts.terminal)
           if (opts.terminal === 't-vela') {
             localHandlers = handlers
-            return {
-              terminal,
-              automaticInput: false,
-              resizeNotifications: false,
-              write: () => {},
-              resize: () => {},
-              focus: () => {},
-              ack: () => {},
-              close: async () => {},
-            }
+            return makeNoopAttachHandle(terminal)
           }
           remoteHandlers = handlers
-          return {
-            terminal: remoteVelaTerminal,
-            automaticInput: false,
-            resizeNotifications: false,
-            write: () => {},
-            resize: () => {},
-            focus: () => {},
-            ack: () => {},
-            close: async () => {},
-          }
+          return makeNoopAttachHandle(remoteVelaTerminal)
         },
       },
     })
@@ -906,19 +835,12 @@ describe('Herdr local vela-rpc direct daemon live stream', () => {
       livePreviewSettlingTtlMs: 300,
       fetchVelaMessages: async () => ({ messages: [...persisted] }),
       client: {
-        getSnapshot: (): HerdrSnapshot => ({
-          connection: 'connected',
-          socketPath: '/tmp/herdr.sock',
-          version: '0.1.24',
-          coreName: 'herdr-core',
-          features: [],
-          terminals: [terminal],
-          machines: [],
-          docs: {},
-          templates: [],
-          herdrAppAvailable: false,
-          sessionTitles: {},
-        }),
+        getSnapshot: (): HerdrSnapshot =>
+          makeBaseSnapshot([terminal], {
+            socketPath: '/tmp/herdr.sock',
+            coreName: 'herdr-core',
+            features: [],
+          }),
         subscribe: () => () => {},
         fileRead: async () => {
           throw new Error('vela-rpc does not read files')
@@ -936,16 +858,7 @@ describe('Herdr local vela-rpc direct daemon live stream', () => {
           expect(opts.terminal).toBe('t-vela-osc')
           expect(opts.observe).toBe(true)
           localHandlers = handlers
-          return {
-            terminal,
-            automaticInput: false,
-            resizeNotifications: false,
-            write: () => {},
-            resize: () => {},
-            focus: () => {},
-            ack: () => {},
-            close: async () => {},
-          }
+          return makeNoopAttachHandle(terminal)
         },
       },
     })

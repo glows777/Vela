@@ -2,13 +2,10 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import {
   appendFileSync,
   mkdirSync,
-  mkdtempSync,
-  rmSync,
   symlinkSync,
   utimesSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { discoverUnfinishedClaudeSidecars } from '../src/main/herdr/subagent-active-liveness.ts'
 import { HerdrActiveSubagentsService } from '../src/main/herdr/subagent-active-service.ts'
@@ -19,149 +16,179 @@ import type {
   HerdrTerminal,
 } from '../src/shared/herdr.ts'
 import {
+  createTempDirTracker,
   makeSnapshot as makeBaseSnapshot,
   makeTerminal as makeBaseTerminal,
 } from './support/fixtures.ts'
 
-const tempDirs: string[] = []
-function makeTempDir(prefix = 'vela-subagent-svc-'): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
-}
-
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
-  }
-})
+const dirs = createTempDirTracker()
+const makeTempDir = (prefix = 'vela-subagent-svc-') => dirs.makeTempDir(prefix)
+afterEach(() => dirs.cleanup())
 
 function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  return makeBaseTerminal({
-    address,
-    machine: null,
-    title: address,
-    labels: {
-      'herdr.space': 'sp-vela',
-      'vela.gui': '1',
-      'vela.session': 'claude:id:11111111-2222-3333-4444-555555555501',
-    },
-    argv: ['claude'],
-    cwd: '/workspace/app',
+  const cwd = overrides.cwd ?? '/workspace/app'
+  const fg = { pid: 101, name: 'claude', argv: ['claude'], cwd }
+  const labels = {
+    'herdr.space': 'sp-vela',
+    'vela.gui': '1',
+    'vela.session': 'claude:id:11111111-2222-3333-4444-555555555501',
+  }
+  return makeBaseTerminal(address, {
+    labels,
+    cwd,
     created_ms: 1_000,
     pid: 100,
     rows: 36,
     turn: 2,
-    status: { state: 'idle', app: 'claude-code' },
     status_ms: 2_000,
-    foreground: {
-      pid: 101,
-      name: 'claude',
-      argv: ['claude'],
-      cwd: '/workspace/app',
-    },
-    identity: `id-${address}`,
+    foreground: fg,
     ...overrides,
   })
 }
 
-function makeSnapshot(
+const makeSnapshot = (
   terminals: HerdrTerminal[],
   extra: Partial<HerdrSnapshot> = {},
-): HerdrSnapshot {
-  return makeBaseSnapshot({
+): HerdrSnapshot =>
+  makeBaseSnapshot({
+    terminals,
     socketPath: '/tmp/test.sock',
     coreName: 'test',
     features: [],
-    terminals,
     ...extra,
   })
+
+function seedClaudeAsyncSubagent(opts: {
+  home: string
+  sessionId: string
+  toolUseId: string
+  description: string
+  agentId: string
+  resultText: string
+  nowMs: number
+}) {
+  const projDir = join(opts.home, '.claude', 'projects', 'app')
+  const sessionFile = join(projDir, `${opts.sessionId}.jsonl`)
+  const subDir = join(projDir, opts.sessionId, 'subagents')
+  mkdirSync(subDir, { recursive: true })
+  const rows = [
+    {
+      type: 'assistant',
+      timestamp: new Date(opts.nowMs - 5_000).toISOString(),
+      message: {
+        content: [
+          {
+            type: 'tool_use',
+            id: opts.toolUseId,
+            name: 'Agent',
+            input: { description: opts.description, run_in_background: true },
+          },
+        ],
+      },
+    },
+    {
+      type: 'user',
+      timestamp: new Date(opts.nowMs - 4_000).toISOString(),
+      toolUseResult: {
+        status: 'async_launched',
+        isAsync: true,
+        agentId: opts.agentId,
+      },
+      message: {
+        content: [
+          {
+            type: 'tool_result',
+            tool_use_id: opts.toolUseId,
+            content: opts.resultText,
+          },
+        ],
+      },
+    },
+  ]
+  writeFileSync(
+    sessionFile,
+    `${rows.map((r) => JSON.stringify(r)).join('\n')}\n`,
+  )
+  const subMeta = join(subDir, `agent-${opts.agentId}.meta.json`)
+  writeFileSync(
+    subMeta,
+    JSON.stringify({ toolUseId: opts.toolUseId, finished: false }),
+  )
+  writeFileSync(join(subDir, `agent-${opts.agentId}.jsonl`), '{}\n')
+  return { sessionFile, subMeta }
+}
+
+function createSubagentHarness(opts: {
+  home: string
+  term: HerdrTerminal
+  sessionFile: string
+  sessionId: string
+  engine?: 'claude' | 'codex'
+  env?: Record<string, string>
+}) {
+  let activeMap: Record<string, HerdrActiveSubagentsState> = {}
+  let snap = makeSnapshot([opts.term])
+  const service = new HerdrActiveSubagentsService({
+    client: {
+      getSnapshot: () => snap,
+      setActiveSubagents: (next) => {
+        activeMap = next
+        snap = { ...snap, activeSubagents: next }
+      },
+    },
+    getCachedBinding: () => ({
+      kind: 'file',
+      engine: opts.engine ?? 'claude',
+      path: opts.sessionFile,
+      sessionId: opts.sessionId,
+    }),
+    homeDir: opts.home,
+    ...(opts.env ? { env: opts.env } : {}),
+    activeRecheckMs: 60_000,
+  })
+  return {
+    service,
+    getActiveMap: () => activeMap,
+    getSnap: () => snap,
+    setSnap: (next: HerdrSnapshot) => {
+      snap = next
+      return snap
+    },
+  }
 }
 
 describe('HerdrActiveSubagentsService incremental folding and lifecycle catch-up', () => {
   test('retains pending Claude & Codex background launches after >600 KiB appended parent output and settles cleanly on incremental completion', async () => {
     const home = makeTempDir('vela-inc-fold-')
-    const projDir = join(home, '.claude', 'projects', 'app')
-    const sessionFile = join(projDir, 'parent-big.jsonl')
-    const subDir = join(projDir, 'parent-big', 'subagents')
-    mkdirSync(subDir, { recursive: true })
-
     const nowMs = Date.now()
-    writeFileSync(
-      sessionFile,
-      `${[
-        JSON.stringify({
-          type: 'assistant',
-          timestamp: new Date(nowMs - 5_000).toISOString(),
-          message: {
-            content: [
-              {
-                type: 'tool_use',
-                id: 'toolu_big_bg',
-                name: 'Agent',
-                input: {
-                  description: 'Long background audit',
-                  run_in_background: true,
-                },
-              },
-            ],
-          },
-        }),
-        JSON.stringify({
-          type: 'user',
-          timestamp: new Date(nowMs - 4_000).toISOString(),
-          toolUseResult: {
-            status: 'async_launched',
-            isAsync: true,
-            agentId: 'big1',
-          },
-          message: {
-            content: [
-              {
-                type: 'tool_result',
-                tool_use_id: 'toolu_big_bg',
-                content: 'Async agent launched (agentId: big1)',
-              },
-            ],
-          },
-        }),
-      ].join('\n')}\n`,
-    )
-    writeFileSync(
-      join(subDir, 'agent-big1.meta.json'),
-      JSON.stringify({ toolUseId: 'toolu_big_bg', finished: false }),
-    )
-    writeFileSync(join(subDir, 'agent-big1.jsonl'), '{}\n')
+    const { sessionFile } = seedClaudeAsyncSubagent({
+      home,
+      sessionId: 'parent-big',
+      toolUseId: 'toolu_big_bg',
+      description: 'Long background audit',
+      agentId: 'big1',
+      resultText: 'Async agent launched (agentId: big1)',
+      nowMs,
+    })
 
     const idleTerm = makeTerminal('t-big', {
       status: { state: 'idle', app: 'claude-code' },
     })
-    let activeMap: Record<string, HerdrActiveSubagentsState> = {}
-    let snap = makeSnapshot([idleTerm])
-
-    const service = new HerdrActiveSubagentsService({
-      client: {
-        getSnapshot: () => snap,
-        setActiveSubagents: (next) => {
-          activeMap = next
-          snap = { ...snap, activeSubagents: next }
-        },
-      },
-      getCachedBinding: () => ({
-        kind: 'file',
-        engine: 'claude',
-        path: sessionFile,
-        sessionId: 'parent-big',
-      }),
-      homeDir: home,
-      activeRecheckMs: 60_000,
+    const harness = createSubagentHarness({
+      home,
+      term: idleTerm,
+      sessionFile,
+      sessionId: 'parent-big',
     })
+    const { service } = harness
 
     expect(await service.checkHasActiveSubagentsFresh('t-big')).toBe(true)
-    expect(activeMap['t-big']?.entries[0]?.callId).toBe('toolu_big_bg')
+    expect(harness.getActiveMap()['t-big']?.entries[0]?.callId).toBe(
+      'toolu_big_bg',
+    )
 
     // Append >650 KiB of regular assistant build output well past the old 512 KiB tail cap.
     const fillerLine = `${JSON.stringify({
@@ -177,7 +204,7 @@ describe('HerdrActiveSubagentsService incremental folding and lifecycle catch-up
 
     // Pending launch must STILL be active (not evicted by parent transcript growth).
     expect(await service.checkHasActiveSubagentsFresh('t-big')).toBe(true)
-    expect(activeMap['t-big']?.count).toBe(1)
+    expect(harness.getActiveMap()['t-big']?.count).toBe(1)
 
     // Append a single task-notification line cleanly after the trailing newline:
     // incremental fold must process this first appended line and settle immediately!
@@ -244,24 +271,15 @@ describe('HerdrActiveSubagentsService incremental folding and lifecycle catch-up
       },
       labels: { 'herdr.space': 'sp-vela', 'vela.gui': '1' },
     })
-    let codexSnap = makeSnapshot([codexTerm])
-    const codexService = new HerdrActiveSubagentsService({
-      client: {
-        getSnapshot: () => codexSnap,
-        setActiveSubagents: (next) => {
-          codexSnap = { ...codexSnap, activeSubagents: next }
-        },
-      },
-      getCachedBinding: () => ({
-        kind: 'file',
-        engine: 'codex',
-        path: rolloutFile,
-        sessionId: 'rollout-main',
-      }),
-      homeDir: home,
+    const codexHarness = createSubagentHarness({
+      home,
+      term: codexTerm,
+      sessionFile: rolloutFile,
+      sessionId: 'rollout-main',
+      engine: 'codex',
       env: { CODEX_HOME: codexHome },
-      activeRecheckMs: 60_000,
     })
+    const codexService = codexHarness.service
     expect(await codexService.checkHasActiveSubagentsFresh('t-codex')).toBe(
       true,
     )
@@ -352,112 +370,59 @@ describe('HerdrActiveSubagentsService incremental folding and lifecycle catch-up
 
   test('re-promotes after snooze -> cancelSnooze with identical turn/status_ms and catches up on setPaused(false)', async () => {
     const home = makeTempDir('vela-lifecycle-catchup-')
-    const projDir = join(home, '.claude', 'projects', 'app')
-    const sessionFile = join(projDir, 'parent-life.jsonl')
-    const subDir = join(projDir, 'parent-life', 'subagents')
-    mkdirSync(subDir, { recursive: true })
-
     const nowMs = Date.now()
-    writeFileSync(
-      sessionFile,
-      `${[
-        JSON.stringify({
-          type: 'assistant',
-          timestamp: new Date(nowMs - 5_000).toISOString(),
-          message: {
-            content: [
-              {
-                type: 'tool_use',
-                id: 'toolu_life_1',
-                name: 'Agent',
-                input: {
-                  description: 'Lifecycle worker',
-                  run_in_background: true,
-                },
-              },
-            ],
-          },
-        }),
-        JSON.stringify({
-          type: 'user',
-          timestamp: new Date(nowMs - 4_000).toISOString(),
-          toolUseResult: {
-            status: 'async_launched',
-            isAsync: true,
-            agentId: 'lf1',
-          },
-          message: {
-            content: [
-              {
-                type: 'tool_result',
-                tool_use_id: 'toolu_life_1',
-                content: 'ok',
-              },
-            ],
-          },
-        }),
-      ].join('\n')}\n`,
-    )
-    const subMeta = join(subDir, 'agent-lf1.meta.json')
-    writeFileSync(
-      subMeta,
-      JSON.stringify({ toolUseId: 'toolu_life_1', finished: false }),
-    )
-    writeFileSync(join(subDir, 'agent-lf1.jsonl'), '{}\n')
+    const { sessionFile, subMeta } = seedClaudeAsyncSubagent({
+      home,
+      sessionId: 'parent-life',
+      toolUseId: 'toolu_life_1',
+      description: 'Lifecycle worker',
+      agentId: 'lf1',
+      resultText: 'ok',
+      nowMs,
+    })
 
     const idleTerm = makeTerminal('t-life', {
       turn: 5,
       status: { state: 'idle', app: 'claude-code' },
       status_ms: 99_000,
     })
-    let activeMap: Record<string, HerdrActiveSubagentsState> = {}
-    let snap = makeSnapshot([idleTerm])
-
-    const service = new HerdrActiveSubagentsService({
-      client: {
-        getSnapshot: () => snap,
-        setActiveSubagents: (next) => {
-          activeMap = next
-          snap = { ...snap, activeSubagents: next }
-        },
-      },
-      getCachedBinding: () => ({
-        kind: 'file',
-        engine: 'claude',
-        path: sessionFile,
-        sessionId: 'parent-life',
-      }),
-      homeDir: home,
-      activeRecheckMs: 60_000,
+    const harness = createSubagentHarness({
+      home,
+      term: idleTerm,
+      sessionFile,
+      sessionId: 'parent-life',
     })
+    const { service } = harness
 
     // 1. Initial idle observation promotes active subagent.
-    service.observeSnapshot(snap)
+    service.observeSnapshot(harness.getSnap())
     await Bun.sleep(25)
-    expect(activeMap['t-life']?.count).toBe(1)
+    expect(harness.getActiveMap()['t-life']?.count).toBe(1)
 
     // 2. Snooze terminal (identical turn|state|status_ms) -> clears activeSubagents & prevTurnKey.
-    snap = makeSnapshot([idleTerm], {
-      snoozed: {
-        't-life': {
-          terminal: 't-life',
-          resumeAtMs: nowMs + 60_000,
-          snoozedAtMs: nowMs,
-          reason: 'usage_limit',
-          auto: true,
-        },
-      },
-    })
-    service.observeSnapshot(snap)
+    service.observeSnapshot(
+      harness.setSnap(
+        makeSnapshot([idleTerm], {
+          snoozed: {
+            't-life': {
+              terminal: 't-life',
+              resumeAtMs: nowMs + 60_000,
+              snoozedAtMs: nowMs,
+              reason: 'usage_limit',
+              auto: true,
+            },
+          },
+        }),
+      ),
+    )
     expect(service.hasActiveSubagents('t-life')).toBe(false)
-    expect(activeMap['t-life']).toBeUndefined()
+    expect(harness.getActiveMap()['t-life']).toBeUndefined()
 
     // 3. cancelSnooze (STILL identical turn=5, state='idle', status_ms=99_000!) -> MUST immediately re-promote!
-    snap = makeSnapshot([idleTerm])
-    service.observeSnapshot(snap)
+    service.observeSnapshot(harness.setSnap(makeSnapshot([idleTerm])))
     await Bun.sleep(25)
     expect(service.hasActiveSubagents('t-life')).toBe(true)
-    expect(activeMap['t-life']?.count).toBe(1)
+    expect(harness.getActiveMap()['t-life']?.count).toBe(1)
 
     // 4. Pause while working, transition to idle while paused, then setPaused(false) -> MUST catch up!
     const workingTerm = makeTerminal('t-life', {
@@ -466,25 +431,27 @@ describe('HerdrActiveSubagentsService incremental folding and lifecycle catch-up
       status_ms: 100_000,
     })
     service.forgetTerminal('t-life')
-    snap = makeSnapshot([workingTerm])
-    service.observeSnapshot(snap)
+    service.observeSnapshot(harness.setSnap(makeSnapshot([workingTerm])))
     service.setPaused(true)
 
-    snap = makeSnapshot([
-      makeTerminal('t-life', {
-        turn: 6,
-        status: { state: 'idle', app: 'claude-code' },
-        status_ms: 101_000,
-      }),
-    ])
-    service.observeSnapshot(snap)
+    service.observeSnapshot(
+      harness.setSnap(
+        makeSnapshot([
+          makeTerminal('t-life', {
+            turn: 6,
+            status: { state: 'idle', app: 'claude-code' },
+            status_ms: 101_000,
+          }),
+        ]),
+      ),
+    )
     await Bun.sleep(25)
     expect(service.hasActiveSubagents('t-life')).toBe(false)
 
     service.setPaused(false)
     await Bun.sleep(25)
     expect(service.hasActiveSubagents('t-life')).toBe(true)
-    expect(activeMap['t-life']?.count).toBe(1)
+    expect(harness.getActiveMap()['t-life']?.count).toBe(1)
 
     // 5. Pause while active, finish sidecar on disk, unpause -> MUST immediately settle!
     service.setPaused(true)

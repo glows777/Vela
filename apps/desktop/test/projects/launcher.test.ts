@@ -1,14 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, rmSync } from 'node:fs'
 import {
   buildLaunchContextString,
   VELA_PROJECT_MAIN_CONTEXT,
@@ -25,11 +16,7 @@ import {
 import { ProjectLibraryService } from '../../src/main/projects/library-service.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
 import { ProjectStore } from '../../src/main/projects/store.ts'
-import type {
-  HerdrRunInput,
-  HerdrSnapshot,
-  HerdrTerminal,
-} from '../../src/shared/herdr.ts'
+import type { HerdrRunInput, HerdrTerminal } from '../../src/shared/herdr.ts'
 import {
   PROJECT_GIT_BRANCH_LABEL_KEY,
   PROJECT_ID_LABEL_KEY,
@@ -37,31 +24,22 @@ import {
   PROJECT_ROLE_LABEL_KEY,
   PROJECT_THREAD_LABEL_KEY,
 } from '../../src/shared/projects.ts'
+import { createTempDirTracker } from '../support/fixtures.ts'
+import { createFakeProjectHerdrHost } from '../support/project-herdr-host.ts'
+import { initProjectGitRepo } from './projects-test-helpers.ts'
 
-const scratchDirs: string[] = []
+const dirs = createTempDirTracker()
+const disposeFns: Array<() => void> = []
 
 function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
+  return dirs.makeTempDir(prefix)
 }
 
 function initGitRepo(name = 'repo'): string {
-  const dir = makeTempDir(`vela-launch-${name}-`)
-  execFileSync('git', ['init', '-b', 'main'], { cwd: dir })
-  execFileSync('git', ['config', 'user.email', 'test@example.com'], {
-    cwd: dir,
-  })
-  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: dir })
-  writeFileSync(join(dir, 'README.md'), '# demo\n')
-  execFileSync('git', ['add', 'README.md'], { cwd: dir })
-  execFileSync('git', ['commit', '-m', 'init'], { cwd: dir })
-  return physicalPath(dir)
+  return initProjectGitRepo(dirs, `vela-launch-${name}-`)
 }
 
 function makeFakeHerdrClient() {
-  let seq = 1
-  const terminals = new Map<string, HerdrTerminal>()
   const runCalls: HerdrRunInput[] = []
   const labelCalls: Array<{
     terminal: string
@@ -71,22 +49,23 @@ function makeFakeHerdrClient() {
   const rmCalls: string[] = []
   let failNextRun: Error | null = null
 
-  const getSnapshot = (): HerdrSnapshot => ({
-    connection: 'connected',
+  const base = createFakeProjectHerdrHost(makeTempDir('vela-launch-hc-'), {
     socketPath: '/tmp/isolated-test-hc.sock',
-    version: '0.1.23',
-    coreName: 'local',
-    features: [],
-    terminals: [...terminals.values()],
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: true,
-    sessionTitles: {},
+    defaultEngine: null,
+    pidBase: 4200,
+    initialStatus: null,
+    emitOnMutate: false,
   })
+  disposeFns.push(() => base.dispose())
+
+  const origRun = base.client.run.bind(base.client)
+  const origLabel = base.client.label.bind(base.client)
+  const origKill = base.client.kill!.bind(base.client)
+  const origRm = base.client.rm!.bind(base.client)
 
   const client: ProjectHerdrClient = {
-    getSnapshot,
+    ...base.client,
+    getSnapshot: () => ({ ...base.getSnapshot(), herdrAppAvailable: true }),
     async run(input: HerdrRunInput): Promise<HerdrTerminal> {
       runCalls.push(input)
       if (failNextRun) {
@@ -94,79 +73,34 @@ function makeFakeHerdrClient() {
         failNextRun = null
         throw err
       }
-      const pane = `t${seq++}`
-      const address = input.on ? `${input.on}/${pane}` : pane
-      const term: HerdrTerminal = {
-        address,
-        machine: input.on ?? null,
-        engine: input.argv?.[0] ?? null,
-        name: input.name ?? null,
-        title: input.name ?? '',
-        labels: { ...(input.labels ?? {}) },
-        argv: [...(input.argv ?? [])],
-        cwd: input.cwd ?? '',
-        state: 'live',
-        created_ms: Date.now(),
-        finished_ms: null,
-        pid: 4200 + seq,
-        parent: null,
-        cols: 120,
-        rows: 40,
-        keep: input.keep === true,
-        reason: null,
-        exit_code: null,
-        signal: null,
-        turn: 0,
-        reported: false,
-        status: null,
-        status_ms: null,
-        records: {},
-        foreground: null,
-        first_message: null,
-        template: null,
-        identity: '',
-      }
-      terminals.set(address, term)
-      return term
-    },
-    async get(terminal: string): Promise<HerdrTerminal> {
-      const found = terminals.get(terminal)
-      if (!found) throw new Error(`Terminal not found: ${terminal}`)
-      return found
+      const term = await origRun(input)
+      if (!input.on) return term
+      const address = `${input.on}/${term.address}`
+      const next = { ...term, address }
+      base.terminals.delete(term.address)
+      base.terminals.set(address, next)
+      return next
     },
     async label(
       terminal: string,
       labels: Record<string, string>,
     ): Promise<HerdrTerminal> {
       labelCalls.push({ terminal, labels })
-      const existing = terminals.get(terminal)
-      if (!existing) throw new Error(`Terminal not found: ${terminal}`)
-      const nextLabels = { ...existing.labels }
-      for (const [k, v] of Object.entries(labels)) {
-        if (v === '') delete nextLabels[k]
-        else nextLabels[k] = v
-      }
-      const updated = { ...existing, labels: nextLabels }
-      terminals.set(terminal, updated)
-      return updated
+      return origLabel(terminal, labels)
     },
     async kill(terminal: string): Promise<HerdrTerminal> {
       killCalls.push(terminal)
-      const existing = terminals.get(terminal)
-      if (!existing) throw new Error(`Terminal not found: ${terminal}`)
-      const updated = { ...existing, state: 'finished', exit_code: 0 }
-      terminals.set(terminal, updated)
-      return updated
+      return origKill(terminal)
     },
     async rm(terminal: string): Promise<void> {
       rmCalls.push(terminal)
-      terminals.delete(terminal)
+      await origRm(terminal)
     },
   }
 
   return {
     client,
-    terminals,
+    terminals: base.terminals,
     runCalls,
     labelCalls,
     killCalls,
@@ -177,10 +111,36 @@ function makeFakeHerdrClient() {
   }
 }
 
-afterEach(() => {
-  while (scratchDirs.length > 0) {
-    rmSync(scratchDirs.pop()!, { recursive: true, force: true })
+function createLauncherEnv(prefix: string, repoName: string) {
+  const agentDir = makeTempDir(`vela-${prefix}-agent-`)
+  const fakeHome = makeTempDir(`vela-${prefix}-home-`)
+  const repo = initGitRepo(repoName)
+  const store = new ProjectStore({ agentDir, env: {} })
+  const libraryService = new ProjectLibraryService({ store })
+  const worktreeService = new GitWorktreeService({ home: fakeHome })
+  const herdr = makeFakeHerdrClient()
+  const launcher = new ProjectLauncher({
+    store,
+    libraryService,
+    worktreeService,
+    herdrClient: herdr.client,
+    launchOptions: { home: fakeHome, env: {} },
+  })
+  return {
+    agentDir,
+    fakeHome,
+    repo,
+    store,
+    libraryService,
+    worktreeService,
+    herdr,
+    launcher,
   }
+}
+
+afterEach(() => {
+  for (const fn of disposeFns.splice(0).reverse()) fn()
+  dirs.cleanup()
 })
 
 describe('ProjectLauncher (Main, Worker, and Move to Project adoption)', () => {
@@ -751,21 +711,10 @@ describe('ProjectLauncher (Main, Worker, and Move to Project adoption)', () => {
   })
 
   test('rejects duplicate explicit threadId and cleans up --keep labels+rm on post-launch persistence rollback', async () => {
-    const agentDir = makeTempDir('vela-rb-agent-')
-    const fakeHome = makeTempDir('vela-rb-home-')
-    const repo = initGitRepo('rollback')
-    const store = new ProjectStore({ agentDir, env: {} })
-    const libraryService = new ProjectLibraryService({ store })
-    const worktreeService = new GitWorktreeService({ home: fakeHome })
-    const herdr = makeFakeHerdrClient()
-
-    const launcher = new ProjectLauncher({
-      store,
-      libraryService,
-      worktreeService,
-      herdrClient: herdr.client,
-      launchOptions: { home: fakeHome, env: {} },
-    })
+    const { repo, store, worktreeService, herdr, launcher } = createLauncherEnv(
+      'rb',
+      'rollback',
+    )
 
     const proj = await store.createProject({
       name: 'Rollback Guard',
@@ -851,20 +800,10 @@ describe('ProjectLauncher (Main, Worker, and Move to Project adoption)', () => {
   })
 
   test('cold-start launchMain and launchWorkerThread inject role-specific static pointers without pasting instructions into argv', async () => {
-    const agentDir = makeTempDir('vela-launch-ptr-agent-')
-    const fakeHome = makeTempDir('vela-launch-ptr-home-')
-    const repo = initGitRepo('ptr-repo')
-    const store = new ProjectStore({ agentDir, env: {} })
-    const libraryService = new ProjectLibraryService({ store })
-    const worktreeService = new GitWorktreeService({ home: fakeHome })
-    const herdr = makeFakeHerdrClient()
-    const launcher = new ProjectLauncher({
-      store,
-      libraryService,
-      worktreeService,
-      herdrClient: herdr.client,
-      launchOptions: { home: fakeHome, env: {} },
-    })
+    const { repo, store, worktreeService, launcher } = createLauncherEnv(
+      'launch-ptr',
+      'ptr-repo',
+    )
 
     const proj = await store.createProject({
       name: 'Pointer Test',

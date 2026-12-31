@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { HerdrDisconnectedService } from '../src/main/herdr/disconnected-service.ts'
@@ -30,13 +30,15 @@ import type {
   HerdrTerminal,
   HerdrWakeTerminalResult,
 } from '../src/shared/herdr.ts'
-import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+} from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 afterEach(() => {
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
@@ -70,19 +72,14 @@ function makeSnapshot(
   terminals: HerdrTerminal[],
   overrides: Partial<HerdrSnapshot> = {},
 ): HerdrSnapshot {
-  return {
-    connection: 'connected',
+  return makeBaseSnapshot({
     socketPath: '/tmp/hc.sock',
     version: '0.1.23',
     coreName: 'herdr-core',
-    features: ['automatic_input'],
     terminals,
-    machines: [],
-    templates: [],
     docs: [],
-    sessionTitles: {},
     ...overrides,
-  }
+  })
 }
 
 function createFakeSleepBackend() {

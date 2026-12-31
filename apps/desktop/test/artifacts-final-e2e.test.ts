@@ -1,15 +1,16 @@
 import { afterAll, beforeAll, expect, test } from 'bun:test'
 import { mkdirSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
-import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { _electron, type ElectronApplication, type Page } from 'playwright'
+import type { ElectronApplication, Page } from 'playwright'
 import {
-  type FinalTestLog,
-  installFinalRendererBridge,
-} from './fixtures/artifacts-final-bridge.ts'
+  installFinalArtifactsBridge,
+  launchArtifactElectronApp,
+  waitUntilEqual as waitUntil,
+} from './fixtures/artifacts-electron-harness.ts'
+import type { FinalTestLog } from './fixtures/artifacts-final-bridge.ts'
 import {
   buildFinalElectronHarness,
   FINAL_PLUMBING_DENYLIST,
@@ -66,25 +67,7 @@ beforeAll(async () => {
     viewUrl,
   )
 
-  app = await _electron.launch({
-    executablePath: createRequire(import.meta.url)('electron'),
-    env: {
-      HOME: scratch,
-      TMPDIR: scratch,
-      VELA_DIR: join(scratch, 'data'),
-      VELA_OFFLINE: '1',
-      PATH: process.env.PATH,
-    },
-    args: [
-      ...(process.platform === 'linux' ? ['--ozone-platform=headless'] : []),
-      '--force-device-scale-factor=2',
-      `--user-data-dir=${join(scratch, 'profile')}`,
-      join(scratch, 'electron.cjs'),
-    ],
-  })
-  page = await app.firstWindow()
-  await page.setViewportSize({ width: 1440, height: 900 })
-  page.setDefaultTimeout(process.env.CI ? 15_000 : 10_000)
+  ;({ app, page } = await launchArtifactElectronApp(scratch))
 }, 60_000)
 
 afterAll(async () => {
@@ -95,22 +78,6 @@ afterAll(async () => {
     if (scratch) await rm(scratch, { recursive: true, force: true })
   }
 }, 15_000)
-
-async function waitUntil<T>(
-  probe: () => Promise<T>,
-  expected: T,
-  timeoutMs = 8000,
-): Promise<T> {
-  const deadline = Date.now() + timeoutMs
-  let last!: T
-  while (Date.now() < deadline) {
-    last = await probe()
-    if (last === expected) return last
-    await Bun.sleep(40)
-  }
-  expect(last).toBe(expected)
-  return last
-}
 
 /**
  * Waits until an iframe's viewport rect stops moving across consecutive samples.
@@ -150,7 +117,7 @@ async function waitForStableIframe(
 test('Final Integration E2E: offline JSX live preview + comment/error, Open Artifacts embed + context + Settings, and MCP Apps approval + ui/message', async () => {
   if (!page) throw new Error('Electron page not ready')
 
-  await page.addInitScript(installFinalRendererBridge, {
+  await installFinalArtifactsBridge(page, {
     baseSettings: initialSettings,
     localCwd: localWorkspace,
     jsxSource: SAMPLE_JSX_ARTIFACT,
@@ -589,36 +556,36 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
     await page.getByRole('menuitem', { name: 'Open in browser' }).count(),
   ).toBe(0)
 
+  const waitForIsolatedPopoutText = (expectedText: string) =>
+    waitUntil(
+      () =>
+        page!.evaluate(async (needle) => {
+          const probe = (
+            window as unknown as {
+              __finalPopoutProbe?: {
+                info: () => Promise<{
+                  count: number
+                  hasPreloadExposed: boolean
+                  windows: Array<{ childText: string }>
+                }>
+              }
+            }
+          ).__finalPopoutProbe
+          const res = await probe?.info()
+          return Boolean(
+            res &&
+              res.count === 1 &&
+              !res.hasPreloadExposed &&
+              res.windows.some((w) => w.childText.includes(needle)),
+          )
+        }, expectedText),
+      true,
+    )
+
   // Pop out MCP App into isolated read-only host window: completes ui/initialize + tool-result with zero window.vela
   await page.getByRole('menuitem', { name: 'Pop out window' }).click()
-  await waitUntil(
-    () =>
-      page!.evaluate(async () => {
-        const probe = (
-          window as unknown as {
-            __finalPopoutProbe?: {
-              info: () => Promise<{
-                count: number
-                hasPreloadExposed: boolean
-                windows: Array<{ childText: string }>
-              }>
-            }
-          }
-        ).__finalPopoutProbe
-        const res = await probe?.info()
-        return Boolean(
-          res &&
-            res.count === 1 &&
-            !res.hasPreloadExposed &&
-            res.windows.some(
-              (w) =>
-                w.childText.includes('Connected to host') &&
-                w.childText.includes('p95 Latency: 42 ms'),
-            ),
-        )
-      }),
-    true,
-  )
+  await waitForIsolatedPopoutText('Connected to host')
+  await waitForIsolatedPopoutText('p95 Latency: 42 ms')
   // Privileged tools/call inside read-only pop-out is refused cleanly without reaching backend
   await page.evaluate(() =>
     (
@@ -627,23 +594,7 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
       }
     ).__finalPopoutProbe?.clickMcpReset(),
   )
-  await waitUntil(
-    () =>
-      page!.evaluate(async () => {
-        const probe = (
-          window as unknown as {
-            __finalPopoutProbe?: {
-              info: () => Promise<{ windows: Array<{ childText: string }> }>
-            }
-          }
-        ).__finalPopoutProbe
-        const res = await probe?.info()
-        return Boolean(
-          res?.windows.some((w) => w.childText.includes('Read-only pop-out')),
-        )
-      }),
-    true,
-  )
+  await waitForIsolatedPopoutText('Read-only pop-out')
   // Switching to an earlier revision of the same MCP App resource while the v2 pop-out
   // is still open preserves Pop out window and refreshes the pop-out to the v1 snapshot.
   await projPanel.locator('[data-artifact-switcher-trigger="true"]').click()
@@ -658,30 +609,7 @@ test('Final Integration E2E: offline JSX live preview + comment/error, Open Arti
     await page.getByRole('menuitem', { name: 'Pop out window' }).count(),
   ).toBe(1)
   await page.getByRole('menuitem', { name: 'Pop out window' }).click()
-  await waitUntil(
-    () =>
-      page!.evaluate(async () => {
-        const probe = (
-          window as unknown as {
-            __finalPopoutProbe?: {
-              info: () => Promise<{
-                count: number
-                hasPreloadExposed: boolean
-                windows: Array<{ childText: string }>
-              }>
-            }
-          }
-        ).__finalPopoutProbe
-        const res = await probe?.info()
-        return Boolean(
-          res &&
-            res.count === 1 &&
-            !res.hasPreloadExposed &&
-            res.windows.some((w) => w.childText.includes('p95 Latency: 18 ms')),
-        )
-      }),
-    true,
-  )
+  await waitForIsolatedPopoutText('p95 Latency: 18 ms')
   await page.evaluate(() =>
     (
       window as unknown as {

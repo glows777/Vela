@@ -1,9 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
@@ -11,7 +9,6 @@ import {
   utimesSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   applyFileCheckpointPlan,
@@ -32,45 +29,31 @@ import {
   WorkspaceContainmentError,
 } from '../src/main/herdr/workspace-path-guard.ts'
 import type { Message } from '../src/shared/bridge.ts'
+import { createTempDirTracker } from './support/fixtures.ts'
+import {
+  assertCheckpointPreviewMutations,
+  initRewindGitRepo,
+  mutateCheckpointWorkspace,
+  runGit,
+  writeIndexedFiles,
+} from './support/herdr-rewind-helpers.ts'
 
-const tempDirs: string[] = []
-
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
-}
-
-function git(cwd: string, args: string[]): string {
-  return execFileSync('git', args, {
-    cwd,
-    encoding: 'utf8',
-    env: {
-      ...process.env,
-      GIT_AUTHOR_NAME: 'Test User',
-      GIT_AUTHOR_EMAIL: 'test@example.com',
-      GIT_COMMITTER_NAME: 'Test User',
-      GIT_COMMITTER_EMAIL: 'test@example.com',
-      GIT_TERMINAL_PROMPT: '0',
-    },
-  }).trim()
-}
+const dirs = createTempDirTracker()
+const makeTempDir = (prefix: string) => dirs.makeTempDir(prefix)
 
 function createGitWorkspace(): string {
-  const repo = makeTempDir('vela-herdr-cp-repo-')
-  git(repo, ['init', '-q', '-b', 'main'])
-  writeFileSync(join(repo, 'app.ts'), 'const a = 1\nconst b = 2\n', 'utf8')
-  writeFileSync(join(repo, 'keep.txt'), 'original keep\n', 'utf8')
-  git(repo, ['add', '.'])
-  git(repo, ['commit', '-q', '-m', 'initial'])
-  return repo
+  return initRewindGitRepo(
+    makeTempDir('vela-herdr-cp-repo-'),
+    {
+      'app.ts': 'const a = 1\nconst b = 2\n',
+      'keep.txt': 'original keep\n',
+    },
+    'initial',
+  )
 }
 
 afterEach(() => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!
-    rmSync(dir, { recursive: true, force: true })
-  }
+  dirs.cleanup()
 })
 
 describe('workspace-path-guard security', () => {
@@ -147,8 +130,8 @@ describe('HerdrCheckpointStore (shadow git)', () => {
 
     // Stage an unrelated change in the user's own git index to verify shadow repo never touches it.
     writeFileSync(join(repo, 'staged.txt'), 'staged by user\n', 'utf8')
-    git(repo, ['add', 'staged.txt'])
-    const headBefore = git(repo, ['rev-parse', 'HEAD'])
+    runGit(repo, ['add', 'staged.txt'])
+    const headBefore = runGit(repo, ['rev-parse', 'HEAD'])
 
     const cp1 = await store.snapshot(repo, true)
     expect(cp1).not.toBeNull()
@@ -156,28 +139,10 @@ describe('HerdrCheckpointStore (shadow git)', () => {
 
     // Make mutations across modified, added, deleted, and binary files.
     clock += 5_000
-    writeFileSync(
-      join(repo, 'app.ts'),
-      'const a = 1\nconst b = 99\nconst c = 3\n',
-      'utf8',
-    )
-    writeFileSync(join(repo, 'created.ts'), 'export const created = true\n')
-    rmSync(join(repo, 'keep.txt'))
-    writeFileSync(join(repo, 'bin.dat'), Buffer.from([0x00, 0x01, 0x02, 0xff]))
+    mutateCheckpointWorkspace(repo)
 
     const preview = await store.previewRestore(repo, cp1!.tree)
-    expect(preview.available).toBe(true)
-    expect(preview.source).toBe('git-shadow')
-    expect(preview.filesChanged).toBe(4)
-
-    const byPath = new Map(preview.files.map((f) => [f.path, f]))
-    expect(byPath.get('app.ts')?.status).toBe('modified')
-    expect(byPath.get('app.ts')?.rows.some((r) => r.op === 'remove')).toBe(true)
-    expect(byPath.get('app.ts')?.rows.some((r) => r.op === 'add')).toBe(true)
-    expect(byPath.get('created.ts')?.status).toBe('deleted')
-    expect(byPath.get('keep.txt')?.status).toBe('added')
-    expect(byPath.get('bin.dat')?.binary).toBe(true)
-    expect(byPath.get('bin.dat')?.rows).toEqual([])
+    assertCheckpointPreviewMutations(preview)
 
     // Restore back to cp1.
     clock += 5_000
@@ -201,21 +166,17 @@ describe('HerdrCheckpointStore (shadow git)', () => {
     expect(existsSync(join(repo, 'created.ts'))).toBe(true)
 
     // User's HEAD and git index were untouched by shadow operations.
-    expect(git(repo, ['rev-parse', 'HEAD'])).toBe(headBefore)
-    expect(git(repo, ['diff', '--cached', '--name-only'])).toBe('staged.txt')
+    expect(runGit(repo, ['rev-parse', 'HEAD'])).toBe(headBefore)
+    expect(runGit(repo, ['diff', '--cached', '--name-only'])).toBe('staged.txt')
   })
 
   test('rejects mode 120000 symlink entries in targetTree across ALL changed paths without materializing them', async () => {
     const outer = makeTempDir('vela-herdr-symlink-tree-')
-    const repo = join(outer, 'repo')
-    mkdirSync(repo, { recursive: true })
     const secret = join(outer, 'secret.txt')
     writeFileSync(secret, 'OUTSIDE_SECRET', 'utf8')
-
-    git(repo, ['init', '-q', '-b', 'main'])
-    writeFileSync(join(repo, 'app.ts'), 'export const v = 1\n', 'utf8')
-    git(repo, ['add', '.'])
-    git(repo, ['commit', '-q', '-m', 'init'])
+    const repo = initRewindGitRepo(join(outer, 'repo'), {
+      'app.ts': 'export const v = 1\n',
+    })
 
     const shadowBase = makeTempDir('vela-herdr-symlink-shadow-')
     let clock = 1_700_000_000_000
@@ -226,13 +187,7 @@ describe('HerdrCheckpointStore (shadow git)', () => {
 
     // Snapshot a tree containing >20 normal files PLUS a deleted-later mode 120000 symlink
     // named `z-escape-link` (sorted past the 20-file preview slice).
-    for (let i = 0; i < 24; i++) {
-      writeFileSync(
-        join(repo, `file-${String(i).padStart(2, '0')}.txt`),
-        `v1-${i}\n`,
-        'utf8',
-      )
-    }
+    writeIndexedFiles(repo, 'v1')
     const linkPath = join(repo, 'z-escape-link')
     symlinkSync(secret, linkPath)
     const cpWithSymlink = await store.snapshot(repo, true)
@@ -241,13 +196,7 @@ describe('HerdrCheckpointStore (shadow git)', () => {
     // Remove the symlink and mutate the 24 normal files so z-escape-link is entry #25.
     clock += 5_000
     rmSync(linkPath)
-    for (let i = 0; i < 24; i++) {
-      writeFileSync(
-        join(repo, `file-${String(i).padStart(2, '0')}.txt`),
-        `v2-${i}\n`,
-        'utf8',
-      )
-    }
+    writeIndexedFiles(repo, 'v2')
 
     await expect(
       store.previewRestore(repo, cpWithSymlink!.tree),

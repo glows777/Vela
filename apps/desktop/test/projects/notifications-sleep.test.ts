@@ -1,14 +1,6 @@
-import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { describe, expect, test } from 'bun:test'
 import { HerdrSleepService } from '../../src/main/herdr/sleep-service.ts'
-import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
-import {
-  type ProjectHerdrClient,
-  ProjectLauncher,
-} from '../../src/main/projects/launcher.ts'
+import { ProjectLauncher } from '../../src/main/projects/launcher.ts'
 import { ProjectLibraryService } from '../../src/main/projects/library-service.ts'
 import { ProjectOrchestrator } from '../../src/main/projects/orchestrator.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
@@ -21,12 +13,7 @@ import {
   type ProjectSleepServiceAdapter,
 } from '../../src/main/projects/sleep-policy.ts'
 import { ProjectStore } from '../../src/main/projects/store.ts'
-import type {
-  HerdrRunInput,
-  HerdrSleepState,
-  HerdrSnapshot,
-  HerdrTerminal,
-} from '../../src/shared/herdr.ts'
+import type { HerdrSleepState, HerdrTerminal } from '../../src/shared/herdr.ts'
 import {
   PROJECT_GIT_BRANCH_LABEL_KEY,
   PROJECT_ID_LABEL_KEY,
@@ -35,27 +22,21 @@ import {
   PROJECT_THREAD_LABEL_KEY,
 } from '../../src/shared/projects.ts'
 import { makeTerminal as makeBaseTerminal } from '../support/fixtures.ts'
+import { createFakeProjectHerdrHost } from '../support/project-herdr-host.ts'
+import {
+  createProjectsTestScope,
+  initProjectGitRepo,
+} from './projects-test-helpers.ts'
 
-const scratchDirs: string[] = []
-const cleanupCallbacks: Array<() => Promise<void> | void> = []
-
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
-}
+const {
+  dirs,
+  cleanups,
+  callbacks: cleanupCallbacks,
+  makeTempDir,
+} = createProjectsTestScope()
 
 function initGitRepo(name = 'sleep-repo'): string {
-  const dir = makeTempDir(`vela-${name}-`)
-  execFileSync('git', ['init', '-b', 'main'], { cwd: dir })
-  execFileSync('git', ['config', 'user.email', 'test@example.com'], {
-    cwd: dir,
-  })
-  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: dir })
-  writeFileSync(join(dir, 'README.md'), '# sleep test\n')
-  execFileSync('git', ['add', 'README.md'], { cwd: dir })
-  execFileSync('git', ['commit', '-m', 'init'], { cwd: dir })
-  return physicalPath(dir)
+  return initProjectGitRepo(dirs, `vela-${name}-`)
 }
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
@@ -76,15 +57,6 @@ function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
   })
 }
 
-afterEach(async () => {
-  while (cleanupCallbacks.length > 0) {
-    await cleanupCallbacks.pop()!()
-  }
-  while (scratchDirs.length > 0) {
-    rmSync(scratchDirs.pop()!, { recursive: true, force: true })
-  }
-})
-
 describe('H2 session-identity wiring across adoptTerminal, reconciler, and Auto-Sleep', () => {
   test('resolves non-GUI hc terminals via H2 P1/P2/P4 claims and writes through vela.session unconditionally', async () => {
     const agentDir = makeTempDir('vela-h2-agent-')
@@ -92,15 +64,27 @@ describe('H2 session-identity wiring across adoptTerminal, reconciler, and Auto-
     const repo = initGitRepo('h2-wiring')
     const store = new ProjectStore({ agentDir, env: {} })
     const libraryService = new ProjectLibraryService({ store })
-    const worktreeService = new GitWorktreeService({ home: fakeHome })
-    cleanupCallbacks.push(() => worktreeService.dispose())
+
+    const herdr = createFakeProjectHerdrHost(fakeHome, {
+      socketPath: '/tmp/h2-hc.sock',
+      addressPrefix: 't-new-',
+      emitOnMutate: false,
+      onRun: (input, term) =>
+        makeTerminal({
+          address: term.address,
+          argv: [...(input.argv ?? [])],
+          cwd: input.cwd ?? repo,
+          labels: { ...(input.labels ?? {}) },
+        }),
+    })
+    cleanups.track(() => herdr.dispose())
+    const { worktreeService, terminals } = herdr
 
     const proj = await store.createProject({
       name: 'H2 Wired',
       repos: [{ id: 'r1', path: repo, machine: null, defaultBranch: 'main' }],
     })
 
-    const terminals = new Map<string, HerdrTerminal>()
     // Non-GUI `hc run` terminal (NO `vela.gui=1`!) carrying P4 `--resume` argv claim
     const nonGuiId = '11111111-2222-4333-8444-555555555555'
     terminals.set(
@@ -118,45 +102,15 @@ describe('H2 session-identity wiring across adoptTerminal, reconciler, and Auto-
       address: string
       labels: Record<string, string>
     }> = []
-    const getSnapshot = (): HerdrSnapshot => ({
-      connection: 'connected',
-      socketPath: '/tmp/h2-hc.sock',
-      version: '0.1.23',
-      coreName: 'local',
-      features: [],
-      terminals: [...terminals.values()],
-      machines: [],
-      docs: {},
-      templates: [],
-      herdrAppAvailable: false,
-      sessionTitles: {},
-    })
-
-    const herdrClient: ProjectHerdrClient = {
-      getSnapshot,
-      async run(input: HerdrRunInput) {
-        const term = makeTerminal({
-          address: `t-new-${terminals.size + 1}`,
-          argv: [...(input.argv ?? [])],
-          cwd: input.cwd ?? repo,
-          labels: { ...(input.labels ?? {}) },
-        })
-        terminals.set(term.address, term)
-        return term
-      },
-      async get(address) {
-        const found = terminals.get(address)
-        if (!found) throw new Error(`Missing terminal ${address}`)
-        return found
-      },
-      async label(address, labels) {
-        const found = terminals.get(address)!
+    const origLabel = herdr.client.label.bind(herdr.client)
+    const herdrClient = {
+      ...herdr.client,
+      async label(address: string, labels: Record<string, string>) {
         labelWrites.push({ address, labels })
-        const updated = { ...found, labels: { ...found.labels, ...labels } }
-        terminals.set(address, updated)
-        return updated
+        return origLabel(address, labels)
       },
     }
+    const getSnapshot = herdr.getSnapshot
 
     const persisted = new Set<string>()
     const launcher = new ProjectLauncher({
@@ -214,8 +168,28 @@ describe('H2 session-identity wiring across adoptTerminal, reconciler, and Auto-
     const fakeHome = makeTempDir('vela-sleep-home-')
     const repo = initGitRepo('auto-sleep')
     const store = new ProjectStore({ agentDir, env: {} })
-    const worktreeService = new GitWorktreeService({ home: fakeHome })
-    cleanupCallbacks.push(() => worktreeService.dispose())
+    const sleepHerdr = createFakeProjectHerdrHost(fakeHome, {
+      socketPath: '/tmp/sleep-hc.sock',
+      addressPrefix: 't-woken-',
+      emitOnMutate: false,
+      onRun: (input, term) =>
+        makeTerminal({
+          address: term.address,
+          argv: [...(input.argv ?? [])],
+          cwd: input.cwd ?? repo,
+          labels: { ...(input.labels ?? {}) },
+          state: 'live',
+          status: { state: 'working' },
+        }),
+      onReadScreen: async () => ({
+        text: '',
+        complete: true,
+        how: 'screen',
+        why: null,
+      }),
+    })
+    cleanups.track(() => sleepHerdr.dispose())
+    const { worktreeService, terminals } = sleepHerdr
 
     const enabledProj = await store.createProject({
       name: 'Auto Sleep On',
@@ -229,9 +203,7 @@ describe('H2 session-identity wiring across adoptTerminal, reconciler, and Auto-
     })
 
     let nowMs = 1_000_000
-    let seq = 1
     let sleepingMap: Record<string, HerdrSleepState> = {}
-    const terminals = new Map<string, HerdrTerminal>()
     const sessionUuid = '22222222-3333-4444-8555-666666666666'
 
     const tDone = makeTerminal({
@@ -322,65 +294,23 @@ describe('H2 session-identity wiring across adoptTerminal, reconciler, and Auto-
       updatedAt: 100_000,
     })
 
-    const getSnapshot = (): HerdrSnapshot => ({
-      connection: 'connected',
-      socketPath: '/tmp/sleep-hc.sock',
-      version: '0.1.23',
-      coreName: 'local',
-      features: [],
-      terminals: [...terminals.values()],
-      machines: [],
-      docs: {},
-      templates: [],
-      herdrAppAvailable: false,
-      sessionTitles: {},
+    const getSnapshot = () => ({
+      ...sleepHerdr.getSnapshot(),
       sleeping: sleepingMap,
     })
-
-    const herdrClient: ProjectHerdrClient = {
+    const herdrClient = {
+      ...sleepHerdr.client,
       getSnapshot,
-      async run(input: HerdrRunInput) {
-        const address = `t-woken-${seq++}`
-        const term = makeTerminal({
-          address,
-          argv: [...(input.argv ?? [])],
-          cwd: input.cwd ?? repo,
-          labels: { ...(input.labels ?? {}) },
-          state: 'live',
-          status: { state: 'working' },
-        })
-        terminals.set(address, term)
-        return term
-      },
-      async get(address) {
-        const found = terminals.get(address)
-        if (!found) throw new Error(`Missing terminal ${address}`)
-        return found
-      },
-      async label(address, labels) {
-        const found = terminals.get(address)!
-        const updated = { ...found, labels: { ...found.labels, ...labels } }
-        terminals.set(address, updated)
-        return updated
-      },
-      async kill(address) {
-        const found = terminals.get(address)!
-        const finished = { ...found, state: 'finished', exit_code: 0 }
-        terminals.set(address, finished)
-        return finished
-      },
-      async rm(address) {
-        terminals.delete(address)
-      },
-      async keys(address) {
+      async keys(address: string) {
         const found = terminals.get(address)
         if (found) {
-          terminals.set(address, { ...found, state: 'finished', exit_code: 0 })
+          terminals.set(address, {
+            ...found,
+            state: 'finished',
+            exit_code: 0,
+          })
         }
         return { turn: 1, status: 'done' }
-      },
-      async readScreen() {
-        return { text: '', complete: true, how: 'screen', why: null }
       },
     }
 

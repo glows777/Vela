@@ -1,13 +1,9 @@
-import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import { startIsolatedHerdrCore } from '../../../../test/support/isolated-herdr.ts'
 import { HerdrClient } from '../../src/main/herdr/client.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import { ProjectConflictError } from '../../src/main/projects/orchestrator.ts'
-import { physicalPath } from '../../src/main/projects/paths.ts'
 import { reconcileProjects } from '../../src/main/projects/reconciler.ts'
 import {
   ProjectRuntime,
@@ -16,131 +12,80 @@ import {
 } from '../../src/main/projects/runtime.ts'
 import type { Message } from '../../src/shared/bridge-messages.ts'
 import type {
-  HerdrRunInput,
   HerdrSnapshot,
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../../src/shared/herdr.ts'
+import { makeSnapshot } from '../support/fixtures.ts'
+import { createFakeProjectHerdrHost } from '../support/project-herdr-host.ts'
+import {
+  createBlockedApprovalAdapter,
+  createProjectsTestScope,
+  initProjectGitRepo,
+} from './projects-test-helpers.ts'
 
-const scratchDirs: string[] = []
-const cleanupCallbacks: Array<() => Promise<void> | void> = []
-
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
-}
+const {
+  dirs,
+  callbacks: cleanupCallbacks,
+  makeTempDir,
+} = createProjectsTestScope()
 
 function initGitRepo(name = 'rt-c2-repo'): string {
-  const dir = makeTempDir(`vela-${name}-`)
-  execFileSync('git', ['init', '-b', 'main'], { cwd: dir })
-  execFileSync('git', ['config', 'user.email', 'test@example.com'], {
-    cwd: dir,
-  })
-  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: dir })
-  writeFileSync(join(dir, 'README.md'), '# runtime c2 test\n')
-  execFileSync('git', ['add', 'README.md'], { cwd: dir })
-  execFileSync('git', ['commit', '-m', 'init'], { cwd: dir })
-  return physicalPath(dir)
+  return initProjectGitRepo(dirs, `vela-${name}-`)
 }
 
 function createControllableHerdrHost(home: string) {
-  let seq = 1
   let connection: HerdrSnapshot['connection'] = 'connected'
   let runGate: (() => Promise<void>) | null = null
-  const terminals = new Map<string, HerdrTerminal>()
   const snapshotListeners = new Set<(s: HerdrSnapshot) => void>()
   const transcripts = new Map<string, HerdrTranscriptState<Message>>()
-  const sentToMain: Array<{ terminal: string; text: string }> = []
   const killed: string[] = []
-  const worktreeService = new GitWorktreeService({ home })
 
-  const buildSnapshot = (): HerdrSnapshot => ({
-    connection,
+  const base = createFakeProjectHerdrHost(home, {
     socketPath: '/tmp/isolated-rt-c2-hc.sock',
-    version: '0.1.23',
-    coreName: 'local',
-    features: [],
-    terminals: [...terminals.values()],
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
+    defaultEngine: null,
+    pidBase: 5100,
+    initialStatus: { state: 'working' },
+    emitOnMutate: false,
+    onRun: async () => {
+      if (runGate) await runGate()
+      return undefined
+    },
   })
+
+  const buildSnapshot = (): HerdrSnapshot =>
+    makeSnapshot([...base.terminals.values()], {
+      connection,
+      socketPath: '/tmp/isolated-rt-c2-hc.sock',
+      version: '0.1.23',
+      features: [],
+    })
 
   const emitSnapshot = () => {
     const snap = buildSnapshot()
     for (const listener of snapshotListeners) listener(snap)
   }
 
+  const origRun = base.client.run.bind(base.client)
+  const origLabel = base.client.label.bind(base.client)
   const host: ProjectRuntimeHerdrHost = {
-    worktreeService,
+    worktreeService: base.worktreeService,
     client: {
+      ...base.client,
       getSnapshot: buildSnapshot,
-      async run(input: HerdrRunInput): Promise<HerdrTerminal> {
-        if (runGate) await runGate()
-        const address = `t${seq++}`
-        const term: HerdrTerminal = {
-          address,
-          machine: input.on ?? null,
-          engine: input.argv?.[0] ?? null,
-          name: input.name ?? null,
-          title: input.name ?? '',
-          labels: { ...(input.labels ?? {}) },
-          argv: [...(input.argv ?? [])],
-          cwd: input.cwd ?? '',
-          state: 'live',
-          created_ms: Date.now(),
-          finished_ms: null,
-          pid: 5100 + seq,
-          parent: null,
-          cols: 120,
-          rows: 40,
-          keep: input.keep === true,
-          reason: null,
-          exit_code: null,
-          signal: null,
-          turn: 0,
-          reported: false,
-          status: { state: 'working' },
-          status_ms: Date.now(),
-          records: {},
-          foreground: null,
-          first_message: null,
-          template: null,
-          identity: '',
-        }
-        terminals.set(address, term)
+      async run(input) {
+        const term = await origRun(input)
         emitSnapshot()
         return term
       },
-      async get(terminal: string): Promise<HerdrTerminal> {
-        const found = terminals.get(terminal)
-        if (!found) throw new Error(`Terminal not found: ${terminal}`)
-        return found
-      },
-      async label(
-        terminal: string,
-        labels: Record<string, string>,
-      ): Promise<HerdrTerminal> {
-        const existing = terminals.get(terminal)
-        if (!existing) throw new Error(`Terminal not found: ${terminal}`)
-        const updated = {
-          ...existing,
-          labels: { ...existing.labels, ...labels },
-        }
-        terminals.set(terminal, updated)
+      async label(terminal, labels) {
+        const updated = await origLabel(terminal, labels)
         emitSnapshot()
         return updated
       },
-      async send(terminal: string, text: string) {
-        sentToMain.push({ terminal, text })
-        return { turn: 1, started: true, status: 'working' }
-      },
       async kill(address: string) {
         killed.push(address)
-        const existing = terminals.get(address)
+        const existing = base.terminals.get(address)
         if (!existing) throw new Error(`Terminal not found: ${address}`)
         const finished: HerdrTerminal = {
           ...existing,
@@ -149,12 +94,9 @@ function createControllableHerdrHost(home: string) {
           exit_code: 0,
           status: null,
         }
-        terminals.set(address, finished)
+        base.terminals.set(address, finished)
         emitSnapshot()
         return finished
-      },
-      async rm(address: string) {
-        terminals.delete(address)
       },
     },
     transcriptService: {
@@ -169,37 +111,9 @@ function createControllableHerdrHost(home: string) {
           }
         )
       },
-      onUpdate() {
-        return () => {}
-      },
+      onUpdate: () => () => {},
     },
-    approval: {
-      async getApproval(address) {
-        const t = terminals.get(address)
-        if (t?.status?.state !== 'blocked') return null
-        return {
-          address,
-          foregroundPid: t.pid,
-          turn: t.turn,
-          statusKind: 'permission',
-          observedAtMs: Date.now(),
-          promptKey: `pk:${t.status.msg ?? 'ask'}`,
-          parsed: {
-            kind: 'permission',
-            mode: 'numbered',
-            title: t.status.msg ?? 'Approve command?',
-            screen: `${t.status.msg ?? 'Approve command?'}\n1. Allow\n2. Deny`,
-            options: [
-              { label: 'Allow', number: '1', keys: ['1', 'enter'] },
-              { label: 'Deny', number: '2', keys: ['2', 'enter'] },
-            ],
-          },
-        }
-      },
-      async resolveApproval() {
-        return { ok: true, via: 'automatic_input' }
-      },
-    },
+    approval: createBlockedApprovalAdapter(base.terminals, 'Approve command?'),
     subscribeSnapshot(listener) {
       snapshotListeners.add(listener)
       return () => snapshotListeners.delete(listener)
@@ -208,14 +122,14 @@ function createControllableHerdrHost(home: string) {
 
   return {
     host,
-    terminals,
-    sentToMain,
+    terminals: base.terminals,
+    sentToMain: base.sent,
     killed,
     buildSnapshot,
     updateTerminal(address: string, patch: Partial<HerdrTerminal>) {
-      const existing = terminals.get(address)
+      const existing = base.terminals.get(address)
       if (!existing) throw new Error(`Missing terminal ${address}`)
-      terminals.set(address, { ...existing, ...patch })
+      base.terminals.set(address, { ...existing, ...patch })
       emitSnapshot()
     },
     setConnection(next: HerdrSnapshot['connection']) {
@@ -226,20 +140,11 @@ function createControllableHerdrHost(home: string) {
       runGate = gate
     },
     dispose() {
-      worktreeService.dispose()
+      base.dispose()
       snapshotListeners.clear()
     },
   }
 }
-
-afterEach(async () => {
-  while (cleanupCallbacks.length > 0) {
-    await cleanupCallbacks.pop()!()
-  }
-  while (scratchDirs.length > 0) {
-    rmSync(scratchDirs.pop()!, { recursive: true, force: true })
-  }
-})
 
 describe('ProjectRuntime C2 orchestration end-to-end', () => {
   test('composes propose/startAll, batched Main wakes, Ask 409 + repeat-same-turn unblock, Handoff Main, silent routine, resolveThread vs reconcile safety, and Auto-Sleep wake', async () => {

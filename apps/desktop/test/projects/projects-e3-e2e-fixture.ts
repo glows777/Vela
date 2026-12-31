@@ -475,6 +475,9 @@ export function installProjectsE3Bridge(seed: E3FixtureSeed): void {
     getSnapshot: async () => structuredClone(herdrSnap),
     onSnapshot: noopUnsub,
     onNavigateTerminal: noopUnsub,
+    unwatchTranscript: noopAsync,
+    onTranscriptUpdate: noopUnsub,
+    onLivePreview: noopUnsub,
     getTranscript: async (addr: string) =>
       structuredClone(
         transcripts.get(addr) ?? {
@@ -485,9 +488,6 @@ export function installProjectsE3Bridge(seed: E3FixtureSeed): void {
           hasEarlier: false,
         },
       ),
-    unwatchTranscript: noopAsync,
-    onTranscriptUpdate: noopUnsub,
-    onLivePreview: noopUnsub,
     getApproval: async () => null,
     setActiveTerminal: noopAsync,
     markSeen: noopAsync,
@@ -549,7 +549,7 @@ export function installProjectsE3Bridge(seed: E3FixtureSeed): void {
   }
 
   const emptyList = async () => []
-  const bridge: Partial<DesktopBridge> = {
+  const defaultBridgeMeta = {
     channels: async () => [{ name: 'local', description: 'Local' }],
     connection: async () => ({ connected: false }),
     legacyProjects: emptyList,
@@ -557,7 +557,10 @@ export function installProjectsE3Bridge(seed: E3FixtureSeed): void {
     messages: async () => ({ messages: [] }),
     listApprovals: emptyList,
     settings: async () => ({ ...settingsArg, homeDir: '/fixture/home' }),
-    savePreferences: async (patch) => ({ ...settingsArg, ...patch }),
+    savePreferences: async (patch: Partial<SettingsState>) => ({
+      ...settingsArg,
+      ...patch,
+    }),
     listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
     listMemory: emptyList,
     listDrivers: async () => [{ id: 'vela', label: 'Vela', available: true }],
@@ -568,6 +571,9 @@ export function installProjectsE3Bridge(seed: E3FixtureSeed): void {
     }),
     listEnvironments: emptyList,
     searchMessages: emptyList,
+  }
+  const bridge: Partial<DesktopBridge> = {
+    ...defaultBridgeMeta,
     chooseFolder: async () => '/fixture/linked-docs',
     chooseFiles: async (): Promise<ComposerAttachment[]> => [
       {

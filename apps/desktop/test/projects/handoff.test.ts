@@ -1,194 +1,72 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { VELA_PROJECT_MAIN_CONTEXT } from '../../src/main/herdr/host-context.ts'
-import { HcReplyError } from '../../src/main/herdr/transport.ts'
-import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import { ProjectHandoffService } from '../../src/main/projects/handoff.ts'
-import {
-  type ProjectHerdrClient,
-  ProjectLauncher,
-} from '../../src/main/projects/launcher.ts'
+import { ProjectLauncher } from '../../src/main/projects/launcher.ts'
 import { ProjectLibraryService } from '../../src/main/projects/library-service.ts'
 import { ProjectMemoryService } from '../../src/main/projects/memory-service.ts'
 import { ProjectOrchestrator } from '../../src/main/projects/orchestrator.ts'
-import { physicalPath } from '../../src/main/projects/paths.ts'
 import { reconcileProjects } from '../../src/main/projects/reconciler.ts'
 import { ProjectStore } from '../../src/main/projects/store.ts'
-import type {
-  HerdrRunInput,
-  HerdrSnapshot,
-  HerdrTerminal,
-} from '../../src/shared/herdr.ts'
 import {
   PROJECT_MAIN_ARCHIVE_ROLE,
   PROJECT_READONLY_LABEL_KEY,
   PROJECT_ROLE_LABEL_KEY,
   type ProjectEngineId,
 } from '../../src/shared/projects.ts'
+import {
+  createCleanupStack,
+  createTempDirTracker,
+} from '../support/fixtures.ts'
+import { createFakeProjectHerdrHost } from '../support/project-herdr-host.ts'
+import { initProjectGitRepo } from './projects-test-helpers.ts'
 
-const scratchDirs: string[] = []
-const cleanupCallbacks: Array<() => Promise<void> | void> = []
+const dirs = createTempDirTracker()
+const cleanups = createCleanupStack()
 
 function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
-}
-
-function initGitRepo(name = 'handoff-repo'): string {
-  const dir = makeTempDir(`vela-${name}-`)
-  execFileSync('git', ['init', '-b', 'main'], { cwd: dir })
-  execFileSync('git', ['config', 'user.email', 'test@example.com'], {
-    cwd: dir,
-  })
-  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: dir })
-  writeFileSync(join(dir, 'README.md'), '# handoff test\n')
-  execFileSync('git', ['add', 'README.md'], { cwd: dir })
-  execFileSync('git', ['commit', '-m', 'init'], { cwd: dir })
-  return physicalPath(dir)
+  return dirs.makeTempDir(prefix)
 }
 
 function createHandoffHarness() {
   const agentDir = makeTempDir('vela-handoff-agent-')
   const fakeHome = makeTempDir('vela-handoff-home-')
-  const repo = initGitRepo()
+  const repo = initProjectGitRepo(dirs, 'vela-handoff-repo-')
   const store = new ProjectStore({ agentDir, env: {} })
   const memoryService = new ProjectMemoryService({ store })
   const libraryService = new ProjectLibraryService({ store })
-  const worktreeService = new GitWorktreeService({ home: fakeHome })
-  cleanupCallbacks.push(() => worktreeService.dispose())
 
-  let seq = 1
-  const terminals = new Map<string, HerdrTerminal>()
-  const sentMessages: Array<{ terminal: string; text: string }> = []
-  let sendFailure: Error | null = null
-  let disableSend = false
-  let transientUnavailableLeft = 0
-  let labelFailureHook:
-    | ((address: string, labels: Record<string, string>) => Error | null)
-    | null = null
-
-  const getSnapshot = (): HerdrSnapshot => ({
-    connection: 'connected',
+  const herdr = createFakeProjectHerdrHost(fakeHome, {
     socketPath: '/tmp/handoff-hc.sock',
-    version: '0.1.23',
-    coreName: 'local',
-    features: [],
-    terminals: [...terminals.values()],
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
+    addressPrefix: 'm',
+    defaultEngine: null,
+    pidBase: 7000,
+    initialStatus: { state: 'working' },
+    createdMs: (seq) => 10_000 + seq * 100,
+    emitOnMutate: false,
   })
-
-  const herdrClient: ProjectHerdrClient = {
-    getSnapshot,
-    async run(input: HerdrRunInput): Promise<HerdrTerminal> {
-      const address = `m${seq++}`
-      const term: HerdrTerminal = {
-        address,
-        machine: input.on ?? null,
-        engine: input.argv?.[0] ?? null,
-        name: input.name ?? null,
-        title: input.name ?? '',
-        labels: { ...(input.labels ?? {}) },
-        argv: [...(input.argv ?? [])],
-        cwd: input.cwd ?? '',
-        state: 'live',
-        created_ms: 10_000 + seq * 100,
-        finished_ms: null,
-        pid: 7000 + seq,
-        parent: null,
-        cols: 120,
-        rows: 40,
-        keep: input.keep === true,
-        reason: null,
-        exit_code: null,
-        signal: null,
-        turn: 0,
-        reported: false,
-        status: { state: 'working' },
-        status_ms: Date.now(),
-        records: {},
-        foreground: null,
-        first_message: null,
-        template: null,
-        identity: '',
-      }
-      terminals.set(address, term)
-      return term
-    },
-    async get(address: string): Promise<HerdrTerminal> {
-      const found = terminals.get(address)
-      if (!found) throw new Error(`Terminal not found: ${address}`)
-      return found
-    },
-    async label(
-      address: string,
-      labels: Record<string, string>,
-    ): Promise<HerdrTerminal> {
-      const injected = labelFailureHook?.(address, labels)
-      if (injected) throw injected
-      const found = terminals.get(address)
-      if (!found) throw new Error(`Terminal not found: ${address}`)
-      const updated = { ...found, labels: { ...found.labels, ...labels } }
-      terminals.set(address, updated)
-      return updated
-    },
-    async send(terminal: string, text: string) {
-      if (transientUnavailableLeft > 0) {
-        transientUnavailableLeft--
-        throw new HcReplyError(
-          'unavailable',
-          `${terminal} is still starting: its output has not settled`,
-          'nothing was typed; retry',
-        )
-      }
-      if (sendFailure) throw sendFailure
-      sentMessages.push({ terminal, text })
-      return { turn: 1, started: true, status: 'working' }
-    },
-    async kill(address: string) {
-      const found = terminals.get(address)
-      if (!found) throw new Error(`Terminal not found: ${address}`)
-      const finished = { ...found, state: 'finished', exit_code: 0 }
-      terminals.set(address, finished)
-      return finished
-    },
-    async rm(address: string) {
-      terminals.delete(address)
-    },
-  }
-  const clientProxy = new Proxy(herdrClient, {
-    get(target, prop, receiver) {
-      if (prop === 'send' && disableSend) return undefined
-      return Reflect.get(target, prop, receiver)
-    },
-  })
+  cleanups.track(() => herdr.dispose())
 
   const launcher = new ProjectLauncher({
     store,
     libraryService,
-    worktreeService,
-    herdrClient: clientProxy,
+    worktreeService: herdr.worktreeService,
+    herdrClient: herdr.client,
     launchOptions: { home: fakeHome, env: {} },
   })
   const handoff = new ProjectHandoffService({
     store,
     launcher,
-    herdrClient: clientProxy,
+    herdrClient: herdr.client,
     sendRetryDelaysMs: [10, 15],
   })
   const orchestrator = new ProjectOrchestrator({
     store,
     launcher,
-    herdrClient: clientProxy,
+    herdrClient: herdr.client,
   })
-  cleanupCallbacks.push(() => orchestrator.dispose())
+  cleanups.track(() => orchestrator.dispose())
 
   return {
     repo,
@@ -197,36 +75,24 @@ function createHandoffHarness() {
     launcher,
     handoff,
     orchestrator,
-    worktreeService,
-    terminals,
-    sentMessages,
-    getSnapshot,
-    setSendFailure(err: Error | null) {
-      sendFailure = err
-    },
-    setDisableSend(disabled: boolean) {
-      disableSend = disabled
-    },
-    setTransientUnavailableCount(count: number) {
-      transientUnavailableLeft = count
-    },
-    setLabelFailureHook(
-      hook:
-        | ((address: string, labels: Record<string, string>) => Error | null)
-        | null,
-    ) {
-      labelFailureHook = hook
-    },
+    worktreeService: herdr.worktreeService,
+    terminals: herdr.terminals,
+    sentMessages: herdr.sent,
+    getSnapshot: herdr.getSnapshot,
+    setSendFailure: herdr.setSendFailure,
+    setDisableSend: herdr.setDisableSend,
+    setTransientUnavailableCount: herdr.setTransientUnavailableCount,
+    setLabelFailureHook: herdr.setLabelFailureHook,
   }
 }
 
+const cleanupCallbacks = {
+  push: (fn: () => Promise<void> | void) => cleanups.track(fn),
+}
+
 afterEach(async () => {
-  while (cleanupCallbacks.length > 0) {
-    await cleanupCallbacks.pop()!()
-  }
-  while (scratchDirs.length > 0) {
-    rmSync(scratchDirs.pop()!, { recursive: true, force: true })
-  }
+  await cleanups.flush()
+  dirs.cleanup()
 })
 
 describe('Cross-engine Handoff Main (v3)', () => {

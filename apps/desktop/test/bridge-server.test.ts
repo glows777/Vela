@@ -1,15 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { execFileSync, spawn } from 'node:child_process'
-import {
-  appendFileSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { rotateBridgeToken } from '../src/bridge/auth.ts'
 import {
@@ -36,7 +27,6 @@ import {
   FRAME_DATA,
   FRAME_RESIZE,
 } from '../src/main/herdr/framing.ts'
-import { encodeClaudeCwd } from '../src/main/herdr/parsers/normalize.ts'
 import type {
   HerdrSnapshot,
   HerdrTranscriptState,
@@ -51,6 +41,15 @@ import {
   makeTerminalRecord,
   waitFor,
 } from './herdr-fake-core.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
+import {
+  claudeJsonlLine as claudeLine,
+  createClaudeTranscriptFile,
+  makeFileReadingFakeCore,
+} from './support/test-utils.ts'
 
 const UUID_1 = '11111111-2222-3333-4444-555555555561'
 const UUID_2 = '11111111-2222-3333-4444-555555555562'
@@ -61,9 +60,7 @@ const activeSockets: WebSocket[] = []
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 function trackCore(core: FakeHerdrCore): FakeHerdrCore {
@@ -74,40 +71,6 @@ function trackCore(core: FakeHerdrCore): FakeHerdrCore {
 function trackBridge(bridge: BridgeServerHandle): BridgeServerHandle {
   activeBridges.push(bridge)
   return bridge
-}
-
-function claudeLine(role: 'user' | 'assistant', text: string, uuid: string) {
-  if (role === 'user') {
-    return JSON.stringify({
-      type: 'user',
-      uuid,
-      timestamp: '2026-12-20T00:00:00.000Z',
-      message: { role: 'user', content: text },
-    })
-  }
-  return JSON.stringify({
-    type: 'assistant',
-    uuid,
-    timestamp: '2026-12-20T00:00:01.000Z',
-    message: { role: 'assistant', content: [{ type: 'text', text }] },
-  })
-}
-
-function createClaudeTranscriptFile(
-  homeDir: string,
-  cwd: string,
-  sessionId: string,
-  initialText: string,
-): string {
-  const dir = join(homeDir, '.claude', 'projects', encodeClaudeCwd(cwd))
-  mkdirSync(dir, { recursive: true })
-  const filePath = join(dir, `${sessionId}.jsonl`)
-  writeFileSync(
-    filePath,
-    `${claudeLine('user', 'hello', `u-${sessionId}`)}\n${claudeLine('assistant', initialText, `a-${sessionId}`)}\n`,
-    'utf8',
-  )
-  return filePath
 }
 
 type TestWsClient = {
@@ -240,9 +203,7 @@ afterEach(async () => {
   for (const core of activeCores.splice(0)) {
     await core.close()
   }
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('Host Bridge HTTP/WS server, binary PTY, multi-client refcount, webhooks, and Vela daemon adapter', () => {
@@ -454,30 +415,7 @@ describe('Host Bridge HTTP/WS server, binary PTY, multi-client refcount, webhook
     )
     createClaudeTranscriptFile(homeDir, repoDir, UUID_2, 'initial t2')
 
-    const core = trackCore(
-      new FakeHerdrCore({
-        onRpc: (call) => {
-          if (call.method !== 'file.read') return undefined
-          const targetPath = String(call.params.path ?? '')
-          const raw = readFileSync(targetPath, 'utf8')
-          const allLines = raw.split('\n').filter((line) => line.length > 0)
-          const offset =
-            typeof call.params.offset === 'number' ? call.params.offset : 1
-          const limit =
-            typeof call.params.limit === 'number'
-              ? call.params.limit
-              : allLines.length
-          const startIdx = Math.max(0, offset - 1)
-          const slice = allLines.slice(startIdx, startIdx + Math.max(0, limit))
-          return {
-            text: slice.length > 0 ? `${slice.join('\n')}\n` : '',
-            first: slice.length > 0 ? startIdx + 1 : 0,
-            last: slice.length > 0 ? startIdx + slice.length : 0,
-            lines: allLines.length,
-          }
-        },
-      }),
-    )
+    const core = trackCore(makeFileReadingFakeCore())
     core.terminals.set(
       't1',
       makeTerminalRecord('t1', {

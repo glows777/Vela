@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -13,6 +13,7 @@ import type {
   ProjectRoutine,
   ProjectRoutineRunRecord,
 } from '../../src/shared/projects.ts'
+import { cleanupTrackedTempDirs } from '../support/fixtures.ts'
 
 const scratchDirs: string[] = []
 const cleanupCallbacks: Array<() => Promise<void> | void> = []
@@ -27,9 +28,7 @@ afterEach(async () => {
   while (cleanupCallbacks.length > 0) {
     await cleanupCallbacks.pop()!()
   }
-  while (scratchDirs.length > 0) {
-    rmSync(scratchDirs.pop()!, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(scratchDirs)
 })
 
 describe('5-field Cron parser, GitHub webhook matcher, and empty-output quiet gate', () => {

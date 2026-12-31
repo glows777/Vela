@@ -23,6 +23,41 @@ afterEach(async () => {
 const DECODER = new TextDecoder()
 const instantSleep = async () => {}
 
+async function bootReadinessCore(
+  records: Array<[string, Parameters<typeof makeTerminalRecord>[1]]>,
+  onRpc: NonNullable<ConstructorParameters<typeof FakeHerdrCore>[0]>['onRpc'],
+) {
+  const core = new FakeHerdrCore({
+    features: ['automatic_input'],
+    attachAutomaticInput: true,
+    onRpc,
+  })
+  activeCores.push(core)
+  for (const [addr, rec] of records) {
+    core.terminals.set(addr, makeTerminalRecord(addr, rec))
+  }
+  await core.listen()
+  const client = new HerdrClient({ socketPath: core.socketPath })
+  activeClients.push(client)
+  client.start()
+  await waitFor(() => client.getSnapshot().terminals.length === records.length)
+  return { core, client }
+}
+
+const okScreen = (text: string) => ({
+  text,
+  complete: true,
+  how: 'screen' as const,
+  why: null,
+})
+const recordTerminalSend = (
+  sent: Array<{ terminal: string; text: string }>,
+  params: Record<string, unknown>,
+) => {
+  sent.push({ terminal: String(params.terminal), text: String(params.text) })
+  return { turn: 1, started: true, status: 'working' }
+}
+
 describe('Slice 2 Round 2 regressions: startup marker preservation, screen modals, and pi tracker edge cases', () => {
   test('1. preserves fresh-start readiness across repeated sends into an unanswered Agy Trust Folder dialog (both explicit mark and created_ms fallback)', async () => {
     const trustScreen = [
@@ -44,55 +79,48 @@ describe('Slice 2 Round 2 regressions: startup marker preservation, screen modal
     let agyCreatedScreen = trustScreen
     const sent: Array<{ terminal: string; text: string }> = []
 
-    const core = new FakeHerdrCore({
-      features: ['automatic_input'],
-      attachAutomaticInput: true,
-      onRpc: (call) => {
+    const { client } = await bootReadinessCore(
+      [
+        [
+          't-agy-marked',
+          {
+            turn: 0,
+            created_ms: 1_000,
+            argv: ['agy'],
+            status: { state: 'idle', app: 'antigravity' },
+            foreground: { pid: 701, name: 'agy', argv: ['agy'], cwd: '/repo' },
+          },
+        ],
+        [
+          't-agy-created',
+          {
+            turn: 0,
+            created_ms: 10_000,
+            argv: ['agy'],
+            status: { state: 'idle', app: 'antigravity' },
+            foreground: {
+              pid: 702,
+              name: 'agy',
+              argv: ['agy'],
+              cwd: '/repo2',
+            },
+          },
+        ],
+      ],
+      (call) => {
         if (call.method === 'terminal.read') {
-          const addr = String(call.params.terminal)
-          return {
-            text: addr === 't-agy-marked' ? agyMarkedScreen : agyCreatedScreen,
-            complete: true,
-            how: 'screen',
-            why: null,
-          }
+          return okScreen(
+            String(call.params.terminal) === 't-agy-marked'
+              ? agyMarkedScreen
+              : agyCreatedScreen,
+          )
         }
         if (call.method === 'terminal.send') {
-          sent.push({
-            terminal: String(call.params.terminal),
-            text: String(call.params.text),
-          })
-          return { turn: 1, started: true, status: 'working' }
+          return recordTerminalSend(sent, call.params)
         }
         return undefined
       },
-    })
-    activeCores.push(core)
-    core.terminals.set(
-      't-agy-marked',
-      makeTerminalRecord('t-agy-marked', {
-        turn: 0,
-        created_ms: 1_000,
-        argv: ['agy'],
-        status: { state: 'idle', app: 'antigravity' },
-        foreground: { pid: 701, name: 'agy', argv: ['agy'], cwd: '/repo' },
-      }),
     )
-    core.terminals.set(
-      't-agy-created',
-      makeTerminalRecord('t-agy-created', {
-        turn: 0,
-        created_ms: 10_000,
-        argv: ['agy'],
-        status: { state: 'idle', app: 'antigravity' },
-        foreground: { pid: 702, name: 'agy', argv: ['agy'], cwd: '/repo2' },
-      }),
-    )
-    await core.listen()
-    const client = new HerdrClient({ socketPath: core.socketPath })
-    activeClients.push(client)
-    client.start()
-    await waitFor(() => client.getSnapshot().terminals.length === 2)
 
     // Case A: markTerminalAgentStarted — 1st, 2nd, and >15s-later 3rd send all block until trust dialog closes.
     markTerminalAgentStarted('t-agy-marked', 10_000)
@@ -227,18 +255,39 @@ describe('Slice 2 Round 2 regressions: startup marker preservation, screen modal
     // Verify FakeHerdrCore sends 0 Esc bytes on piProseAndSpinner / piApproval and G4 refuses force:true on indentedQuestionCursor1.
     let currentPiScreen = piProseAndSpinner
     const sendCalls: Array<{ terminal: string; force: boolean }> = []
-    const core = new FakeHerdrCore({
-      features: ['automatic_input'],
-      attachAutomaticInput: true,
-      onRpc: (call) => {
+    const { core, client } = await bootReadinessCore(
+      [
+        [
+          't-pi',
+          {
+            turn: 1,
+            argv: ['pi'],
+            status: { state: 'idle', app: 'pi' },
+            foreground: { pid: 711, name: 'pi', argv: ['pi'], cwd: '/repo' },
+          },
+        ],
+        [
+          't-claude',
+          {
+            turn: 1,
+            argv: ['claude'],
+            status: { state: 'blocked', kind: 'question', app: 'claude-code' },
+            foreground: {
+              pid: 712,
+              name: 'claude',
+              argv: ['claude'],
+              cwd: '/repo',
+            },
+          },
+        ],
+      ],
+      (call) => {
         if (call.method === 'terminal.read') {
-          const addr = String(call.params.terminal)
-          return {
-            text: addr === 't-pi' ? currentPiScreen : indentedQuestionCursor1,
-            complete: true,
-            how: 'screen',
-            why: null,
-          }
+          return okScreen(
+            String(call.params.terminal) === 't-pi'
+              ? currentPiScreen
+              : indentedQuestionCursor1,
+          )
         }
         if (call.method === 'terminal.send') {
           const addr = String(call.params.terminal)
@@ -251,36 +300,7 @@ describe('Slice 2 Round 2 regressions: startup marker preservation, screen modal
         }
         return undefined
       },
-    })
-    activeCores.push(core)
-    core.terminals.set(
-      't-pi',
-      makeTerminalRecord('t-pi', {
-        turn: 1,
-        argv: ['pi'],
-        status: { state: 'idle', app: 'pi' },
-        foreground: { pid: 711, name: 'pi', argv: ['pi'], cwd: '/repo' },
-      }),
     )
-    core.terminals.set(
-      't-claude',
-      makeTerminalRecord('t-claude', {
-        turn: 1,
-        argv: ['claude'],
-        status: { state: 'blocked', kind: 'question', app: 'claude-code' },
-        foreground: {
-          pid: 712,
-          name: 'claude',
-          argv: ['claude'],
-          cwd: '/repo',
-        },
-      }),
-    )
-    await core.listen()
-    const client = new HerdrClient({ socketPath: core.socketPath })
-    activeClients.push(client)
-    client.start()
-    await waitFor(() => client.getSnapshot().terminals.length === 2)
 
     await deliverTerminalPrompt(client, 't-pi', 'next step', {
       sleep: instantSleep,
@@ -324,19 +344,32 @@ describe('Slice 2 Round 2 regressions: startup marker preservation, screen modal
     ])
     const sent: Array<{ terminal: string; text: string }> = []
 
-    const core = new FakeHerdrCore({
-      features: ['automatic_input'],
-      attachAutomaticInput: true,
-      onRpc: (call) => {
+    const { core, client } = await bootReadinessCore(
+      (
+        [
+          ['t-pi-draft', 721, 'idle'],
+          ['t-pi-scroll', 722, 'idle'],
+          ['t-pi-steer', 723, 'working'],
+        ] as const
+      ).map(([addr, pid, state]) => [
+        addr,
+        {
+          turn: 1,
+          argv: ['pi'],
+          status: { state, app: 'pi' },
+          foreground: { pid, name: 'pi', argv: ['pi'], cwd: '/repo' },
+        },
+      ]),
+      (call) => {
         if (call.method === 'terminal.read') {
           const addr = String(call.params.terminal)
-          const text =
+          return okScreen(
             addr === 't-pi-draft'
               ? draftPiScreen
               : addr === 't-pi-scroll'
                 ? scrollPiScreen
-                : steerWorkingScreen
-          return { text, complete: true, how: 'screen', why: null }
+                : steerWorkingScreen,
+          )
         }
         if (call.method === 'terminal.send') {
           const addr = String(call.params.terminal)
@@ -347,7 +380,6 @@ describe('Slice 2 Round 2 regressions: startup marker preservation, screen modal
             return { turn: 2, started: false, status: 'idle' }
           }
           if (addr === 't-pi-scroll') {
-            // Simulate >25-line reply scrolling both header and user prompt off `lines: 0`.
             scrollPiScreen = makeOldPiScreen(
               Array.from({ length: 26 }, (_, i) => ` Fast output line ${i}`),
               '',
@@ -358,28 +390,7 @@ describe('Slice 2 Round 2 regressions: startup marker preservation, screen modal
         }
         return undefined
       },
-    })
-    activeCores.push(core)
-    for (const [addr, pid, state] of [
-      ['t-pi-draft', 721, 'idle'],
-      ['t-pi-scroll', 722, 'idle'],
-      ['t-pi-steer', 723, 'working'],
-    ] as const) {
-      core.terminals.set(
-        addr,
-        makeTerminalRecord(addr, {
-          turn: 1,
-          argv: ['pi'],
-          status: { state, app: 'pi' },
-          foreground: { pid, name: 'pi', argv: ['pi'], cwd: '/repo' },
-        }),
-      )
-    }
-    await core.listen()
-    const client = new HerdrClient({ socketPath: core.socketPath })
-    activeClients.push(client)
-    client.start()
-    await waitFor(() => client.getSnapshot().terminals.length === 3)
+    )
 
     const origPush = core.acceptedViewerInput.push.bind(
       core.acceptedViewerInput,

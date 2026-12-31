@@ -36,6 +36,7 @@ import {
   type ProjectMessage,
   type ProjectTurnStatus,
 } from '../../src/shared/projects.ts'
+import { waitUntil as waitUntilCondition } from '../support/fixtures.ts'
 
 const AGY_FOLDER_TRUST_SCREEN =
   "  Do you trust the files in this folder?\n\n  /Users/dev/.vela/herdr-worktrees/repo-t1p3\n\n  > 1. Trust folder\n    2. Trust parent folder (/Users/dev/.vela/herdr-worktrees)\n    3. Don't trust\n\n  Enter to confirm · Esc to cancel"
@@ -119,12 +120,7 @@ async function waitUntil(
   label: string,
   timeoutMs = 2_000,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (predicate()) return
-    await new Promise((resolve) => setTimeout(resolve, 5))
-  }
-  if (!predicate()) throw new Error(`Timed out waiting for: ${label}`)
+  return waitUntilCondition(predicate, label, timeoutMs, 5)
 }
 
 const cleanupPaths: string[] = []

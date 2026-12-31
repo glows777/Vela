@@ -1,15 +1,12 @@
-import { describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, test } from 'bun:test'
 import {
   appendFileSync,
   linkSync,
   mkdirSync,
-  mkdtempSync,
-  rmSync,
   symlinkSync,
   truncateSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type {
   FileSessionBinding,
@@ -24,23 +21,14 @@ import {
 } from '../src/main/herdr/transcript-byte-io.ts'
 import { LARGE_OUTPUT_PLACEHOLDER } from '../src/main/herdr/transcript-byte-salvage.ts'
 import { createTranscriptTailReader } from '../src/main/herdr/transcript-tail.ts'
+import { createTempDirTracker, makeLocalIO } from './support/fixtures.ts'
+import { runRealCommand as runRealExec } from './support/herdr-test-client.ts'
 
-function withTempHome(fn: (homeDir: string) => Promise<void> | void) {
-  const dir = mkdtempSync(join(tmpdir(), 'vela-large-tx-'))
-  try {
-    const out = fn(dir)
-    if (out && typeof (out as Promise<void>).then === 'function') {
-      return (out as Promise<void>).finally(() => {
-        rmSync(dir, { recursive: true, force: true })
-      })
-    }
-    rmSync(dir, { recursive: true, force: true })
-    return out
-  } catch (err) {
-    rmSync(dir, { recursive: true, force: true })
-    throw err
-  }
-}
+const dirs = createTempDirTracker()
+afterEach(() => dirs.cleanup())
+
+const withTempHome = async (fn: (homeDir: string) => Promise<void> | void) =>
+  fn(dirs.makeTempDir('vela-large-tx-'))
 
 function makeCodexUser(text: string, ts: string): string {
   return JSON.stringify({
@@ -92,50 +80,61 @@ function makeCodexToolOutput(
   })
 }
 
-async function runRealCommand(
+const runRealCommand = async (
   homeDir: string,
   argv: string[],
-): Promise<TranscriptExecResult> {
-  try {
-    const proc = Bun.spawn(argv, {
-      env: { ...process.env, HOME: homeDir },
-      stdin: 'ignore',
-      stdout: 'pipe',
-      stderr: 'pipe',
-    })
-    const [stdout, stderr, code] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ])
-    return { code, stdout, stderr }
-  } catch (err) {
-    return {
-      code: 127,
-      stdout: '',
-      stderr: err instanceof Error ? err.message : String(err),
-    }
-  }
+): Promise<TranscriptExecResult> => {
+  const { code, stdout, stderr } = await runRealExec(homeDir, '', argv)
+  return { code: code ?? 127, stdout, stderr }
 }
 
-function makeIO(
+const makeIO = (
   homeDir: string,
   overrides?: Partial<TranscriptIO>,
-): TranscriptIO {
-  return {
-    homeDir,
-    isLocal: (on) => on === null,
-    async readLines() {
-      throw new Error('Unexpected readLines call')
+): TranscriptIO => ({
+  ...makeLocalIO(homeDir),
+  isLocal: (on) => on === null,
+  readLines: async () => {
+    throw new Error('Unexpected readLines call')
+  },
+  readLocalFile: async () => null,
+  exec: async () => {
+    throw new Error('Unexpected exec call')
+  },
+  ...overrides,
+})
+
+function makeRemoteLargeReader(
+  homeDir: string,
+  opts: {
+    sessionId: string
+    path: string
+    on: string
+    readError?: string
+    pageSize?: number
+    byteWindowTargetBytes?: number
+    exec?: TranscriptIO['exec']
+  },
+) {
+  return createTranscriptTailReader({
+    binding: {
+      kind: 'file',
+      engine: 'codex',
+      sessionId: opts.sessionId,
+      path: opts.path,
+      source: 'label',
     },
-    async readLocalFile() {
-      return null
-    },
-    async exec() {
-      throw new Error('Unexpected exec call')
-    },
-    ...overrides,
-  }
+    on: opts.on,
+    pageSize: opts.pageSize,
+    byteWindowTargetBytes: opts.byteWindowTargetBytes,
+    io: makeIO(homeDir, {
+      async readLines() {
+        throw new Error(opts.readError ?? 'file is over 64 MB')
+      },
+      exec:
+        opts.exec ?? (async ({ argv }) => await runRealCommand(homeDir, argv)),
+    }),
+  })
 }
 
 describe('large transcript byte-window paging (#1179)', () => {
@@ -584,27 +583,17 @@ describe('large transcript byte-window paging (#1179)', () => {
       writeFileSync(abs, `${lines.join('\n')}\n`, 'utf8')
 
       const execArgvs: string[][] = []
-      const reader = createTranscriptTailReader({
-        binding: {
-          kind: 'file',
-          engine: 'codex',
-          sessionId: 'remote-py',
-          path: rel,
-          source: 'label',
-        },
+      const reader = makeRemoteLargeReader(homeDir, {
+        sessionId: 'remote-py',
+        path: rel,
         on: 'box',
-        io: makeIO(homeDir, {
-          async readLines() {
-            throw new Error(
-              'file.read failed: /home/u/.codex/sessions/2026/remote.jsonl is over 64 MB',
-            )
-          },
-          async exec({ argv }) {
-            execArgvs.push(argv)
-            return await runRealCommand(homeDir, argv)
-          },
-        }),
+        readError:
+          'file.read failed: /home/u/.codex/sessions/2026/remote.jsonl is over 64 MB',
         pageSize: 2,
+        exec: async ({ argv }) => {
+          execArgvs.push(argv)
+          return await runRealCommand(homeDir, argv)
+        },
       })
 
       expect(reader.getIdMode()).toBe('line')
@@ -642,23 +631,10 @@ describe('large transcript byte-window paging (#1179)', () => {
       const outside = join(homeDir, 'outside.jsonl')
       writeFileSync(outside, 'x\n', 'utf8')
       symlinkSync(outside, join(homeDir, symRel))
-      const symReader = createTranscriptTailReader({
-        binding: {
-          kind: 'file',
-          engine: 'codex',
-          sessionId: 'sym',
-          path: symRel,
-          source: 'label',
-        },
+      const symReader = makeRemoteLargeReader(homeDir, {
+        sessionId: 'sym',
+        path: symRel,
         on: 'box',
-        io: makeIO(homeDir, {
-          async readLines() {
-            throw new Error('file is over 64 MB')
-          },
-          async exec({ argv }) {
-            return await runRealCommand(homeDir, argv)
-          },
-        }),
       })
       await expect(symReader.open()).rejects.toThrow(
         LARGE_TRANSCRIPT_UNREADABLE_MESSAGE,
@@ -682,28 +658,18 @@ describe('large transcript byte-window paging (#1179)', () => {
       writeFileSync(abs, `${entries.join('\n')}\n`, 'utf8')
 
       let sawSh = false
-      const reader = createTranscriptTailReader({
-        binding: {
-          kind: 'file',
-          engine: 'codex',
-          sessionId: 'remote-sh',
-          path: rel,
-          source: 'label',
-        },
+      const reader = makeRemoteLargeReader(homeDir, {
+        sessionId: 'remote-sh',
+        path: rel,
         on: 'minimal',
-        io: makeIO(homeDir, {
-          async readLines() {
-            throw new Error('file is over 64 MB')
-          },
-          async exec({ argv }) {
-            if (argv[0] === 'python3') {
-              return { code: 127, stdout: '', stderr: 'python3: not found' }
-            }
-            sawSh = true
-            return await runRealCommand(homeDir, argv)
-          },
-        }),
         byteWindowTargetBytes: 1200,
+        exec: async ({ argv }) => {
+          if (argv[0] === 'python3') {
+            return { code: 127, stdout: '', stderr: 'python3: not found' }
+          }
+          sawSh = true
+          return await runRealCommand(homeDir, argv)
+        },
       })
 
       const opened = await reader.open()

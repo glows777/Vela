@@ -1249,58 +1249,42 @@ describe('terminal-viewport-helpers', () => {
     // Returning unfocused & unfitted preserves exact viewportY and wrap scroll offsets without yanking to bottom.
     const stick = { current: true }
     const prog = { current: null as number | null }
+    const runRestore = (
+      overrides: Partial<
+        Parameters<typeof restoreTerminalScrollOnShow>[0]
+      > = {},
+    ) => {
+      calls.length = 0
+      restoreTerminalScrollOnShow({
+        term,
+        wrap,
+        saved: snapshot,
+        autoFocus: false,
+        fitted: false,
+        stickWrapToBottom: stick,
+        programmaticWrapScrollTop: prog,
+        focusTerminal: () => calls.push('focusTerminal'),
+        fitInteractive: () => calls.push('fitInteractive'),
+        scheduleWrapBottomScroll: () => calls.push('wrapBottom'),
+        scheduleSyncLayout: () => calls.push('sync'),
+        ...overrides,
+      })
+    }
+
     wrap.scrollTop = 0
     wrap.scrollLeft = 0
-    restoreTerminalScrollOnShow({
-      term,
-      wrap,
-      saved: snapshot,
-      autoFocus: false,
-      fitted: false,
-      stickWrapToBottom: stick,
-      programmaticWrapScrollTop: prog,
-      focusTerminal: () => calls.push('focusTerminal'),
-      fitInteractive: () => calls.push('fitInteractive'),
-      scheduleWrapBottomScroll: () => calls.push('wrapBottom'),
-      scheduleSyncLayout: () => calls.push('sync'),
-    })
+    runRestore()
     expect(calls).toEqual(['refresh:0-29', 'scrollToLine:32', 'sync'])
     expect(stick.current).toBe(false)
     expect(prog.current).toBe(140)
     expect(wrap).toEqual({ scrollTop: 140, scrollLeft: 64 })
 
     // When keep-alive preserved wrap.scrollTop already, do not leave a stale programmatic sentinel.
-    calls.length = 0
-    restoreTerminalScrollOnShow({
-      term,
-      wrap,
-      saved: snapshot,
-      autoFocus: false,
-      fitted: false,
-      stickWrapToBottom: stick,
-      programmaticWrapScrollTop: prog,
-      focusTerminal: () => calls.push('focusTerminal'),
-      fitInteractive: () => calls.push('fitInteractive'),
-      scheduleWrapBottomScroll: () => calls.push('wrapBottom'),
-      scheduleSyncLayout: () => calls.push('sync'),
-    })
+    runRestore()
     expect(prog.current).toBeNull()
 
     // Returning with autoFocus while unfitted focuses without calling fitInteractive and preserves wrap scroll + viewportY.
-    calls.length = 0
-    restoreTerminalScrollOnShow({
-      term,
-      wrap,
-      saved: snapshot,
-      autoFocus: true,
-      fitted: false,
-      stickWrapToBottom: stick,
-      programmaticWrapScrollTop: prog,
-      focusTerminal: () => calls.push('focusTerminal'),
-      fitInteractive: () => calls.push('fitInteractive'),
-      scheduleWrapBottomScroll: () => calls.push('wrapBottom'),
-      scheduleSyncLayout: () => calls.push('sync'),
-    })
+    runRestore({ autoFocus: true })
     expect(calls).toEqual([
       'refresh:0-29',
       'scrollToLine:32',
@@ -1309,20 +1293,7 @@ describe('terminal-viewport-helpers', () => {
     ])
 
     // Returning while fitted calls fitInteractive without touching unfocused wrapper scroll.
-    calls.length = 0
-    restoreTerminalScrollOnShow({
-      term,
-      wrap,
-      saved: snapshot,
-      autoFocus: true,
-      fitted: true,
-      stickWrapToBottom: stick,
-      programmaticWrapScrollTop: prog,
-      focusTerminal: () => calls.push('focusTerminal'),
-      fitInteractive: () => calls.push('fitInteractive'),
-      scheduleWrapBottomScroll: () => calls.push('wrapBottom'),
-      scheduleSyncLayout: () => calls.push('sync'),
-    })
+    runRestore({ autoFocus: true, fitted: true })
     expect(calls).toEqual([
       'refresh:0-29',
       'fitInteractive',
@@ -1331,25 +1302,12 @@ describe('terminal-viewport-helpers', () => {
     ])
 
     // Bottom-pinned unfitted return schedules bottom wrap scroll cleanly.
-    calls.length = 0
     const bottomTerm = {
       ...term,
       buffer: { active: { baseY: 80, viewportY: 80 } },
     }
     const bottomSnap = captureTerminalScrollSnapshot(bottomTerm, wrap, true)
-    restoreTerminalScrollOnShow({
-      term: bottomTerm,
-      wrap,
-      saved: bottomSnap,
-      autoFocus: false,
-      fitted: false,
-      stickWrapToBottom: stick,
-      programmaticWrapScrollTop: prog,
-      focusTerminal: () => calls.push('focusTerminal'),
-      fitInteractive: () => calls.push('fitInteractive'),
-      scheduleWrapBottomScroll: () => calls.push('wrapBottom'),
-      scheduleSyncLayout: () => calls.push('sync'),
-    })
+    runRestore({ term: bottomTerm, saved: bottomSnap })
     expect(calls).toEqual([
       'refresh:0-29',
       'scrollToBottom',

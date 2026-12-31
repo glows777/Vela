@@ -1,8 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
 import {
   existsSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
@@ -11,11 +9,8 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { createServer as createHttpServer } from 'node:http'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import { handleProjectsMcpBridgeHttpRequest } from '../../src/main/projects/mcp-server.ts'
-import { physicalPath } from '../../src/main/projects/paths.ts'
 import { registerProjectsDomain } from '../../src/main/projects/router-domain.ts'
 import {
   ProjectRuntime,
@@ -28,145 +23,93 @@ import type {
   HerdrSnapshot,
   HerdrTerminal,
 } from '../../src/shared/herdr.ts'
-import { defaultReadyScreenForEngine } from '../herdr-fake-core.ts'
+import {
+  createCleanupStack,
+  createTempDirTracker,
+  makeSnapshot,
+} from '../support/fixtures.ts'
+import { createFakeProjectHerdrHost } from '../support/project-herdr-host.ts'
+import {
+  callProjectMcpTool as callMcpToolHttp,
+  initPhysicalGitRepo as initGitRepo,
+} from './projects-test-helpers.ts'
 import { readProjectSessionToken } from './test-token-helper.ts'
 
-const scratchDirs: string[] = []
-const cleanupFns: Array<() => Promise<void> | void> = []
-
-function makeShortTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
+const dirs = createTempDirTracker()
+const cleanups = createCleanupStack()
+const cleanupFns = {
+  push: (fn: () => Promise<void> | void) => cleanups.track(fn),
 }
 
-function initGitRepo(dir: string): string {
-  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir })
-  execFileSync('git', ['config', 'user.email', 'test@example.com'], {
-    cwd: dir,
-  })
-  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: dir })
-  writeFileSync(join(dir, 'README.md'), '# test repo\n')
-  execFileSync('git', ['add', 'README.md'], { cwd: dir })
-  execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: dir })
-  return physicalPath(dir)
+function makeShortTempDir(prefix: string): string {
+  return dirs.makeTempDir(prefix)
 }
 
 function createPersistentHerdrHarness(home: string) {
-  let seq = 1
   let connection: HerdrSnapshot['connection'] = 'connected'
-  const terminals = new Map<string, HerdrTerminal>()
   const machines = new Map<string, HerdrMachine>()
   const snapshotListeners = new Set<(s: HerdrSnapshot) => void>()
-  const worktreeService = new GitWorktreeService({ home })
 
-  const buildSnapshot = (): HerdrSnapshot => ({
-    connection,
+  const base = createFakeProjectHerdrHost(home, {
     socketPath: '/tmp/rpc-persist-hc.sock',
-    version: '0.1.23',
-    coreName: 'local',
-    features: [],
-    terminals: [...terminals.values()],
-    machines: [...machines.values()],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
+    defaultEngine: null,
+    pidBase: 9200,
+    emitOnMutate: false,
   })
+  cleanups.track(() => base.dispose())
+
+  const buildSnapshot = (): HerdrSnapshot =>
+    makeSnapshot([...base.terminals.values()], {
+      connection,
+      socketPath: '/tmp/rpc-persist-hc.sock',
+      version: '0.1.23',
+      features: [],
+      machines: [...machines.values()],
+    })
 
   const emitSnapshot = () => {
     const snap = buildSnapshot()
     for (const listener of snapshotListeners) listener(snap)
   }
 
-  const host: ProjectRuntimeHerdrHost = {
-    worktreeService,
-    client: {
-      getSnapshot: buildSnapshot,
-      async run(input: HerdrRunInput): Promise<HerdrTerminal> {
-        const address = input.on ? `${input.on}/t${seq++}` : `t${seq++}`
-        const term: HerdrTerminal = {
-          address,
-          machine: input.on ?? null,
-          engine: input.argv?.[0] ?? null,
-          name: input.name ?? null,
-          title: input.name ?? '',
-          labels: { ...(input.labels ?? {}) },
-          argv: [...(input.argv ?? [])],
-          cwd: input.cwd ?? '',
-          state: 'live',
-          created_ms: Date.now(),
-          finished_ms: null,
-          pid: 9200 + seq,
-          parent: null,
-          cols: 120,
-          rows: 40,
-          keep: input.keep === true,
-          reason: null,
-          exit_code: null,
-          signal: null,
-          turn: 0,
-          reported: false,
-          status: { state: 'done' },
-          status_ms: Date.now(),
-          records: {},
-          foreground: null,
-          first_message: null,
-          template: null,
-          identity: '',
-        }
-        terminals.set(address, term)
-        emitSnapshot()
-        return term
-      },
-      async get(address: string) {
-        const found = terminals.get(address)
-        if (!found) throw new Error(`Terminal not found: ${address}`)
-        return found
-      },
-      async label(address: string, labels: Record<string, string>) {
-        const existing = terminals.get(address)
-        if (!existing) throw new Error(`Terminal not found: ${address}`)
-        const updated = {
-          ...existing,
-          labels: { ...existing.labels, ...labels },
-        }
-        terminals.set(address, updated)
-        emitSnapshot()
-        return updated
-      },
-      async send() {
-        return { turn: 1, started: true, status: 'working' }
-      },
-      async readScreen(terminal: string) {
-        const term = terminals.get(terminal)
-        return {
-          terminal,
-          cols: 120,
-          rows: 40,
-          text: defaultReadyScreenForEngine(
-            term?.argv?.[0] ?? term?.engine,
-            `screen:${terminal}`,
-          ),
-        }
-      },
-      async kill(address: string) {
-        const existing = terminals.get(address)
-        if (!existing) throw new Error(`Terminal not found: ${address}`)
-        const finished: HerdrTerminal = {
-          ...existing,
-          state: 'finished',
-          exit_code: 0,
-        }
-        terminals.set(address, finished)
-        emitSnapshot()
-        return finished
-      },
-      async rm(address: string) {
-        terminals.delete(address)
-        emitSnapshot()
-      },
+  const origRun = base.client.run.bind(base.client)
+  const origLabel = base.client.label.bind(base.client)
+  const origKill = base.client.kill!.bind(base.client)
+  const origRm = base.client.rm!.bind(base.client)
+
+  const client: ProjectRuntimeHerdrHost['client'] = {
+    ...base.client,
+    getSnapshot: buildSnapshot,
+    async run(input: HerdrRunInput): Promise<HerdrTerminal> {
+      const term = await origRun(input)
+      const address = input.on ? `${input.on}/${term.address}` : term.address
+      const next = address === term.address ? term : { ...term, address }
+      if (address !== term.address) {
+        base.terminals.delete(term.address)
+        base.terminals.set(address, next)
+      }
+      emitSnapshot()
+      return next
     },
+    async label(address: string, labels: Record<string, string>) {
+      const updated = await origLabel(address, labels)
+      emitSnapshot()
+      return updated
+    },
+    async kill(address: string) {
+      const finished = await origKill(address)
+      emitSnapshot()
+      return finished
+    },
+    async rm(address: string) {
+      await origRm(address)
+      emitSnapshot()
+    },
+  }
+
+  const host: ProjectRuntimeHerdrHost = {
+    worktreeService: base.worktreeService,
+    client,
     subscribeSnapshot(listener) {
       snapshotListeners.add(listener)
       return () => snapshotListeners.delete(listener)
@@ -175,7 +118,7 @@ function createPersistentHerdrHarness(home: string) {
 
   return {
     host,
-    terminals,
+    terminals: base.terminals,
     machines,
     setConnection: (next: HerdrSnapshot['connection']) => {
       connection = next
@@ -183,41 +126,6 @@ function createPersistentHerdrHarness(home: string) {
     },
     emitSnapshot,
   }
-}
-
-async function callMcpToolHttp(
-  url: string,
-  token: string,
-  name: string,
-  args: Record<string, unknown> = {},
-) {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: 1,
-      method: 'tools/call',
-      params: { name, arguments: args },
-    }),
-  })
-  const json = (await res.json()) as {
-    result?: { content?: Array<{ text?: string }>; isError?: boolean }
-    error?: {
-      code: number
-      message: string
-      data?: { statusCode?: number; code?: string }
-    }
-  }
-  const text = json.result?.content?.[0]?.text
-  const payload =
-    typeof text === 'string'
-      ? (JSON.parse(text) as Record<string, unknown>)
-      : undefined
-  return { httpStatus: res.status, json, payload }
 }
 
 async function startRuntimeWithServers(
@@ -260,12 +168,8 @@ async function startRuntimeWithServers(
 }
 
 afterEach(async () => {
-  for (const fn of cleanupFns.splice(0).reverse()) {
-    await fn()
-  }
-  for (const dir of scratchDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  await cleanups.flush()
+  dirs.cleanup()
 })
 
 describe('Projects RPC scoped token digest persistence across restarts (#1284)', () => {

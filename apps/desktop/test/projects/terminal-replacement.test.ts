@@ -4,13 +4,9 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
-  realpathSync,
-  rmSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startIsolatedHerdrCore } from '../../../../test/support/isolated-herdr.ts'
 import type { HerdrIpcSender } from '../../src/main/herdr/attach-registry.ts'
@@ -42,15 +38,17 @@ import {
   makeTerminalRecord,
   waitFor,
 } from '../herdr-fake-core.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from '../support/fixtures.ts'
 import { readProjectSessionToken } from './test-token-helper.ts'
 
 const scratchDirs: string[] = []
 const cleanupCallbacks: Array<() => Promise<void> | void> = []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  scratchDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(scratchDirs, prefix, { realpath: true })
 }
 
 function initGitRepo(root: string, name: string): string {
@@ -355,40 +353,59 @@ afterEach(async () => {
   while (cleanupCallbacks.length > 0) {
     await cleanupCallbacks.pop()!()
   }
-  while (scratchDirs.length > 0) {
-    rmSync(scratchDirs.pop()!, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(scratchDirs)
 })
+
+async function startReplacementStack(
+  fx: ReturnType<typeof createFakeReplacementFixture>,
+) {
+  const herdrRuntime = createHerdrRuntime(
+    { socketPath: fx.core.socketPath, home: fx.homeDir },
+    {
+      userDataDir: fx.userDataDir,
+      velaAgentDir: fx.agentDir,
+      transcriptOptions: { homeDir: fx.homeDir },
+      sleepOptions: { sweepIntervalMs: 0 },
+    },
+  )
+  await waitFor(
+    () => herdrRuntime.client.getSnapshot().connection === 'connected',
+  )
+  const wiring: DesktopProjectsWiring = createDesktopProjectsWiring({
+    herdrRuntime,
+    agentDir: fx.agentDir,
+  })
+  await wiring.start()
+  return { herdrRuntime, wiring }
+}
+
+async function markTerminalFinished(
+  fx: ReturnType<typeof createFakeReplacementFixture>,
+  herdrRuntime: ReturnType<typeof createHerdrRuntime>,
+  address: string,
+): Promise<void> {
+  fx.putTerminal({
+    ...fx.core.terminals.get(address)!,
+    state: 'finished',
+    exit_code: 0,
+    reason: 'exited',
+    finished_ms: Date.now(),
+  })
+  await waitFor(
+    () =>
+      herdrRuntime.client
+        .getSnapshot()
+        .terminals.find((t) => t.address === address)?.state === 'finished',
+  )
+}
 
 describe('Projects v2 unified Herdr terminal replacement bridge (#1325)', () => {
   test('Rewind (turn > 0 & turn 0), Disconnected relaunch, Finished Resume (with cleaned worktree), and Permission toggle preserve VELA_PROJECT_TOKEN, mounts, and store bindings across restarts', async () => {
     const fx = createFakeReplacementFixture()
     await fx.core.listen()
-    const socketPath = fx.core.socketPath
     cleanupCallbacks.push(() => fx.core.close())
 
-    const startStack = async () => {
-      const herdrRuntime = createHerdrRuntime(
-        { socketPath, home: fx.homeDir },
-        {
-          userDataDir: fx.userDataDir,
-          velaAgentDir: fx.agentDir,
-          transcriptOptions: { homeDir: fx.homeDir },
-          sleepOptions: { sweepIntervalMs: 0 },
-        },
-      )
-      await waitFor(
-        () => herdrRuntime.client.getSnapshot().connection === 'connected',
-      )
-      const wiring: DesktopProjectsWiring = createDesktopProjectsWiring({
-        herdrRuntime,
-        agentDir: fx.agentDir,
-      })
-      await wiring.start()
-      return { herdrRuntime, wiring }
-    }
-
-    let stack = await startStack()
+    let stack = await startReplacementStack(fx)
     cleanupCallbacks.push(async () => {
       await stack.wiring.dispose()
       stack.herdrRuntime.dispose()
@@ -709,19 +726,10 @@ describe('Projects v2 unified Herdr terminal replacement bridge (#1325)', () => 
     // 4. Finished Terminal `resumeTerminal` (with cleaned managed worktree!)
     // -------------------------------------------------------------------------
     fx.deleteTerminal(workerAfterRewind.address)
-    fx.putTerminal({
-      ...fx.core.terminals.get(workerAfterReconnect.address)!,
-      state: 'finished',
-      exit_code: 0,
-      reason: 'exited',
-      finished_ms: Date.now(),
-    })
-    await waitFor(
-      () =>
-        stack.herdrRuntime.client
-          .getSnapshot()
-          .terminals.find((t) => t.address === workerAfterReconnect.address)
-          ?.state === 'finished',
+    await markTerminalFinished(
+      fx,
+      stack.herdrRuntime,
+      workerAfterReconnect.address,
     )
     await stack.wiring.runtime.resolveThread('alpha', workerLaunched.thread.id)
     const cleanedRes = await stack.wiring.runtime.cleanupThreadWorktree(
@@ -796,7 +804,7 @@ describe('Projects v2 unified Herdr terminal replacement bridge (#1325)', () => 
     // -------------------------------------------------------------------------
     await stack.wiring.dispose()
     stack.herdrRuntime.dispose()
-    stack = await startStack()
+    stack = await startReplacementStack(fx)
 
     expect(
       (await execProjectCli(['info', '--json'], fx.agentDir, askMainEnv))
@@ -811,26 +819,9 @@ describe('Projects v2 unified Herdr terminal replacement bridge (#1325)', () => 
   test('fails closed on archived projects (without killing live terminal) and read-only main_archive, while passing non-project terminals through untouched', async () => {
     const fx = createFakeReplacementFixture()
     await fx.core.listen()
-    const socketPath = fx.core.socketPath
     cleanupCallbacks.push(() => fx.core.close())
 
-    const herdrRuntime = createHerdrRuntime(
-      { socketPath, home: fx.homeDir },
-      {
-        userDataDir: fx.userDataDir,
-        velaAgentDir: fx.agentDir,
-        transcriptOptions: { homeDir: fx.homeDir },
-        sleepOptions: { sweepIntervalMs: 0 },
-      },
-    )
-    await waitFor(
-      () => herdrRuntime.client.getSnapshot().connection === 'connected',
-    )
-    const wiring = createDesktopProjectsWiring({
-      herdrRuntime,
-      agentDir: fx.agentDir,
-    })
-    await wiring.start()
+    const { herdrRuntime, wiring } = await startReplacementStack(fx)
     cleanupCallbacks.push(async () => {
       await wiring.dispose()
       herdrRuntime.dispose()
@@ -950,30 +941,9 @@ describe('Projects v2 unified Herdr terminal replacement bridge (#1325)', () => 
   test('adversarial edge cases: Worker spawn failure preserves surviving token across restart, Codex/Agy Ask<->Bypass strips -s/--sandbox, and superseded vela.project terminals fail closed without phantom tabs', async () => {
     const fx = createFakeReplacementFixture()
     await fx.core.listen()
-    const socketPath = fx.core.socketPath
     cleanupCallbacks.push(() => fx.core.close())
 
-    const startStack = async () => {
-      const herdrRuntime = createHerdrRuntime(
-        { socketPath, home: fx.homeDir },
-        {
-          userDataDir: fx.userDataDir,
-          velaAgentDir: fx.agentDir,
-          transcriptOptions: { homeDir: fx.homeDir },
-          sleepOptions: { sweepIntervalMs: 0 },
-        },
-      )
-      await waitFor(
-        () => herdrRuntime.client.getSnapshot().connection === 'connected',
-      )
-      const wiring = createDesktopProjectsWiring({
-        herdrRuntime,
-        agentDir: fx.agentDir,
-      })
-      await wiring.start()
-      return { herdrRuntime, wiring }
-    }
-
+    const startStack = () => startReplacementStack(fx)
     let stack = await startStack()
     cleanupCallbacks.push(async () => {
       await stack.wiring.dispose()
@@ -1016,7 +986,7 @@ describe('Projects v2 unified Herdr terminal replacement bridge (#1325)', () => 
     // Restart Desktop controller so `origWorkerEnv`'s token is loaded from `.projects-rpc-tokens.json`.
     await stack.wiring.dispose()
     stack.herdrRuntime.dispose()
-    stack = await startStack()
+    stack = await startReplacementStack(fx)
 
     const workerSid = '99999999-9999-4999-8999-999999999999'
     writeClaudeTranscript({
@@ -1146,19 +1116,10 @@ describe('Projects v2 unified Herdr terminal replacement bridge (#1325)', () => 
     // 3. Superseded `vela.project`-labeled terminal fails closed instead of
     //    falling through to standalone launch and creating a tokenless phantom tab.
     // -------------------------------------------------------------------------
-    fx.putTerminal({
-      ...fx.core.terminals.get(codexAsk.terminal.address)!,
-      state: 'finished',
-      exit_code: 0,
-      reason: 'exited',
-      finished_ms: Date.now(),
-    })
-    await waitFor(
-      () =>
-        stack.herdrRuntime.client
-          .getSnapshot()
-          .terminals.find((t) => t.address === codexAsk.terminal.address)
-          ?.state === 'finished',
+    await markTerminalFinished(
+      fx,
+      stack.herdrRuntime,
+      codexAsk.terminal.address,
     )
     // User launches a brand-new active Main (`codexMain2`), leaving `codexAsk.terminal` finished with `vela.project=gamma`.
     const codexMain2 = await stack.wiring.runtime.launchMain('gamma')
@@ -1273,20 +1234,7 @@ describe('Projects v2 unified Herdr terminal replacement bridge (#1325)', () => 
     await stack.herdrRuntime.client.label(main3.address, {
       'vela.session': `codex:id:${main3Sid}`,
     })
-    fx.putTerminal({
-      ...fx.core.terminals.get(main3.address)!,
-      state: 'finished',
-      exit_code: 0,
-      reason: 'exited',
-      finished_ms: Date.now(),
-    })
-    await waitFor(
-      () =>
-        stack.herdrRuntime.client
-          .getSnapshot()
-          .terminals.find((t) => t.address === main3.address)?.state ===
-        'finished',
-    )
+    await markTerminalFinished(fx, stack.herdrRuntime, main3.address)
     // Fail label cleanup across both initial detach and the reconcile pass triggered
     // when `resumedMain4` finishes so `main3` genuinely stays stuck in `pendingDetach`.
     fx.failNextLabels(5, 'hc crashed mid-detach')
@@ -1299,19 +1247,10 @@ describe('Projects v2 unified Herdr terminal replacement bridge (#1325)', () => 
 
     // Even if `resumedMain4` finishes while `main3` still retains `vela.project=gamma`
     // in `pendingDetach`, `resumeTerminal(main3)` MUST fail closed!
-    fx.putTerminal({
-      ...fx.core.terminals.get(resumedMain4.terminal.address)!,
-      state: 'finished',
-      exit_code: 0,
-      reason: 'exited',
-      finished_ms: Date.now(),
-    })
-    await waitFor(
-      () =>
-        stack.herdrRuntime.client
-          .getSnapshot()
-          .terminals.find((t) => t.address === resumedMain4.terminal.address)
-          ?.state === 'finished',
+    await markTerminalFinished(
+      fx,
+      stack.herdrRuntime,
+      resumedMain4.terminal.address,
     )
     expect(
       fx.core.terminals.get(main3.address)?.labels[PROJECT_LABEL_KEY],

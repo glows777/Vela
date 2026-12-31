@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { HerdrNotificationController } from '../../src/main/herdr/notifications.ts'
@@ -15,10 +15,7 @@ import {
   buildProjectsPaletteItems,
   isProjectTerminal,
 } from '../../src/renderer/projects/projects-palette.ts'
-import {
-  resetProjectsStoreForTest,
-  startProjectsStore,
-} from '../../src/renderer/projects/projects-store.ts'
+import { startProjectsStore } from '../../src/renderer/projects/projects-store.ts'
 import { resolveProjectMainSlugForTerminal } from '../../src/renderer/projects/use-app-projects.tsx'
 import type { HerdrSnapshot, HerdrTerminal } from '../../src/shared/herdr.ts'
 import { createTranslator } from '../../src/shared/i18n/index.ts'
@@ -31,23 +28,18 @@ import {
   type ProjectRoutine,
   type ProjectThreadRef,
 } from '../../src/shared/projects.ts'
-import type { ProjectsBridge } from '../../src/shared/projects-bridge.ts'
 import {
   makeProject as makeBaseProject,
   makeTerminal as makeBaseTerminal,
+  makeSnapshot,
 } from '../support/fixtures.ts'
+import {
+  installMockProjectsBridge,
+  makeEmptyProjectDetail,
+  registerProjectsUiAfterEach,
+} from './projects-test-helpers.ts'
 
-const origWindow = (globalThis as { window?: unknown }).window
-
-afterEach(() => {
-  resetProjectsStoreForTest()
-  applyLocalePreference('en', undefined, false)
-  if (origWindow === undefined) {
-    delete (globalThis as { window?: unknown }).window
-  } else {
-    ;(globalThis as { window?: unknown }).window = origWindow
-  }
-})
+registerProjectsUiAfterEach()
 
 function makeProject(overrides: Partial<ProjectRecord> = {}): ProjectRecord {
   const now = Date.UTC(2026, 11, 27, 9, 0, 0)
@@ -154,35 +146,44 @@ describe('Projects overview SSR rendering (Library, Routines, 3-Tab Project Sett
         readOnly: false,
       },
     ]
-    const treeHtml = renderToStaticMarkup(
-      createElement(LibraryTreeRows, {
-        nodes,
-        rootPath: '/Users/dev/.vela/projects/vela-core/library',
-        threads: [
-          {
-            id: 'th-1',
-            projectSlug: 'vela-core',
-            title: 'Draft Spec',
-            terminalAddress: 'local/t-1',
-            machine: null,
-            engine: 'codex',
-            status: 'working',
-            pinned: false,
-            createdAt: now,
-            updatedAt: now,
-          } satisfies ProjectThreadRef,
-        ],
-        expandedPaths: { [LIBRARY_ARTIFACTS_DIR]: true },
-        rowMenuPath: null,
-        rowMenuRef: { current: null },
-        onToggleFolder: () => {},
-        onPreviewFile: () => {},
-        onToggleRowMenu: () => {},
-        onOpenThread: () => {},
-        onRevealNode: () => {},
-        onRemoveNode: () => {},
-      }),
-    )
+    const renderTreeRows = (
+      overrides: Partial<Parameters<typeof LibraryTreeRows>[0]>,
+    ) =>
+      renderToStaticMarkup(
+        createElement(LibraryTreeRows, {
+          nodes,
+          rootPath: '/Users/dev/.vela/projects/vela-core/library',
+          threads: [],
+          expandedPaths: {},
+          rowMenuPath: null,
+          rowMenuRef: { current: null },
+          onToggleFolder: () => {},
+          onPreviewFile: () => {},
+          onToggleRowMenu: () => {},
+          onOpenThread: () => {},
+          onRevealNode: () => {},
+          onRemoveNode: () => {},
+          ...overrides,
+        }),
+      )
+
+    const treeHtml = renderTreeRows({
+      threads: [
+        {
+          id: 'th-1',
+          projectSlug: 'vela-core',
+          title: 'Draft Spec',
+          terminalAddress: 'local/t-1',
+          machine: null,
+          engine: 'codex',
+          status: 'working',
+          pinned: false,
+          createdAt: now,
+          updatedAt: now,
+        } satisfies ProjectThreadRef,
+      ],
+      expandedPaths: { [LIBRARY_ARTIFACTS_DIR]: true },
+    })
     expect(treeHtml.indexOf('data-library-row="Artifacts"')).toBeLessThan(
       treeHtml.indexOf('data-library-row="notes.md"'),
     )
@@ -192,42 +193,17 @@ describe('Projects overview SSR rendering (Library, Routines, 3-Tab Project Sett
     expect(treeHtml).toContain('2.0 KB')
 
     // Read-only nested directory inside @linked/ must NOT expose Remove menu item
-    const nestedMenuHtml = renderToStaticMarkup(
-      createElement(LibraryTreeRows, {
-        nodes,
-        rootPath: '/Users/dev/.vela/projects/vela-core/library',
-        threads: [],
-        expandedPaths: { '@linked/docs-1': true },
-        rowMenuPath: '@linked/docs-1/nested',
-        rowMenuRef: { current: null },
-        onToggleFolder: () => {},
-        onPreviewFile: () => {},
-        onToggleRowMenu: () => {},
-        onOpenThread: () => {},
-        onRevealNode: () => {},
-        onRemoveNode: () => {},
-      }),
-    )
+    const nestedMenuHtml = renderTreeRows({
+      expandedPaths: { '@linked/docs-1': true },
+      rowMenuPath: '@linked/docs-1/nested',
+    })
     expect(nestedMenuHtml).not.toContain(
       'data-library-menu-remove="@linked/docs-1/nested"',
     )
     // Linked root itself DOES expose Unlink
-    const linkedRootMenuHtml = renderToStaticMarkup(
-      createElement(LibraryTreeRows, {
-        nodes,
-        rootPath: '/Users/dev/.vela/projects/vela-core/library',
-        threads: [],
-        expandedPaths: {},
-        rowMenuPath: '@linked/docs-1',
-        rowMenuRef: { current: null },
-        onToggleFolder: () => {},
-        onPreviewFile: () => {},
-        onToggleRowMenu: () => {},
-        onOpenThread: () => {},
-        onRevealNode: () => {},
-        onRemoveNode: () => {},
-      }),
-    )
+    const linkedRootMenuHtml = renderTreeRows({
+      rowMenuPath: '@linked/docs-1',
+    })
     expect(linkedRootMenuHtml).toContain(
       'data-library-menu-remove="@linked/docs-1"',
     )
@@ -265,22 +241,14 @@ describe('Projects overview SSR rendering (Library, Routines, 3-Tab Project Sett
 
   test('ProjectSettingsDialog enforces strictly 3 borderless tabs (General, Memory, Repositories) in en + zh-Hans', async () => {
     const project = makeProject()
-    const bridge = {
+    installMockProjectsBridge({
       listProjects: async () => [project],
-      info: async () => ({
-        project,
-        instructions: 'Always keep diffs focused.',
-        threads: [],
-        pendingProposals: [],
-        pendingP2PApprovals: [],
-        p2pGrants: [],
-      }),
+      info: async () =>
+        makeEmptyProjectDetail(project, {
+          instructions: 'Always keep diffs focused.',
+        }) as never,
       onEvent: () => () => {},
-    } as unknown as ProjectsBridge
-
-    ;(globalThis as { window?: unknown }).window = {
-      vela: { projects: bridge },
-    }
+    })
     startProjectsStore()
     await Bun.sleep(20)
     delete (globalThis as { window?: unknown }).window
@@ -330,19 +298,10 @@ describe('Single-core Palette, Home summary, and Coalesced Notification HUD wiri
         openProjectSettings: () => {},
         handoffProjectMain: () => {},
       },
-      herdrSnapshot: {
-        connection: 'connected',
+      herdrSnapshot: makeSnapshot([standalone, projectTerm], {
         socketPath: '/tmp/h.sock',
-        version: '0.1.24',
-        coreName: 'local',
         features: [],
-        terminals: [standalone, projectTerm],
-        machines: [],
-        docs: {},
-        templates: [],
-        herdrAppAvailable: false,
-        sessionTitles: {},
-      },
+      }),
       sidebarCollapsed: false,
       mod: '⌘',
       shiftMod: '⇧⌘',

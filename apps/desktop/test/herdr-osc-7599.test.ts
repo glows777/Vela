@@ -31,6 +31,7 @@ import {
 import { HerdrStreamingRevealState } from '../src/renderer/herdr/streaming-reveal-pacer.ts'
 import type { HerdrAttachHandle, HerdrTerminal } from '../src/shared/herdr.ts'
 import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import { makeNoopAttachHandle } from './support/test-utils.ts'
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -281,18 +282,11 @@ describe('HerdrLiveStreamHub Tier 1 structured orchestration (zero PTY scraping)
       attach: async (opts, handlers): Promise<HerdrAttachHandle> => {
         attached.push(opts.terminal)
         activeHandlers = handlers
-        return {
-          terminal: terminals.get(opts.terminal)!,
-          automaticInput: false,
-          resizeNotifications: false,
-          write: () => {},
-          resize: () => {},
-          focus: () => {},
-          ack: () => {},
+        return makeNoopAttachHandle(terminals.get(opts.terminal)!, {
           close: async () => {
             closeCount++
           },
-        }
+        })
       },
       findTerminal: (addr) => terminals.get(addr),
       getContext: (addr) => contexts.get(addr) ?? null,
@@ -387,16 +381,7 @@ describe('HerdrLiveStreamHub Tier 1 structured orchestration (zero PTY scraping)
       remoteSettlingTtlMs: 120,
       attach: async (_opts, handlers): Promise<HerdrAttachHandle> => {
         activeHandlers = handlers
-        return {
-          terminal: remoteVela,
-          automaticInput: false,
-          resizeNotifications: false,
-          write: () => {},
-          resize: () => {},
-          focus: () => {},
-          ack: () => {},
-          close: async () => {},
-        }
+        return makeNoopAttachHandle(remoteVela)
       },
       findTerminal: () => remoteVela,
       getContext: () => ctx,
@@ -490,18 +475,12 @@ describe('HerdrLiveStreamHub Tier 1 structured orchestration (zero PTY scraping)
       attach: async (_opts, h): Promise<HerdrAttachHandle> => {
         attachCount++
         handlers = h
-        return {
-          terminal: remoteVela,
-          automaticInput: false,
+        return makeNoopAttachHandle(remoteVela, {
           resizeNotifications: true,
-          write: () => {},
-          resize: () => {},
-          focus: () => {},
-          ack: () => {},
           close: async () => {
             closeCount++
           },
-        }
+        })
       },
       findTerminal: () => remoteVela,
       getContext: () => ctx,
@@ -745,16 +724,7 @@ describe('HerdrLiveStreamHub Tier 1 structured orchestration (zero PTY scraping)
       const localHub = new HerdrLiveStreamHub({
         attach: async (_opts, h) => {
           localPiHandlers = h
-          return {
-            terminal: localPi,
-            automaticInput: false,
-            resizeNotifications: false,
-            write: () => {},
-            resize: () => {},
-            focus: () => {},
-            ack: () => {},
-            close: async () => {},
-          }
+          return makeNoopAttachHandle(localPi)
         },
         findTerminal: (a) => (a === 't-local' ? localPi : undefined),
         getContext: (a) => (a === 't-local' ? localCtx : null),
@@ -1124,16 +1094,7 @@ describe('pi telemetry extension OSC 7599 emitter (vela-pi-telemetry.mjs)', () =
       attach: async (_opts, handlers): Promise<HerdrAttachHandle> => {
         attachCount++
         activeHandlers = handlers
-        return {
-          terminal: piTerm,
-          automaticInput: false,
-          resizeNotifications: false,
-          write: () => {},
-          resize: () => {},
-          focus: () => {},
-          ack: () => {},
-          close: async () => {},
-        }
+        return makeNoopAttachHandle(piTerm)
       },
       findTerminal: () => piTerm,
       getContext: () => ctx,

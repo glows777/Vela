@@ -1,21 +1,9 @@
 import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { createHmac } from 'node:crypto'
-import {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, statSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { type AddressInfo, connect, type Socket } from 'node:net'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { encodeClaudeCwd } from '../src/main/herdr/parsers/normalize.ts'
 import {
   createHerdrPauseState,
   createHerdrRuntime,
@@ -36,10 +24,18 @@ import { loadPreferences } from '../src/main/preferences.ts'
 import type { HerdrAttachEvent } from '../src/shared/herdr.ts'
 import type { MobileBridgeState } from '../src/shared/mobile-bridge.ts'
 import {
-  FakeHerdrCore,
+  type FakeHerdrCore,
   makeTerminalRecord,
   waitFor,
 } from './herdr-fake-core.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
+import {
+  createClaudeTranscriptFile as createBaseClaudeTranscriptFile,
+  makeFileReadingFakeCore,
+} from './support/test-utils.ts'
 
 const UUID_SHARED = '11111111-2222-3333-4444-555555555571'
 
@@ -52,9 +48,7 @@ const activeHttpServers: Server[] = []
 const tempDirs: string[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 function trackController(
@@ -74,29 +68,49 @@ function trackCore(core: FakeHerdrCore): FakeHerdrCore {
   return core
 }
 
+const NOT_CONFIGURED_TAILSCALE = {
+  inspect: async () => ({
+    status: 'not_configured' as const,
+    httpsUrl: null,
+    httpsPort: 8443,
+    canDisable: false,
+  }),
+}
+
 function makeFileReadingCore(): FakeHerdrCore {
-  return trackCore(
-    new FakeHerdrCore({
-      onRpc: (call) => {
-        if (call.method !== 'file.read') return undefined
-        const targetPath = String(call.params.path ?? '')
-        const raw = readFileSync(targetPath, 'utf8')
-        const allLines = raw.split('\n').filter((line) => line.length > 0)
-        const offset =
-          typeof call.params.offset === 'number' ? call.params.offset : 1
-        const limit =
-          typeof call.params.limit === 'number'
-            ? call.params.limit
-            : allLines.length
-        const startIdx = Math.max(0, offset - 1)
-        const slice = allLines.slice(startIdx, startIdx + Math.max(0, limit))
-        return {
-          text: slice.length > 0 ? `${slice.join('\n')}\n` : '',
-          first: slice.length > 0 ? startIdx + 1 : 0,
-          last: slice.length > 0 ? startIdx + slice.length : 0,
-          lines: allLines.length,
-        }
-      },
+  return trackCore(makeFileReadingFakeCore())
+}
+
+async function setupMobileBridgeEnv(prefix: string) {
+  const dir = makeTempDir(prefix)
+  const configPath = join(dir, 'mobile-bridge.json')
+  const core = makeFileReadingCore()
+  await core.listen()
+  const runtime = trackRuntime(
+    createHerdrRuntime(
+      { socketPath: core.socketPath, home: dir },
+      { userDataDir: dir },
+    ),
+  )
+  return { dir, configPath, core, runtime }
+}
+
+function createTestController(
+  runtime: HerdrRuntime,
+  dir: string,
+  configPath: string,
+  overrides: Partial<Parameters<typeof createMobileBridgeController>[0]> = {},
+): MobileBridgeController {
+  return trackController(
+    createMobileBridgeController({
+      runtime,
+      workspaceResolver: () => ({ getHerdrClient: () => runtime.client }),
+      bridgeVersion: '0.14.13',
+      userDataDir: dir,
+      configOptions: { configPath },
+      port: 0,
+      tailscale: NOT_CONFIGURED_TAILSCALE,
+      ...overrides,
     }),
   )
 }
@@ -107,25 +121,7 @@ function createClaudeTranscriptFile(
   sessionId: string,
   text: string,
 ): string {
-  const dir = join(homeDir, '.claude', 'projects', encodeClaudeCwd(cwd))
-  mkdirSync(dir, { recursive: true })
-  const filePath = join(dir, `${sessionId}.jsonl`)
-  writeFileSync(
-    filePath,
-    `${JSON.stringify({
-      type: 'user',
-      uuid: `u-${sessionId}`,
-      timestamp: '2026-12-20T00:00:00.000Z',
-      message: { role: 'user', content: 'hi' },
-    })}\n${JSON.stringify({
-      type: 'assistant',
-      uuid: `a-${sessionId}`,
-      timestamp: '2026-12-20T00:00:01.000Z',
-      message: { role: 'assistant', content: [{ type: 'text', text }] },
-    })}\n`,
-    'utf8',
-  )
-  return filePath
+  return createBaseClaudeTranscriptFile(homeDir, cwd, sessionId, text, 'hi')
 }
 
 async function openMobileWs(
@@ -221,9 +217,7 @@ afterEach(async () => {
       srv.closeAllConnections?.()
     })
   }
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, and Tailscale Serve', () => {
@@ -298,25 +292,17 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
       desktopTranscriptUpdates.push(JSON.stringify(state.messages))
     })
 
-    const controller = trackController(
-      createMobileBridgeController({
-        runtime,
-        workspaceResolver: () => ({ getHerdrClient: () => runtime.client }),
-        bridgeVersion: '0.14.13',
-        userDataDir: dir,
-        configOptions: { configPath },
-        port: 0,
-        tailscale: {
-          inspect: async (port) => ({
-            status: 'connected',
-            httpsUrl: `https://mac-studio.tailnet.ts.net:8443`,
-            httpsPort: 8443,
-            canDisable: true,
-            ...(port > 0 ? {} : {}),
-          }),
-        },
-      }),
-    )
+    const controller = createTestController(runtime, dir, configPath, {
+      tailscale: {
+        inspect: async (port) => ({
+          status: 'connected',
+          httpsUrl: `https://mac-studio.tailnet.ts.net:8443`,
+          httpsPort: 8443,
+          canDisable: true,
+          ...(port > 0 ? {} : {}),
+        }),
+      },
+    })
 
     // Default opt-in preference is false: startIfEnabled must NOT bind or create config file.
     await controller.startIfEnabled()
@@ -646,37 +632,20 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
   })
 
   test('rotateToken disconnects active clients with 4001 and regenerates pairing QR matrix', async () => {
-    const dir = makeTempDir('vela-mb-rotate-')
-    const configPath = join(dir, 'mobile-bridge.json')
-    const core = makeFileReadingCore()
-    await core.listen()
-
-    const runtime = trackRuntime(
-      createHerdrRuntime(
-        { socketPath: core.socketPath, home: dir },
-        { userDataDir: dir },
-      ),
-    )
+    const { dir, configPath, runtime } =
+      await setupMobileBridgeEnv('vela-mb-rotate-')
 
     const emitted: MobileBridgeState[] = []
-    const controller = trackController(
-      createMobileBridgeController({
-        runtime,
-        workspaceResolver: () => ({ getHerdrClient: () => runtime.client }),
-        bridgeVersion: '0.14.13',
-        userDataDir: dir,
-        configOptions: { configPath },
-        port: 0,
-        tailscale: {
-          inspect: async () => ({
-            status: 'connected',
-            httpsUrl: 'https://studio.tailnet.ts.net:8443',
-            httpsPort: 8443,
-            canDisable: true,
-          }),
-        },
-      }),
-    )
+    const controller = createTestController(runtime, dir, configPath, {
+      tailscale: {
+        inspect: async () => ({
+          status: 'connected',
+          httpsUrl: 'https://studio.tailnet.ts.net:8443',
+          httpsPort: 8443,
+          canDisable: true,
+        }),
+      },
+    })
     controller.subscribe((s) => emitted.push(s))
 
     const started = await controller.setEnabled(true)
@@ -711,17 +680,8 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
   })
 
   test('saves, preserves, signs with, and explicitly clears Lark webhook secret without leaking raw secrets', async () => {
-    const dir = makeTempDir('vela-mb-notify-')
-    const configPath = join(dir, 'mobile-bridge.json')
-    const core = makeFileReadingCore()
-    await core.listen()
-
-    const runtime = trackRuntime(
-      createHerdrRuntime(
-        { socketPath: core.socketPath, home: dir },
-        { userDataDir: dir },
-      ),
-    )
+    const { dir, configPath, runtime } =
+      await setupMobileBridgeEnv('vela-mb-notify-')
 
     const webhookBodies: Array<{ url: string; body: Record<string, unknown> }> =
       []
@@ -829,99 +789,32 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
   })
 
   test('respects persisted mobileBridgeEnabled opt-in and autoStartAllowed guard on boot', async () => {
-    const dir = makeTempDir('vela-mb-autostart-')
-    const configPath = join(dir, 'mobile-bridge.json')
-    const core = makeFileReadingCore()
-    await core.listen()
+    const { dir, configPath, runtime } =
+      await setupMobileBridgeEnv('vela-mb-autostart-')
 
-    const runtime = trackRuntime(
-      createHerdrRuntime(
-        { socketPath: core.socketPath, home: dir },
-        { userDataDir: dir },
-      ),
-    )
-
-    const first = trackController(
-      createMobileBridgeController({
-        runtime,
-        workspaceResolver: () => ({ getHerdrClient: () => runtime.client }),
-        bridgeVersion: '0.14.13',
-        userDataDir: dir,
-        configOptions: { configPath },
-        port: 0,
-        tailscale: {
-          inspect: async () => ({
-            status: 'not_configured',
-            httpsUrl: null,
-            httpsPort: 8443,
-            canDisable: false,
-          }),
-        },
-      }),
-    )
+    const first = createTestController(runtime, dir, configPath)
     await first.setEnabled(true)
     await first.dispose()
 
     // Specimen / disabled auto-start mode must NOT bind even when preference is true.
-    const suppressed = trackController(
-      createMobileBridgeController({
-        runtime,
-        workspaceResolver: () => ({ getHerdrClient: () => runtime.client }),
-        bridgeVersion: '0.14.13',
-        userDataDir: dir,
-        configOptions: { configPath },
-        port: 0,
-        autoStartAllowed: false,
-        tailscale: {
-          inspect: async () => ({
-            status: 'not_configured',
-            httpsUrl: null,
-            httpsPort: 8443,
-            canDisable: false,
-          }),
-        },
-      }),
-    )
+    const suppressed = createTestController(runtime, dir, configPath, {
+      autoStartAllowed: false,
+    })
     await suppressed.startIfEnabled()
     expect((await suppressed.getState()).status).toBe('stopped')
     await suppressed.dispose()
 
     // Normal boot auto-starts when mobileBridgeEnabled === true.
-    const resumed = trackController(
-      createMobileBridgeController({
-        runtime,
-        workspaceResolver: () => ({ getHerdrClient: () => runtime.client }),
-        bridgeVersion: '0.14.13',
-        userDataDir: dir,
-        configOptions: { configPath },
-        port: 0,
-        autoStartAllowed: true,
-        tailscale: {
-          inspect: async () => ({
-            status: 'not_configured',
-            httpsUrl: null,
-            httpsPort: 8443,
-            canDisable: false,
-          }),
-        },
-      }),
-    )
+    const resumed = createTestController(runtime, dir, configPath, {
+      autoStartAllowed: true,
+    })
     await resumed.startIfEnabled()
     expect((await resumed.getState()).status).toBe('running')
   })
 
   test('disposes and rotates tokens promptly (< 1000ms) even with paused/half-open raw TCP WebSocket clients and rejects invalid upgrades cleanly', async () => {
-    const dir = makeTempDir('vela-mb-halfopen-')
-    const configPath = join(dir, 'mobile-bridge.json')
-    const core = makeFileReadingCore()
-    await core.listen()
-
-    const runtime = trackRuntime(
-      createHerdrRuntime(
-        { socketPath: core.socketPath, home: dir },
-        { userDataDir: dir },
-      ),
-    )
+    const { dir, configPath, runtime } =
+      await setupMobileBridgeEnv('vela-mb-halfopen-')
 
     const openRawPausedWs = async (port: number, token: string) => {
       const sock = connect({ host: '127.0.0.1', port })
@@ -959,24 +852,7 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
       return sock
     }
 
-    const controller = trackController(
-      createMobileBridgeController({
-        runtime,
-        workspaceResolver: () => ({ getHerdrClient: () => runtime.client }),
-        bridgeVersion: '0.14.13',
-        userDataDir: dir,
-        configOptions: { configPath },
-        port: 0,
-        tailscale: {
-          inspect: async () => ({
-            status: 'not_configured',
-            httpsUrl: null,
-            httpsPort: 8443,
-            canDisable: false,
-          }),
-        },
-      }),
-    )
+    const controller = createTestController(runtime, dir, configPath)
 
     const started = await controller.setEnabled(true)
 
@@ -1123,29 +999,17 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
   })
 
   test('gates disableTailscale strictly to managed :8443 listeners, rejects external :443/:9443 without invoking off, and fails if listener stays active', async () => {
-    const dir = makeTempDir('vela-mb-ts-disable-')
-    const core = makeFileReadingCore()
-    await core.listen()
-    const runtime = trackRuntime(
-      createHerdrRuntime(
-        { socketPath: core.socketPath, home: dir },
-        { userDataDir: dir },
-      ),
-    )
+    const { dir, runtime } = await setupMobileBridgeEnv('vela-mb-ts-disable-')
 
     // External :443 and :9443 listeners report canDisable: false and reject without calling disable().
     for (const externalPort of [443, 9443] as const) {
       let disableCalls = 0
-      const controller = trackController(
-        createMobileBridgeController({
-          runtime,
-          workspaceResolver: () => ({ getHerdrClient: () => runtime.client }),
+      const controller = createTestController(
+        runtime,
+        dir,
+        join(dir, `bridge-${externalPort}.json`),
+        {
           bridgeVersion: '0.14.14',
-          userDataDir: dir,
-          configOptions: {
-            configPath: join(dir, `bridge-${externalPort}.json`),
-          },
-          port: 0,
           tailscale: {
             inspect: async () => ({
               status: 'connected',
@@ -1167,7 +1031,7 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
               }
             },
           },
-        }),
+        },
       )
 
       const state = await controller.getState()
@@ -1185,14 +1049,12 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
     // Managed :8443 listener sets canDisable: true and succeeds only when post-check is disconnected.
     let active8443 = true
     const disableArgs: Array<{ port: number; httpsPort?: number }> = []
-    const managed = trackController(
-      createMobileBridgeController({
-        runtime,
-        workspaceResolver: () => ({ getHerdrClient: () => runtime.client }),
+    const managed = createTestController(
+      runtime,
+      dir,
+      join(dir, 'bridge-8443.json'),
+      {
         bridgeVersion: '0.14.14',
-        userDataDir: dir,
-        configOptions: { configPath: join(dir, 'bridge-8443.json') },
-        port: 0,
         tailscale: {
           inspect: async () =>
             active8443
@@ -1219,7 +1081,7 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
             }
           },
         },
-      }),
+      },
     )
 
     const beforeDisable = await managed.getState()
@@ -1231,14 +1093,12 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
     expect(afterDisable.tailscale.canDisable).toBe(false)
 
     // If disabling :8443 still leaves an active listener (e.g. another proxy remains), reject loudly.
-    const stuck = trackController(
-      createMobileBridgeController({
-        runtime,
-        workspaceResolver: () => ({ getHerdrClient: () => runtime.client }),
+    const stuck = createTestController(
+      runtime,
+      dir,
+      join(dir, 'bridge-stuck.json'),
+      {
         bridgeVersion: '0.14.14',
-        userDataDir: dir,
-        configOptions: { configPath: join(dir, 'bridge-stuck.json') },
-        port: 0,
         tailscale: {
           inspect: async () => ({
             status: 'connected',
@@ -1253,7 +1113,7 @@ describe('Mobile Bridge controller, shared HerdrRuntime isolation, pause guard, 
             canDisable: false,
           }),
         },
-      }),
+      },
     )
 
     await expect(stuck.disableTailscale()).rejects.toThrow(

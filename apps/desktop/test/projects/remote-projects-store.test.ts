@@ -104,14 +104,10 @@ async function waitUntil(
   label: string,
   timeoutMs = 2000,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (predicate()) return
-    await new Promise<void>((resolve) => setTimeout(resolve, 5))
-  }
-  throw new Error(`Timed out waiting for: ${label}`)
+  return waitUntilCondition(predicate, label, timeoutMs, 5)
 }
 
+import { waitUntil as waitUntilCondition } from '../support/fixtures.ts'
 import {
   makeRemoteHost as makeHost,
   makeRemoteProjectMessage as makeMessage,
@@ -119,6 +115,26 @@ import {
   makeRemoteTerminal as makeTerminal,
   makeRemoteThread as makeThread,
 } from './remote-projects-fixtures.ts'
+
+function makeStubRemoteHostsBridge(
+  list: RemoteHostsBridge['list'],
+): RemoteHostsBridge {
+  return {
+    list,
+    addPairingUri: async () => makeHost('mbp'),
+    discoverFromHc: async () => ({
+      ok: false,
+      machine: 'mbp',
+      code: 'bridge_not_configured',
+      message: 'not configured',
+    }),
+    importFromHc: async () => makeHost('mbp'),
+    reconnect: async () => makeHost('mbp'),
+    updateToken: async () => makeHost('mbp'),
+    remove: async () => true,
+    onEvent: () => () => {},
+  }
+}
 
 describe('Remote Projects multi-host store, RPC routing, and reconnect lifecycle', () => {
   test('isolates same-slug local and remote projects across details, overview, messages, subscriptions, and events', async () => {
@@ -228,21 +244,9 @@ describe('Remote Projects multi-host store, RPC routing, and reconnect lifecycle
       onEvent: () => () => {},
     } as unknown as ProjectsBridge
 
-    const remoteHostsBridge: RemoteHostsBridge = {
-      list: async () => [makeHost('mbp')],
-      addPairingUri: async () => makeHost('mbp'),
-      discoverFromHc: async () => ({
-        ok: false,
-        machine: 'mbp',
-        code: 'bridge_not_configured',
-        message: 'not configured',
-      }),
-      importFromHc: async () => makeHost('mbp'),
-      reconnect: async () => makeHost('mbp'),
-      updateToken: async () => makeHost('mbp'),
-      remove: async () => true,
-      onEvent: () => () => {},
-    }
+    const remoteHostsBridge = makeStubRemoteHostsBridge(async () => [
+      makeHost('mbp'),
+    ])
 
     ;(globalThis as { window?: unknown }).window = {
       vela: { projects: projectsBridge, remoteHosts: remoteHostsBridge },
@@ -597,29 +601,15 @@ describe('Remote Projects multi-host store, RPC routing, and reconnect lifecycle
     ;(globalThis as { window?: unknown }).window = {
       vela: {
         projects: projectsBridge,
-        remoteHosts: {
-          list: async () => [
-            makeHost('mbp', {
-              status: {
-                state: 'connecting',
-                latencyMs: null,
-                lastConnectedAt: null,
-              },
-            }),
-          ],
-          addPairingUri: async () => makeHost('mbp'),
-          discoverFromHc: async () => ({
-            ok: false,
-            machine: 'mbp',
-            code: 'bridge_not_configured',
-            message: 'none',
+        remoteHosts: makeStubRemoteHostsBridge(async () => [
+          makeHost('mbp', {
+            status: {
+              state: 'connecting',
+              latencyMs: null,
+              lastConnectedAt: null,
+            },
           }),
-          importFromHc: async () => makeHost('mbp'),
-          reconnect: async () => makeHost('mbp'),
-          updateToken: async () => makeHost('mbp'),
-          remove: async () => true,
-          onEvent: () => () => {},
-        } as RemoteHostsBridge,
+        ]),
       },
     }
 

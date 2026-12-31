@@ -1,59 +1,44 @@
-import { afterEach, describe, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { describe, expect, test } from 'bun:test'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createBridgeServer } from '../../src/bridge/server.ts'
 import { HerdrNotificationController } from '../../src/main/herdr/notifications.ts'
-import { HerdrSleepService } from '../../src/main/herdr/sleep-service.ts'
-import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
+import type { HerdrSleepService } from '../../src/main/herdr/sleep-service.ts'
 import { shouldPresentProjectHudAlert } from '../../src/main/projects/desktop-wiring.ts'
-import { physicalPath } from '../../src/main/projects/paths.ts'
 import {
   ProjectRuntime,
   type ProjectRuntimeEvent,
   type ProjectRuntimeHerdrHost,
 } from '../../src/main/projects/runtime.ts'
 import { projectTurnStateLocation } from '../../src/main/projects/session-bundle.ts'
-import type {
-  HerdrRunInput,
-  HerdrSleepState,
-  HerdrSnapshot,
-  HerdrTerminal,
-} from '../../src/shared/herdr.ts'
+import type { HerdrTerminal } from '../../src/shared/herdr.ts'
 import {
   PROJECT_LABEL_KEY,
   PROJECT_ROLE_LABEL_KEY,
 } from '../../src/shared/projects.ts'
 import { FakeHerdrCore } from '../herdr-fake-core.ts'
+import { waitUntil as waitUntilCondition } from '../support/fixtures.ts'
+import {
+  callProjectMcp as callMcp,
+  createFakeProjectHerdrHost,
+} from '../support/project-herdr-host.ts'
+import {
+  createBlockedApprovalAdapter,
+  createFakeHerdrSleepService,
+  createProjectsTestScope,
+  initProjectGitRepo,
+  trackWorktreeCleanup,
+} from './projects-test-helpers.ts'
 import { readProjectSessionToken } from './test-token-helper.ts'
 
-const scratchDirs: string[] = []
-const cleanupCallbacks: Array<() => Promise<void> | void> = []
-
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
-}
+const scope = createProjectsTestScope({
+  aggregateLabel:
+    'v3-runtime-harness teardown encountered multiple cleanup failures',
+})
+const { dirs, callbacks: cleanupCallbacks, makeTempDir } = scope
 
 function initGitRepo(name = 'v3-harness-repo'): string {
-  const dir = makeTempDir(`vela-${name}-`)
-  execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: dir })
-  execFileSync('git', ['config', 'user.email', 'test@example.com'], {
-    cwd: dir,
-  })
-  execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: dir })
-  writeFileSync(join(dir, 'README.md'), '# v3 harness\n')
-  execFileSync('git', ['add', 'README.md'], { cwd: dir })
-  execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: dir })
-  return physicalPath(dir)
+  return initProjectGitRepo(dirs, `vela-${name}-`)
 }
 
 async function waitUntil(
@@ -61,55 +46,7 @@ async function waitUntil(
   label: string,
   timeoutMs = 3_000,
 ): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (predicate()) return
-    await Bun.sleep(15)
-  }
-  if (!predicate()) {
-    throw new Error(`Timed out waiting for: ${label}`)
-  }
-}
-
-async function callMcp(
-  url: string,
-  token: string,
-  method: string,
-  params: Record<string, unknown>,
-  id = 1,
-): Promise<{
-  status: number
-  json: {
-    result?: {
-      content?: Array<{ type: string; text: string }>
-      isError?: boolean
-      _meta?: { terminateTurn?: boolean }
-      tools?: Array<{ name: string }>
-      serverInfo?: { name: string }
-    }
-    error?: { code: number; message: string }
-  }
-}> {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json, text/event-stream',
-      Authorization: `Bearer ${token}`,
-    },
-    body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
-  })
-  const json = (await res.json()) as {
-    result?: {
-      content?: Array<{ type: string; text: string }>
-      isError?: boolean
-      _meta?: { terminateTurn?: boolean }
-      tools?: Array<{ name: string }>
-      serverInfo?: { name: string }
-    }
-    error?: { code: number; message: string }
-  }
-  return { status: res.status, json }
+  return waitUntilCondition(predicate, label, timeoutMs, 25)
 }
 
 function createV3HarnessHost(
@@ -128,92 +65,29 @@ function createV3HarnessHost(
     ) => { turn: number; started: boolean; status: string } | undefined
   },
 ) {
-  let seq = 1
-  const terminals = new Map<string, HerdrTerminal>()
-  const snapshotListeners = new Set<(s: HerdrSnapshot) => void>()
   const sent: Array<{
     terminal: string
     text: string
     turnStateAtSend: { closed?: boolean; wakeId?: string | null } | null
   }> = []
-  const runInputsByAddr = new Map<string, HerdrRunInput>()
-  let sleepingMap: Record<string, HerdrSleepState> = {}
-  const worktreeService = new GitWorktreeService({ home })
 
-  const buildSnapshot = (): HerdrSnapshot => ({
-    connection: 'connected',
+  const base = createFakeProjectHerdrHost(home, {
     socketPath: '/tmp/v3-harness-hc.sock',
-    version: '0.1.23',
-    coreName: 'local',
-    features: [],
-    terminals: [...terminals.values()],
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
-    ...(Object.keys(sleepingMap).length > 0 ? { sleeping: sleepingMap } : {}),
-  })
-
-  const emitSnapshot = () => {
-    const snap = buildSnapshot()
-    for (const listener of snapshotListeners) listener(snap)
-  }
-
-  const client: ProjectRuntimeHerdrHost['client'] = {
-    getSnapshot: buildSnapshot,
-    async run(input: HerdrRunInput): Promise<HerdrTerminal> {
-      const address = `t${seq++}`
-      const term: HerdrTerminal = {
-        address,
-        machine: input.on ?? null,
-        engine: input.argv?.[0] ?? 'claude',
-        name: input.name ?? null,
-        title: input.name ?? '',
-        labels: { ...(input.labels ?? {}) },
-        argv: [...(input.argv ?? [])],
-        cwd: input.cwd ?? '',
-        state: 'live',
-        created_ms: Date.now(),
-        finished_ms: null,
-        pid: 7100 + seq,
-        parent: null,
-        cols: 120,
-        rows: 40,
-        keep: input.keep === true,
-        reason: null,
-        exit_code: null,
-        signal: null,
-        turn: 0,
-        reported: false,
-        status: { state: 'idle' },
-        status_ms: Date.now(),
-        records: {},
-        foreground: null,
-        first_message: null,
-        template: null,
-        identity: '',
-      }
-      terminals.set(address, term)
-      runInputsByAddr.set(address, input)
-      emitSnapshot()
-      return term
-    },
-    async get(address: string) {
-      const found = terminals.get(address)
-      if (!found) throw new Error(`Terminal not found: ${address}`)
-      return found
-    },
-    async label(address: string, labels: Record<string, string>) {
-      const cur = terminals.get(address)
-      if (!cur) throw new Error(`Terminal not found: ${address}`)
-      const updated = { ...cur, labels: { ...cur.labels, ...labels } }
-      terminals.set(address, updated)
-      emitSnapshot()
-      return updated
-    },
-    async send(terminal: string, text: string) {
-      const cur = terminals.get(terminal)
+    pidBase: 7100,
+    initialStatus: { state: 'idle' },
+    isMainWindowFocused: opts?.isMainWindowFocused,
+    onReadScreen: opts?.readScreen
+      ? async (terminal) => {
+          const screen = await opts.readScreen!(terminal)
+          return {
+            text: screen.text,
+            complete: true,
+            how: 'screen' as const,
+            why: null,
+          }
+        }
+      : undefined,
+    onSend: (terminal, text, cur) => {
       let turnStateAtSend: { closed?: boolean; wakeId?: string | null } | null =
         null
       const slug = cur?.labels[PROJECT_LABEL_KEY]
@@ -229,180 +103,59 @@ function createV3HarnessHost(
       }
       sent.push({ terminal, text, turnStateAtSend })
       const override = opts?.onSend?.(terminal, text, cur)
-      if (override) {
-        return override
-      }
+      if (override) return override
       if (cur) {
-        terminals.set(terminal, {
+        base.terminals.set(terminal, {
           ...cur,
           turn: cur.turn + 1,
           status: { state: 'working' },
           status_ms: Date.now(),
         })
-        emitSnapshot()
+        base.emitSnapshot()
       }
       return { turn: (cur?.turn ?? 0) + 1, started: true, status: 'working' }
     },
-    ...(opts?.readScreen
-      ? {
-          async readScreen(terminal: string) {
-            const screen = await opts.readScreen!(terminal)
-            return {
-              text: screen.text,
-              complete: true,
-              how: 'screen' as const,
-              why: null,
-            }
-          },
-        }
-      : {}),
-    async kill(address: string) {
-      const cur = terminals.get(address)
-      if (!cur) throw new Error(`Terminal not found: ${address}`)
-      const next = { ...cur, state: 'finished', exit_code: 0 }
-      terminals.set(address, next)
-      emitSnapshot()
-      return next
-    },
-    async rm(address: string) {
-      terminals.delete(address)
-      emitSnapshot()
-    },
-  }
+  })
 
   let sleepService: HerdrSleepService | null = null
   if (opts?.withSleepService) {
-    sleepService = new HerdrSleepService({
-      client: {
-        getSnapshot: buildSnapshot,
-        get: client.get,
-        kill: async (addr: string) => {
-          await client.kill!(addr)
-        },
-        rm: async (addr: string) => {
-          await client.rm!(addr)
-        },
-        run: (input: HerdrRunInput) => client.run(input),
-        label: (addr: string, labels: Record<string, string>) =>
-          client.label(addr, labels),
-        keys: async (addr: string) => {
-          const cur = terminals.get(addr)
-          if (cur) {
-            terminals.set(addr, {
-              ...cur,
-              state: 'finished',
-              exit_code: 0,
-              finished_ms: Date.now(),
-            })
-            emitSnapshot()
-          }
-          return { ok: true }
-        },
-        readScreen: async () => ({ text: '', lines: 40, cols: 120 }),
-        attach: async () => ({
-          automaticInput: true,
-          write() {},
-          resize() {},
-          async close() {},
-        }),
-        setSleeping(next: Readonly<Record<string, HerdrSleepState>>) {
-          sleepingMap = { ...next }
-          emitSnapshot()
-        },
-        setPtyHeadroom() {},
-      } as never,
-      launchTerminal: (input) => client.run(input),
-      stateDir: join(agentDir, 'sleep-state'),
-      homeDir: home,
-      sweepIntervalMs: 0,
-      pollMs: 5,
-      quitGraceMs: 50,
-      psRunner: async () => '',
+    sleepService = createFakeHerdrSleepService({
+      client: base.client,
+      terminals: base.terminals,
+      agentDir,
+      home,
+      setSleeping: base.setSleeping,
+      emitSnapshot: base.emitSnapshot,
     })
     cleanupCallbacks.push(() => sleepService?.dispose())
   }
 
   const host: ProjectRuntimeHerdrHost = {
-    worktreeService,
-    client,
+    ...base.host,
     sleepService,
-    isMainWindowFocused: opts?.isMainWindowFocused,
-    approval: {
-      async getApproval(address) {
-        const cur = terminals.get(address)
-        if (cur?.status?.state !== 'blocked') return null
-        return {
-          address,
-          foregroundPid: cur.pid,
-          turn: cur.turn,
-          statusKind: 'permission',
-          observedAtMs: Date.now(),
-          promptKey: `pk:${cur.status.msg ?? 'approve'}`,
-          parsed: {
-            kind: 'permission',
-            mode: 'numbered',
-            title: cur.status.msg ?? 'Run dangerous migration?',
-            screen: `${cur.status.msg ?? 'Run dangerous migration?'}\n1. Allow\n2. Deny`,
-            options: [
-              { label: 'Allow', number: '1', keys: ['1', 'enter'] },
-              { label: 'Deny', number: '2', keys: ['2', 'enter'] },
-            ],
-          },
-        }
-      },
-      async resolveApproval() {
-        return { ok: true, via: 'automatic_input' }
-      },
-    },
-    subscribeSnapshot(listener) {
-      snapshotListeners.add(listener)
-      return () => snapshotListeners.delete(listener)
-    },
+    approval: createBlockedApprovalAdapter(
+      base.terminals,
+      'Run dangerous migration?',
+    ),
   }
 
   return {
     host,
     sleepService,
-    terminals,
+    terminals: base.terminals,
     sent,
-    runInputsByAddr,
+    runInputsByAddr: base.runInputsByAddr,
     updateTerminal(address: string, patch: Partial<HerdrTerminal>) {
-      const cur = terminals.get(address)
+      const cur = base.terminals.get(address)
       if (!cur) throw new Error(`Missing terminal ${address}`)
-      terminals.set(address, { ...cur, ...patch, status_ms: Date.now() })
-      emitSnapshot()
+      base.terminals.set(address, { ...cur, ...patch, status_ms: Date.now() })
+      base.emitSnapshot()
     },
     dispose() {
-      worktreeService.dispose()
-      snapshotListeners.clear()
+      base.dispose()
     },
   }
 }
-
-afterEach(async () => {
-  const errors: unknown[] = []
-  while (cleanupCallbacks.length > 0) {
-    try {
-      await cleanupCallbacks.pop()!()
-    } catch (error) {
-      errors.push(error)
-    }
-  }
-  while (scratchDirs.length > 0) {
-    try {
-      rmSync(scratchDirs.pop()!, { recursive: true, force: true })
-    } catch (error) {
-      errors.push(error)
-    }
-  }
-  if (errors.length === 1) throw errors[0]
-  if (errors.length > 1) {
-    throw new AggregateError(
-      errors,
-      'v3-runtime-harness teardown encountered multiple cleanup failures',
-    )
-  }
-})
 
 describe('Projects v3 Runtime Harness E2E (Slice 3)', () => {
   test('drives Channel -> auto-launch Main -> turn-state before send -> MCP create_thread verbatim quote -> thread post_message -> no_reply_needed holding_updates -> notify/focused HUD suppression', async () => {
@@ -770,16 +523,11 @@ describe('Projects v3 Runtime Harness E2E (Slice 3)', () => {
       repoId: 'r1',
       runSetupScript: false,
     })
-    cleanupCallbacks.push(async () => {
-      await harness.host.worktreeService
-        .removeWorktree({
-          machine: null,
-          worktreePath: worker.worktree.worktreePath,
-          deleteBranch: true,
-          force: true,
-        })
-        .catch(() => {})
-    })
+    trackWorktreeCleanup(
+      cleanupCallbacks,
+      harness.host.worktreeService,
+      worker.worktree.worktreePath,
+    )
     const workerToken = readProjectSessionToken({
       env: worker.env,
       argv: worker.argv,

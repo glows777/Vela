@@ -8,60 +8,15 @@ import { dispatchHerdrRequest } from '../src/main/herdr/ipc-dispatch.ts'
 import type { TranscriptIO } from '../src/main/herdr/parsers/types.ts'
 import { HerdrSleepService } from '../src/main/herdr/sleep-service.ts'
 import { HerdrSnoozeService } from '../src/main/herdr/snooze-service.ts'
-import type {
-  HerdrDisconnectedInfo,
-  HerdrSnapshot,
-  HerdrTerminal,
-} from '../src/shared/herdr.ts'
+import type { HerdrDisconnectedInfo } from '../src/shared/herdr.ts'
 import { waitFor } from './herdr-fake-core.ts'
 import {
-  makeSnapshot as makeBaseSnapshot,
-  makeTerminal as makeBaseTerminal,
-} from './support/fixtures.ts'
+  makeDisconnectedSnapshot as makeSnapshot,
+  makeDisconnectedTerminal as makeTerminal,
+} from './support/test-utils.ts'
 
 const CODEX_UUID = '019d9444-1111-7222-8333-444455556666'
 const CLAUDE_UUID = 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee'
-
-function makeTerminal(
-  address: string,
-  overrides: Partial<HerdrTerminal> = {},
-): HerdrTerminal {
-  return makeBaseTerminal({
-    address,
-    machine: null,
-    engine: 'shell',
-    title: address,
-    labels: { 'herdr.space': 'sp-main', 'vela.gui': '1' },
-    argv: ['/bin/zsh', '-l'],
-    cwd: '/repo/vela',
-    pid: 500,
-    rows: 36,
-    turn: 3,
-    status: { state: 'done', app: 'codex' },
-    status_ms: 1_700_000_020_000,
-    foreground: {
-      pid: 500,
-      name: 'zsh',
-      argv: ['-zsh'],
-      cwd: '/repo/vela',
-    },
-    identity: `id-${address}`,
-    ...overrides,
-  })
-}
-
-function makeSnapshot(
-  terminals: HerdrTerminal[],
-  extra: Partial<HerdrSnapshot> = {},
-): HerdrSnapshot {
-  return makeBaseSnapshot({
-    socketPath: '/tmp/herdr-a4.sock',
-    coreName: 'test',
-    features: ['automatic_input'],
-    terminals,
-    ...extra,
-  })
-}
 
 describe('HerdrDisconnectedService lifecycle, retries, relaunch suppression & integration', () => {
   test('detects agent -> bare shell disconnect, skips plain shells, and clears on sleep/restart', async () => {

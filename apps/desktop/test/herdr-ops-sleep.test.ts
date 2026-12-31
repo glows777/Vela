@@ -3,14 +3,11 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash, timingSafeEqual } from 'node:crypto'
 import {
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   realpathSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { startIsolatedHerdrCore } from '../../../test/support/isolated-herdr.ts'
 import { resolveSessionBinding } from '../src/main/herdr/binding.ts'
@@ -68,8 +65,10 @@ import {
   extractAllowedLaunchFlags,
 } from '../src/shared/herdr-ops.ts'
 import {
+  cleanupTrackedTempDirs,
   makeSnapshot as makeBaseSnapshot,
   makeTerminal as makeBaseTerminal,
+  makeTrackedTempDir,
 } from './support/fixtures.ts'
 
 const UUID_1 = '11111111-2222-3333-4444-555555555501'
@@ -77,15 +76,11 @@ const UUID_2 = '11111111-2222-3333-4444-555555555502'
 
 const tempDirs: string[] = []
 function makeTempDir(prefix = 'vela-c3-sleep-'): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix)
 }
 
 afterEach(() => {
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {

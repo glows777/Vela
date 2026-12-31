@@ -18,9 +18,9 @@ import {
   setHerdrTabState,
   touchInspectorScope,
 } from '../src/renderer/inspector/inspector-state-store.ts'
-import type { DesktopBridge } from '../src/shared/bridge.ts'
 import type {
-  HerdrSnapshot,
+  HerdrAttachEvent,
+  HerdrAttachOptions,
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../src/shared/herdr.ts'
@@ -32,6 +32,13 @@ import {
   initialSettings,
   setupRendererHarness,
 } from './renderer-test-harness.ts'
+import {
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+  makeTranscriptState,
+} from './support/fixtures.ts'
+import { installHerdrUiBridge } from './support/herdr-ui-bridge.ts'
+import { installMockLocalStorage } from './support/test-utils.ts'
 
 declare global {
   interface Window {
@@ -43,41 +50,25 @@ declare global {
   }
 }
 
-const originalLocalStorage = Object.getOwnPropertyDescriptor(
-  globalThis,
-  'localStorage',
-)
+let restoreLocalStorage: (() => void) | null = null
 
-function installMockLocalStorage(initial?: Record<string, string>) {
-  const store = new Map<string, string>(Object.entries(initial ?? {}))
-  Object.defineProperty(globalThis, 'localStorage', {
-    configurable: true,
-    value: {
-      getItem: (key: string) => store.get(key) ?? null,
-      setItem: (key: string, value: string) => {
-        store.set(key, value)
-      },
-      removeItem: (key: string) => {
-        store.delete(key)
-      },
-    },
-  })
-  return store
+function setupMockLocalStorage(initial?: Record<string, string>) {
+  restoreLocalStorage?.()
+  const mock = installMockLocalStorage(initial)
+  restoreLocalStorage = mock.restore
+  return mock.store
 }
 
 afterEach(() => {
   resetInspectorStateStoreForTest()
   resetLayoutStoreForTest()
-  if (originalLocalStorage) {
-    Object.defineProperty(globalThis, 'localStorage', originalLocalStorage)
-  } else {
-    Reflect.deleteProperty(globalThis, 'localStorage')
-  }
+  restoreLocalStorage?.()
+  restoreLocalStorage = null
 })
 
 describe('inspector-state-store LRU and eviction', () => {
   test('enforces 64-scope LRU cap, promotes touched scopes, and never writes to localStorage', () => {
-    const storage = installMockLocalStorage()
+    const storage = setupMockLocalStorage()
 
     for (let i = 0; i < INSPECTOR_STATE_MAX_SCOPES; i++) {
       setHerdrTabState(herdrScopeKey(`t-${i}`), {
@@ -259,31 +250,21 @@ test('preserves Herdr drawer/stage and Files/Change/Commit/Artifacts state acros
   const makeTerm = (
     address: string,
     overrides: Partial<HerdrTerminal> = {},
-  ): HerdrTerminal => ({
-    address,
-    machine: null,
-    id: address,
-    name: null,
-    title: address,
-    state: 'live',
-    cwd: '/fixture/vela',
-    argv: ['claude'],
-    pid: 1001,
-    cols: 120,
-    rows: 36,
-    parent: null,
-    created_ms: 1_700_000_000_000,
-    exit_code: null,
-    turn: 2,
-    engine: 'claude',
-    status: { state: 'idle', app: 'claude' },
-    status_ms: 1_700_000_010_000,
-    foreground: { name: 'claude', argv: ['claude'], cwd: '/fixture/vela' },
-    labels: { 'herdr.space': 'sp-vela', 'git.branch': 'main' },
-    records: {},
-    unread: false,
-    ...overrides,
-  })
+  ): HerdrTerminal =>
+    makeBaseTerminal(address, {
+      cwd: '/fixture/vela',
+      rows: 36,
+      turn: 2,
+      status: { state: 'idle', app: 'claude' },
+      foreground: {
+        pid: 1001,
+        name: 'claude',
+        argv: ['claude'],
+        cwd: '/fixture/vela',
+      },
+      labels: { 'herdr.space': 'sp-vela', 'git.branch': 'main' },
+      ...overrides,
+    })
 
   const tabAlpha = makeTerm('t-alpha', {
     title: 'Agent Alpha',
@@ -306,22 +287,25 @@ test('preserves Herdr drawer/stage and Files/Change/Commit/Artifacts state acros
     argv: ['zsh'],
     engine: null,
     status: null,
-    foreground: { name: 'zsh', argv: ['zsh'], cwd: '/fixture/vela' },
+    foreground: {
+      pid: 1002,
+      name: 'zsh',
+      argv: ['zsh'],
+      cwd: '/fixture/vela',
+    },
     labels: { 'herdr.space': 'sp-vela' },
   })
 
-  const snapshot: HerdrSnapshot = {
-    connection: 'connected',
+  const snapshot = makeBaseSnapshot([tabAlpha, tabBeta, spaceShell], {
     socketPath: '/tmp/herdr.sock',
     version: '0.1.23',
     coreName: 'herdr-core',
     features: ['v1'],
     herdrAppAvailable: true,
-    machines: [],
-    templates: [],
     docs: {
       '': {
         machine: null,
+        version: 1,
         spaces: [
           {
             id: 'sp-vela',
@@ -336,12 +320,67 @@ test('preserves Herdr drawer/stage and Files/Change/Commit/Artifacts state acros
         ],
       },
     },
-    terminals: [tabAlpha, tabBeta, spaceShell],
-    sessionTitles: {},
+  })
+
+  const makeAgentTranscript = (
+    address: string,
+    reply: string,
+  ): HerdrTranscriptState =>
+    makeTranscriptState(address, {
+      binding: {
+        kind: 'file',
+        engine: 'claude',
+        sessionId: `sess-${address}`,
+        source: 'label',
+      },
+      messages: [
+        {
+          id: `${address}-u1`,
+          sessionId: `sess-${address}`,
+          role: 'user',
+          text: `Work on ${address}`,
+          createdAt: '2026-12-22T01:00:00.000Z',
+        },
+        {
+          id: `${address}-a1`,
+          sessionId: `sess-${address}`,
+          role: 'assistant',
+          text: reply,
+          createdAt: '2026-12-22T01:00:02.000Z',
+        },
+      ],
+    })
+
+  const transcripts: Record<string, HerdrTranscriptState> = {
+    't-alpha': makeAgentTranscript(
+      't-alpha',
+      [
+        'First artifact:',
+        '```html',
+        '<!doctype html><title>Artifact One</title><h1>One</h1>',
+        '```',
+        'Second artifact:',
+        '```html',
+        '<!doctype html><title>Artifact Two</title><h1>Two</h1>',
+        '```',
+      ].join('\n'),
+    ),
+    't-beta': makeAgentTranscript('t-beta', 'Ready.'),
+    't-shell': makeTranscriptState('t-shell', {
+      binding: { kind: 'unbound', engine: 'shell' },
+    }),
   }
 
-  const script = await page.addInitScript(
-    ({ baseSettings, seed }) => {
+  const script = await installHerdrUiBridge(
+    page,
+    {
+      settings: initialSettings,
+      snapshot,
+      transcripts,
+      clearSidebarCollapsed: false,
+    },
+    () => {
+      const api = window.__velaTestBridge!
       const longLines = (prefix: string, count: number) =>
         Array.from(
           { length: count },
@@ -356,9 +395,6 @@ test('preserves Herdr drawer/stage and Files/Change/Commit/Artifacts state acros
             (_, i) => `+export const ${prefix}_line_${i + 1} = ${i + 1}`,
           ),
         ].join('\n')
-
-      let currentSeed = structuredClone(seed) as HerdrSnapshot
-      const snapshotListeners = new Set<(s: HerdrSnapshot) => void>()
 
       let gitStatus: WorkspaceGitStatus = {
         isRepo: true,
@@ -417,77 +453,17 @@ test('preserves Herdr drawer/stage and Files/Change/Commit/Artifacts state acros
           }
         },
         killShellInSnapshot(address: string) {
-          currentSeed = {
-            ...currentSeed,
-            terminals: currentSeed.terminals.filter(
-              (t) => t.address !== address,
-            ),
-          }
-          for (const listener of snapshotListeners) listener(currentSeed)
+          const cur = api.getSnapshot()
+          api.emitSnapshot({
+            ...cur,
+            terminals: cur.terminals.filter((t) => t.address !== address),
+          })
         },
       }
 
-      const transcriptFor = (address: string): HerdrTranscriptState => {
-        if (address === 't-alpha' || address === 't-beta') {
-          return {
-            terminal: address,
-            binding: {
-              kind: 'file',
-              engine: 'claude',
-              sessionId: `sess-${address}`,
-              source: 'label',
-            },
-            messages: [
-              {
-                id: `${address}-u1`,
-                sessionId: `sess-${address}`,
-                role: 'user',
-                text: `Work on ${address}`,
-                createdAt: '2026-12-22T01:00:00.000Z',
-              },
-              {
-                id: `${address}-a1`,
-                sessionId: `sess-${address}`,
-                role: 'assistant',
-                text:
-                  address === 't-alpha'
-                    ? [
-                        'First artifact:',
-                        '```html',
-                        '<!doctype html><title>Artifact One</title><h1>One</h1>',
-                        '```',
-                        'Second artifact:',
-                        '```html',
-                        '<!doctype html><title>Artifact Two</title><h1>Two</h1>',
-                        '```',
-                      ].join('\n')
-                    : 'Ready.',
-                createdAt: '2026-12-22T01:00:02.000Z',
-              },
-            ],
-            hasEarlier: false,
-            totalLines: 2,
-          }
-        }
-        return {
-          terminal: address,
-          binding: { kind: 'unbound', engine: 'shell' },
-          messages: [],
-          hasEarlier: false,
-          totalLines: 0,
-        }
-      }
-
       const noopAsync = async () => {}
-      const noopSub = () => () => {}
       const fail = async () => {
         throw new Error('unused')
-      }
-      const defaultHerdrSettings = {
-        notificationsEnabled: true,
-        suppressWhenHerdrFrontmost: true,
-        defaultBypassPermissions: false,
-        mutedTerminals: [] as string[],
       }
       let tokenSeq = 0
 
@@ -501,12 +477,7 @@ test('preserves Herdr drawer/stage and Files/Change/Commit/Artifacts state acros
         })),
       ]
 
-      const bridge: Partial<DesktopBridge> = {
-        settings: async () => ({ ...baseSettings, homeDir: '/fixture/home' }),
-        savePreferences: async (patch) => ({ ...baseSettings, ...patch }),
-        onEvent: noopSub,
-        onOpenSettings: noopSub,
-        copyMessageCode: noopAsync,
+      api.patchBridge({
         artifacts: {
           register: async () => {
             tokenSeq += 1
@@ -518,7 +489,7 @@ test('preserves Herdr drawer/stage and Files/Change/Commit/Artifacts state acros
           },
           revoke: noopAsync,
           revokeScope: noopAsync,
-          setNetwork: async (token, allowNetwork) => ({
+          setNetwork: async (token: string, allowNetwork: boolean) => ({
             token,
             url: 'about:blank',
             allowNetwork,
@@ -536,7 +507,7 @@ test('preserves Herdr drawer/stage and Files/Change/Commit/Artifacts state acros
             ...gitStatus,
             files: [...gitStatus.files],
           }),
-          gitDiff: async (_target, options) => ({
+          gitDiff: async (_target: unknown, options: { path: string }) => ({
             path: options.path,
             text: longDiff(options.path.replaceAll(/[^a-z0-9]/gi, '_'), 90),
             binary: false,
@@ -554,7 +525,7 @@ test('preserves Herdr drawer/stage and Files/Change/Commit/Artifacts state acros
             behind: 0,
             commits: [...commits],
           }),
-          gitCommitDetail: async (_target, sha) => ({
+          gitCommitDetail: async (_target: unknown, sha: string) => ({
             commit: commits.find((c) => c.sha === sha) ?? commits[0]!,
             files:
               sha === 'bbb22220000'
@@ -584,7 +555,11 @@ test('preserves Herdr drawer/stage and Files/Change/Commit/Artifacts state acros
                     },
                   ],
           }),
-          gitCommitDiff: async (_target, sha, path) => ({
+          gitCommitDiff: async (
+            _target: unknown,
+            sha: string,
+            path: string,
+          ) => ({
             path,
             text: longDiff(
               `${sha.slice(0, 7)}_${path.replaceAll(/[^a-z0-9]/gi, '_')}`,
@@ -593,7 +568,7 @@ test('preserves Herdr drawer/stage and Files/Change/Commit/Artifacts state acros
             binary: false,
             truncated: false,
           }),
-          listDir: async (_target, dir) => ({
+          listDir: async (_target: unknown, dir?: string) => ({
             rootName: 'vela',
             dir: dir ?? '',
             entries:
@@ -605,14 +580,14 @@ test('preserves Herdr drawer/stage and Files/Change/Commit/Artifacts state acros
                 : rootEntries,
             truncated: false,
           }),
-          searchFiles: async (_target, query) => ({
+          searchFiles: async (_target: unknown, query: string) => ({
             rootName: 'vela',
             entries: rootEntries.filter((e) =>
               e.path.toLowerCase().includes(query.toLowerCase()),
             ),
             truncated: false,
           }),
-          readFile: async (_target, path) => ({
+          readFile: async (_target: unknown, path: string) => ({
             path,
             content:
               path === 'README.md'
@@ -624,97 +599,42 @@ test('preserves Herdr drawer/stage and Files/Change/Commit/Artifacts state acros
             lineCount: 121,
           }),
         },
-        herdr: {
-          getSnapshot: async () => currentSeed,
-          onSnapshot: (listener) => {
-            snapshotListeners.add(listener)
-            return () => snapshotListeners.delete(listener)
-          },
-          reconnect: noopAsync,
-          run: fail,
-          get: async () => currentSeed.terminals[0]!,
-          kill: async (address) => {
-            const killed =
-              currentSeed.terminals.find((t) => t.address === address) ??
-              currentSeed.terminals[0]!
-            window.__preserveTestApi?.killShellInSnapshot(address)
-            return killed
-          },
-          rm: noopAsync,
-          label: fail,
-          rename: fail,
-          markSeen: noopAsync,
-          markUnread: noopAsync,
-          setPinned: fail,
-          send: async () => ({
-            terminal: 't-alpha',
-            sent: true,
-            bytes: 0,
-            turn: 2,
-          }),
-          keys: async () => ({ terminal: 't-alpha', sent: true }),
-          interrupt: async () => ({ terminal: 't-alpha', interrupted: true }),
-          put: fail,
-          readAttachmentImage: async () => undefined,
-          readScreen: async () => ({
-            terminal: 't-alpha',
-            lines: ['$ ready'],
-            cols: 120,
-            rows: 36,
-          }),
-          openInHerdr: noopAsync,
-          renameSpace: noopAsync,
-          machineConnect: fail,
-          machineAdd: fail,
-          machineRename: fail,
-          machineRm: noopAsync,
-          attach: async (opts, onEvent) => {
-            const matched =
-              currentSeed.terminals.find((t) => t.address === opts.terminal) ??
-              currentSeed.terminals[0]!
-            queueMicrotask(() => {
-              onEvent({
-                type: 'data',
-                data: new TextEncoder().encode('$ ready\r\n'),
-              })
-            })
-            return {
-              terminal: matched,
-              automaticInput: false,
-              resizeNotifications: Boolean(opts.resizeNotifications),
-              write: () => {},
-              resize: () => {},
-              focus: () => {},
-              ack: () => {},
-              close: async () => {},
-            }
-          },
-          getTranscript: async (address) => transcriptFor(address),
-          unwatchTranscript: noopAsync,
-          loadEarlierTranscript: async (address) => transcriptFor(address),
-          listTranscriptCandidates: async () => [],
-          bindTranscript: async (address) => transcriptFor(address),
-          onTranscriptUpdate: noopSub,
-          onLivePreview: noopSub,
-          getApproval: async () => null,
-          resolveApproval: async () => ({ ok: true }),
-          setActiveTerminal: noopAsync,
-          onNavigateTerminal: noopSub,
-          getSettings: async () => defaultHerdrSettings,
-          saveSettings: async () => defaultHerdrSettings,
-          askSideChat: fail,
-          cancelSideChat: noopAsync,
-          closeSideChat: noopAsync,
-          getModelControl: async () => null,
-          applyModelChange: async () => ({ ok: true, applied: false }),
-          listCommands: async () => [],
+      })
+      api.patchHerdr({
+        kill: async (address: string) => {
+          const snap = api.getSnapshot()
+          const killed =
+            snap.terminals.find((t) => t.address === address) ??
+            snap.terminals[0]!
+          window.__preserveTestApi?.killShellInSnapshot(address)
+          return killed
         },
-      }
-      window.vela = { ...window.vela, ...bridge } as DesktopBridge
-    },
-    {
-      baseSettings: initialSettings,
-      seed: snapshot,
+        attach: async (
+          opts: HerdrAttachOptions,
+          onEvent: (event: HerdrAttachEvent) => void,
+        ) => {
+          const snap = api.getSnapshot()
+          const matched =
+            snap.terminals.find((t) => t.address === opts.terminal) ??
+            snap.terminals[0]!
+          queueMicrotask(() => {
+            onEvent({
+              type: 'data',
+              data: new TextEncoder().encode('$ ready\r\n'),
+            })
+          })
+          return {
+            terminal: matched,
+            automaticInput: false,
+            resizeNotifications: Boolean(opts.resizeNotifications),
+            write: () => {},
+            resize: () => {},
+            focus: () => {},
+            ack: () => {},
+            close: async () => {},
+          }
+        },
+      })
     },
   )
 

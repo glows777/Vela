@@ -1,11 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
@@ -17,15 +11,13 @@ import {
   readLoginShellPathSync,
   resetLoginShellPathCache,
 } from '../src/main/login-shell-path.ts'
+import { cleanupTrackedTempDirs } from './support/fixtures.ts'
 
 const tempDirs: string[] = []
 
 afterEach(() => {
   resetLoginShellPathCache()
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()
-    if (dir) rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('login-shell-path', () => {

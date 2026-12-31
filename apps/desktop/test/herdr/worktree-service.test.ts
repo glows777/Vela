@@ -4,15 +4,12 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
-  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { tmpdir } from 'node:os'
 import path, { join } from 'node:path'
 import {
   assertValidGitRef,
@@ -30,14 +27,16 @@ import type {
   HerdrExecOptions,
   HerdrExecResult,
 } from '../../src/shared/herdr.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from '../support/fixtures.ts'
 
 const tempDirs: string[] = []
 const services: GitWorktreeService[] = []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 function trackService(svc: GitWorktreeService): GitWorktreeService {
@@ -47,9 +46,7 @@ function trackService(svc: GitWorktreeService): GitWorktreeService {
 
 afterEach(() => {
   for (const svc of services.splice(0)) svc.dispose()
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 const GIT_ENV: NodeJS.ProcessEnv = {

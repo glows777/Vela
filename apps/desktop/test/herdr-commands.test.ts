@@ -1,13 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import {
-  chmodSync,
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { HerdrClient } from '../src/main/herdr/client.ts'
 import {
@@ -30,36 +22,27 @@ import {
   shouldSkipHerdrOptimisticBubble,
 } from '../src/renderer/herdr/use-herdr-commands.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../src/shared/herdr.ts'
-import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import {
+  createTempDirTracker,
+  makeTerminal as makeBaseTerminal,
+} from './support/fixtures.ts'
 
-const tempRoots: string[] = []
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  tempRoots.push(dir)
-  return dir
-}
+const tempDirs = createTempDirTracker()
+const makeTempDir = (prefix: string) => tempDirs.makeTempDir(prefix)
 
 afterAll(() => {
-  for (const dir of tempRoots) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  tempDirs.cleanup()
 })
 
 function makeTerminal(
   address: string,
   overrides: Partial<HerdrTerminal> = {},
 ): HerdrTerminal {
-  const slash = address.indexOf('/')
-  return makeBaseTerminal({
-    address,
-    machine: slash > 0 ? address.slice(0, slash) : null,
-    title: address,
-    argv: ['claude'],
+  return makeBaseTerminal(address, {
     cwd: '/tmp/repo',
     pid: 1234,
     status: { state: 'idle', app: 'claude' },
     status_ms: 1_700_000_000_000,
-    identity: `id-${address}`,
     ...overrides,
   })
 }

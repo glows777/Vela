@@ -1,14 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
@@ -22,6 +13,10 @@ import { I18nProvider } from '../src/renderer/i18n.tsx'
 import { ModelsActiveSection } from '../src/renderer/settings/models.tsx'
 import type { SettingsState } from '../src/shared/bridge.ts'
 import { MODELS_CONFIG_REQUEST } from '../src/shared/models-config.ts'
+import {
+  cleanupTrackedTempDirs,
+  makeTrackedTempDir,
+} from './support/fixtures.ts'
 
 const DESKTOP_ROOT = resolve(import.meta.dir, '..')
 const tempDirs: string[] = []
@@ -29,18 +24,14 @@ const activeServers: Array<{ stop(closeActiveConnections?: boolean): void }> =
   []
 
 function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
+  return makeTrackedTempDir(tempDirs, prefix, { realpath: true })
 }
 
 afterEach(() => {
   for (const server of activeServers.splice(0)) {
     server.stop(true)
   }
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(tempDirs)
 })
 
 describe('Slice E1: Direct ~/.vela Settings > Models read/write (0 vela daemon)', () => {

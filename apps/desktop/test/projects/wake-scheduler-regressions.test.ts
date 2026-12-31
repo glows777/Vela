@@ -4,60 +4,9 @@ import { ProjectPresenceTracker } from '../../src/main/projects/presence.ts'
 import {
   type ProjectWakePacket,
   ProjectWakeScheduler,
-  type WakeTimerDriver,
-  type WakeTimerHandle,
 } from '../../src/main/projects/wake-scheduler.ts'
 import type { ProjectTurnStatus } from '../../src/shared/projects.ts'
-
-/** Deterministic virtual clock + timer scheduler for regression tests. */
-class FakeClock {
-  nowMs: number
-  private nextId = 1
-  private readonly queue = new Map<number, { fireAt: number; fn: () => void }>()
-
-  constructor(startMs = 1_700_000_000_000) {
-    this.nowMs = startMs
-  }
-
-  readonly now = (): number => this.nowMs
-
-  readonly timers: WakeTimerDriver = {
-    setTimeout: (fn, delayMs) => {
-      const id = this.nextId++
-      this.queue.set(id, { fireAt: this.nowMs + Math.max(0, delayMs), fn })
-      return id as unknown as WakeTimerHandle
-    },
-    clearTimeout: (handle) => {
-      this.queue.delete(handle as unknown as number)
-    },
-  }
-
-  activeCount(): number {
-    return this.queue.size
-  }
-
-  async advance(ms: number): Promise<void> {
-    const target = this.nowMs + ms
-    for (;;) {
-      let earliestId: number | null = null
-      let earliestAt = Number.POSITIVE_INFINITY
-      for (const [id, item] of this.queue) {
-        if (item.fireAt <= target && item.fireAt < earliestAt) {
-          earliestAt = item.fireAt
-          earliestId = id
-        }
-      }
-      if (earliestId === null) break
-      const item = this.queue.get(earliestId)!
-      this.queue.delete(earliestId)
-      this.nowMs = item.fireAt
-      item.fn()
-      for (let i = 0; i < 6; i++) await Promise.resolve()
-    }
-    this.nowMs = target
-    for (let i = 0; i < 4; i++) await Promise.resolve()
-  }
-}
+import { FakeClock } from './projects-test-helpers.ts'
 
 const activeSchedulers: ProjectWakeScheduler[] = []
 
@@ -156,6 +105,42 @@ describe('ProjectWakeScheduler & ProjectPresenceTracker regressions', () => {
     expect(clock.activeCount()).toBe(0)
   })
 
+  async function enterHeldUpdates(
+    scheduler: ProjectWakeScheduler,
+    clock: FakeClock,
+    opts: {
+      userMsgId: string
+      userContent: string
+      threadId: string
+      threadMsgId: string
+      threadContent: string
+    },
+  ): Promise<void> {
+    await scheduler.enqueueUserMessageWake({
+      projectSlug: 'demo',
+      target: { role: 'coordinator' },
+      messageId: opts.userMsgId,
+      content: opts.userContent,
+    })
+    await scheduler.recordToolTurnClose(
+      'demo',
+      { role: 'coordinator' },
+      { kind: 'post_message', target: 'channel', lastMessage: true },
+    )
+    await clock.advance(2 * 60_000)
+    await scheduler.enqueueThreadMessageWake({
+      projectSlug: 'demo',
+      threadId: opts.threadId,
+      messageId: opts.threadMsgId,
+      content: opts.threadContent,
+    })
+    await scheduler.recordToolTurnClose(
+      'demo',
+      { role: 'coordinator' },
+      { kind: 'no_reply_needed', reason: 'holding_updates' },
+    )
+  }
+
   test('re-arms follow-up timers after deliverWake / Coordinator turn failure and blocks ghost wakes after clearProject (P1 #1)', async () => {
     let failTimeLimit = true
     const { clock, scheduler, delivered, errors } = makeScheduler({
@@ -168,29 +153,13 @@ describe('ProjectWakeScheduler & ProjectPresenceTracker regressions', () => {
       },
     })
 
-    await scheduler.enqueueUserMessageWake({
-      projectSlug: 'demo',
-      target: { role: 'coordinator' },
-      messageId: 'msg_p1_u1',
-      content: 'Track progress',
-    })
-    await scheduler.recordToolTurnClose(
-      'demo',
-      { role: 'coordinator' },
-      { kind: 'post_message', target: 'channel', lastMessage: true },
-    )
-    await clock.advance(2 * 60_000)
-    await scheduler.enqueueThreadMessageWake({
-      projectSlug: 'demo',
+    await enterHeldUpdates(scheduler, clock, {
+      userMsgId: 'msg_p1_u1',
+      userContent: 'Track progress',
       threadId: 'thr_p1',
-      messageId: 'msg_p1_t1',
-      content: 'Update 1',
+      threadMsgId: 'msg_p1_t1',
+      threadContent: 'Update 1',
     })
-    await scheduler.recordToolTurnClose(
-      'demo',
-      { role: 'coordinator' },
-      { kind: 'no_reply_needed', reason: 'holding_updates' },
-    )
     expect(scheduler.pendingTimerCount()).toBe(1)
 
     // At +10m, time_limit_wake delivery fails -> timers MUST be re-armed (not orphaned!)
@@ -255,31 +224,14 @@ describe('ProjectWakeScheduler & ProjectPresenceTracker regressions', () => {
       catchUpMs: 30 * 60_000,
     })
 
-    await scheduler.enqueueUserMessageWake({
-      projectSlug: 'demo',
-      target: { role: 'coordinator' },
-      messageId: 'msg_p2_u1',
-      content: 'Start tasks',
-    })
-    await scheduler.recordToolTurnClose(
-      'demo',
-      { role: 'coordinator' },
-      { kind: 'post_message', target: 'channel', lastMessage: true },
-    )
-    await clock.advance(2 * 60_000)
-
     // Coordinator holds updates while user is `present`
-    await scheduler.enqueueThreadMessageWake({
-      projectSlug: 'demo',
+    await enterHeldUpdates(scheduler, clock, {
+      userMsgId: 'msg_p2_u1',
+      userContent: 'Start tasks',
       threadId: 'thr_a',
-      messageId: 'msg_p2_t1',
-      content: 'Thread A half done',
+      threadMsgId: 'msg_p2_t1',
+      threadContent: 'Thread A half done',
     })
-    await scheduler.recordToolTurnClose(
-      'demo',
-      { role: 'coordinator' },
-      { kind: 'no_reply_needed', reason: 'holding_updates' },
-    )
     const countBeforeReturn = delivered.length
 
     // Switching tabs back while `present` must NOT fire catch_up_wake
@@ -479,29 +431,13 @@ describe('ProjectWakeScheduler & ProjectPresenceTracker regressions', () => {
     })
     activeSchedulers.push(scheduler)
 
-    await scheduler.enqueueUserMessageWake({
-      projectSlug: 'demo',
-      target: { role: 'coordinator' },
-      messageId: 'msg_retry_u1',
-      content: 'Work on it',
-    })
-    await scheduler.recordToolTurnClose(
-      'demo',
-      { role: 'coordinator' },
-      { kind: 'post_message', target: 'channel', lastMessage: true },
-    )
-    await clock.advance(2 * 60_000)
-    await scheduler.enqueueThreadMessageWake({
-      projectSlug: 'demo',
+    await enterHeldUpdates(scheduler, clock, {
+      userMsgId: 'msg_retry_u1',
+      userContent: 'Work on it',
       threadId: 'thr_retry',
-      messageId: 'msg_retry_t1',
-      content: 'Held update',
+      threadMsgId: 'msg_retry_t1',
+      threadContent: 'Held update',
     })
-    await scheduler.recordToolTurnClose(
-      'demo',
-      { role: 'coordinator' },
-      { kind: 'no_reply_needed', reason: 'holding_updates' },
-    )
 
     failPresence = true
     await clock.advance(10 * 60_000)

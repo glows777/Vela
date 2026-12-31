@@ -3,12 +3,28 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { Page } from 'playwright'
-import type { DesktopBridge } from '../src/shared/bridge.ts'
-import type { HerdrSnapshot, HerdrTerminal } from '../src/shared/herdr.ts'
+import type { SettingsState } from '../src/shared/bridge.ts'
+import type {
+  HerdrAttachEvent,
+  HerdrAttachOptions,
+  HerdrSnapshot,
+  HerdrTerminal,
+  HerdrTranscriptState,
+} from '../src/shared/herdr.ts'
 import {
   initialSettings,
   setupRendererHarness,
 } from './renderer-test-harness.ts'
+import {
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+  makeLocalSpaceDocs,
+  makeTranscriptState,
+} from './support/fixtures.ts'
+import {
+  installHerdrUiBridge,
+  settleFrames,
+} from './support/herdr-ui-bridge.ts'
 
 declare global {
   interface Window {
@@ -43,78 +59,297 @@ const { openRenderer } = setupRendererHarness((readyPage, readyScratch) => {
   scratchDir = readyScratch
 })
 
-async function settleFrames(p: Page) {
-  await p.evaluate(
-    () =>
-      new Promise<void>((resolve) =>
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
-      ),
-  )
-}
-
-test('TerminalPane inherits Kaku Light/Dark live without dropping PTY, supports ⌘F find, ⌘K clear vs palette, and macOS keys', async () => {
-  const shellTerm: HerdrTerminal = {
-    address: 't-shell',
-    machine: null,
-    id: 't-shell',
-    name: null,
+function makeShellTerminal(
+  address: string,
+  opts: { cols?: number; rows?: number; pid?: number } = {},
+): HerdrTerminal {
+  return makeBaseTerminal(address, {
     title: 'zsh',
-    state: 'live',
     cwd: '/fixture/vela',
     argv: ['zsh'],
-    pid: 2024,
-    cols: 100,
-    rows: 30,
-    parent: null,
-    created_ms: 1_700_000_000_000,
-    exit_code: null,
+    pid: opts.pid ?? 2024,
+    cols: opts.cols ?? 100,
+    rows: opts.rows ?? 30,
     turn: 0,
     engine: null,
     status: null,
-    foreground: { name: 'zsh', argv: ['zsh'], cwd: '/fixture/vela' },
+    foreground: {
+      pid: opts.pid ?? 2024,
+      name: 'zsh',
+      argv: ['zsh'],
+      cwd: '/fixture/vela',
+    },
     labels: { 'herdr.space': 'sp-vela' },
-    records: {},
-    unread: false,
-  }
+  })
+}
 
-  const snapshot: HerdrSnapshot = {
-    connection: 'connected',
+function makeXtermSnapshot(terminals: HerdrTerminal[]): HerdrSnapshot {
+  return makeBaseSnapshot(terminals, {
     socketPath: '/tmp/herdr.sock',
     version: '0.1.23',
     coreName: 'herdr-core',
     features: ['v1'],
     herdrAppAvailable: true,
-    machines: [],
-    templates: [],
-    docs: {
-      '': {
-        machine: null,
-        spaces: [
-          {
-            id: 'sp-vela',
-            name: 'Vela',
-            folder: '/fixture/vela',
-            tabs: [{ id: 'tab-1', name: '1', terminals: ['t-shell'] }],
-          },
-        ],
-      },
-    },
-    terminals: [shellTerm],
-    sessionTitles: {},
-  }
+    docs: makeLocalSpaceDocs(
+      terminals.map((t) => t.address),
+      { spaceName: 'Vela', folder: '/fixture/vela', tabName: '1' },
+    ),
+  })
+}
 
-  const script = await page.addInitScript(
-    ({ baseSettings, seed }) => {
+function makeShellTranscripts(
+  terminals: HerdrTerminal[],
+): Record<string, HerdrTranscriptState> {
+  return Object.fromEntries(
+    terminals.map((t) => [
+      t.address,
+      makeTranscriptState(t.address, {
+        binding: { kind: 'unbound', engine: 'shell' },
+      }),
+    ]),
+  )
+}
+
+const xtermLightSettings = (
+  extra: Partial<SettingsState> = {},
+): SettingsState => ({
+  ...initialSettings,
+  theme: 'light',
+  defaultTerminal: 'auto',
+  terminalAppearance: 'system',
+  ...extra,
+})
+
+const KAKU_16PX_PROFILE_PATCH = {
+  fontFamilies: ['JetBrains Mono', 'PingFang SC'],
+  fontSize: 16,
+  lightFontWeight: 500,
+  lightFontWeightBold: 600,
+  darkFontWeight: 400,
+  darkFontWeightBold: 500,
+  fontLigatures: false,
+  lineHeight: 1.28,
+  cursorStyle: 'bar',
+  cursorBlink: true,
+  scrollback: 10_000,
+  colorSchemeName: 'Kaku Light / Kaku Dark',
+  lightPalette: {
+    background: '#fffcf0',
+    foreground: '#100f0f',
+    cursor: '#343331',
+  },
+  darkPalette: {
+    background: '#15141b',
+    foreground: '#d5d4d6',
+    cursor: '#8e6ad9',
+  },
+}
+
+function loadKakuTestFontFaces(desktopRoot: string, includeNerd: boolean) {
+  const kakuFontsDir = '/Applications/Kaku.app/Contents/Resources/fonts'
+  const fallbackFontPath = join(
+    desktopRoot,
+    'src/assets/fonts/geist-mono-latin-wght-normal.woff2',
+  )
+  const readFaceBytes = (filename: string) => {
+    const candidate = join(kakuFontsDir, filename)
+    return Array.from(
+      readFileSync(existsSync(candidate) ? candidate : fallbackFontPath),
+    )
+  }
+  const serializedFaces = [
+    {
+      family: 'JetBrains Mono',
+      weight: '400',
+      style: 'normal' as const,
+      bytes: readFaceBytes('JetBrainsMono-Regular.ttf'),
+    },
+    {
+      family: 'JetBrains Mono',
+      weight: '500',
+      style: 'normal' as const,
+      bytes: readFaceBytes('JetBrainsMono-Medium.ttf'),
+    },
+    {
+      family: 'JetBrains Mono',
+      weight: '600',
+      style: 'normal' as const,
+      bytes: readFaceBytes('JetBrainsMono-SemiBold.ttf'),
+    },
+  ]
+  if (includeNerd) {
+    serializedFaces.push({
+      family: 'Symbols Nerd Font Mono',
+      weight: '400',
+      style: 'normal' as const,
+      bytes: readFaceBytes('SymbolsNerdFontMono-Regular.ttf'),
+    })
+  }
+  return {
+    hasRealKakuFonts: existsSync(
+      join(kakuFontsDir, 'JetBrainsMono-Regular.ttf'),
+    ),
+    serializedFaces,
+  }
+}
+
+async function openShellTerminalPane(targetPage: Page) {
+  const sidebar = targetPage.getByRole('complementary', { name: 'Sidebar' })
+  await sidebar.getByRole('button', { name: /Terminals/ }).click()
+  await targetPage.getByRole('button', { name: /zsh/ }).click()
+  const pane = targetPage.locator(
+    '[data-terminal-pane="true"][data-terminal-status="attached"]',
+  )
+  await pane.waitFor()
+  return pane
+}
+
+async function waitForJetBrainsMediumLoaded(targetPage: Page): Promise<void> {
+  await targetPage.waitForFunction(() =>
+    Array.from(document.fonts).some(
+      (f) =>
+        f.family.replace(/^["']|["']$/g, '') === 'JetBrains Mono' &&
+        f.weight === '500' &&
+        f.status === 'loaded',
+    ),
+  )
+}
+
+function installBundledFontBridge(
+  targetPage: Page,
+  opts: {
+    shellTerm: HerdrTerminal
+    faces: Array<{
+      family: string
+      weight: string
+      style: 'normal'
+      bytes: number[]
+    }>
+    profilePatch: Record<string, unknown>
+    initialData: string
+    gateFonts?: boolean
+  },
+) {
+  const snapshot = makeXtermSnapshot([opts.shellTerm])
+  return installHerdrUiBridge(
+    targetPage,
+    {
+      // Use 1:1 Original width so JetBrains Mono cell height metrics are directly observable at 16px.
+      settings: xtermLightSettings({ terminalWidthMode: 'original' }),
+      snapshot,
+      transcripts: makeShellTranscripts([opts.shellTerm]),
+      withDefaultTerminalProfile: true,
+      clearSidebarCollapsed: false,
+    },
+    ({ faces, profilePatch, initialData, gateFonts }) => {
+      const api = window.__velaTestBridge!
+      const encoder = new TextEncoder()
+      const cspViolations: string[] = []
+      const resizeCalls: Array<{ cols: number; rows: number }> = []
+      let bundledFontCalls = 0
+      let releaseFonts: (() => void) | null = null
+      const fontGate = gateFonts
+        ? new Promise<void>((resolveGate) => {
+            releaseFonts = resolveGate
+          })
+        : null
+      document.addEventListener('securitypolicyviolation', (ev) => {
+        cspViolations.push(`${ev.violatedDirective}:${ev.blockedURI}`)
+      })
+      const w = window as Window & {
+        __fontCspTest?: {
+          cspViolations: string[]
+          resizeCalls: Array<{ cols: number; rows: number }>
+          bundledFontCalls: () => number
+        }
+        __lateFontTest?: { release: () => void }
+      }
+      w.__fontCspTest = {
+        cspViolations,
+        resizeCalls,
+        bundledFontCalls: () => bundledFontCalls,
+      }
+      w.__lateFontTest = {
+        release() {
+          releaseFonts?.()
+          releaseFonts = null
+        },
+      }
+      const baseGetProfile = api.bridge.getTerminalProfile as () => Promise<{
+        profile: Record<string, unknown>
+      }>
+      api.patchBridge({
+        getTerminalProfile: async () => {
+          const res = await baseGetProfile()
+          return { ...res, profile: { ...res.profile, ...profilePatch } }
+        },
+        getTerminalBundledFonts: async (appId: string) => {
+          bundledFontCalls += 1
+          if (appId !== 'kaku') return []
+          if (fontGate) await fontGate
+          return faces.map((f) => ({
+            family: f.family,
+            weight: f.weight,
+            style: f.style,
+            data: new Uint8Array(f.bytes),
+          }))
+        },
+      })
+      api.patchHerdr({
+        attach: async (
+          attachOpts: HerdrAttachOptions,
+          onEvent: (event: HerdrAttachEvent) => void,
+        ) => {
+          queueMicrotask(() => {
+            onEvent({ type: 'data', data: encoder.encode(initialData) })
+          })
+          return {
+            terminal: api.getSnapshot().terminals[0]!,
+            automaticInput: false,
+            resizeNotifications: Boolean(attachOpts.resizeNotifications),
+            write: () => {},
+            resize: (cols: number, rows: number) => {
+              resizeCalls.push({ cols, rows })
+            },
+            focus: () => {},
+            ack: () => {},
+            close: async () => {},
+          }
+        },
+      })
+    },
+    {
+      faces: opts.faces,
+      profilePatch: opts.profilePatch,
+      initialData: opts.initialData,
+      gateFonts: Boolean(opts.gateFonts),
+    },
+  )
+}
+
+test('TerminalPane inherits Kaku Light/Dark live without dropping PTY, supports ⌘F find, ⌘K clear vs palette, and macOS keys', async () => {
+  const shellTerm = makeShellTerminal('t-shell', {
+    cols: 100,
+    rows: 30,
+    pid: 2024,
+  })
+  const snapshot = makeXtermSnapshot([shellTerm])
+
+  const script = await installHerdrUiBridge(
+    page,
+    {
+      settings: xtermLightSettings(),
+      snapshot,
+      transcripts: makeShellTranscripts([shellTerm]),
+      withDefaultTerminalProfile: true,
+      clearSidebarCollapsed: false,
+    },
+    () => {
+      const api = window.__velaTestBridge!
       const attachCalls: string[] = []
       const writes: string[] = []
       const openedLinks: string[] = []
       const encoder = new TextEncoder()
-      let currentSettings = {
-        ...baseSettings,
-        theme: 'light' as const,
-        defaultTerminal: 'auto' as const,
-        terminalAppearance: 'system' as const,
-      }
 
       window.__terminalXtermTest = {
         get attachCalls() {
@@ -128,214 +363,44 @@ test('TerminalPane inherits Kaku Light/Dark live without dropping PTY, supports 
         },
       }
 
-      const fail = async () => {
-        throw new Error('unused')
-      }
-      const noopAsync = async () => {}
-      const noopSub = () => () => {}
-      const noopGet = async () => seed.terminals[0]!
-      const defaultHerdrSettings = {
-        notificationsEnabled: true,
-        suppressWhenHerdrFrontmost: true,
-        defaultBypassPermissions: false,
-        mutedTerminals: [] as string[],
-      }
-
-      const bridge: Partial<DesktopBridge> = {
-        settings: async () => ({
-          ...currentSettings,
-          homeDir: '/fixture/home',
-        }),
-        savePreferences: async (patch) => {
-          currentSettings = { ...currentSettings, ...patch }
-          return { ...currentSettings, homeDir: '/fixture/home' }
-        },
-        channels: async () => [{ name: 'local', description: 'Local' }],
-        legacyProjects: async () => [],
-        sessions: async () => [],
-        messages: async () => ({ messages: [] }),
-        searchMessages: async () => [],
-        connection: async (channel) => ({
-          channel,
-          connected: channel === 'local',
-        }),
-        listDrivers: async () => [
-          { id: 'vela', label: 'Vela', available: true },
-        ],
-        driverModels: async () => ({
-          driver: 'vela',
-          models: [{ id: 'test-provider/original', name: 'Original' }],
-          thinkingLevels: ['off'],
-        }),
-        listApprovals: async () => [],
-        listEnvironments: async () => [],
-        listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
-        listMemory: async () => [],
-        onEvent: noopSub,
+      api.patchBridge({
         openMessageLink: async (url: string) => {
           openedLinks.push(url)
         },
-        getTerminalProfile: async () => ({
-          configuredApp: currentSettings.defaultTerminal ?? 'auto',
-          appearanceMode: currentSettings.terminalAppearance ?? 'system',
-          detectedDefaultApp: {
-            id: 'kaku',
-            name: 'Kaku',
-            bundleId: 'fun.tw93.kaku',
-            path: '/Applications/Kaku.app',
-            installed: true,
-          },
-          resolvedApp: {
-            id: 'kaku',
-            name: 'Kaku',
-            bundleId: 'fun.tw93.kaku',
-            path: '/Applications/Kaku.app',
-            installed: true,
-          },
-          resolutionSource: 'launchservices',
-          installedApps: [
-            {
-              id: 'kaku',
-              name: 'Kaku',
-              bundleId: 'fun.tw93.kaku',
-              path: '/Applications/Kaku.app',
-              installed: true,
-            },
-          ],
-          profile: {
-            sourceAppId: 'kaku',
-            sourceAppName: 'Kaku',
-            configPaths: ['/fixture/.config/kaku/kaku.lua'],
-            fontFamilies: ['JetBrains Mono'],
-            nerdFontFamily: 'Symbols Nerd Font Mono',
-            fontSize: 13,
-            lineHeight: 1.25,
-            cursorStyle: 'bar',
-            cursorBlink: false,
-            scrollback: 12_000,
-            optionAsMeta: 'left',
-            colorSchemeName: 'Kaku',
-            lightPalette: {
-              background: '#f7f7f5',
-              foreground: '#1c2423',
-              cursor: '#2b6369',
-            },
-            darkPalette: {
-              background: '#16181a',
-              foreground: '#ebedf0',
-              cursor: '#82d9b0',
-            },
-          },
-        }),
-        herdr: {
-          getSnapshot: async () => seed,
-          onSnapshot: noopSub,
-          reconnect: noopAsync,
-          run: noopGet,
-          get: noopGet,
-          kill: noopGet,
-          rm: noopAsync,
-          label: noopGet,
-          rename: noopGet,
-          markSeen: noopAsync,
-          markUnread: noopAsync,
-          setPinned: noopGet,
-          send: async () => ({
-            terminal: 't-shell',
-            sent: true,
-            bytes: 0,
-            turn: 0,
-          }),
-          keys: async () => ({ terminal: 't-shell', sent: true }),
-          interrupt: async () => ({ terminal: 't-shell', interrupted: true }),
-          put: async () => ({ path: '/tmp/file', bytes: 0 }),
-          readAttachmentImage: async () => undefined,
-          readScreen: async () => ({
-            terminal: 't-shell',
-            lines: ['❯ '],
-            cols: 100,
-            rows: 30,
-          }),
-          openInHerdr: noopAsync,
-          renameSpace: noopAsync,
-          machineConnect: fail,
-          machineAdd: fail,
-          machineRename: fail,
-          machineRm: noopAsync,
-          attach: async (opts, onEvent) => {
-            attachCalls.push(opts.terminal)
-            queueMicrotask(() => {
-              onEvent({
-                type: 'data',
-                data: encoder.encode(
-                  'alpha needle line\r\nbeta needle line\r\nhttps://velab.si/docs\r\n❯ ',
-                ),
-              })
+      })
+      api.patchHerdr({
+        attach: async (
+          opts: HerdrAttachOptions,
+          onEvent: (event: HerdrAttachEvent) => void,
+        ) => {
+          attachCalls.push(opts.terminal)
+          queueMicrotask(() => {
+            onEvent({
+              type: 'data',
+              data: encoder.encode(
+                'alpha needle line\r\nbeta needle line\r\nhttps://velab.si/docs\r\n❯ ',
+              ),
             })
-            return {
-              terminal: seed.terminals[0]!,
-              automaticInput: false,
-              resizeNotifications: Boolean(opts.resizeNotifications),
-              write: (data: string | Uint8Array) => {
-                writes.push(
-                  typeof data === 'string'
-                    ? data
-                    : new TextDecoder().decode(data),
-                )
-              },
-              resize: () => {},
-              focus: () => {},
-              ack: () => {},
-              close: async () => {},
-            }
-          },
-          getTranscript: async (address) => ({
-            terminal: address,
-            binding: { kind: 'unbound', engine: 'shell' },
-            messages: [],
-            hasEarlier: false,
-            totalLines: 0,
-          }),
-          unwatchTranscript: async () => {},
-          loadEarlierTranscript: async (address) => ({
-            terminal: address,
-            binding: { kind: 'unbound', engine: 'shell' },
-            messages: [],
-            hasEarlier: false,
-            totalLines: 0,
-          }),
-          listTranscriptCandidates: async () => [],
-          bindTranscript: async (address) => ({
-            terminal: address,
-            binding: { kind: 'unbound', engine: 'shell' },
-            messages: [],
-            hasEarlier: false,
-            totalLines: 0,
-          }),
-          onTranscriptUpdate: noopSub,
-          onLivePreview: noopSub,
-          getApproval: async () => null,
-          resolveApproval: async () => ({ ok: true }),
-          setActiveTerminal: async () => {},
-          onNavigateTerminal: noopSub,
-          getSettings: async () => defaultHerdrSettings,
-          saveSettings: async () => defaultHerdrSettings,
-          askSideChat: async () => ({
-            ok: true,
-            answer: '',
-            via: 'fork',
-            thread: null,
-          }),
-          cancelSideChat: async () => {},
-          closeSideChat: async () => {},
-          getModelControl: async () => null,
-          applyModelChange: async () => ({ ok: true, applied: false }),
-          listCommands: async () => [],
+          })
+          return {
+            terminal: api.getSnapshot().terminals[0]!,
+            automaticInput: false,
+            resizeNotifications: Boolean(opts.resizeNotifications),
+            write: (data: string | Uint8Array) => {
+              writes.push(
+                typeof data === 'string'
+                  ? data
+                  : new TextDecoder().decode(data),
+              )
+            },
+            resize: () => {},
+            focus: () => {},
+            ack: () => {},
+            close: async () => {},
+          }
         },
-      }
-      window.vela = { ...window.vela, ...bridge } as DesktopBridge
+      })
     },
-    { baseSettings: initialSettings, seed: snapshot },
   )
 
   const pageErrors: string[] = []
@@ -485,29 +550,23 @@ function makeHerdrAgentTerminal(
   cols: number,
   rows: number,
 ): HerdrTerminal {
-  return {
-    address,
-    machine: null,
-    id: address,
-    name: null,
+  return makeBaseTerminal(address, {
     title,
-    state: 'live',
     cwd: '/fixture/vela',
     argv: ['claude'],
     pid: 3000,
     cols,
     rows,
-    parent: null,
-    created_ms: 1_700_000_000_000,
-    exit_code: null,
-    turn: 1,
     engine: 'claude',
-    status: { state: 'idle', app: 'claude', title },
-    foreground: { name: 'claude', argv: ['claude'], cwd: '/fixture/vela' },
+    status: { state: 'idle', app: 'claude', msg: title },
+    foreground: {
+      pid: 3000,
+      name: 'claude',
+      argv: ['claude'],
+      cwd: '/fixture/vela',
+    },
     labels: { 'herdr.space': 'sp-vela' },
-    records: {},
-    unread: false,
-  }
+  })
 }
 
 async function installSwitchScrollHarness(
@@ -520,47 +579,53 @@ async function installSwitchScrollHarness(
     initialDataByTerminal?: Record<string, string>
   },
 ) {
-  const snapshot: HerdrSnapshot = {
-    connection: 'connected',
-    socketPath: '/tmp/herdr.sock',
-    version: '0.1.23',
-    coreName: 'herdr-core',
-    features: ['v1'],
-    herdrAppAvailable: true,
-    machines: [],
-    templates: [],
-    docs: {
-      '': {
-        machine: null,
-        spaces: [
+  const snapshot = makeXtermSnapshot(options.terminals)
+  const transcripts = Object.fromEntries(
+    options.terminals.map((t) => [
+      t.address,
+      makeTranscriptState(t.address, {
+        binding: {
+          kind: 'file',
+          engine: 'claude',
+          sessionId: `sess-${t.address}`,
+          source: 'label',
+        },
+        messages: [
           {
-            id: 'sp-vela',
-            name: 'Vela',
-            folder: '/fixture/vela',
-            tabs: [
-              {
-                id: 'tab-1',
-                name: '1',
-                terminals: options.terminals.map((t) => t.address),
-              },
-            ],
+            id: `m-${t.address}-1`,
+            sessionId: `sess-${t.address}`,
+            role: 'user',
+            text: `Hello ${t.address}`,
+            createdAt: '2026-12-21T00:00:00.000Z',
+          },
+          {
+            id: `m-${t.address}-2`,
+            sessionId: `sess-${t.address}`,
+            role: 'assistant',
+            text: `Ready on ${t.address}`,
+            createdAt: '2026-12-21T00:00:05.000Z',
           },
         ],
-      },
-    },
-    terminals: options.terminals,
-    sessionTitles: {},
-  }
+      }),
+    ]),
+  )
 
-  return p.addInitScript(
+  return installHerdrUiBridge(
+    p,
+    {
+      settings: xtermLightSettings({ terminalWidthMode: 'shrink' }),
+      snapshot,
+      transcripts,
+      withDefaultTerminalProfile: true,
+      clearSidebarCollapsed: false,
+    },
     ({
-      baseSettings,
-      seed,
       profileDelayMs,
       deferProfileUntilRelease,
       profileFontSize,
       initialDataByTerminal,
     }) => {
+      const api = window.__velaTestBridge!
       const encoder = new TextEncoder()
       let profileCallCount = 0
       let releaseProfileGate: (() => void) | null = null
@@ -583,14 +648,7 @@ async function installSwitchScrollHarness(
       const focusCalls: Array<{ terminal: string; focused: boolean }> = []
       const closeCalls: string[] = []
       const writes: Array<{ terminal: string; data: string }> = []
-      const dataHandlers = new Map<
-        string,
-        (
-          event:
-            | { type: 'data'; data: Uint8Array }
-            | { type: 'resize'; cols: number; rows: number },
-        ) => void
-      >()
+      const dataHandlers = new Map<string, (event: HerdrAttachEvent) => void>()
 
       window.__terminalSwitchScrollTest = {
         attachCalls,
@@ -612,300 +670,95 @@ async function installSwitchScrollHarness(
           })
         },
         pushResize(terminal: string, cols: number, rows: number) {
-          dataHandlers.get(terminal)?.({
-            type: 'resize',
-            cols,
-            rows,
-          })
+          dataHandlers.get(terminal)?.({ type: 'resize', cols, rows })
         },
       }
 
-      const fail = async () => {
-        throw new Error('unused')
-      }
-      const noopAsync = async () => {}
-      const noopSub = () => () => {}
-      const noopGet = async () => seed.terminals[0]!
-      const defaultHerdrSettings = {
-        notificationsEnabled: true,
-        suppressWhenHerdrFrontmost: true,
-        defaultBypassPermissions: false,
-        mutedTerminals: [] as string[],
-      }
-      let currentSettings: typeof baseSettings & {
-        theme: 'light'
-        defaultTerminal: 'auto'
-        terminalAppearance: 'system'
-        terminalFontSize?: number
-        terminalWidthMode?: 'shrink' | 'original' | 'wrap'
-      } = {
-        ...baseSettings,
-        theme: 'light' as const,
-        defaultTerminal: 'auto' as const,
-        terminalAppearance: 'system' as const,
-        terminalWidthMode: 'shrink' as const,
-      }
-
-      const bridge: Partial<DesktopBridge> = {
-        settings: async () => ({
-          ...currentSettings,
-          homeDir: '/fixture/home',
-        }),
-        savePreferences: async (patch) => {
+      const baseGetProfile = api.bridge.getTerminalProfile as () => Promise<{
+        profile: Record<string, unknown>
+      }>
+      api.patchBridge({
+        savePreferences: async (patch: Record<string, unknown>) => {
           const { terminalFontSize, ...rest } = patch
-          currentSettings = { ...currentSettings, ...rest }
-          if (terminalFontSize === null) {
-            delete currentSettings.terminalFontSize
-          } else if (typeof terminalFontSize === 'number') {
-            currentSettings.terminalFontSize = terminalFontSize
+          const next = { ...api.getSettings(), ...rest } as Record<
+            string,
+            unknown
+          >
+          if (terminalFontSize === null) delete next.terminalFontSize
+          else if (typeof terminalFontSize === 'number') {
+            next.terminalFontSize = terminalFontSize
           }
-          return {
-            ...currentSettings,
-            homeDir: '/fixture/home',
-          }
+          api.setSettings(next as unknown as SettingsState)
+          return { ...next, homeDir: '/fixture/home' }
         },
-        channels: async () => [{ name: 'local', description: 'Local' }],
-        legacyProjects: async () => [],
-        sessions: async () => [],
-        messages: async () => ({ messages: [] }),
-        searchMessages: async () => [],
-        connection: async (channel) => ({
-          channel,
-          connected: channel === 'local',
-        }),
-        listDrivers: async () => [
-          { id: 'vela', label: 'Vela', available: true },
-        ],
-        driverModels: async () => ({
-          driver: 'vela',
-          models: [{ id: 'test-provider/original', name: 'Original' }],
-          thinkingLevels: ['off'],
-        }),
-        listApprovals: async () => [],
-        listEnvironments: async () => [],
-        listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
-        listMemory: async () => [],
-        onEvent: noopSub,
-        openMessageLink: noopAsync,
         getTerminalProfile: async () => {
           profileCallCount += 1
           await profileGate
           if (profileDelayMs > 0) {
             await new Promise((resolve) => setTimeout(resolve, profileDelayMs))
           }
+          const res = await baseGetProfile()
           return {
-            configuredApp: 'auto',
-            appearanceMode: 'system',
-            detectedDefaultApp: {
-              id: 'kaku',
-              name: 'Kaku',
-              bundleId: 'fun.tw93.kaku',
-              path: '/Applications/Kaku.app',
-              installed: true,
-            },
-            resolvedApp: {
-              id: 'kaku',
-              name: 'Kaku',
-              bundleId: 'fun.tw93.kaku',
-              path: '/Applications/Kaku.app',
-              installed: true,
-            },
-            resolutionSource: 'launchservices',
-            installedApps: [
-              {
-                id: 'kaku',
-                name: 'Kaku',
-                bundleId: 'fun.tw93.kaku',
-                path: '/Applications/Kaku.app',
-                installed: true,
-              },
-            ],
+            ...res,
             profile: {
-              sourceAppId: 'kaku',
-              sourceAppName: 'Kaku',
-              configPaths: ['/fixture/.config/kaku/kaku.lua'],
-              fontFamilies: ['JetBrains Mono'],
-              nerdFontFamily: 'Symbols Nerd Font Mono',
+              ...res.profile,
               fontSize: profileFontSize,
-              lineHeight: 1.25,
               cursorStyle: 'block',
-              cursorBlink: false,
-              scrollback: 12_000,
-              optionAsMeta: 'left',
-              colorSchemeName: 'Kaku',
-              lightPalette: {
-                background: '#f7f7f5',
-                foreground: '#1c2423',
-                cursor: '#2b6369',
-              },
-              darkPalette: {
-                background: '#16181a',
-                foreground: '#ebedf0',
-                cursor: '#82d9b0',
-              },
             },
           }
         },
-        herdr: {
-          getSnapshot: async () => seed,
-          onSnapshot: noopSub,
-          reconnect: noopAsync,
-          run: noopGet,
-          get: noopGet,
-          kill: noopGet,
-          rm: noopAsync,
-          label: noopGet,
-          rename: noopGet,
-          markSeen: noopAsync,
-          markUnread: noopAsync,
-          setPinned: noopGet,
-          send: async (terminal) => ({
-            terminal,
-            sent: true,
-            bytes: 0,
-            turn: 1,
-          }),
-          keys: async (terminal) => ({ terminal, sent: true }),
-          interrupt: async (terminal) => ({ terminal, interrupted: true }),
-          put: async () => ({ path: '/tmp/file', bytes: 0 }),
-          readAttachmentImage: async () => undefined,
-          readScreen: async (terminal) => ({
-            terminal,
-            lines: ['❯ '],
-            cols: 100,
-            rows: 30,
-          }),
-          openInHerdr: noopAsync,
-          renameSpace: noopAsync,
-          machineConnect: fail,
-          machineAdd: fail,
-          machineRename: fail,
-          machineRm: noopAsync,
-          attach: async (opts, onEvent) => {
-            attachCalls.push({
-              terminal: opts.terminal,
-              cols: opts.cols,
-              rows: opts.rows,
-              resumed: opts.resumed,
+      })
+      api.patchHerdr({
+        attach: async (
+          opts: HerdrAttachOptions,
+          onEvent: (event: HerdrAttachEvent) => void,
+        ) => {
+          attachCalls.push({
+            terminal: opts.terminal,
+            cols: opts.cols,
+            rows: opts.rows,
+            resumed: opts.resumed,
+          })
+          const snap = api.getSnapshot()
+          const found =
+            snap.terminals.find((t) => t.address === opts.terminal) ??
+            snap.terminals[0]!
+          dataHandlers.set(opts.terminal, onEvent)
+          const initialText = initialDataByTerminal[opts.terminal]
+          if (initialText) {
+            queueMicrotask(() => {
+              onEvent({ type: 'data', data: encoder.encode(initialText) })
             })
-            const found =
-              seed.terminals.find((t) => t.address === opts.terminal) ??
-              seed.terminals[0]!
-            dataHandlers.set(opts.terminal, onEvent)
-            const initialText = initialDataByTerminal[opts.terminal]
-            if (initialText) {
-              queueMicrotask(() => {
-                onEvent({
-                  type: 'data',
-                  data: encoder.encode(initialText),
-                })
+          }
+          return {
+            terminal: found,
+            automaticInput: false,
+            resizeNotifications: Boolean(opts.resizeNotifications),
+            write: (data: string | Uint8Array) => {
+              writes.push({
+                terminal: opts.terminal,
+                data:
+                  typeof data === 'string'
+                    ? data
+                    : new TextDecoder().decode(data),
               })
-            }
-            return {
-              terminal: found,
-              automaticInput: false,
-              resizeNotifications: Boolean(opts.resizeNotifications),
-              write: (data: string | Uint8Array) => {
-                writes.push({
-                  terminal: opts.terminal,
-                  data:
-                    typeof data === 'string'
-                      ? data
-                      : new TextDecoder().decode(data),
-                })
-              },
-              resize: (cols: number, rows: number) => {
-                resizeCalls.push({ terminal: opts.terminal, cols, rows })
-              },
-              focus: (focused: boolean) => {
-                focusCalls.push({ terminal: opts.terminal, focused })
-              },
-              ack: () => {},
-              close: async () => {
-                dataHandlers.delete(opts.terminal)
-                closeCalls.push(opts.terminal)
-              },
-            }
-          },
-          getTranscript: async (address) => ({
-            terminal: address,
-            binding: {
-              kind: 'file',
-              engine: 'claude',
-              sessionId: `sess-${address}`,
-              source: 'label',
             },
-            messages: [
-              {
-                id: `m-${address}-1`,
-                sessionId: `sess-${address}`,
-                role: 'user',
-                text: `Hello ${address}`,
-                createdAt: '2026-12-21T00:00:00.000Z',
-              },
-              {
-                id: `m-${address}-2`,
-                sessionId: `sess-${address}`,
-                role: 'assistant',
-                text: `Ready on ${address}`,
-                createdAt: '2026-12-21T00:00:05.000Z',
-              },
-            ],
-            hasEarlier: false,
-            totalLines: 2,
-          }),
-          unwatchTranscript: async () => {},
-          loadEarlierTranscript: async (address) => ({
-            terminal: address,
-            binding: {
-              kind: 'file',
-              engine: 'claude',
-              sessionId: `sess-${address}`,
-              source: 'label',
+            resize: (cols: number, rows: number) => {
+              resizeCalls.push({ terminal: opts.terminal, cols, rows })
             },
-            messages: [],
-            hasEarlier: false,
-            totalLines: 2,
-          }),
-          listTranscriptCandidates: async () => [],
-          bindTranscript: async (address) => ({
-            terminal: address,
-            binding: {
-              kind: 'file',
-              engine: 'claude',
-              sessionId: `sess-${address}`,
-              source: 'label',
+            focus: (focused: boolean) => {
+              focusCalls.push({ terminal: opts.terminal, focused })
             },
-            messages: [],
-            hasEarlier: false,
-            totalLines: 2,
-          }),
-          onTranscriptUpdate: noopSub,
-          onLivePreview: noopSub,
-          getApproval: async () => null,
-          resolveApproval: async () => ({ ok: true }),
-          setActiveTerminal: async () => {},
-          onNavigateTerminal: noopSub,
-          getSettings: async () => defaultHerdrSettings,
-          saveSettings: async () => defaultHerdrSettings,
-          askSideChat: async () => ({
-            ok: true,
-            answer: '',
-            via: 'fork',
-            thread: null,
-          }),
-          cancelSideChat: async () => {},
-          closeSideChat: async () => {},
-          getModelControl: async () => null,
-          applyModelChange: async () => ({ ok: true, applied: false }),
-          listCommands: async () => [],
+            ack: () => {},
+            close: async () => {
+              dataHandlers.delete(opts.terminal)
+              closeCalls.push(opts.terminal)
+            },
+          }
         },
-      }
-      window.vela = { ...window.vela, ...bridge } as DesktopBridge
+      })
     },
     {
-      baseSettings: initialSettings,
-      seed: snapshot,
       profileDelayMs: options.profileDelayMs ?? 0,
       deferProfileUntilRelease: options.deferProfileUntilRelease ?? false,
       profileFontSize: options.profileFontSize ?? 14,
@@ -1795,45 +1648,10 @@ test('bundled Kaku JetBrains Mono loads via FontFace with 0 CSP violations, matc
   // Use real Kaku bundled TTFs when installed on macOS; fall back to Vela's local
   // Geist Mono woff2 on CI hosts without Kaku.app so FontFace binary loading + CSP
   // and xterm DOM weight/metric assertions run deterministically everywhere.
-  const kakuFontsDir = '/Applications/Kaku.app/Contents/Resources/fonts'
-  const fallbackFontPath = join(
+  const { hasRealKakuFonts, serializedFaces } = loadKakuTestFontFaces(
     desktopRoot,
-    'src/assets/fonts/geist-mono-latin-wght-normal.woff2',
+    true,
   )
-  const readFaceBytes = (filename: string) => {
-    const candidate = join(kakuFontsDir, filename)
-    const sourcePath = existsSync(candidate) ? candidate : fallbackFontPath
-    return Array.from(readFileSync(sourcePath))
-  }
-  const hasRealKakuFonts = existsSync(
-    join(kakuFontsDir, 'JetBrainsMono-Regular.ttf'),
-  )
-  const serializedFaces = [
-    {
-      family: 'JetBrains Mono',
-      weight: '400',
-      style: 'normal' as const,
-      bytes: readFaceBytes('JetBrainsMono-Regular.ttf'),
-    },
-    {
-      family: 'JetBrains Mono',
-      weight: '500',
-      style: 'normal' as const,
-      bytes: readFaceBytes('JetBrainsMono-Medium.ttf'),
-    },
-    {
-      family: 'JetBrains Mono',
-      weight: '600',
-      style: 'normal' as const,
-      bytes: readFaceBytes('JetBrainsMono-SemiBold.ttf'),
-    },
-    {
-      family: 'Symbols Nerd Font Mono',
-      weight: '400',
-      style: 'normal' as const,
-      bytes: readFaceBytes('SymbolsNerdFontMono-Regular.ttf'),
-    },
-  ]
 
   const cspPagePath = join(scratchDir, 'index-font-csp.html')
   writeFileSync(
@@ -1841,321 +1659,18 @@ test('bundled Kaku JetBrains Mono loads via FontFace with 0 CSP violations, matc
     `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${testCsp.replaceAll('"', '&quot;')}" /><link rel="stylesheet" href="main.css"><div id="root"></div><script defer src="main.js"></script>`,
   )
 
-  const shellTerm: HerdrTerminal = {
-    address: 't-kaku-font',
-    machine: null,
-    id: 't-kaku-font',
-    name: null,
-    title: 'zsh',
-    state: 'live',
-    cwd: '/fixture/vela',
-    argv: ['zsh'],
-    pid: 4096,
+  const shellTerm = makeShellTerminal('t-kaku-font', {
     cols: 120,
     rows: 36,
-    parent: null,
-    created_ms: 1_700_000_000_000,
-    exit_code: null,
-    turn: 0,
-    engine: null,
-    status: null,
-    foreground: { name: 'zsh', argv: ['zsh'], cwd: '/fixture/vela' },
-    labels: { 'herdr.space': 'sp-vela' },
-    records: {},
-    unread: false,
-  }
-  const snapshot: HerdrSnapshot = {
-    connection: 'connected',
-    socketPath: '/tmp/herdr.sock',
-    version: '0.1.23',
-    coreName: 'herdr-core',
-    features: ['v1'],
-    herdrAppAvailable: true,
-    machines: [],
-    templates: [],
-    docs: {
-      '': {
-        machine: null,
-        spaces: [
-          {
-            id: 'sp-vela',
-            name: 'Vela',
-            folder: '/fixture/vela',
-            tabs: [{ id: 'tab-1', name: '1', terminals: ['t-kaku-font'] }],
-          },
-        ],
-      },
-    },
-    terminals: [shellTerm],
-    sessionTitles: {},
-  }
-
-  const script = await page.addInitScript(
-    ({ baseSettings, seed, faces }) => {
-      const encoder = new TextEncoder()
-      const cspViolations: string[] = []
-      const resizeCalls: Array<{ cols: number; rows: number }> = []
-      let bundledFontCalls = 0
-      document.addEventListener('securitypolicyviolation', (ev) => {
-        cspViolations.push(`${ev.violatedDirective}:${ev.blockedURI}`)
-      })
-      ;(
-        window as Window & {
-          __fontCspTest?: {
-            cspViolations: string[]
-            resizeCalls: Array<{ cols: number; rows: number }>
-            bundledFontCalls: () => number
-          }
-        }
-      ).__fontCspTest = {
-        cspViolations,
-        resizeCalls,
-        bundledFontCalls: () => bundledFontCalls,
-      }
-
-      const fail = async () => {
-        throw new Error('unused')
-      }
-      const noopAsync = async () => {}
-      const noopSub = () => () => {}
-      const noopGet = async () => seed.terminals[0]!
-      const defaultHerdrSettings = {
-        notificationsEnabled: true,
-        suppressWhenHerdrFrontmost: true,
-        defaultBypassPermissions: false,
-        mutedTerminals: [] as string[],
-      }
-      let currentSettings: typeof baseSettings & {
-        theme: 'light'
-        defaultTerminal: 'auto'
-        terminalAppearance: 'system'
-        terminalFontSize?: number
-        terminalWidthMode?: 'shrink' | 'original' | 'wrap'
-      } = {
-        ...baseSettings,
-        theme: 'light' as const,
-        defaultTerminal: 'auto' as const,
-        terminalAppearance: 'system' as const,
-        // Use 1:1 Original width so this test verifies exact 16px JetBrains Mono cell height metrics.
-        terminalWidthMode: 'original' as const,
-      }
-
-      const bridge: Partial<DesktopBridge> = {
-        settings: async () => ({
-          ...currentSettings,
-          homeDir: '/fixture/home',
-        }),
-        savePreferences: async (patch) => {
-          const { terminalFontSize, ...rest } = patch
-          currentSettings = { ...currentSettings, ...rest }
-          if (terminalFontSize === null) {
-            delete currentSettings.terminalFontSize
-          } else if (typeof terminalFontSize === 'number') {
-            currentSettings.terminalFontSize = terminalFontSize
-          }
-          return {
-            ...currentSettings,
-            homeDir: '/fixture/home',
-          }
-        },
-        channels: async () => [{ name: 'local', description: 'Local' }],
-        legacyProjects: async () => [],
-        sessions: async () => [],
-        messages: async () => ({ messages: [] }),
-        searchMessages: async () => [],
-        connection: async (channel) => ({
-          channel,
-          connected: channel === 'local',
-        }),
-        listDrivers: async () => [
-          { id: 'vela', label: 'Vela', available: true },
-        ],
-        driverModels: async () => ({
-          driver: 'vela',
-          models: [{ id: 'test-provider/original', name: 'Original' }],
-          thinkingLevels: ['off'],
-        }),
-        listApprovals: async () => [],
-        listEnvironments: async () => [],
-        listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
-        listMemory: async () => [],
-        onEvent: noopSub,
-        openMessageLink: noopAsync,
-        getTerminalProfile: async () => ({
-          configuredApp: 'auto',
-          appearanceMode: 'system',
-          detectedDefaultApp: {
-            id: 'kaku',
-            name: 'Kaku',
-            bundleId: 'fun.tw93.kaku',
-            path: '/Applications/Kaku.app',
-            installed: true,
-          },
-          resolvedApp: {
-            id: 'kaku',
-            name: 'Kaku',
-            bundleId: 'fun.tw93.kaku',
-            path: '/Applications/Kaku.app',
-            installed: true,
-          },
-          resolutionSource: 'launchservices',
-          installedApps: [
-            {
-              id: 'kaku',
-              name: 'Kaku',
-              bundleId: 'fun.tw93.kaku',
-              path: '/Applications/Kaku.app',
-              installed: true,
-            },
-          ],
-          profile: {
-            sourceAppId: 'kaku',
-            sourceAppName: 'Kaku',
-            configPaths: ['/fixture/.config/kaku/kaku.lua'],
-            fontFamilies: ['JetBrains Mono', 'PingFang SC'],
-            nerdFontFamily: 'Symbols Nerd Font Mono',
-            fontSize: 16,
-            lightFontWeight: 500,
-            lightFontWeightBold: 600,
-            darkFontWeight: 400,
-            darkFontWeightBold: 500,
-            fontLigatures: false,
-            lineHeight: 1.28,
-            cursorStyle: 'bar',
-            cursorBlink: true,
-            scrollback: 10_000,
-            optionAsMeta: 'left',
-            colorSchemeName: 'Kaku Light / Kaku Dark',
-            lightPalette: {
-              background: '#fffcf0',
-              foreground: '#100f0f',
-              cursor: '#343331',
-            },
-            darkPalette: {
-              background: '#15141b',
-              foreground: '#d5d4d6',
-              cursor: '#8e6ad9',
-            },
-          },
-        }),
-        getTerminalBundledFonts: async (appId) => {
-          bundledFontCalls += 1
-          if (appId !== 'kaku') return []
-          return faces.map((f) => ({
-            family: f.family,
-            weight: f.weight,
-            style: f.style,
-            data: new Uint8Array(f.bytes),
-          }))
-        },
-        herdr: {
-          getSnapshot: async () => seed,
-          onSnapshot: noopSub,
-          reconnect: noopAsync,
-          run: noopGet,
-          get: noopGet,
-          kill: noopGet,
-          rm: noopAsync,
-          label: noopGet,
-          rename: noopGet,
-          markSeen: noopAsync,
-          markUnread: noopAsync,
-          setPinned: noopGet,
-          send: async () => ({
-            terminal: 't-kaku-font',
-            sent: true,
-            bytes: 0,
-            turn: 0,
-          }),
-          keys: async () => ({ terminal: 't-kaku-font', sent: true }),
-          interrupt: async () => ({
-            terminal: 't-kaku-font',
-            interrupted: true,
-          }),
-          put: async () => ({ path: '/tmp/file', bytes: 0 }),
-          readAttachmentImage: async () => undefined,
-          readScreen: async () => ({
-            terminal: 't-kaku-font',
-            lines: ['❯ '],
-            cols: 120,
-            rows: 36,
-          }),
-          openInHerdr: noopAsync,
-          renameSpace: noopAsync,
-          machineConnect: fail,
-          machineAdd: fail,
-          machineRename: fail,
-          machineRm: noopAsync,
-          attach: async (opts, onEvent) => {
-            queueMicrotask(() => {
-              onEvent({
-                type: 'data',
-                data: encoder.encode(
-                  'REGULAR_SPAN -> === \x1b[1mBOLD_SPAN\x1b[0m\r\nsecond row\r\n❯ ',
-                ),
-              })
-            })
-            return {
-              terminal: seed.terminals[0]!,
-              automaticInput: false,
-              resizeNotifications: Boolean(opts.resizeNotifications),
-              write: () => {},
-              resize: (cols: number, rows: number) => {
-                resizeCalls.push({ cols, rows })
-              },
-              focus: () => {},
-              ack: () => {},
-              close: async () => {},
-            }
-          },
-          getTranscript: async (address) => ({
-            terminal: address,
-            binding: { kind: 'unbound', engine: 'shell' },
-            messages: [],
-            hasEarlier: false,
-            totalLines: 0,
-          }),
-          unwatchTranscript: async () => {},
-          loadEarlierTranscript: async (address) => ({
-            terminal: address,
-            binding: { kind: 'unbound', engine: 'shell' },
-            messages: [],
-            hasEarlier: false,
-            totalLines: 0,
-          }),
-          listTranscriptCandidates: async () => [],
-          bindTranscript: async (address) => ({
-            terminal: address,
-            binding: { kind: 'unbound', engine: 'shell' },
-            messages: [],
-            hasEarlier: false,
-            totalLines: 0,
-          }),
-          onTranscriptUpdate: noopSub,
-          onLivePreview: noopSub,
-          getApproval: async () => null,
-          resolveApproval: async () => ({ ok: true }),
-          setActiveTerminal: async () => {},
-          onNavigateTerminal: noopSub,
-          getSettings: async () => defaultHerdrSettings,
-          saveSettings: async () => defaultHerdrSettings,
-          askSideChat: async () => ({
-            ok: true,
-            answer: '',
-            via: 'fork',
-            thread: null,
-          }),
-          cancelSideChat: async () => {},
-          closeSideChat: async () => {},
-          getModelControl: async () => null,
-          applyModelChange: async () => ({ ok: true, applied: false }),
-          listCommands: async () => [],
-        },
-      }
-      window.vela = { ...window.vela, ...bridge } as DesktopBridge
-    },
-    { baseSettings: initialSettings, seed: snapshot, faces: serializedFaces },
-  )
+    pid: 4096,
+  })
+  const script = await installBundledFontBridge(page, {
+    shellTerm,
+    faces: serializedFaces,
+    profilePatch: KAKU_16PX_PROFILE_PATCH,
+    initialData:
+      'REGULAR_SPAN -> === \x1b[1mBOLD_SPAN\x1b[0m\r\nsecond row\r\n❯ ',
+  })
 
   const pageErrors: string[] = []
   const cspConsoleErrors: string[] = []
@@ -2180,14 +1695,7 @@ test('bundled Kaku JetBrains Mono loads via FontFace with 0 CSP violations, matc
       .waitFor({ timeout: 12_000 })
 
     // Boot pre-warm loads bundled Kaku fonts cleanly under `font-src 'self'`.
-    await page.waitForFunction(() =>
-      Array.from(document.fonts).some(
-        (f) =>
-          f.family.replace(/^["']|["']$/g, '') === 'JetBrains Mono' &&
-          f.weight === '500' &&
-          f.status === 'loaded',
-      ),
-    )
+    await waitForJetBrainsMediumLoaded(page)
     const fontChecks = await page.evaluate(() => {
       const hasLoadedFace = (family: string, weight: string) =>
         Array.from(document.fonts).some(
@@ -2219,14 +1727,7 @@ test('bundled Kaku JetBrains Mono loads via FontFace with 0 CSP violations, matc
     })
 
     // Open pure shell terminal -> auto-focus cold mount emits at most 1 RESIZE.
-    const sidebar = page.getByRole('complementary', { name: 'Sidebar' })
-    await sidebar.getByRole('button', { name: /Terminals/ }).click()
-    await page.getByRole('button', { name: /zsh/ }).click()
-
-    const pane = page.locator(
-      '[data-terminal-pane="true"][data-terminal-status="attached"]',
-    )
-    await pane.waitFor()
+    const pane = await openShellTerminalPane(page)
     await page.waitForFunction(() =>
       (
         document.querySelector('[data-terminal-pane="true"] .xterm-rows')
@@ -2319,343 +1820,27 @@ test('bundled Kaku JetBrains Mono loads via FontFace with 0 CSP violations, matc
 
 test('late bundled-font completion past the 200ms attach timeout still refreshes xterm cell metrics', async () => {
   const desktopRoot = resolve(import.meta.dir, '..')
-  const kakuFontsDir = '/Applications/Kaku.app/Contents/Resources/fonts'
-  const fallbackFontPath = join(
+  const { hasRealKakuFonts, serializedFaces } = loadKakuTestFontFaces(
     desktopRoot,
-    'src/assets/fonts/geist-mono-latin-wght-normal.woff2',
+    false,
   )
-  const hasRealKakuFonts = existsSync(
-    join(kakuFontsDir, 'JetBrainsMono-Regular.ttf'),
-  )
-  const readFaceBytes = (filename: string) => {
-    const candidate = join(kakuFontsDir, filename)
-    return Array.from(
-      readFileSync(existsSync(candidate) ? candidate : fallbackFontPath),
-    )
-  }
-  const serializedFaces = [
-    {
-      family: 'JetBrains Mono',
-      weight: '400',
-      style: 'normal' as const,
-      bytes: readFaceBytes('JetBrainsMono-Regular.ttf'),
-    },
-    {
-      family: 'JetBrains Mono',
-      weight: '500',
-      style: 'normal' as const,
-      bytes: readFaceBytes('JetBrainsMono-Medium.ttf'),
-    },
-    {
-      family: 'JetBrains Mono',
-      weight: '600',
-      style: 'normal' as const,
-      bytes: readFaceBytes('JetBrainsMono-SemiBold.ttf'),
-    },
-  ]
 
-  const shellTerm: HerdrTerminal = {
-    address: 't-late-font',
-    machine: null,
-    id: 't-late-font',
-    name: null,
-    title: 'zsh',
-    state: 'live',
-    cwd: '/fixture/vela',
-    argv: ['zsh'],
-    pid: 4097,
+  const shellTerm = makeShellTerminal('t-late-font', {
     cols: 100,
     rows: 30,
-    parent: null,
-    created_ms: 1_700_000_000_000,
-    exit_code: null,
-    turn: 0,
-    engine: null,
-    status: null,
-    foreground: { name: 'zsh', argv: ['zsh'], cwd: '/fixture/vela' },
-    labels: { 'herdr.space': 'sp-vela' },
-    records: {},
-    unread: false,
-  }
-  const snapshot: HerdrSnapshot = {
-    connection: 'connected',
-    socketPath: '/tmp/herdr.sock',
-    version: '0.1.23',
-    coreName: 'herdr-core',
-    features: ['v1'],
-    herdrAppAvailable: true,
-    machines: [],
-    templates: [],
-    docs: {
-      '': {
-        machine: null,
-        spaces: [
-          {
-            id: 'sp-vela',
-            name: 'Vela',
-            folder: '/fixture/vela',
-            tabs: [{ id: 'tab-1', name: '1', terminals: ['t-late-font'] }],
-          },
-        ],
-      },
+    pid: 4097,
+  })
+  const script = await installBundledFontBridge(page, {
+    shellTerm,
+    faces: serializedFaces,
+    profilePatch: {
+      ...KAKU_16PX_PROFILE_PATCH,
+      fontFamilies: ['JetBrains Mono'],
+      nerdFontFamily: undefined,
     },
-    terminals: [shellTerm],
-    sessionTitles: {},
-  }
-
-  const script = await page.addInitScript(
-    ({ baseSettings, seed, faces }) => {
-      const encoder = new TextEncoder()
-      let releaseFonts: (() => void) | null = null
-      const fontGate = new Promise<void>((resolve) => {
-        releaseFonts = resolve
-      })
-      ;(
-        window as Window & { __lateFontTest?: { release: () => void } }
-      ).__lateFontTest = {
-        release() {
-          releaseFonts?.()
-          releaseFonts = null
-        },
-      }
-      const fail = async () => {
-        throw new Error('unused')
-      }
-      const noopAsync = async () => {}
-      const noopSub = () => () => {}
-      const noopGet = async () => seed.terminals[0]!
-      const defaultHerdrSettings = {
-        notificationsEnabled: true,
-        suppressWhenHerdrFrontmost: true,
-        defaultBypassPermissions: false,
-        mutedTerminals: [] as string[],
-      }
-      let currentSettings: typeof baseSettings & {
-        theme: 'light'
-        defaultTerminal: 'auto'
-        terminalAppearance: 'system'
-        terminalFontSize?: number
-        terminalWidthMode?: 'shrink' | 'original' | 'wrap'
-      } = {
-        ...baseSettings,
-        theme: 'light' as const,
-        defaultTerminal: 'auto' as const,
-        terminalAppearance: 'system' as const,
-        // Use 1:1 Original width so late JetBrains Mono cell height re-measure is directly observable at 16px.
-        terminalWidthMode: 'original' as const,
-      }
-
-      const bridge: Partial<DesktopBridge> = {
-        settings: async () => ({
-          ...currentSettings,
-          homeDir: '/fixture/home',
-        }),
-        savePreferences: async (patch) => {
-          const { terminalFontSize, ...rest } = patch
-          currentSettings = { ...currentSettings, ...rest }
-          if (terminalFontSize === null) {
-            delete currentSettings.terminalFontSize
-          } else if (typeof terminalFontSize === 'number') {
-            currentSettings.terminalFontSize = terminalFontSize
-          }
-          return {
-            ...currentSettings,
-            homeDir: '/fixture/home',
-          }
-        },
-        channels: async () => [{ name: 'local', description: 'Local' }],
-        legacyProjects: async () => [],
-        sessions: async () => [],
-        messages: async () => ({ messages: [] }),
-        searchMessages: async () => [],
-        connection: async (channel) => ({
-          channel,
-          connected: channel === 'local',
-        }),
-        listDrivers: async () => [
-          { id: 'vela', label: 'Vela', available: true },
-        ],
-        driverModels: async () => ({
-          driver: 'vela',
-          models: [{ id: 'test-provider/original', name: 'Original' }],
-          thinkingLevels: ['off'],
-        }),
-        listApprovals: async () => [],
-        listEnvironments: async () => [],
-        listRoutines: async () => ({ timezone: 'UTC', routines: [] }),
-        listMemory: async () => [],
-        onEvent: noopSub,
-        openMessageLink: noopAsync,
-        getTerminalProfile: async () => ({
-          configuredApp: 'auto',
-          appearanceMode: 'system',
-          detectedDefaultApp: {
-            id: 'kaku',
-            name: 'Kaku',
-            bundleId: 'fun.tw93.kaku',
-            path: '/Applications/Kaku.app',
-            installed: true,
-          },
-          resolvedApp: {
-            id: 'kaku',
-            name: 'Kaku',
-            bundleId: 'fun.tw93.kaku',
-            path: '/Applications/Kaku.app',
-            installed: true,
-          },
-          resolutionSource: 'launchservices',
-          installedApps: [
-            {
-              id: 'kaku',
-              name: 'Kaku',
-              bundleId: 'fun.tw93.kaku',
-              path: '/Applications/Kaku.app',
-              installed: true,
-            },
-          ],
-          profile: {
-            sourceAppId: 'kaku',
-            sourceAppName: 'Kaku',
-            configPaths: ['/fixture/.config/kaku/kaku.lua'],
-            fontFamilies: ['JetBrains Mono'],
-            fontSize: 16,
-            lightFontWeight: 500,
-            lightFontWeightBold: 600,
-            darkFontWeight: 400,
-            darkFontWeightBold: 500,
-            fontLigatures: false,
-            lineHeight: 1.28,
-            cursorStyle: 'bar',
-            cursorBlink: true,
-            scrollback: 10_000,
-            optionAsMeta: 'left',
-            colorSchemeName: 'Kaku Light / Kaku Dark',
-            lightPalette: {
-              background: '#fffcf0',
-              foreground: '#100f0f',
-              cursor: '#343331',
-            },
-            darkPalette: {
-              background: '#15141b',
-              foreground: '#d5d4d6',
-              cursor: '#8e6ad9',
-            },
-          },
-        }),
-        getTerminalBundledFonts: async (appId) => {
-          if (appId !== 'kaku') return []
-          await fontGate
-          return faces.map((f) => ({
-            family: f.family,
-            weight: f.weight,
-            style: f.style,
-            data: new Uint8Array(f.bytes),
-          }))
-        },
-        herdr: {
-          getSnapshot: async () => seed,
-          onSnapshot: noopSub,
-          reconnect: noopAsync,
-          run: noopGet,
-          get: noopGet,
-          kill: noopGet,
-          rm: noopAsync,
-          label: noopGet,
-          rename: noopGet,
-          markSeen: noopAsync,
-          markUnread: noopAsync,
-          setPinned: noopGet,
-          send: async () => ({
-            terminal: 't-late-font',
-            sent: true,
-            bytes: 0,
-            turn: 0,
-          }),
-          keys: async () => ({ terminal: 't-late-font', sent: true }),
-          interrupt: async () => ({
-            terminal: 't-late-font',
-            interrupted: true,
-          }),
-          put: async () => ({ path: '/tmp/file', bytes: 0 }),
-          readAttachmentImage: async () => undefined,
-          readScreen: async () => ({
-            terminal: 't-late-font',
-            lines: ['❯ '],
-            cols: 100,
-            rows: 30,
-          }),
-          openInHerdr: noopAsync,
-          renameSpace: noopAsync,
-          machineConnect: fail,
-          machineAdd: fail,
-          machineRename: fail,
-          machineRm: noopAsync,
-          attach: async (opts, onEvent) => {
-            queueMicrotask(() => {
-              onEvent({
-                type: 'data',
-                data: encoder.encode('LATE_FONT_LINE\r\n❯ '),
-              })
-            })
-            return {
-              terminal: seed.terminals[0]!,
-              automaticInput: false,
-              resizeNotifications: Boolean(opts.resizeNotifications),
-              write: () => {},
-              resize: () => {},
-              focus: () => {},
-              ack: () => {},
-              close: async () => {},
-            }
-          },
-          getTranscript: async (address) => ({
-            terminal: address,
-            binding: { kind: 'unbound', engine: 'shell' },
-            messages: [],
-            hasEarlier: false,
-            totalLines: 0,
-          }),
-          unwatchTranscript: async () => {},
-          loadEarlierTranscript: async (address) => ({
-            terminal: address,
-            binding: { kind: 'unbound', engine: 'shell' },
-            messages: [],
-            hasEarlier: false,
-            totalLines: 0,
-          }),
-          listTranscriptCandidates: async () => [],
-          bindTranscript: async (address) => ({
-            terminal: address,
-            binding: { kind: 'unbound', engine: 'shell' },
-            messages: [],
-            hasEarlier: false,
-            totalLines: 0,
-          }),
-          onTranscriptUpdate: noopSub,
-          onLivePreview: noopSub,
-          getApproval: async () => null,
-          resolveApproval: async () => ({ ok: true }),
-          setActiveTerminal: async () => {},
-          onNavigateTerminal: noopSub,
-          getSettings: async () => defaultHerdrSettings,
-          saveSettings: async () => defaultHerdrSettings,
-          askSideChat: async () => ({
-            ok: true,
-            answer: '',
-            via: 'fork',
-            thread: null,
-          }),
-          cancelSideChat: async () => {},
-          closeSideChat: async () => {},
-          getModelControl: async () => null,
-          applyModelChange: async () => ({ ok: true, applied: false }),
-          listCommands: async () => [],
-        },
-      }
-      window.vela = { ...window.vela, ...bridge } as DesktopBridge
-    },
-    { baseSettings: initialSettings, seed: snapshot, faces: serializedFaces },
-  )
+    initialData: 'LATE_FONT_LINE\r\n❯ ',
+    gateFonts: true,
+  })
 
   const pageErrors: string[] = []
   const onPageError = (err: Error) => pageErrors.push(err.message)
@@ -2674,14 +1859,7 @@ test('late bundled-font completion past the 200ms attach timeout still refreshes
       )
     })
 
-    const sidebar = page.getByRole('complementary', { name: 'Sidebar' })
-    await sidebar.getByRole('button', { name: /Terminals/ }).click()
-    await page.getByRole('button', { name: /zsh/ }).click()
-
-    const pane = page.locator(
-      '[data-terminal-pane="true"][data-terminal-status="attached"]',
-    )
-    await pane.waitFor()
+    const pane = await openShellTerminalPane(page)
     await settleFrames(page)
 
     // Attached after the 200ms bundled-font timeout while document.fonts was already loaded.
@@ -2708,14 +1886,7 @@ test('late bundled-font completion past the 200ms attach timeout still refreshes
         window as Window & { __lateFontTest?: { release: () => void } }
       ).__lateFontTest?.release()
     })
-    await page.waitForFunction(() =>
-      Array.from(document.fonts).some(
-        (f) =>
-          f.family.replace(/^["']|["']$/g, '') === 'JetBrains Mono' &&
-          f.weight === '500' &&
-          f.status === 'loaded',
-      ),
-    )
+    await waitForJetBrainsMediumLoaded(page)
     if (hasRealKakuFonts) {
       await page.waitForFunction(() => {
         const firstRow = document.querySelector(

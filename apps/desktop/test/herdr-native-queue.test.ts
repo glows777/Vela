@@ -35,7 +35,11 @@ import type {
   HerdrTerminal,
   HerdrTerminalQueueState,
 } from '../src/shared/herdr.ts'
-import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import {
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+} from './support/fixtures.ts'
+import { makeNoopAttachHandle } from './support/test-utils.ts'
 
 const AGY_RULE = '────────────────────────────────────────────────────────────'
 const BINARY_PNG = Buffer.from([
@@ -545,20 +549,13 @@ describe('PromptGate, Attachment Byte Restoration & Unified HerdrQueueService', 
       const rawWrites: Array<{ address: string; data: string }> = []
       let latestQueues: Record<string, HerdrTerminalQueueState> = {}
 
-      const snapshot = (): HerdrSnapshot => ({
-        connection: 'connected',
-        socketPath: join(stateHome, 'herdr-core', 'default.sock'),
-        version: '0.1.23',
-        coreName: 'default',
-        features: ['automatic_input'],
-        herdrAppAvailable: false,
-        sessionTitles: {},
-        machines: [],
-        templates: [],
-        docs: {},
-        terminals: [agyTerm, claudeTerm],
-        queues: latestQueues,
-      })
+      const snapshot = (): HerdrSnapshot =>
+        makeBaseSnapshot([agyTerm, claudeTerm], {
+          socketPath: join(stateHome, 'herdr-core', 'default.sock'),
+          version: '0.1.23',
+          coreName: 'default',
+          queues: latestQueues,
+        })
 
       const client: HerdrQueueClient = {
         getSnapshot: snapshot,
@@ -605,23 +602,19 @@ describe('PromptGate, Attachment Byte Restoration & Unified HerdrQueueService', 
         attach: async (
           opts: HerdrAttachOptions,
           _cb: HerdrAttachCallbacks,
-        ): Promise<HerdrAttachHandle> => ({
-          terminal: [agyTerm, claudeTerm].find(
-            (t) => t.address === opts.terminal,
-          )!,
-          automaticInput: true,
-          resizeNotifications: false,
-          write: (data) => {
-            rawWrites.push({ address: opts.terminal, data })
-            if (opts.terminal === 't-claude' && data.includes('\x15')) {
-              claudeDraft = ''
-            }
-          },
-          resize: () => {},
-          focus: () => {},
-          ack: () => {},
-          close: async () => {},
-        }),
+        ): Promise<HerdrAttachHandle> =>
+          makeNoopAttachHandle(
+            [agyTerm, claudeTerm].find((t) => t.address === opts.terminal)!,
+            {
+              automaticInput: true,
+              write: (data) => {
+                rawWrites.push({ address: opts.terminal, data })
+                if (opts.terminal === 't-claude' && data.includes('\x15')) {
+                  claudeDraft = ''
+                }
+              },
+            },
+          ),
         setQueues: (queues) => {
           latestQueues = queues
         },

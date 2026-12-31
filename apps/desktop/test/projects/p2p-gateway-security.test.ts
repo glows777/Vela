@@ -1,47 +1,51 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import {
   insertPendingP2PApproval,
   listPendingP2PApprovalsInStore,
   readP2PApprovalRequest,
   transitionPendingP2PApproval,
 } from '../../src/main/projects/p2p-store.ts'
-import {
-  ProjectRuntime,
-  type ProjectRuntimeHerdrHost,
-} from '../../src/main/projects/runtime.ts'
-import type {
-  HerdrRunInput,
-  HerdrSnapshot,
-  HerdrTerminal,
-} from '../../src/shared/herdr.ts'
+import { ProjectRuntime } from '../../src/main/projects/runtime.ts'
 import type { P2PApprovalRequest } from '../../src/shared/projects.ts'
+import {
+  createCleanupStack,
+  createTempDirTracker,
+} from '../support/fixtures.ts'
+import { createFakeProjectHerdrHost } from '../support/project-herdr-host.ts'
 
-const scratchDirs: string[] = []
-const cleanupFns: Array<() => Promise<void> | void> = []
+const dirs = createTempDirTracker()
+const cleanups = createCleanupStack()
 
 function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix))
-  scratchDirs.push(dir)
-  return dir
+  return dirs.makeTempDir(prefix)
+}
+
+function createGateBarrier() {
+  let release!: () => void
+  let gate!: () => Promise<void>
+  const entered = new Promise<void>((resolveEntered) => {
+    gate = async () => {
+      resolveEntered()
+      await new Promise<void>((r) => {
+        release = r
+      })
+    }
+  })
+  return { entered, gate, release: () => release?.() }
 }
 
 async function createGatedRuntime(slugs: string[]) {
   const root = makeTempDir('vp-p2p-sec-')
   const home = join(root, 'h')
-  let seq = 1
   let runGate: (() => Promise<void>) | null = null
   let sendGate: (() => Promise<void>) | null = null
   let failNextSend: Error | null = null
-  const terminals = new Map<string, HerdrTerminal>()
   const sentMessages: Array<{ terminal: string; text: string }> = []
   let sendEnteredCount = 0
   const sendEnteredWaiters: Array<{ target: number; resolve: () => void }> = []
   const sentWaiters: Array<{ target: number; resolve: () => void }> = []
-  const worktreeService = new GitWorktreeService({ home })
 
   const notifyWaiters = (
     waiters: Array<{ target: number; resolve: () => void }>,
@@ -55,104 +59,40 @@ async function createGatedRuntime(slugs: string[]) {
     }
   }
 
-  const buildSnapshot = (): HerdrSnapshot => ({
-    connection: 'connected',
+  const harness = createFakeProjectHerdrHost(home, {
     socketPath: '/tmp/p2p-sec-hc.sock',
-    version: '0.1.23',
-    coreName: 'local',
-    features: [],
-    terminals: [...terminals.values()],
-    machines: [],
-    docs: {},
-    templates: [],
-    herdrAppAvailable: false,
-    sessionTitles: {},
-  })
-
-  const host: ProjectRuntimeHerdrHost = {
-    worktreeService,
-    client: {
-      getSnapshot: buildSnapshot,
-      async run(input: HerdrRunInput): Promise<HerdrTerminal> {
-        if (runGate) await runGate()
-        const address = `t${seq++}`
-        const term: HerdrTerminal = {
-          address,
-          machine: input.on ?? null,
-          engine: input.argv?.[0] ?? null,
-          name: input.name ?? null,
-          title: input.name ?? '',
-          labels: { ...(input.labels ?? {}) },
-          argv: [...(input.argv ?? [])],
-          cwd: input.cwd ?? '',
-          state: 'live',
-          created_ms: Date.now(),
-          finished_ms: null,
-          pid: 7500 + seq,
-          parent: null,
-          cols: 120,
-          rows: 40,
-          keep: input.keep === true,
-          reason: null,
-          exit_code: null,
-          signal: null,
-          turn: 0,
-          reported: false,
-          status: { state: 'done' },
-          status_ms: Date.now(),
-          records: {},
-          foreground: null,
-          first_message: null,
-          template: null,
-          identity: '',
-        }
-        terminals.set(address, term)
-        return term
-      },
-      async get(address: string) {
-        const found = terminals.get(address)
-        if (!found) throw new Error(`Terminal not found: ${address}`)
-        return found
-      },
-      async label(address: string, labels: Record<string, string>) {
-        const existing = terminals.get(address)
-        if (!existing) throw new Error(`Terminal not found: ${address}`)
-        const updated = {
-          ...existing,
-          labels: { ...existing.labels, ...labels },
-        }
-        terminals.set(address, updated)
-        return updated
-      },
-      async send(terminal: string, text: string) {
-        sendEnteredCount += 1
-        notifyWaiters(sendEnteredWaiters, sendEnteredCount)
-        if (sendGate) await sendGate()
-        if (failNextSend) {
-          const err = failNextSend
-          failNextSend = null
-          throw err
-        }
-        sentMessages.push({ terminal, text })
-        notifyWaiters(sentWaiters, sentMessages.length)
-        return { turn: 1, started: true, status: 'working' }
-      },
-      async rm(address: string) {
-        terminals.delete(address)
-      },
+    defaultEngine: null,
+    pidBase: 7500,
+    emitOnMutate: false,
+    onRun: async () => {
+      if (runGate) await runGate()
+      return undefined
     },
-    subscribeSnapshot: () => () => {},
+  })
+  cleanups.track(() => harness.dispose())
+  harness.host.client.send = async (terminal: string, text: string) => {
+    sendEnteredCount += 1
+    notifyWaiters(sendEnteredWaiters, sendEnteredCount)
+    if (sendGate) await sendGate()
+    if (failNextSend) {
+      const err = failNextSend
+      failNextSend = null
+      throw err
+    }
+    sentMessages.push({ terminal, text })
+    notifyWaiters(sentWaiters, sentMessages.length)
+    return { turn: 1, started: true, status: 'working' }
   }
 
   const runtime = new ProjectRuntime({
-    herdr: host,
+    herdr: harness.host,
     paths: { agentDir: join(root, 'a') },
     launchOptions: { home, env: {} },
     p2pOptions: { defaultAskTimeoutMs: 2_000, sendRetryDelaysMs: [10] },
     sleepPolicyOptions: { sweepIntervalMs: 0 },
     routinePollIntervalMs: 0,
   })
-  cleanupFns.push(() => runtime.dispose())
+  cleanups.track(() => runtime.dispose())
   await runtime.start()
   for (const slug of slugs) {
     await runtime.createProject({ name: slug.toUpperCase(), slug })
@@ -187,10 +127,8 @@ async function createGatedRuntime(slugs: string[]) {
 }
 
 afterEach(async () => {
-  for (const fn of cleanupFns.splice(0).reverse()) await fn()
-  for (const dir of scratchDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  await cleanups.flush()
+  dirs.cleanup()
 })
 
 describe('Cross-Project P2P Gateway security, multi-hop ask, and race regressions (Slice C3)', () => {
@@ -239,26 +177,19 @@ describe('Cross-Project P2P Gateway security, multi-hop ask, and race regression
     })
     expect(pendingMidWake.status).toBe('pending_approval')
 
-    let releaseLaunch!: () => void
-    const launchEntered = new Promise<void>((resolveEntered) => {
-      setRunGate(async () => {
-        resolveEntered()
-        await new Promise<void>((r) => {
-          releaseLaunch = r
-        })
-      })
-    })
+    const launchGate = createGateBarrier()
+    setRunGate(launchGate.gate)
     const sentBefore = sentMessages.length
     const resolvePromise = runtime.resolveP2PApproval(
       pendingMidWake.approvalRequest!.id,
       'always_allow',
     )
     try {
-      await launchEntered
+      await launchGate.entered
       await runtime.updateProject('proj-c', { p2pEnabled: false })
     } finally {
       setRunGate(null)
-      releaseLaunch?.()
+      launchGate.release()
     }
 
     await expect(resolvePromise).rejects.toMatchObject({
@@ -474,15 +405,8 @@ describe('Cross-Project P2P Gateway security, multi-hop ask, and race regression
         statusCode: 403,
       })
 
-      let releaseLaunch!: () => void
-      const launchEntered = new Promise<void>((resolveEntered) => {
-        setRunGate(async () => {
-          resolveEntered()
-          await new Promise<void>((r) => {
-            releaseLaunch = r
-          })
-        })
-      })
+      const launchGate = createGateBarrier()
+      setRunGate(launchGate.gate)
       const askDisposeErr = runtime
         .sendP2PMessage({
           fromProjectSlug: 'proj-a',
@@ -498,14 +422,14 @@ describe('Cross-Project P2P Gateway security, multi-hop ask, and race regression
         )
       let disposePromise: Promise<void> | null = null
       try {
-        await launchEntered
+        await launchGate.entered
         // Kick off dispose while `launchMain` is still blocked on `runGate`,
         // then release the gate so `opTail` drains cleanly.
         disposePromise = runtime.dispose()
         await new Promise((r) => setTimeout(r, 15))
       } finally {
         setRunGate(null)
-        releaseLaunch?.()
+        launchGate.release()
       }
       await disposePromise
       expect(await askDisposeErr).toMatchObject({ code: 'disposed' })

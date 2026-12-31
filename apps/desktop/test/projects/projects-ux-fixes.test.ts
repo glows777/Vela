@@ -292,34 +292,27 @@ describe('Fix 1: ThreadDrilldown canonical Herdr pipeline (live & offline projec
     expect(html).toContain('px-4')
 
     // 5. ThreadDrilldown defaults to pure Messages stream and wraps HerdrTranscriptBody in Session mode
-    const drillMessagesHtml = renderToStaticMarkup(
-      createElement(ThreadDrilldown, {
-        projectSlug: 'vela-core',
-        thread,
-        todoSummary: null,
-        fullscreenOpen: false,
-        onBack: () => {},
-        onCloseOverview: () => {},
-        onOpenFullscreen: () => {},
-      }),
-    )
+    const noop = () => {}
+    const renderDrill = (initialViewMode?: 'messages' | 'session') =>
+      renderToStaticMarkup(
+        createElement(ThreadDrilldown, {
+          projectSlug: 'vela-core',
+          thread,
+          todoSummary: null,
+          fullscreenOpen: false,
+          ...(initialViewMode ? { initialViewMode } : {}),
+          onBack: noop,
+          onCloseOverview: noop,
+          onOpenFullscreen: noop,
+        }),
+      )
+    const drillMessagesHtml = renderDrill()
     expect(drillMessagesHtml).toContain(
       'data-project-message-stream="vela-core:th-agy-1"',
     )
     expect(drillMessagesHtml).not.toContain('feat/audit')
 
-    const drillSessionHtml = renderToStaticMarkup(
-      createElement(ThreadDrilldown, {
-        projectSlug: 'vela-core',
-        thread,
-        todoSummary: null,
-        fullscreenOpen: false,
-        initialViewMode: 'session',
-        onBack: () => {},
-        onCloseOverview: () => {},
-        onOpenFullscreen: () => {},
-      }),
-    )
+    const drillSessionHtml = renderDrill('session')
     expect(drillSessionHtml).toContain('data-conversation-scroll="true"')
     expect(drillSessionHtml).toContain('[--vela-fade-bg:var(--vela-paper)]')
     expect(drillSessionHtml).not.toContain('feat/audit')
@@ -473,6 +466,7 @@ describe('Fix 3: OverviewCard drag-resizable width clamping, persistence & overl
     installMockStorage({ [PROJECT_OVERVIEW_WIDTH_STORAGE_KEY]: '520' })
     installMockWindowWidth(1280)
     const project = makeProject()
+    const noop = () => {}
     const baseProps = {
       project,
       open: true,
@@ -483,12 +477,12 @@ describe('Fix 3: OverviewCard drag-resizable width clamping, persistence & overl
       terminalsByAddress: new Map(),
       todosByThreadId: {},
       worktreeMetaById: new Map(),
-      onTabChange: () => {},
-      onSelectThread: () => {},
-      onBackToThreads: () => {},
-      onOpenFullscreen: () => {},
-      onOpenNewThread: () => {},
-      onClose: () => {},
+      onTabChange: noop,
+      onSelectThread: noop,
+      onBackToThreads: noop,
+      onOpenFullscreen: noop,
+      onOpenNewThread: noop,
+      onClose: noop,
     }
 
     const desktopHtml = renderToStaticMarkup(
@@ -573,6 +567,7 @@ describe('Fix 4: Projects v2 Desktop motion & UI primitive alignment (app.md §3
 
   test('renderer/projects components render canonical motion markers without spin-class spinners', () => {
     const project = makeProject()
+    const noop = () => {}
     const overviewHtml = renderToStaticMarkup(
       createElement(OverviewCard, {
         project,
@@ -590,12 +585,12 @@ describe('Fix 4: Projects v2 Desktop motion & UI primitive alignment (app.md §3
           },
         },
         worktreeMetaById: new Map(),
-        onTabChange: () => {},
-        onSelectThread: () => {},
-        onBackToThreads: () => {},
-        onOpenFullscreen: () => {},
-        onOpenNewThread: () => {},
-        onClose: () => {},
+        onTabChange: noop,
+        onSelectThread: noop,
+        onBackToThreads: noop,
+        onOpenFullscreen: noop,
+        onOpenNewThread: noop,
+        onClose: noop,
       }),
     )
     expect(overviewHtml).toContain('data-overview-tab-indicator="true"')

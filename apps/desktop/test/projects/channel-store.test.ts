@@ -25,6 +25,7 @@ import type {
   ProjectMessage,
   ProjectMessageAuthor,
 } from '../../src/shared/projects.ts'
+import { cleanupTrackedTempDirs } from '../support/fixtures.ts'
 
 const scratchDirs: string[] = []
 
@@ -45,9 +46,7 @@ function makeHarness(nowRef?: { value: number }) {
 }
 
 afterEach(() => {
-  while (scratchDirs.length > 0) {
-    rmSync(scratchDirs.pop()!, { recursive: true, force: true })
-  }
+  cleanupTrackedTempDirs(scratchDirs)
 })
 
 describe('ProjectChannelStore', () => {

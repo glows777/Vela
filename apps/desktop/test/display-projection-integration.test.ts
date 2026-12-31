@@ -1,19 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { encodeOsc7599Frame } from '@glows777/vela/internal/shared/osc-7599'
-import {
-  type BridgeServerHandle,
-  createBridgeServer,
-} from '../src/bridge/server.ts'
+import { createBridgeServer } from '../src/bridge/server.ts'
 import { HerdrLiveStreamHub } from '../src/main/herdr/live-stream-hub.ts'
 import { encodePiCwd } from '../src/main/herdr/parsers/normalize.ts'
 import { HerdrTranscriptService } from '../src/main/herdr/transcript-service.ts'
@@ -45,44 +34,22 @@ import {
   makeTerminalRecord,
   waitFor,
 } from './herdr-fake-core.ts'
-import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
+import {
+  createCleanupStack,
+  createTempDirTracker,
+  makeSnapshot as makeBaseSnapshot,
+  makeTerminal as makeBaseTerminal,
+  makeHerdrExecResult,
+} from './support/fixtures.ts'
 
-const activeServices: HerdrTranscriptService[] = []
-const activeHubs: HerdrLiveStreamHub[] = []
-const activeBridges: BridgeServerHandle[] = []
-const activeCores: FakeHerdrCore[] = []
-const activeSockets: WebSocket[] = []
-const tempDirs: string[] = []
-
-function makeTempDir(prefix: string): string {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
-  tempDirs.push(dir)
-  return dir
-}
+const cleanups = createCleanupStack()
+const dirs = createTempDirTracker()
+const makeTempDir = (prefix: string) =>
+  dirs.makeTempDir(prefix, { realpath: true })
 
 afterEach(async () => {
-  for (const ws of activeSockets.splice(0)) {
-    try {
-      ws.close()
-    } catch {
-      // Ignore already closed sockets.
-    }
-  }
-  for (const bridge of activeBridges.splice(0)) {
-    await bridge.dispose()
-  }
-  for (const core of activeCores.splice(0)) {
-    await core.close()
-  }
-  for (const hub of activeHubs.splice(0)) {
-    hub.dispose()
-  }
-  for (const svc of activeServices.splice(0)) {
-    svc.dispose()
-  }
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true })
-  }
+  await cleanups.flush()
+  dirs.cleanup()
 })
 
 function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
@@ -111,6 +78,37 @@ function makeTerminal(overrides: Partial<HerdrTerminal> = {}): HerdrTerminal {
 
 describe('Projects v2 project_inline tokens and structured cards', () => {
   test('parses [[thread:<id>]] outside fences, holds back partial streaming tokens, and parses proposal/P2P cards', () => {
+    const proposePayload = {
+      proposalId: 'prop-1',
+      projectSlug: 'vela',
+      title: 'Start new threads',
+      status: 'pending' as const,
+      items: [
+        {
+          itemId: 'i-1',
+          title: 'Build H1 projector',
+          prompt: 'Implement display-projection',
+          engine: 'claude',
+          status: 'pending' as const,
+        },
+        {
+          itemId: 'i-2',
+          title: 'Wire iOS Swift tests',
+          prompt: 'Add Codable parity tests',
+          engine: 'codex',
+        },
+      ],
+    }
+    const p2pPayload = {
+      requestId: 'p2p-1',
+      fromProject: 'vela',
+      toProject: 'website',
+      mode: 'ask' as const,
+      messageBody: 'Ready to sync v0.15 docs?',
+      correlationId: 'corr-9',
+      hop: 1,
+      status: 'pending' as const,
+    }
     const md = [
       'Spawned [[thread:th-backend]] and [[thread:mbp/t9x|iOS Parity]] for parallel work.',
       'Inline code `[[thread:ignore-inline]]` and escaped \\[[thread:ignore-escaped]] stay prose.',
@@ -120,40 +118,11 @@ describe('Projects v2 project_inline tokens and structured cards', () => {
       '```',
       '',
       '```vela-project-propose',
-      JSON.stringify({
-        proposalId: 'prop-1',
-        projectSlug: 'vela',
-        title: 'Start new threads',
-        status: 'pending',
-        items: [
-          {
-            itemId: 'i-1',
-            title: 'Build H1 projector',
-            prompt: 'Implement display-projection',
-            engine: 'claude',
-            status: 'pending',
-          },
-          {
-            itemId: 'i-2',
-            title: 'Wire iOS Swift tests',
-            prompt: 'Add Codable parity tests',
-            engine: 'codex',
-          },
-        ],
-      }),
+      JSON.stringify(proposePayload),
       '```',
       '',
       '```vela-project-p2p',
-      JSON.stringify({
-        requestId: 'p2p-1',
-        fromProject: 'vela',
-        toProject: 'website',
-        mode: 'ask',
-        messageBody: 'Ready to sync v0.15 docs?',
-        correlationId: 'corr-9',
-        hop: 1,
-        status: 'pending',
-      }),
+      JSON.stringify(p2pPayload),
       '```',
     ].join('\n')
 
@@ -183,39 +152,8 @@ describe('Projects v2 project_inline tokens and structured cards', () => {
         label: 'iOS Parity',
         raw: '[[thread:mbp/t9x|iOS Parity]]',
       },
-      {
-        kind: 'propose_threads_card',
-        proposalId: 'prop-1',
-        projectSlug: 'vela',
-        title: 'Start new threads',
-        status: 'pending',
-        items: [
-          {
-            itemId: 'i-1',
-            title: 'Build H1 projector',
-            prompt: 'Implement display-projection',
-            engine: 'claude',
-            status: 'pending',
-          },
-          {
-            itemId: 'i-2',
-            title: 'Wire iOS Swift tests',
-            prompt: 'Add Codable parity tests',
-            engine: 'codex',
-          },
-        ],
-      },
-      {
-        kind: 'p2p_approval_card',
-        requestId: 'p2p-1',
-        fromProject: 'vela',
-        toProject: 'website',
-        mode: 'ask',
-        messageBody: 'Ready to sync v0.15 docs?',
-        correlationId: 'corr-9',
-        hop: 1,
-        status: 'pending',
-      },
+      { kind: 'propose_threads_card', ...proposePayload },
+      { kind: 'p2p_approval_card', ...p2pPayload },
     ])
 
     // Raw [[thread:th-backend]] must NOT leak into prose segments.
@@ -426,19 +364,11 @@ describe('Host HerdrTranscriptService, HerdrLiveStreamHub, and Bridge WS integra
         cwd: workspaceDir,
       },
     })
-    const snapshot: HerdrSnapshot = {
-      connection: 'connected',
+    const snapshot: HerdrSnapshot = makeBaseSnapshot([terminal], {
       socketPath: '/tmp/fake.sock',
       version: '0.1.23',
-      coreName: 'local',
       features: [],
-      terminals: [terminal],
-      machines: [],
-      docs: {},
-      templates: [],
-      herdrAppAvailable: false,
-      sessionTitles: {},
-    }
+    })
     const service = new HerdrTranscriptService({
       homeDir,
       client: {
@@ -449,22 +379,10 @@ describe('Host HerdrTranscriptService, HerdrLiveStreamHub, and Bridge WS integra
           const lines = text.split('\n').filter(Boolean).length
           return { text, first: 1, last: lines, lines }
         },
-        machineExec: async () => ({
-          stdout: '',
-          stderr: '',
-          stdoutBytes: new Uint8Array(),
-          stderrBytes: new Uint8Array(),
-          stdoutBase64: '',
-          stderrBase64: '',
-          code: 1,
-          signal: null,
-          truncated: false,
-          timed_out: false,
-          ms: 0,
-        }),
+        machineExec: async () => makeHerdrExecResult({ code: 1, ms: 0 }),
       },
     })
-    activeServices.push(service)
+    cleanups.track(() => service.dispose())
 
     const transcript = await service.getTranscript('t-pi-h1', false)
     const parsedState = HerdrTranscriptStateSchema.parse(transcript)
@@ -525,7 +443,7 @@ describe('Host HerdrTranscriptService, HerdrLiveStreamHub, and Bridge WS integra
       }),
       onPreview: (p) => previews.push(p),
     })
-    activeHubs.push(hub)
+    cleanups.track(() => hub.dispose())
     hub.sync('t-live')
     await waitFor(() => onDataHandler !== null, 2_000)
 
@@ -581,7 +499,7 @@ describe('Host HerdrTranscriptService, HerdrLiveStreamHub, and Bridge WS integra
       }),
     )
     await core.listen()
-    activeCores.push(core)
+    cleanups.track(() => core.close())
 
     const bridgeCfgDir = makeTempDir('vela-h1-bridge-')
     const bridge = await createBridgeServer({
@@ -594,7 +512,7 @@ describe('Host HerdrTranscriptService, HerdrLiveStreamHub, and Bridge WS integra
       isHerdrFrontmost: async () => false,
       notificationEnv: {},
     })
-    activeBridges.push(bridge)
+    cleanups.track(() => bridge.dispose())
     await waitFor(
       () => bridge.runtime.client.getSnapshot().connection === 'connected',
       3_000,
@@ -604,7 +522,13 @@ describe('Host HerdrTranscriptService, HerdrLiveStreamHub, and Bridge WS integra
     const ws = new WebSocket(wsUrl, {
       headers: { Authorization: `Bearer ${bridge.config.token}` },
     } as unknown as string[])
-    activeSockets.push(ws)
+    cleanups.track(() => {
+      try {
+        ws.close()
+      } catch {
+        // Ignore already closed sockets.
+      }
+    })
     await new Promise<void>((resolveOpen, rejectOpen) => {
       ws.addEventListener('open', () => resolveOpen(), { once: true })
       ws.addEventListener('error', (err) => rejectOpen(err), { once: true })
