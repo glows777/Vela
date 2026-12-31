@@ -606,4 +606,54 @@ struct ProjectsDisplaySegmentsTests {
         #expect(queue.isEmpty)
         #expect(queue.popNext() == nil)
     }
+
+    @Test("proposalSummaryText prefers explicit description, strips raw Markdown prompts before ## sections, and decodes optional description on wire models")
+    func proposalSummaryAndDescriptionParity() throws {
+        let rawEn = "Refresh `glows777/vela-website` (**velab.si**) copy for `desktop-v0.17.3`. ## Scope & Rules 1. Inspect `src/i18n/ui.ts`."
+        let strippedEn = ProjectsMessagesHelpers.stripProposalMarkdownToPlainExcerpt(rawEn)
+        #expect(strippedEn == "Refresh glows777/vela-website (velab.si) copy for desktop-v0.17.3.")
+        #expect(!strippedEn.contains("`"))
+        #expect(!strippedEn.contains("## Scope"))
+
+        let rawZh = "按 `/tmp/health-check-runbook.md` 做一次周度体检，覆盖 `v0.15–v0.17.3`。 ## 执行边界 - 只读核查。"
+        let strippedZh = ProjectsMessagesHelpers.stripProposalMarkdownToPlainExcerpt(rawZh)
+        #expect(strippedZh == "按 /tmp/health-check-runbook.md 做一次周度体检，覆盖 v0.15–v0.17.3。")
+
+        // Explicit description takes precedence over raw prompt
+        #expect(
+            ProjectsMessagesHelpers.proposalSummaryText(
+                description: "Clean one-line summary for human review.",
+                prompt: rawEn
+            ) == "Clean one-line summary for human review."
+        )
+        // Missing description falls back cleanly to stripped prompt excerpt
+        #expect(
+            ProjectsMessagesHelpers.proposalSummaryText(description: nil, prompt: rawEn) == strippedEn
+        )
+        #expect(ProjectsMessagesHelpers.proposalSummaryText(description: "   ", prompt: "   ") == nil)
+
+        // Wire model decodes optional description while remaining backward compatible when omitted
+        let json = """
+        [
+          {
+            "id": "pitem_1",
+            "title": "Website copy",
+            "description": "Refresh en/zh/ja copy",
+            "prompt": "Full brief",
+            "status": "pending"
+          },
+          {
+            "id": "pitem_2",
+            "title": "Legacy item",
+            "prompt": "Prompt only",
+            "status": "started",
+            "threadId": "thr_2"
+          }
+        ]
+        """
+        let decoded = try JSONDecoder().decode([ProjectThreadProposalItem].self, from: Data(json.utf8))
+        #expect(decoded.count == 2)
+        #expect(decoded[0].description == "Refresh en/zh/ja copy")
+        #expect(decoded[1].description == nil)
+    }
 }

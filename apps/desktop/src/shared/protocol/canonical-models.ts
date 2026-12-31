@@ -288,6 +288,7 @@ const CanonicalProjectThreadProposalItemSchema = z
   .object({
     itemId: z.string(),
     title: z.string(),
+    description: z.string().optional(),
     prompt: z.string(),
     engine: z.string().optional(),
     repoId: z.string().optional(),

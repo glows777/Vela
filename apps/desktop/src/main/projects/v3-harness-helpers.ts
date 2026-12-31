@@ -622,6 +622,7 @@ export function buildV3McpRuntimePorts(ctx: {
         input.projectSlug,
         input.proposals.map((item) => ({
           title: item.title,
+          description: item.description,
           prompt: item.prompt,
           quoteMessageId: input.quoteMessageId,
           repoId: item.repoId,

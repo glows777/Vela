@@ -224,21 +224,36 @@
   "projects.previousMains.desc": "Read-only archive of handed-off Main Coordinator sessions.",
   "projects.previousMains.empty": "No previous Main sessions yet.",
   "projects.previousMains.title": "Previous main sessions",
-  "projects.proposal.allStarted": "All threads started in Working",
-  "projects.proposal.autoWorktree": "Auto Worktree",
+  "projects.proposal.collapse": "Collapse",
+  "projects.proposal.collapseSummary": "Less",
+  "projects.proposal.copyFailed": "Could not copy prompt ({error}). Select and copy the text directly.",
+  "projects.proposal.copyPrompt": "Copy prompt",
+  "projects.proposal.copyUnavailable": "Clipboard is unavailable — select and copy the prompt text directly.",
+  "projects.proposal.details": "Details",
   "projects.proposal.dismiss": "Dismiss",
+  "projects.proposal.dismissAll": "Dismiss all",
   "projects.proposal.dismissAria": "Dismiss {title}",
+  "projects.proposal.expandSummary": "More",
   "projects.proposal.heading": "Start new threads",
   "projects.proposal.open": "Open",
   "projects.proposal.pendingCount": {
     "one": "{count} thread proposed",
     "other": "{count} threads proposed"
   },
+  "projects.proposal.prompt": "Prompt",
+  "projects.proposal.promptChars": "{count} chars",
+  "projects.proposal.retry": "Retry",
   "projects.proposal.start": "Start",
   "projects.proposal.startBatch": {
     "one": "Start {count} thread",
     "other": "Start {count} threads"
   },
+  "projects.proposal.startedBatch": {
+    "one": "Started {count} thread",
+    "other": "Started {count} threads"
+  },
+  "projects.proposal.startedProgress": "{started} / {total} started",
+  "projects.proposal.workerPrompt": "Worker prompt",
   "projects.remote.authRequired": "Authentication required for {host}. Token may have been rotated.",
   "projects.remote.connecting": "Connecting to {host}… Viewing cached read-only snapshot.",
   "projects.remote.disconnected": "{host} is offline — viewing cached read-only snapshot.",

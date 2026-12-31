@@ -108,6 +108,7 @@ function hydrateProposalFromSegment(
     items: inline.items.map((item) => ({
       id: item.itemId,
       title: item.title,
+      ...(item.description ? { description: item.description } : {}),
       prompt: item.prompt,
       ...(item.repoId ? { repoId: item.repoId } : {}),
       ...(item.branch ? { branchName: item.branch } : {}),

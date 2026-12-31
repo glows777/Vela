@@ -203,25 +203,28 @@ test('Slice E2 Electron E2E: empty Project -> batch proposal -> H1 inline pill -
     }, now)
     await page.locator('[data-project-thread-pill="th-1"]').waitFor()
 
-    // 4. Push `Start new threads` batch proposal -> launch 2-engine Threads -> Overview auto-expands
+    // 4. Push `Start new threads` batch proposal -> verify compact layout, prompt disclosure, and auto-collapse after Start all
     await page.evaluate((ts) => {
       window.__projectsE2E!.pushProposal('vela-core', {
         id: 'prop-e2',
         projectSlug: 'vela-core',
-        summary: 'Parallel 2-engine worker slices',
+        summary:
+          'Parallel 2-engine worker slices covering policy guard audit and regression test synchronization across isolated worktrees without touching active PR branches.',
         status: 'pending',
         items: [
           {
             id: 'pi-1',
             title: 'Auth Policy',
-            prompt: 'Audit policy guard',
+            prompt:
+              'Audit `policy-guard.ts` across **Vela Desktop** to verify fail-closed ACLs. ## Scope & Rules 1. Inspect every guard path and document findings in detail. 2. Run all unit tests before reporting.',
             engine: 'claude',
             status: 'pending',
           },
           {
             id: 'pi-2',
             title: 'Sync Tests',
-            prompt: 'Add regression suite',
+            description: 'Add regression coverage for sync edge cases.',
+            prompt: 'Add regression suite covering reconnect and retry loops.',
             engine: 'codex',
             status: 'pending',
           },
@@ -231,8 +234,64 @@ test('Slice E2 Electron E2E: empty Project -> batch proposal -> H1 inline pill -
       })
     }, now)
 
-    await page.locator('[data-propose-threads-card="prop-e2"]').waitFor()
+    const proposalCard = page.locator('[data-propose-threads-card="prop-e2"]')
+    await proposalCard.waitFor()
+    // Verify uncrushed single-line heading, clamped summary, and compact height (raw prompt hidden by default)
+    const pendingGeo = await proposalCard.evaluate((el) => {
+      const cardRect = el.getBoundingClientRect()
+      const heading = el.querySelector('header span')
+      const headingRect = heading?.getBoundingClientRect()
+      return {
+        cardHeight: Math.round(cardRect.height),
+        headingHeight: Math.round(headingRect?.height ?? 0),
+        text: el.textContent ?? '',
+      }
+    })
+    expect(pendingGeo.headingHeight).toBeGreaterThan(0)
+    expect(pendingGeo.headingHeight).toBeLessThanOrEqual(24)
+    expect(pendingGeo.cardHeight).toBeLessThan(320)
+    expect(pendingGeo.text).not.toContain('## Scope & Rules')
+    expect(pendingGeo.text).toContain(
+      'Add regression coverage for sync edge cases.',
+    )
+
+    // Verify on-demand Prompt disclosure toggle & fail-loudly clipboard error handling
+    await page.locator('[data-proposal-prompt-toggle="pi-1"]').click()
+    await page.locator('[data-proposal-prompt-body="pi-1"]').waitFor()
+    expect(
+      await page.locator('[data-proposal-prompt-body="pi-1"]').innerText(),
+    ).toContain('## Scope & Rules')
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        vela?: { copyMessageCode?: (text: string) => Promise<void> }
+      }
+      if (w.vela) {
+        w.vela.copyMessageCode = async () => {
+          throw new Error('Clipboard permission denied')
+        }
+      }
+    })
+    await page.locator('[data-proposal-prompt-copy="pi-1"]').click()
+    const copyAlert = proposalCard.locator('[role="alert"]')
+    await copyAlert.waitFor()
+    expect(await copyAlert.innerText()).toContain('Clipboard permission denied')
+    await page.locator('[data-proposal-prompt-toggle="pi-1"]').click()
+
     await page.locator('[data-proposal-start-all="prop-e2"]').click()
+
+    // Settled card auto-collapses into a compact single-line bar with Details expansion
+    const settledCard = page.locator(
+      '[data-propose-threads-card="prop-e2"][data-proposal-settled-compact="true"]',
+    )
+    await settledCard.waitFor()
+    const settledHeight = await settledCard.evaluate((el) =>
+      Math.round(el.getBoundingClientRect().height),
+    )
+    expect(settledHeight).toBeLessThan(88)
+    await page.locator('[data-proposal-toggle-details="prop-e2"]').click()
+    await page.locator('[data-proposal-item="pi-1"]').waitFor()
+    await page.locator('[data-proposal-toggle-details="prop-e2"]').click()
+    await settledCard.waitFor()
 
     // Overview auto-expands with 4-state groups and ZERO Welcome back greeting
     await page.locator('[data-project-overview="true"]').waitFor()

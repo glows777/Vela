@@ -433,4 +433,103 @@ describe('ProjectOrchestrator dual-mode propose/spawn and coalesced all-state wa
       'msg_proposal_default',
     ])
   })
+
+  test('dismissProposedThread and startProposedThread handle failed proposal items cleanly (single, bulk, and retry)', async () => {
+    const h = createOrchestratorHarness()
+    const proj = await h.store.createProject({
+      name: 'Failed Proposal Recovery',
+      repos: [{ id: 'r1', path: h.repo, machine: null, defaultBranch: 'main' }],
+    })
+    const prop = await h.orchestrator.proposeThreads(proj.slug, [
+      { id: 'fail-retry', title: 'Retryable Task', repoId: 'r1' },
+      { id: 'fail-dismiss', title: 'Dismissible Failed Task', repoId: 'r1' },
+      { id: 'fail-bulk', title: 'Bulk Dismissed Failed Task', repoId: 'r1' },
+    ])
+
+    // Fail all three launches by passing a non-existent baseRef override
+    for (const item of prop.items) {
+      await expect(
+        h.orchestrator.startProposedThread(proj.slug, prop.id, item.id, {
+          baseRef: 'refs/heads/does-not-exist-for-failure-test',
+          runSetupScript: false,
+        }),
+      ).rejects.toThrow()
+    }
+
+    const afterFailures = (await h.orchestrator.listProposals(proj.slug)).find(
+      (p) => p.id === prop.id,
+    )!
+    expect(afterFailures.items.every((i) => i.status === 'failed')).toBe(true)
+    expect(afterFailures.items.every((i) => Boolean(i.error))).toBe(true)
+
+    // Single-item dismissal removes a failed item and clears its error
+    const afterSingleDismiss = await h.orchestrator.dismissProposedThread(
+      proj.slug,
+      prop.id,
+      'fail-dismiss',
+    )
+    const dismissedItem = afterSingleDismiss.items.find(
+      (i) => i.id === 'fail-dismiss',
+    )!
+    expect(dismissedItem.status).toBe('dismissed')
+    expect(dismissedItem.error).toBeUndefined()
+    expect(dismissedItem.dismissedAt).toBeDefined()
+
+    // Retrying a failed item succeeds and clears its error
+    const retried = await h.orchestrator.startProposedThread(
+      proj.slug,
+      prop.id,
+      'fail-retry',
+      { runSetupScript: false },
+    )
+    cleanupCallbacks.push(async () => {
+      await h.worktreeService
+        .removeWorktree({
+          machine: null,
+          worktreePath: retried.launched.worktree.worktreePath,
+          deleteBranch: true,
+          force: true,
+        })
+        .catch(() => {})
+    })
+    expect(retried.item.status).toBe('started')
+    expect(retried.item.error).toBeUndefined()
+    expect(retried.item.threadId).toBe(retried.launched.thread.id)
+
+    // Bulk dismissal (itemId omitted) dismisses remaining failed items without touching started ones
+    const afterBulkDismiss = await h.orchestrator.dismissProposedThread(
+      proj.slug,
+      prop.id,
+    )
+    expect(
+      afterBulkDismiss.items.find((i) => i.id === 'fail-retry')?.status,
+    ).toBe('started')
+    const bulkItem = afterBulkDismiss.items.find((i) => i.id === 'fail-bulk')!
+    expect(bulkItem.status).toBe('dismissed')
+    expect(bulkItem.error).toBeUndefined()
+    expect(afterBulkDismiss.status).toBe('resolved')
+
+    // All-failed batch transitions to `dismissed` after bulk dismissal
+    const allFailProp = await h.orchestrator.proposeThreads(proj.slug, [
+      { id: 'only-fail', title: 'Only Failed', repoId: 'r1' },
+    ])
+    await expect(
+      h.orchestrator.startProposedThread(
+        proj.slug,
+        allFailProp.id,
+        'only-fail',
+        {
+          baseRef: 'refs/heads/does-not-exist-for-failure-test',
+          runSetupScript: false,
+        },
+      ),
+    ).rejects.toThrow()
+    const dismissedBatch = await h.orchestrator.dismissProposedThread(
+      proj.slug,
+      allFailProp.id,
+    )
+    expect(dismissedBatch.status).toBe('dismissed')
+    expect(dismissedBatch.items[0]?.status).toBe('dismissed')
+    expect(dismissedBatch.items[0]?.error).toBeUndefined()
+  })
 })

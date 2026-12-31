@@ -41,29 +41,64 @@ export const projectStyles = {
   threadPillWaiting: 'bg-need-soft text-accent-ink hover:bg-accent-soft',
   threadPillActive: 'shadow-[0_0_0_1.5px_var(--vela-ink)]',
 
-  // Start new threads batch proposal card
+  // Start new threads batch proposal card (Direction 1A: compact decision list + prompt disclosure + auto-collapsed settled strip)
   proposalCard:
     'rounded-[14px] bg-paper border border-hairline shadow-paper overflow-hidden my-2',
-  proposalHead:
-    'px-4 py-2.5 border-b border-b-hairline text-[12.5px] font-medium text-muted flex items-center justify-between gap-2',
-  proposalBody: 'px-4 pt-1.5 pb-3.5 flex flex-col gap-0.5',
+  proposalHead: 'px-3.5 py-2.5 border-b border-b-hairline flex flex-col gap-1',
+  proposalHeadTop: 'flex items-center justify-between gap-2 min-w-0',
+  proposalHeadLeft: 'inline-flex items-center gap-1.5 min-w-0',
+  proposalHeading:
+    'text-[12.5px] font-semibold text-ink tracking-[-0.005em] whitespace-nowrap flex-none',
+  proposalCountPill:
+    'inline-flex items-center justify-center h-[18px] min-w-[18px] px-1.5 rounded-full bg-fill-quiet text-muted font-mono text-[11px] font-semibold tabular-nums flex-none',
+  proposalHeadStatus:
+    'text-[11.5px] text-subtle whitespace-nowrap tabular-nums flex-none',
+  proposalSummaryWrap: 'flex items-baseline gap-1.5 min-w-0',
+  proposalSummary:
+    'm-0 flex-1 min-w-0 text-[12px] text-muted leading-[1.45] break-words',
+  proposalSummaryToggle:
+    'vela-tactile flex-none border-0 rounded-[4px] px-1 py-0 bg-transparent text-[11px] font-medium text-subtle cursor-default hover:bg-fill-quiet hover:text-ink',
+  proposalList: 'flex flex-col',
   proposalRow:
-    'flex items-start gap-2.5 py-2 border-b border-b-hairline last:border-b-0',
+    'px-3.5 py-2.5 border-b border-b-hairline last:border-b-0 flex flex-col gap-1.5',
+  proposalRowMain: 'flex items-start gap-2.5 min-w-0',
   proposalIcon: 'mt-0.5 text-subtle flex-none',
-  proposalInfo: 'flex-1 min-w-0',
-  proposalTitle: 'text-[14px] font-semibold text-ink tracking-[-0.01em]',
-  proposalDesc: 'mt-0.5 text-[13px] text-muted leading-[1.45]',
+  proposalInfo: 'flex-1 min-w-0 flex flex-col gap-0.5',
+  proposalTitle:
+    'text-[13.5px] font-semibold text-ink tracking-[-0.01em] leading-[1.35] line-clamp-2',
+  proposalDesc: 'text-[12.5px] text-muted leading-[1.4] truncate',
   proposalMeta:
-    'mt-1.5 inline-flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-subtle',
+    'mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-subtle min-w-0',
+  proposalBranch: 'max-w-[260px] truncate',
+  proposalPromptChip:
+    'vela-tactile inline-flex items-center gap-0.5 h-[19px] px-1.5 border border-hairline rounded-[5px] bg-surface-subtle text-muted font-sans text-[11px] font-medium cursor-default hover:bg-fill-quiet hover:text-ink hover:border-paper-edge data-[open=true]:bg-fill-quiet data-[open=true]:text-ink data-[open=true]:border-paper-edge',
+  proposalPromptDrawer:
+    'ml-[25px] mt-1 rounded-[9px] bg-surface-subtle border border-hairline overflow-hidden',
+  proposalPromptDrawerHead:
+    'flex items-center justify-between gap-2 px-2.5 py-1.5 border-b border-b-hairline font-mono text-[10.5px] text-subtle',
+  proposalPromptCopyBtn:
+    'vela-tactile inline-flex items-center justify-center size-[20px] p-0 border-0 rounded-[5px] bg-transparent text-subtle cursor-default hover:bg-fill-quiet hover:text-ink',
+  proposalPromptText:
+    'max-h-[200px] overflow-y-auto px-2.5 py-2 text-[12px] leading-[1.55] text-muted whitespace-pre-wrap break-words selectable',
   proposalActions: 'flex items-center gap-1 flex-none',
+  proposalOpenBtn:
+    'vela-tactile inline-flex items-center justify-center gap-1.5 h-[26px] px-2.5 border border-hairline rounded-[8px] bg-surface-subtle text-ink text-[12px] font-medium cursor-default hover:bg-fill-quiet hover:border-paper-edge',
   proposalFooter:
-    'pt-2.5 mt-0.5 border-t border-t-hairline flex items-center justify-between gap-2.5 flex-wrap',
+    'px-3.5 py-2 border-t border-t-hairline bg-surface-subtle flex items-center justify-between gap-2.5 flex-wrap',
+  proposalQuietBtn:
+    'vela-tactile inline-flex items-center justify-center gap-1 h-[26px] px-2 border-0 rounded-[7px] bg-transparent text-subtle text-[12px] font-medium whitespace-nowrap cursor-default hover:bg-fill-quiet hover:text-ink disabled:opacity-45',
+  proposalSettledBar:
+    'px-3.5 py-2 flex items-center justify-between gap-2 flex-wrap',
+  proposalSettledLeft: 'flex items-center gap-2 min-w-0 flex-wrap flex-1',
+  proposalSettledChips: 'inline-flex items-center gap-1.5 flex-wrap min-w-0',
+  proposalSettledChip:
+    'vela-tactile inline-flex items-center gap-1.5 h-[23px] max-w-[210px] pl-[7px] pr-2 border-0 rounded-[6px] bg-fill-quiet text-ink text-[12px] font-medium cursor-default hover:bg-surface-active',
   proposalDoneNote:
-    'text-[12.5px] text-done font-medium inline-flex items-center gap-1.5',
+    'text-[12.5px] text-done font-semibold whitespace-nowrap inline-flex items-center gap-1.5 flex-none',
   btnOutline:
-    'vela-tactile inline-flex items-center justify-center gap-1.5 h-[28px] px-[11px] border border-paper-edge rounded-[8px] bg-paper text-ink text-[12.5px] font-medium cursor-default hover:bg-fill-quiet disabled:opacity-45',
+    'vela-tactile inline-flex items-center justify-center gap-1.5 h-[27px] px-2.5 border border-paper-edge rounded-[8px] bg-paper text-ink text-[12px] font-medium cursor-default hover:bg-fill-quiet disabled:opacity-45',
   btnPrimary:
-    'vela-tactile inline-flex items-center justify-center gap-1.5 h-[32px] px-3.5 border-0 rounded-[9px] bg-button text-on-button text-[13px] font-semibold cursor-default hover:bg-button-hover disabled:opacity-45',
+    'vela-tactile inline-flex items-center justify-center gap-1.5 h-[30px] px-3.5 border-0 rounded-[8.5px] bg-button text-on-button text-[12.5px] font-semibold cursor-default hover:bg-button-hover disabled:opacity-45',
   btnGhostDanger:
     'vela-tactile inline-flex items-center justify-center gap-1 h-[30px] px-[11px] border-0 rounded-[8px] bg-transparent text-muted text-[12.5px] font-medium cursor-default hover:bg-accent-soft hover:text-accent-ink disabled:opacity-45',
 

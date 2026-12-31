@@ -318,6 +318,7 @@ public extension GeneratedProtocol {
     struct CanonicalProjectThreadProposalItem: Codable, Sendable, Equatable {
         public var itemId: String
         public var title: String
+        public var description: String?
         public var prompt: String
         public var engine: String?
         public var repoId: String?
@@ -328,6 +329,7 @@ public extension GeneratedProtocol {
         public init(
             itemId: String,
             title: String,
+            description: String? = nil,
             prompt: String,
             engine: String? = nil,
             repoId: String? = nil,
@@ -337,6 +339,7 @@ public extension GeneratedProtocol {
         ) {
             self.itemId = itemId
             self.title = title
+            self.description = description
             self.prompt = prompt
             self.engine = engine
             self.repoId = repoId
