@@ -15,6 +15,10 @@ import {
   type ProjectSubscriptionSummary,
 } from '../../shared/projects.ts'
 import { BridgeRpcError } from '../../shared/protocol/methods.ts'
+import {
+  type BlockedWakeRecoveryManager,
+  maybeRecordStartupBlockedWake,
+} from './blocked-wake-recovery.ts'
 import type { ProjectChannelStore } from './channel-store.ts'
 import type {
   ProjectEventWatcher,
@@ -51,11 +55,12 @@ import { projectTurnStateLocation } from './session-bundle.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import type { ProjectStore } from './store.ts'
 import { openWakeTurnStateLocked } from './turn-status.ts'
+import type { ProjectWakeScheduler } from './wake-scheduler.ts'
 import type {
   ProjectWakePacket,
-  ProjectWakeScheduler,
   ProjectWakeTarget,
-} from './wake-scheduler.ts'
+  QueuedWakeItem,
+} from './wake-scheduler-helpers.ts'
 
 export async function deliverProjectWakePacket(params: {
   packet: ProjectWakePacket
@@ -70,6 +75,7 @@ export async function deliverProjectWakePacket(params: {
   ) => Promise<LaunchMainResult>
   onThreadWakeAttempt: (slug: string, threadId: string) => void
   onWakeSendDispatched?: () => void
+  blockedWakeRecovery?: BlockedWakeRecoveryManager
   now: () => number
 }): Promise<{
   terminalAddress: string
@@ -133,6 +139,7 @@ export async function deliverProjectWakePacket(params: {
   }
 
   const uploadedPaths: string[] = []
+  const uploadedPathsByItem = new Map<QueuedWakeItem, string[]>()
   if (packet.reason !== 'turn_unclosed_nudge') {
     for (const item of packet.items) {
       const pendingAttachments = item.attachments
@@ -143,6 +150,7 @@ export async function deliverProjectWakePacket(params: {
         )
       }
       const itemUploads: Array<{ label: string; path: string }> = []
+      const itemPaths: string[] = []
       for (const att of pendingAttachments) {
         const uploaded = await herdr.client.put(
           targetAddress,
@@ -150,8 +158,10 @@ export async function deliverProjectWakePacket(params: {
           att.dataBase64,
         )
         uploadedPaths.push(uploaded.path)
+        itemPaths.push(uploaded.path)
         itemUploads.push({ label: att.name, path: uploaded.path })
       }
+      if (itemPaths.length > 0) uploadedPathsByItem.set(item, itemPaths)
       item.attachments = undefined
       if (item.messageId && params.channelStore && itemUploads.length > 0) {
         const targetId =
@@ -187,7 +197,8 @@ export async function deliverProjectWakePacket(params: {
     wakeId: packet.wakeId,
     now: params.now,
   })
-  let res: Awaited<ReturnType<typeof deliverViaProjectHerdrHost>>
+  let res: Awaited<ReturnType<typeof deliverViaProjectHerdrHost>> | undefined
+  let caught: unknown
   try {
     res = await deliverViaProjectHerdrHost(herdr, {
       address: targetAddress,
@@ -205,13 +216,26 @@ export async function deliverProjectWakePacket(params: {
       touchActivity: false,
     })
   } catch (error) {
-    await turnState.rollback()
-    throw error
+    caught = error
   }
-  if (!res.ok) {
+  if (caught !== undefined || !res || !res.ok) {
     await turnState.rollback()
-    throw res.error
+    const failedRes = res && !res.ok ? res : undefined
+    const err = caught !== undefined ? caught : failedRes!.error
+    await maybeRecordStartupBlockedWake({
+      recovery: params.blockedWakeRecovery,
+      herdr,
+      packet,
+      terminalAddress: targetAddress,
+      targetTerminal,
+      cause: err,
+      ...(failedRes ? { deliveryResult: failedRes } : {}),
+      uploadedPathsByItem,
+      now: params.now,
+    })
+    throw err
   }
+  params.blockedWakeRecovery?.cancelTarget(packet.projectSlug, packet.target)
   sleepPolicy.touchActivity(targetAddress)
   const latestTerm = herdr.client
     .getSnapshot()

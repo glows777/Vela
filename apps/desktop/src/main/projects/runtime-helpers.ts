@@ -32,6 +32,7 @@ import {
 } from '../herdr/terminal-lifecycle/index.ts'
 import type { HerdrTranscriptService } from '../herdr/transcript-service.ts'
 import type { GitWorktreeService } from '../herdr/worktree-service.ts'
+import type { BlockedWakeRecoveryOptions } from './blocked-wake-recovery.ts'
 import type { ProjectEventWatcherOptions } from './event-watcher.ts'
 import type { HandoffMainResult } from './handoff.ts'
 import type {
@@ -109,6 +110,7 @@ export type ProjectV3HarnessOptions = {
     awayThresholdMs?: number
     recentWindowMs?: number
   }
+  blockedWakeRecovery?: BlockedWakeRecoveryOptions
 }
 
 export type ProjectHarnessCallbacks = {

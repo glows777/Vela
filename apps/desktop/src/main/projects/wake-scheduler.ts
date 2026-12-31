@@ -60,7 +60,7 @@ export class ProjectWakeScheduler {
     this.holdMgr = new ProjectWakeHoldManager({
       cfg: this.cfg,
       isDisposed: () => this.disposed,
-      isCoordinatorInFlight: (slug) => this.isCoordinatorInFlight(slug),
+      isCoordinatorInFlight: (slug) => Boolean(this.coordSlot(slug)?.inFlight),
       getCoordSlot: (slug) => this.coordSlot(slug),
       enqueueCoordinatorWake: (slug, reason, nowMs) =>
         this.enqueueWake(slug, H.COORDINATOR_TARGET, {
@@ -96,10 +96,6 @@ export class ProjectWakeScheduler {
 
   private coordSlot(slug: string): H.SessionWakeSlot | undefined {
     return this.slots.get(H.sessionSlotKey(slug, H.COORDINATOR_TARGET))
-  }
-
-  private isCoordinatorInFlight(slug: string): boolean {
-    return Boolean(this.coordSlot(slug)?.inFlight)
   }
 
   private isSlotAlive(slot: H.SessionWakeSlot): boolean {
@@ -154,38 +150,37 @@ export class ProjectWakeScheduler {
     return this.turnTracker.get(projectSlug, target)
   }
 
-  getInFlightWake(
-    projectSlug: string,
-    target: H.ProjectWakeTarget,
-  ): {
-    wakeId: string
-    reason: ProjectWakeReason
-    delivered: boolean
-    turnClosed: boolean
-    nudgeCount: number
-  } | null {
+  getInFlightWake(projectSlug: string, target: H.ProjectWakeTarget) {
     const active = this.slots.get(
       H.sessionSlotKey(projectSlug, target),
     )?.inFlight
-    return active
-      ? {
-          wakeId: active.wakeId,
-          reason: active.reason,
-          delivered: active.delivered,
-          turnClosed: active.turnClosed,
-          nudgeCount: active.nudgeCount,
-        }
-      : null
+    if (!active) return null
+    return {
+      wakeId: active.wakeId,
+      reason: active.reason,
+      delivered: active.delivered,
+      turnClosed: active.turnClosed,
+      nudgeCount: active.nudgeCount,
+    }
+  }
+
+  isTargetBusy(projectSlug: string, target: H.ProjectWakeTarget): boolean {
+    const slot = this.slots.get(H.sessionSlotKey(projectSlug, target))
+    return Boolean(
+      slot &&
+        (slot.inFlight !== null || slot.draining || slot.pending.length > 0),
+    )
   }
 
   async enqueueWake(
     projectSlug: string,
     target: H.ProjectWakeTarget,
-    item: H.QueuedWakeItem,
+    item: H.QueuedWakeItem | readonly H.QueuedWakeItem[],
   ): Promise<void> {
     this.assertUsable()
     const slot = this.slotFor(projectSlug, target)
-    slot.pending.push(item)
+    if (Array.isArray(item)) slot.pending.push(...item)
+    else slot.pending.push(item as H.QueuedWakeItem)
     await this.drainSlot(slot)
   }
 
