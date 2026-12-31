@@ -35,7 +35,11 @@ import type { WorkspaceGitStatus } from '../../src/shared/workspace-inspector.ts
 
 export type ProjectsE2EHarness = {
   emitProjectEvent: (event: ProjectsBridgeEvent) => void
-  pushProposal: (slug: string, proposal: ProjectThreadProposal) => void
+  pushProposal: (
+    slug: string,
+    proposal: ProjectThreadProposal,
+    opts?: { unanchored?: boolean },
+  ) => void
   pushP2PApproval: (slug: string, req: P2PApprovalRequest) => void
   pushThread: (
     slug: string,
@@ -947,8 +951,69 @@ export function installProjectsE2EBridge({
   } as DesktopBridge
   window.__projectsE2E = {
     emitProjectEvent,
-    pushProposal: (slug, proposal) => {
+    pushProposal: (slug, proposal, opts) => {
       pushTo(proposalsBySlug, slug, proposal)
+      if (!opts?.unanchored) {
+        const key = `${slug}:channel`
+        const list = messagesByKey.get(key) ?? []
+        const msgId = `msg-prop-${++msgSeq}`
+        const anchorMsg: ProjectMessage = {
+          id: msgId,
+          projectSlug: slug,
+          target: 'channel',
+          author: { kind: 'coordinator' },
+          content: '',
+          proposalId: proposal.id,
+          timestamp: proposal.createdAt || nowMs + msgSeq,
+          displaySegments: [
+            {
+              kind: 'project_inline',
+              id: `proj-msg:${msgId}:proj:0`,
+              inline: {
+                kind: 'propose_threads_card',
+                proposalId: proposal.id,
+                projectSlug: proposal.projectSlug,
+                ...(proposal.summary ? { title: proposal.summary } : {}),
+                status:
+                  proposal.status === 'dismissed'
+                    ? 'dismissed'
+                    : proposal.status === 'resolved'
+                      ? 'started'
+                      : 'pending',
+                items: proposal.items.map((item) => ({
+                  itemId: item.id,
+                  title: item.title,
+                  ...(item.description
+                    ? { description: item.description }
+                    : {}),
+                  prompt: item.prompt ?? '',
+                  ...(typeof item.engine === 'string'
+                    ? { engine: item.engine }
+                    : item.engine?.engine
+                      ? { engine: item.engine.engine }
+                      : {}),
+                  ...(item.branchName ? { branch: item.branchName } : {}),
+                  status:
+                    item.status === 'started'
+                      ? 'started'
+                      : item.status === 'pending'
+                        ? 'pending'
+                        : 'dismissed',
+                  ...(item.threadId ? { threadId: item.threadId } : {}),
+                })),
+              },
+            },
+          ],
+        }
+        list.push(anchorMsg)
+        messagesByKey.set(key, list)
+        emitProjectEvent({
+          type: 'project_message_appended',
+          projectSlug: slug,
+          target: 'channel',
+          message: structuredClone(anchorMsg),
+        })
+      }
       emitProjectEvent({
         type: 'proposal_created',
         proposal: structuredClone(proposal),

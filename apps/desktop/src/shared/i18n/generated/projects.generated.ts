@@ -71,19 +71,22 @@ export type SimpleMessageKey =
   | "projects.p2pDialog.modeLabel" | "projects.p2pDialog.modeNotify"
   | "projects.p2pDialog.sendButton" | "projects.p2pDialog.targetLabel" | "projects.p2pDialog.title"
   | "projects.previousMains.desc" | "projects.previousMains.empty" | "projects.previousMains.title"
-  | "projects.proposal.allStarted" | "projects.proposal.autoWorktree" | "projects.proposal.dismiss"
-  | "projects.proposal.heading" | "projects.proposal.open" | "projects.proposal.start"
-  | "projects.remote.noProjectsOnHost" | "projects.remote.openSettings"
-  | "projects.remote.statusAuthRequired" | "projects.remote.statusConnected"
-  | "projects.remote.statusConnecting" | "projects.remote.statusOffline"
-  | "projects.remote.statusReconnecting" | "projects.rename.fieldLabel" | "projects.rename.title"
-  | "projects.routines.addButton" | "projects.routines.cronExprLabel"
-  | "projects.routines.cronExprPlaceholder" | "projects.routines.cronPresetDaily"
-  | "projects.routines.cronPresetHourly" | "projects.routines.cronPresetWeekdays"
-  | "projects.routines.cronPresetWeekly" | "projects.routines.cronTzLabel"
-  | "projects.routines.cronTzPlaceholder" | "projects.routines.dialogDesc"
-  | "projects.routines.disabled" | "projects.routines.editTitle" | "projects.routines.empty"
-  | "projects.routines.emptyGroup" | "projects.routines.enabledLabel"
+  | "projects.proposal.collapse" | "projects.proposal.collapseSummary"
+  | "projects.proposal.copyPrompt" | "projects.proposal.copyUnavailable"
+  | "projects.proposal.details" | "projects.proposal.dismiss" | "projects.proposal.dismissAll"
+  | "projects.proposal.expandSummary" | "projects.proposal.heading" | "projects.proposal.open"
+  | "projects.proposal.prompt" | "projects.proposal.retry" | "projects.proposal.start"
+  | "projects.proposal.workerPrompt" | "projects.remote.noProjectsOnHost"
+  | "projects.remote.openSettings" | "projects.remote.statusAuthRequired"
+  | "projects.remote.statusConnected" | "projects.remote.statusConnecting"
+  | "projects.remote.statusOffline" | "projects.remote.statusReconnecting"
+  | "projects.rename.fieldLabel" | "projects.rename.title" | "projects.routines.addButton"
+  | "projects.routines.cronExprLabel" | "projects.routines.cronExprPlaceholder"
+  | "projects.routines.cronPresetDaily" | "projects.routines.cronPresetHourly"
+  | "projects.routines.cronPresetWeekdays" | "projects.routines.cronPresetWeekly"
+  | "projects.routines.cronTzLabel" | "projects.routines.cronTzPlaceholder"
+  | "projects.routines.dialogDesc" | "projects.routines.disabled" | "projects.routines.editTitle"
+  | "projects.routines.empty" | "projects.routines.emptyGroup" | "projects.routines.enabledLabel"
   | "projects.routines.engineDefault" | "projects.routines.engineLabel"
   | "projects.routines.globalMeta" | "projects.routines.heading"
   | "projects.routines.heroMetaNoProjects" | "projects.routines.heroNoProjects"
@@ -222,9 +225,13 @@ export interface ParameterizedMessageParams {
   readonly "projects.p2p.settledOnce": { readonly target: string | number }
   readonly "projects.p2pDialog.desc": { readonly name: string | number }
   readonly "projects.pill.openInOverview": { readonly title: string | number }
+  readonly "projects.proposal.copyFailed": { readonly error: string | number }
   readonly "projects.proposal.dismissAria": { readonly title: string | number }
   readonly "projects.proposal.pendingCount": { readonly count: number }
+  readonly "projects.proposal.promptChars": { readonly count: string | number }
   readonly "projects.proposal.startBatch": { readonly count: number }
+  readonly "projects.proposal.startedBatch": { readonly count: number }
+  readonly "projects.proposal.startedProgress": { readonly started: string | number; readonly total: string | number }
   readonly "projects.remote.authRequired": { readonly host: string | number }
   readonly "projects.remote.connecting": { readonly host: string | number }
   readonly "projects.remote.disconnected": { readonly host: string | number }

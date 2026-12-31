@@ -37,12 +37,14 @@ import { ThreadDrilldown } from '../../src/renderer/projects/thread-drilldown.ts
 import { projectMarkdownDisplaySegments } from '../../src/shared/display-projection/projector.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../src/shared/herdr.ts'
 import {
+  formatProposalItemSummary,
   type P2PApprovalRequest,
   PROJECT_LABEL_KEY,
   type ProjectRecord,
   type ProjectThreadProposal,
   type ProjectThreadRef,
   type ProjectThreadTodoSummary,
+  stripMarkdownToPlainExcerpt,
 } from '../../src/shared/projects.ts'
 import type {
   ProjectsBridge,
@@ -653,7 +655,7 @@ describe('Projects v2 UI components & anti-regression redlines (en + zh-Hans)', 
     expect(settledHtml).toContain('data-p2p-status="always_allowed"')
     expect(settledHtml).not.toContain('data-p2p-decision')
 
-    // Standalone proposal card renders all-started calm note
+    // Standalone proposal card auto-collapses into a compact single-line settled strip when all items are started
     const startedProposalHtml = renderToStaticMarkup(
       createElement(ProposeThreadsCard, {
         proposal: {
@@ -672,7 +674,101 @@ describe('Projects v2 UI components & anti-regression redlines (en + zh-Hans)', 
         onOpenThread: () => {},
       }),
     )
-    expect(startedProposalHtml).toContain('All threads started in Working')
+    expect(startedProposalHtml).toContain(
+      'data-proposal-settled-compact="true"',
+    )
+    expect(startedProposalHtml).toContain('Started 2 threads')
+    expect(startedProposalHtml).toContain('data-proposal-open="th-item-1"')
+    expect(startedProposalHtml).toContain(
+      'data-proposal-toggle-details="prop-1"',
+    )
+    expect(startedProposalHtml).not.toContain('data-proposal-prompt-body')
+  })
+
+  test('formatProposalItemSummary & ProposeThreadsCard compact raw prompts, clamp long summaries, and disclose prompts on demand', () => {
+    // Strips fenced code, inline backticks, bold, and stops before `##` sections
+    const rawPrompt =
+      'Refresh `glows777/vela-website` (**velab.si**) copy to align with `desktop-v0.17.3`. ## Scope & Rules 1. Inspect `src/i18n/ui.ts` and never use retired branding.'
+    const excerpt = stripMarkdownToPlainExcerpt(rawPrompt)
+    expect(excerpt).toBe(
+      'Refresh glows777/vela-website (velab.si) copy to align with desktop-v0.17.3.',
+    )
+    expect(excerpt).not.toContain('## Scope')
+    expect(excerpt).not.toContain('`')
+
+    // Prefers explicit human-facing description over raw worker prompt
+    expect(
+      formatProposalItemSummary({
+        description: 'Refresh tri-lingual site copy and anatomy pin.',
+        prompt: rawPrompt,
+      }),
+    ).toBe('Refresh tri-lingual site copy and anatomy pin.')
+
+    // Gracefully falls back to cleaned prompt excerpt when description is absent
+    expect(formatProposalItemSummary({ prompt: rawPrompt })).toBe(excerpt)
+
+    const longSummary =
+      'Zero-conflict next-wave tracks ready to run in parallel alongside active PRs (#1395/#1397/#1398) and the 3 active threads covering website refresh and overdue health checks.'
+    const compactProposal: ProjectThreadProposal = {
+      id: 'prop-compact',
+      projectSlug: 'vela-core',
+      summary: longSummary,
+      status: 'pending',
+      createdAt: 1,
+      updatedAt: 1,
+      items: [
+        {
+          id: 'c1',
+          title: 'Website copy refresh',
+          prompt: rawPrompt,
+          engine: { engine: 'agy' },
+          branchName: 'docs/refresh-projects-v3-copy',
+          status: 'pending',
+        },
+        {
+          id: 'c2',
+          title: 'Weekly health check',
+          description: 'Read-only metrics and journey audit for 2026-12-31.',
+          prompt: 'Run the full runbook and report findings.',
+          engine: { engine: 'claude' },
+          status: 'failed',
+          error: 'Worktree branch already exists',
+        },
+      ],
+    }
+
+    const html = renderToStaticMarkup(
+      createElement(ProposeThreadsCard, {
+        proposal: compactProposal,
+        defaultEngine: 'codex',
+        onStartItem: async () => {},
+        onDismissItem: async () => {},
+        onStartAll: async () => {},
+        onOpenThread: () => {},
+      }),
+    )
+
+    // Summary clamps to 1 line with an explicit toggle button and never forces mono prose
+    expect(html).toContain('data-proposal-summary="true"')
+    expect(html).toContain('line-clamp-1')
+    expect(html).toContain('data-proposal-summary-toggle="prop-compact"')
+    // Item 1 shows cleaned 1-line excerpt, NOT the raw `## Scope & Rules` wall
+    expect(html).toContain('data-proposal-item-summary="c1"')
+    expect(html).toContain(excerpt)
+    expect(html).not.toContain('## Scope &amp; Rules')
+    // Item 2 prefers explicit description and offers Retry on failed status
+    expect(html).toContain(
+      'Read-only metrics and journey audit for 2026-12-31.',
+    )
+    expect(html).toContain('Retry')
+    expect(html).toContain('Worktree branch already exists')
+    // Prompt disclosure chips exist, while prompt drawers stay collapsed by default
+    expect(html).toContain('data-proposal-prompt-toggle="c1"')
+    expect(html).toContain('data-proposal-prompt-toggle="c2"')
+    expect(html).not.toContain('data-proposal-prompt-body="c1"')
+    // Footer exposes both Dismiss all and Start 1 thread
+    expect(html).toContain('data-proposal-dismiss-all="prop-compact"')
+    expect(html).toContain('Start 1 thread')
   })
 
   test('resolveProjectSidebarStatusMark unifies priority (blocked > working > thinking > idle) via shared statusMarkOf and suppresses stuck done marks', () => {

@@ -228,6 +228,7 @@ function parseProposalItem(
   const prompt = nonEmptyString(rec.prompt)
   if (!title || !prompt) return null
   const itemId = nonEmptyString(rec.itemId ?? rec.id) ?? `item-${idx + 1}`
+  const description = nonEmptyString(rec.description)
   const engine = nonEmptyString(rec.engine)
   const repoId = nonEmptyString(rec.repoId)
   const branch = nonEmptyString(rec.branch)
@@ -243,6 +244,7 @@ function parseProposalItem(
   return {
     itemId,
     title,
+    ...(description ? { description } : {}),
     prompt,
     ...(engine ? { engine } : {}),
     ...(repoId ? { repoId } : {}),

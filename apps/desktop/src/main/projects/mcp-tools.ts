@@ -10,6 +10,7 @@ import {
   LIBRARY_MIN_READ_CHUNK_BYTES,
   P2P_MAX_BODY_CHARS,
   P2P_MAX_HOPS,
+  PROJECT_PROPOSAL_ITEM_DESCRIPTION_MAX_CHARS,
   type ProjectAttachedOutput,
   type ProjectEngineId,
   type ProjectMessage,
@@ -78,6 +79,7 @@ export type McpProposeThreadsRequest = {
   quoteMessageId?: string
   proposals: Array<{
     title: string
+    description?: string
     prompt?: string
     repoId?: string
     machine?: string | null
@@ -131,6 +133,15 @@ const PR_EVENT_ENUM = z.enum(PR_ACTIVITY_EVENT_KINDS)
 const PROPOSAL_ITEM_SCHEMA = z
   .object({
     title: z.string().trim().min(1).max(240),
+    description: z
+      .string()
+      .trim()
+      .min(1)
+      .max(PROJECT_PROPOSAL_ITEM_DESCRIPTION_MAX_CHARS)
+      .optional()
+      .describe(
+        'Concise one-line plain-text summary shown to the person on the proposal card; keep detailed worker instructions in prompt.',
+      ),
     prompt: z.string().trim().min(1).max(32_000).optional(),
     repo_id: z.string().trim().min(1).max(128).optional(),
     machine: z.string().trim().min(1).max(128).nullable().optional(),
@@ -200,7 +211,14 @@ export const MCP_TOOL_SCHEMAS = {
     .strict(),
   propose_threads: z
     .object({
-      summary: z.string().trim().max(4000).optional(),
+      summary: z
+        .string()
+        .trim()
+        .max(4000)
+        .optional()
+        .describe(
+          'Short one-line heading summarizing this batch of proposed threads.',
+        ),
       quote_message_id: z.string().trim().min(1).max(128).optional(),
       proposals: z.array(PROPOSAL_ITEM_SCHEMA).min(1).max(16),
     })

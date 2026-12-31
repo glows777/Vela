@@ -58,6 +58,7 @@ export type CanonicalProjectThreadProposalItemStatus =
 export type CanonicalProjectThreadProposalItem = {
   itemId: string
   title: string
+  description?: string
   prompt: string
   engine?: string
   repoId?: string

@@ -47,6 +47,7 @@ export {
 export type ProposeThreadItemInput = {
   id?: string
   title: string
+  description?: string
   prompt?: string
   quoteMessageId?: string
   repoId?: string
@@ -129,6 +130,12 @@ export type ProjectOrchestratorOptions = {
   }) => Promise<void> | void
   onEvent?: (event: ProjectOrchestratorEvent) => void
   onError?: (error: Error) => void
+}
+
+function isActionableProposalItemStatus(
+  status: ProjectThreadProposalItem['status'],
+): boolean {
+  return status === 'pending' || status === 'failed'
 }
 
 function deriveProposalStatus(
@@ -235,6 +242,9 @@ export class ProjectOrchestrator {
       return {
         id,
         title,
+        ...(raw.description?.trim()
+          ? { description: raw.description.trim() }
+          : {}),
         ...(raw.prompt?.trim() ? { prompt: raw.prompt.trim() } : {}),
         ...(quoteMessageId ? { quoteMessageId } : {}),
         ...(raw.repoId?.trim() ? { repoId: raw.repoId.trim() } : {}),
@@ -311,7 +321,7 @@ export class ProjectOrchestrator {
           `Proposal item "${itemId}" does not exist in proposal "${proposalId}".`,
         )
       }
-      if (item.status !== 'pending') {
+      if (!isActionableProposalItemStatus(item.status)) {
         throw new ProjectConflictError({
           code: 'proposal_conflict',
           reason: `proposal_item_${item.status}`,
@@ -390,7 +400,7 @@ export class ProjectOrchestrator {
           )
         }
         for (const item of cur.items) {
-          if (item.status !== 'pending') continue
+          if (!isActionableProposalItemStatus(item.status)) continue
           if (itemId !== undefined && item.id !== itemId) continue
           if (
             this.launchingProposalItems.has(`${slug}:${proposalId}:${item.id}`)
@@ -404,10 +414,11 @@ export class ProjectOrchestrator {
           }
         }
         return cur.items.map((item) => {
-          if (item.status !== 'pending') return item
+          if (!isActionableProposalItemStatus(item.status)) return item
           if (itemId !== undefined && item.id !== itemId) return item
+          const { error: _clearedError, ...rest } = item
           return {
-            ...item,
+            ...rest,
             status: 'dismissed' as const,
             dismissedAt: timestamp,
           }
@@ -754,18 +765,20 @@ export class ProjectOrchestrator {
         cur.items.map((item) => {
           const patch = patchMap.get(item.id)
           if (!patch) return item
-          return patch.status === 'started'
-            ? {
-                ...item,
-                status: 'started' as const,
-                threadId: patch.threadId,
-                startedAt: timestamp,
-              }
-            : {
-                ...item,
-                status: 'failed' as const,
-                error: patch.error,
-              }
+          if (patch.status === 'started') {
+            const { error: _clearedError, ...rest } = item
+            return {
+              ...rest,
+              status: 'started' as const,
+              threadId: patch.threadId,
+              startedAt: timestamp,
+            }
+          }
+          return {
+            ...item,
+            status: 'failed' as const,
+            error: patch.error,
+          }
         }),
       timestamp,
     )

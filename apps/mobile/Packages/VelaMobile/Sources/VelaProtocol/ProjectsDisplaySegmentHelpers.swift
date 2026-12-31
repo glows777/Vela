@@ -319,4 +319,99 @@ public extension ProjectsMessagesHelpers {
         let limit = max(1, maxLength)
         return text.count > limit ? "\(text.prefix(limit))…" : text
     }
+
+    private static let fencedCodeRegex = try! NSRegularExpression(pattern: #"```[\s\S]*?```"#)
+    private static let sectionBreakRegex = try! NSRegularExpression(pattern: #"(?:^|\s)#{2,6}\s+"#)
+    private static let headingPrefixRegex = try! NSRegularExpression(pattern: #"^(?:#{1,6}\s+)+"#)
+    private static let listOrQuotePrefixRegex = try! NSRegularExpression(pattern: #"^(?:>\s+|[-*+]\s+|\d+[.)]\s+)+"#)
+    private static let markdownLinkRegex = try! NSRegularExpression(pattern: #"\[([^\]\n]+)\]\([^)\n]+\)"#)
+    private static let inlineCodeRegex = try! NSRegularExpression(pattern: #"`([^`\n]+)`"#)
+    private static let boldStarRegex = try! NSRegularExpression(pattern: #"\*\*([^*\n]+)\*\*"#)
+    private static let boldUnderRegex = try! NSRegularExpression(pattern: #"__([^_\n]+)__"#)
+    private static let whitespaceRunRegex = try! NSRegularExpression(pattern: #"\s+"#)
+    private static let sentenceBoundaryRegex = try! NSRegularExpression(pattern: #"[。！？]|(?:\.\s+(?=[A-Z0-9#]))"#)
+
+    /// Collapses Markdown-heavy worker instructions or descriptions into a single-line
+    /// plain-text excerpt matching Desktop's `stripMarkdownToPlainExcerpt`.
+    static func stripProposalMarkdownToPlainExcerpt(
+        _ raw: String,
+        maxLength: Int = 200
+    ) -> String {
+        let fullRange = NSRange(raw.startIndex..<raw.endIndex, in: raw)
+        let withoutFences = fencedCodeRegex
+            .stringByReplacingMatches(in: raw, range: fullRange, withTemplate: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !withoutFences.isEmpty else { return "" }
+
+        var lead = withoutFences
+        let wfRange = NSRange(withoutFences.startIndex..<withoutFences.endIndex, in: withoutFences)
+        if let sectionMatch = sectionBreakRegex.firstMatch(in: withoutFences, range: wfRange),
+           let swiftRange = Range(sectionMatch.range, in: withoutFences),
+           withoutFences.distance(from: withoutFences.startIndex, to: swiftRange.lowerBound) >= 12
+        {
+            lead = String(withoutFences[..<swiftRange.lowerBound])
+        }
+
+        let cleanedLines: [String] = lead.components(separatedBy: .newlines).compactMap { line in
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            let r1 = NSRange(trimmed.startIndex..<trimmed.endIndex, in: trimmed)
+            let noHeading = headingPrefixRegex.stringByReplacingMatches(in: trimmed, range: r1, withTemplate: "")
+            let r2 = NSRange(noHeading.startIndex..<noHeading.endIndex, in: noHeading)
+            let noList = listOrQuotePrefixRegex
+                .stringByReplacingMatches(in: noHeading, range: r2, withTemplate: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            return noList.isEmpty ? nil : noList
+        }
+
+        var text = cleanedLines.joined(separator: " ")
+        for (regex, template) in [
+            (markdownLinkRegex, "$1"),
+            (inlineCodeRegex, "$1"),
+            (boldStarRegex, "$1"),
+            (boldUnderRegex, "$1"),
+            (whitespaceRunRegex, " "),
+        ] {
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            text = regex.stringByReplacingMatches(in: text, range: range, withTemplate: template)
+        }
+        text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return "" }
+
+        let limit = max(1, maxLength)
+        if text.count > limit {
+            let range = NSRange(text.startIndex..<text.endIndex, in: text)
+            if let match = sentenceBoundaryRegex.firstMatch(in: text, range: range),
+               let swiftRange = Range(match.range, in: text)
+            {
+                let offset = text.distance(from: text.startIndex, to: swiftRange.lowerBound)
+                if offset >= 24 && offset < limit {
+                    let end = text.index(after: swiftRange.lowerBound)
+                    text = String(text[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+        }
+
+        if text.count <= limit { return text }
+        let cut = max(1, limit - 1)
+        return "\(String(text.prefix(cut)).trimmingCharacters(in: .whitespacesAndNewlines))…"
+    }
+
+    /// Resolves the human-facing 1-line summary for a thread proposal item:
+    /// prefers explicit `description`, falling back to a cleaned excerpt of `prompt`.
+    static func proposalSummaryText(
+        description: String?,
+        prompt: String?,
+        maxLength: Int = 200
+    ) -> String? {
+        if let desc = description?.trimmingCharacters(in: .whitespacesAndNewlines), !desc.isEmpty {
+            let cleaned = stripProposalMarkdownToPlainExcerpt(desc, maxLength: 280)
+            if !cleaned.isEmpty { return cleaned }
+        }
+        if let rawPrompt = prompt?.trimmingCharacters(in: .whitespacesAndNewlines), !rawPrompt.isEmpty {
+            let excerpt = stripProposalMarkdownToPlainExcerpt(rawPrompt, maxLength: maxLength)
+            return excerpt.isEmpty ? nil : excerpt
+        }
+        return nil
+    }
 }

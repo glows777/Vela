@@ -54,6 +54,7 @@ function toCanonicalProposalInline(
     items: proposal.items.map((item) => ({
       itemId: item.id,
       title: item.title,
+      ...(item.description ? { description: item.description } : {}),
       prompt: item.prompt ?? '',
       ...(item.engine?.engine ? { engine: item.engine.engine } : {}),
       ...(item.repoId ? { repoId: item.repoId } : {}),

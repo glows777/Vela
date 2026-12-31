@@ -203,25 +203,28 @@ test('Slice E2 Electron E2E: empty Project -> batch proposal -> H1 inline pill -
     }, now)
     await page.locator('[data-project-thread-pill="th-1"]').waitFor()
 
-    // 4. Push `Start new threads` batch proposal -> launch 2-engine Threads -> Overview auto-expands
+    // 4. Push `Start new threads` batch proposal -> verify compact layout, prompt disclosure, and auto-collapse after Start all
     await page.evaluate((ts) => {
       window.__projectsE2E!.pushProposal('vela-core', {
         id: 'prop-e2',
         projectSlug: 'vela-core',
-        summary: 'Parallel 2-engine worker slices',
+        summary:
+          'Parallel 2-engine worker slices covering policy guard audit and regression test synchronization across isolated worktrees without touching active PR branches.',
         status: 'pending',
         items: [
           {
             id: 'pi-1',
             title: 'Auth Policy',
-            prompt: 'Audit policy guard',
+            prompt:
+              'Audit `policy-guard.ts` across **Vela Desktop** to verify fail-closed ACLs. ## Scope & Rules 1. Inspect every guard path and document findings in detail. 2. Run all unit tests before reporting.',
             engine: 'claude',
             status: 'pending',
           },
           {
             id: 'pi-2',
             title: 'Sync Tests',
-            prompt: 'Add regression suite',
+            description: 'Add regression coverage for sync edge cases.',
+            prompt: 'Add regression suite covering reconnect and retry loops.',
             engine: 'codex',
             status: 'pending',
           },
@@ -231,8 +234,64 @@ test('Slice E2 Electron E2E: empty Project -> batch proposal -> H1 inline pill -
       })
     }, now)
 
-    await page.locator('[data-propose-threads-card="prop-e2"]').waitFor()
+    const proposalCard = page.locator('[data-propose-threads-card="prop-e2"]')
+    await proposalCard.waitFor()
+    // Verify uncrushed single-line heading, clamped summary, and compact height (raw prompt hidden by default)
+    const pendingGeo = await proposalCard.evaluate((el) => {
+      const cardRect = el.getBoundingClientRect()
+      const heading = el.querySelector('header span')
+      const headingRect = heading?.getBoundingClientRect()
+      return {
+        cardHeight: Math.round(cardRect.height),
+        headingHeight: Math.round(headingRect?.height ?? 0),
+        text: el.textContent ?? '',
+      }
+    })
+    expect(pendingGeo.headingHeight).toBeGreaterThan(0)
+    expect(pendingGeo.headingHeight).toBeLessThanOrEqual(24)
+    expect(pendingGeo.cardHeight).toBeLessThan(320)
+    expect(pendingGeo.text).not.toContain('## Scope & Rules')
+    expect(pendingGeo.text).toContain(
+      'Add regression coverage for sync edge cases.',
+    )
+
+    // Verify on-demand Prompt disclosure toggle & fail-loudly clipboard error handling
+    await page.locator('[data-proposal-prompt-toggle="pi-1"]').click()
+    await page.locator('[data-proposal-prompt-body="pi-1"]').waitFor()
+    expect(
+      await page.locator('[data-proposal-prompt-body="pi-1"]').innerText(),
+    ).toContain('## Scope & Rules')
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        vela?: { copyMessageCode?: (text: string) => Promise<void> }
+      }
+      if (w.vela) {
+        w.vela.copyMessageCode = async () => {
+          throw new Error('Clipboard permission denied')
+        }
+      }
+    })
+    await page.locator('[data-proposal-prompt-copy="pi-1"]').click()
+    const copyAlert = proposalCard.locator('[role="alert"]')
+    await copyAlert.waitFor()
+    expect(await copyAlert.innerText()).toContain('Clipboard permission denied')
+    await page.locator('[data-proposal-prompt-toggle="pi-1"]').click()
+
     await page.locator('[data-proposal-start-all="prop-e2"]').click()
+
+    // Settled card auto-collapses into a compact single-line bar with Details expansion
+    const settledCard = page.locator(
+      '[data-propose-threads-card="prop-e2"][data-proposal-settled-compact="true"]',
+    )
+    await settledCard.waitFor()
+    const settledHeight = await settledCard.evaluate((el) =>
+      Math.round(el.getBoundingClientRect().height),
+    )
+    expect(settledHeight).toBeLessThan(88)
+    await page.locator('[data-proposal-toggle-details="prop-e2"]').click()
+    await page.locator('[data-proposal-item="pi-1"]').waitFor()
+    await page.locator('[data-proposal-toggle-details="prop-e2"]').click()
+    await settledCard.waitFor()
 
     // Overview auto-expands with 4-state groups and ZERO Welcome back greeting
     await page.locator('[data-project-overview="true"]').waitFor()
@@ -753,34 +812,48 @@ test('Projects proposal cards scroll inside Session Conversation and stay anchor
       'Main session mode enabled',
     )
 
-    // 1A: Push tall unanchored pending proposal and switch to Session view
+    // 1A: Push tall unanchored pending proposal (8 tracks + long prompts) and switch to Session view
     await page.evaluate(
       ({ ts, promptA, promptB }) => {
-        window.__projectsE2E!.pushProposal('vela-leader', {
-          id: 'prop-tall',
-          projectSlug: 'vela-leader',
-          summary: 'Zero-conflict parallel wave',
-          status: 'pending',
-          items: [
-            {
-              id: 'pt-1',
-              title: 'Website copy refresh',
-              prompt: promptA,
-              engine: { engine: 'agy' },
-              branchName: 'docs/refresh-copy',
-              status: 'pending',
-            },
-            {
-              id: 'pt-2',
-              title: 'Weekly health check',
-              prompt: promptB,
-              engine: { engine: 'codex' },
-              status: 'pending',
-            },
-          ],
-          createdAt: ts,
-          updatedAt: ts,
-        })
+        window.__projectsE2E!.pushProposal(
+          'vela-leader',
+          {
+            id: 'prop-tall',
+            projectSlug: 'vela-leader',
+            summary: 'Zero-conflict parallel wave',
+            status: 'pending',
+            items: [
+              {
+                id: 'pt-1',
+                title: 'Website copy refresh',
+                description: 'Refresh en/zh/ja copy and anatomyRevision pin.',
+                prompt: promptA,
+                engine: { engine: 'agy' },
+                branchName: 'docs/refresh-copy',
+                status: 'pending',
+              },
+              {
+                id: 'pt-2',
+                title: 'Weekly health check',
+                description: 'Audit metrics, slop ratchet, and journeys.',
+                prompt: promptB,
+                engine: { engine: 'codex' },
+                status: 'pending',
+              },
+              ...Array.from({ length: 6 }, (_, idx) => ({
+                id: `pt-extra-${idx + 3}`,
+                title: `Parallel verification track ${idx + 3}`,
+                description: `Validate isolated slice ${idx + 3} without locking Session scroll.`,
+                prompt: `Execute isolated verification slice ${idx + 3}.`,
+                engine: { engine: 'claude' as const },
+                status: 'pending' as const,
+              })),
+            ],
+            createdAt: ts,
+            updatedAt: ts,
+          },
+          { unanchored: true },
+        )
       },
       { ts: now, promptA: longPromptA, promptB: longPromptB },
     )
@@ -796,6 +869,26 @@ test('Projects proposal cards scroll inside Session Conversation and stay anchor
         '[data-project-main-mode="session"] [data-propose-threads-card="prop-tall"]',
       )
       .waitFor()
+    // Expand both long prompts so the card genuinely exceeds the Session viewport height
+    await page
+      .locator(
+        '[data-project-main-mode="session"] [data-proposal-prompt-toggle="pt-1"]',
+      )
+      .click()
+    await page
+      .locator(
+        '[data-project-main-mode="session"] [data-proposal-prompt-toggle="pt-2"]',
+      )
+      .click()
+    await waitUntil(
+      async () =>
+        (await page
+          .locator(
+            '[data-project-main-mode="session"] [data-proposal-prompt-body="pt-2"]',
+          )
+          .isVisible()) === true,
+      'expanded proposal prompts visible inside Session view',
+    )
 
     const sessionGeom = await page.evaluate(() => {
       const scrollEl = document.querySelector<HTMLElement>(
@@ -876,6 +969,7 @@ test('Projects proposal cards scroll inside Session Conversation and stay anchor
           {
             id: 'pa-1',
             title: 'Docs sync',
+            description: 'Keep desktop docs aligned.',
             prompt: 'Sync docs.',
             engine: { engine: 'codex' as const },
             status: 'pending' as const,
@@ -885,37 +979,6 @@ test('Projects proposal cards scroll inside Session Conversation and stay anchor
         updatedAt: ts + 1000,
       }
       window.__projectsE2E!.pushProposal('vela-leader', anchoredProposal)
-      window.__projectsE2E!.pushMessage('vela-leader', 'channel', {
-        id: 'msg-anchor-1',
-        projectSlug: 'vela-leader',
-        target: 'channel',
-        author: { kind: 'coordinator' },
-        content: '',
-        proposalId: 'prop-anchored',
-        timestamp: ts + 1001,
-        displaySegments: [
-          {
-            kind: 'project_inline',
-            id: 'proj-msg:msg-anchor-1:proj:0',
-            inline: {
-              kind: 'propose_threads_card',
-              proposalId: 'prop-anchored',
-              projectSlug: 'vela-leader',
-              title: 'Anchored turn batch',
-              status: 'pending',
-              items: [
-                {
-                  itemId: 'pa-1',
-                  title: 'Docs sync',
-                  prompt: 'Sync docs.',
-                  engine: 'codex',
-                  status: 'pending',
-                },
-              ],
-            },
-          },
-        ],
-      })
       window.__projectsE2E!.pushMessage('vela-leader', 'channel', {
         id: 'msg-later-1',
         projectSlug: 'vela-leader',
@@ -982,15 +1045,11 @@ test('Projects proposal cards scroll inside Session Conversation and stay anchor
     expect(orderBefore.cardY).toBeLessThan(orderBefore.laterY)
 
     await page.locator('[data-proposal-start-all="prop-anchored"]').click()
-    await waitUntil(
-      async () =>
-        (
-          await page
-            .locator('[data-propose-threads-card="prop-anchored"]')
-            .innerText()
-        ).includes('All threads started'),
-      'anchored proposal transitions to All threads started in place',
-    )
+    await page
+      .locator(
+        '[data-propose-threads-card="prop-anchored"][data-proposal-settled-compact="true"]',
+      )
+      .waitFor()
     expect(
       await page.locator('[data-propose-threads-card="prop-anchored"]').count(),
     ).toBe(1)

@@ -527,6 +527,7 @@ describe('Host ProjectMessage.displaySegments projection (read/emit without JSON
         proposals: [
           {
             title: 'Website copy refresh',
+            description: 'Refresh trilingual website copy and anatomy pin.',
             prompt: 'Update en/zh/ja copy and anatomyRevision.',
             repo_id: 'r1',
             engine: 'agy',
@@ -646,6 +647,9 @@ describe('Host ProjectMessage.displaySegments projection (read/emit without JSON
         true,
       )
       expect(cardSeg.inline.items[0]?.branch).toBe('docs/refresh-copy')
+      expect(cardSeg.inline.items[0]?.description).toBe(
+        'Refresh trilingual website copy and anatomy pin.',
+      )
     }
 
     // 4. Dismissed proposal reloads with status='dismissed' and dismissed items

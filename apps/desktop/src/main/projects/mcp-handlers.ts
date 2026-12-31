@@ -381,6 +381,7 @@ async function handleCoordinatorLifecycleToolCall(
       quoteMessageId: args.quote_message_id,
       proposals: args.proposals.map((item) => ({
         title: item.title,
+        description: item.description,
         prompt: item.prompt,
         repoId: item.repo_id,
         machine: item.machine,
