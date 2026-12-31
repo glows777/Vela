@@ -258,6 +258,7 @@ function isLocalClaudeTrusted(
   }
   for (const [key, value] of Object.entries(projects)) {
     if (asRecord(value)?.hasTrustDialogAccepted !== true) continue
+    if (!path.isAbsolute(key)) continue
     const canonical = resolveLocalPathStrict(key)
     if (canonical !== null && cands.has(canonical)) return true
   }
@@ -584,7 +585,13 @@ export const claudeCapabilityDriver: EngineCapabilityDriver = {
         const projects = { ...existingProjects }
         let removed = false
         for (const key of Object.keys(projects)) {
-          if (candidates.has(key)) {
+          const canonical = path.isAbsolute(key)
+            ? resolveLocalPathStrict(key)
+            : null
+          if (
+            candidates.has(key) ||
+            (canonical !== null && candidates.has(canonical))
+          ) {
             delete projects[key]
             removed = true
           }

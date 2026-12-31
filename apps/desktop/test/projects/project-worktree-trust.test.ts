@@ -7,6 +7,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -82,7 +83,7 @@ function seedVelaTrustDb(dbPath: string, rows: Array<[string, number]>): void {
 
 function makeStubHerdrClient() {
   const runs: HerdrRunInput[] = []
-  const sent: Array<{ terminal: string; text: string }> = []
+  const attachedWrites: Array<{ terminal: string; text: string }> = []
   let seq = 0
   const terminals: HerdrTerminal[] = []
   const snapshot = (): HerdrSnapshot => ({
@@ -100,17 +101,20 @@ function makeStubHerdrClient() {
     get(address: string): Promise<HerdrTerminal>
     kill(address: string): Promise<HerdrTerminal>
     rm(address: string): Promise<void>
-    send(address: string, text: string): Promise<{ ok: boolean }>
+    attach(
+      opts: { terminal: string },
+      handlers: { onData: (data: Uint8Array) => void },
+    ): Promise<{ write(data: Uint8Array | string): void; close(): void }>
     keys(address: string, keys: string[]): Promise<{ ok: boolean }>
     readScreen(address: string): Promise<{ text: string }>
     setSleeping(sleeping: Record<string, unknown>): void
     setPtyHeadroom(): void
     runs: HerdrRunInput[]
-    sent: Array<{ terminal: string; text: string }>
+    attachedWrites: Array<{ terminal: string; text: string }>
     terminals: HerdrTerminal[]
   } = {
     runs,
-    sent,
+    attachedWrites,
     terminals,
     getSnapshot: snapshot,
     async get(address) {
@@ -152,11 +156,38 @@ function makeStubHerdrClient() {
       const idx = terminals.findIndex((t) => t.address === address)
       if (idx >= 0) terminals.splice(idx, 1)
     },
-    async send(address, text) {
-      sent.push({ terminal: address, text })
-      return { ok: true }
+    async attach(opts) {
+      return {
+        write(data: Uint8Array | string) {
+          const text =
+            typeof data === 'string' ? data : Buffer.from(data).toString('utf8')
+          attachedWrites.push({ terminal: opts.terminal, text })
+          const found = terminals.find((t) => t.address === opts.terminal)
+          if (found && found.pid !== null && text.includes('--resume')) {
+            found.foreground = {
+              pid: found.pid + 1,
+              argv: ['agy'],
+              cwd: found.cwd,
+            }
+          }
+        },
+        close() {},
+      }
     },
-    async keys() {
+    async keys(address) {
+      const found = terminals.find((t) => t.address === address)
+      if (
+        found &&
+        found.pid !== null &&
+        found.foreground &&
+        found.foreground.pid !== found.pid
+      ) {
+        found.foreground = {
+          pid: found.pid,
+          argv: ['/bin/zsh'],
+          cwd: found.cwd,
+        }
+      }
       return { ok: true }
     },
     async readScreen() {
@@ -354,7 +385,7 @@ describe('project worktree auto-trust & macOS APFS case canonicalization', () =>
       JSON.stringify({ trustedWorkspaces: [agyWorker.worktree.worktreePath] }),
     )
 
-    // 5. HerdrSleepService relaunch wake propagates vela_project_worktree so agy stays trusted.
+    // 5. HerdrSleepService relaunch wake propagates vela_project_worktree so agy stays trusted even without prior --settings.
     const sleepStateDir = makeTempDir('vela-proj-sleep-state-')
     const sleepService = new HerdrSleepService({
       client: herdrClient,
@@ -391,6 +422,8 @@ describe('project worktree auto-trust & macOS APFS case canonicalization', () =>
     const wakingTerm = herdrClient.terminals.find(
       (t) => t.address === wakingAddr,
     )!
+    // Strip prior --settings so wake MUST prove managedTrustPolicy re-injects trust.
+    wakingTerm.argv = ['agy']
     wakingTerm.labels['vela.session'] =
       'agy:id:33333333-3333-3333-3333-333333333333'
     const slept = await sleepService.sleepTerminal(wakingAddr, { manual: true })
@@ -400,7 +433,7 @@ describe('project worktree auto-trust & macOS APFS case canonicalization', () =>
       store,
       herdrClient,
       worktreeService,
-      sleepBackend: sleepService,
+      sleepService,
       launchOptions: { home, env },
     })
     const wokenViaSleep = await sleepPolicyWithBackend.wakeThread(
@@ -408,11 +441,50 @@ describe('project worktree auto-trust & macOS APFS case canonicalization', () =>
       agyWorker.thread.id,
     )
     expect(wokenViaSleep.woken).toBe(true)
+    if (wokenViaSleep.woken) {
+      expect(wokenViaSleep.mode).toBe('sleep_service')
+    }
     const wakeSleepRun = herdrClient.runs[herdrClient.runs.length - 1]!
     expect(wakeSleepRun.argv).toContain('--settings')
     expect(wakeSleepRun.argv).toContain(
       JSON.stringify({ trustedWorkspaces: [agyWorker.worktree.worktreePath] }),
     )
+
+    // 5b. HerdrSleepService shell-in-place wake also propagates vela_project_worktree via prepareShellWakeArgv.
+    const shellAddr = wokenViaSleep.woken
+      ? wokenViaSleep.terminal.address
+      : wakingAddr
+    const shellTerm = herdrClient.terminals.find(
+      (t) => t.address === shellAddr,
+    )!
+    shellTerm.argv = ['/bin/zsh']
+    shellTerm.pid = 4100
+    shellTerm.foreground = {
+      pid: 4101,
+      argv: ['agy'],
+      cwd: agyWorker.worktree.worktreePath,
+    }
+    shellTerm.labels['vela.session'] =
+      'agy:id:33333333-3333-3333-3333-333333333333'
+    const sleptShell = await sleepService.sleepTerminal(shellAddr, {
+      manual: true,
+    })
+    expect(sleptShell.slept).toBe(true)
+    const writesBefore = herdrClient.attachedWrites.length
+    const wokenShell = await sleepPolicyWithBackend.wakeThread(
+      project.slug,
+      agyWorker.thread.id,
+    )
+    expect(wokenShell.woken).toBe(true)
+    if (wokenShell.woken) {
+      expect(wokenShell.mode).toBe('sleep_service')
+    }
+    const wakeShellCmd = herdrClient.attachedWrites
+      .slice(writesBefore)
+      .map((s) => s.text)
+      .join('')
+    expect(wakeShellCmd).toContain('--settings')
+    expect(wakeShellCmd).toContain(agyWorker.worktree.worktreePath)
 
     // 6. resolveProjectThreadWakeTrustPolicy returns vela_project_worktree only when matchedRepoPath exists.
     expect(
@@ -495,25 +567,55 @@ describe('project worktree auto-trust & macOS APFS case canonicalization', () =>
       { kind: 'vela_project_worktree' },
       { kind: 'inherit', parentRepoPath: repo },
     ]
+    // Nested subdirectory inside an untrusted PR checkout must also fail closed locally and remotely.
+    const nestedSubdir = path.join(createdWt.worktreePath, 'apps', 'web')
+    mkdirSync(nestedSubdir, { recursive: true })
     for (const policy of policies) {
-      const localRes = await localService.prepareManagedDirectoryTrust({
-        engine: 'agy',
-        machine: null,
-        targetPath: createdWt.worktreePath,
-        policy,
-      })
-      expect(localRes.trusted).toBe(false)
-      expect(localRes.reason).toBe('untrusted_pr_worktree')
+      for (const targetPath of [createdWt.worktreePath, nestedSubdir]) {
+        const localRes = await localService.prepareManagedDirectoryTrust({
+          engine: 'agy',
+          machine: null,
+          targetPath,
+          policy,
+        })
+        expect(localRes.trusted).toBe(false)
+        expect(localRes.reason).toBe('untrusted_pr_worktree')
 
-      const remoteRes = await remoteService.prepareManagedDirectoryTrust({
-        engine: 'agy',
-        machine: 'mac-remote',
-        targetPath: createdWt.worktreePath,
-        policy,
-      })
-      expect(remoteRes.trusted).toBe(false)
-      expect(remoteRes.reason).toBe('untrusted_pr_worktree')
+        const remoteRes = await remoteService.prepareManagedDirectoryTrust({
+          engine: 'agy',
+          machine: 'mac-remote',
+          targetPath,
+          policy,
+        })
+        expect(remoteRes.trusted).toBe(false)
+        expect(remoteRes.reason).toBe('untrusted_pr_worktree')
+      }
     }
+
+    // Symlinked .git inside a managed worktree fails closed locally and remotely.
+    const symGitWt = path.join(home, '.vela', 'herdr-worktrees', 'sym-git-wt')
+    mkdirSync(symGitWt, { recursive: true })
+    symlinkSync(path.join(home, 'decoy-git'), path.join(symGitWt, '.git'))
+    expect(
+      (
+        await localService.prepareManagedDirectoryTrust({
+          engine: 'agy',
+          machine: null,
+          targetPath: symGitWt,
+          policy: { kind: 'vela_project_worktree' },
+        })
+      ).reason,
+    ).toBe('untrusted_pr_worktree')
+    expect(
+      (
+        await remoteService.prepareManagedDirectoryTrust({
+          engine: 'agy',
+          machine: 'mac-remote',
+          targetPath: symGitWt,
+          policy: { kind: 'vela_project_worktree' },
+        })
+      ).reason,
+    ).toBe('untrusted_pr_worktree')
 
     // Outside managed worktrees root is rejected locally and remotely.
     const localOutside = await localService.prepareManagedDirectoryTrust({
@@ -534,9 +636,89 @@ describe('project worktree auto-trust & macOS APFS case canonicalization', () =>
     expect(remoteOutside.trusted).toBe(false)
     expect(remoteOutside.reason).toBe('outside_managed_root')
 
+    // Reverse-direction APFS case mismatch (non-canonical parentRepoPath & non-canonical HOME vs canonical configs).
+    const revHome = makeTempDir('vela-apfs-rev-')
+    const revCanonicalParent = path.join(revHome, 'RevMixedHome')
+    mkdirSync(revCanonicalParent, { recursive: true })
+    const revLowerHome = path.join(revHome, 'revmixedhome')
+    const revCanonicalRepo = path.join(revCanonicalParent, 'UpperRepo')
+    initGitRepo(revCanonicalRepo)
+    const revLowerRepo = path.join(revLowerHome, 'upperrepo')
+
+    const revAgyFile = path.join(
+      revCanonicalParent,
+      '.gemini',
+      'antigravity-cli',
+      'settings.json',
+    )
+    mkdirSync(path.dirname(revAgyFile), { recursive: true })
+    writeFileSync(
+      revAgyFile,
+      JSON.stringify({ trustedWorkspaces: [revCanonicalRepo] }),
+      'utf8',
+    )
+    writeFileSync(
+      path.join(revCanonicalParent, '.claude.json'),
+      JSON.stringify({
+        projects: { [revCanonicalRepo]: { hasTrustDialogAccepted: true } },
+      }),
+      'utf8',
+    )
+    mkdirSync(path.join(revCanonicalParent, '.codex'), { recursive: true })
+    writeFileSync(
+      path.join(revCanonicalParent, '.codex', 'config.toml'),
+      `[projects.${JSON.stringify(revCanonicalRepo)}]\ntrust_level = "trusted"\n`,
+      'utf8',
+    )
+    mkdirSync(path.join(revCanonicalParent, '.pi', 'agent'), {
+      recursive: true,
+    })
+    writeFileSync(
+      path.join(revCanonicalParent, '.pi', 'agent', 'trust.json'),
+      JSON.stringify({ [revCanonicalRepo]: true }),
+      'utf8',
+    )
+    seedVelaTrustDb(path.join(revCanonicalParent, '.vela', 'vela.db'), [
+      [revCanonicalRepo, 1],
+    ])
+
+    const revLocalSvc = new GitWorktreeService({
+      home: revLowerHome,
+      env: { PATH: process.env.PATH, HOME: revLowerHome },
+    })
+    const revWt = await revLocalSvc.createWorktree({
+      repoPath: revCanonicalRepo,
+      branchName: 'feat/case-rev',
+      runSetupScript: false,
+    })
+    const revRemoteSvc = new GitWorktreeService({
+      home: revLowerHome,
+      env: { PATH: process.env.PATH, HOME: revLowerHome },
+      machineExec: makeLocalExecAsRemote(revLowerHome),
+    })
+    for (const engine of ['agy', 'claude', 'codex', 'pi', 'vela'] as const) {
+      const localRes = await revLocalSvc.prepareManagedDirectoryTrust({
+        engine,
+        machine: null,
+        targetPath: revWt.worktreePath,
+        policy: { kind: 'inherit', parentRepoPath: revLowerRepo },
+      })
+      expect(localRes.trusted).toBe(true)
+
+      const remoteRes = await revRemoteSvc.prepareManagedDirectoryTrust({
+        engine,
+        machine: 'mac-remote',
+        targetPath: revWt.worktreePath,
+        policy: { kind: 'inherit', parentRepoPath: revLowerRepo },
+      })
+      expect(remoteRes.trusted).toBe(true)
+    }
+
+    revRemoteSvc.dispose()
+    revLocalSvc.dispose()
     remoteService.dispose()
     localService.dispose()
-  })
+  }, 20_000)
 
   test('canonicalizes APFS case-mismatched parent repo paths across all 5 engines (local & remote) and physicalPath', async () => {
     const home = makeTempDir('vela-apfs-case-')
@@ -622,7 +804,87 @@ describe('project worktree auto-trust & macOS APFS case canonicalization', () =>
       expect(res.trusted).toBe(true)
     }
 
+    // Reverse-direction APFS case mismatch (non-canonical parentRepoPath & non-canonical HOME vs canonical configs).
+    const revHome = makeTempDir('vela-apfs-rev-')
+    const revCanonicalParent = path.join(revHome, 'RevMixedHome')
+    mkdirSync(revCanonicalParent, { recursive: true })
+    const revLowerHome = path.join(revHome, 'revmixedhome')
+    const revCanonicalRepo = path.join(revCanonicalParent, 'UpperRepo')
+    initGitRepo(revCanonicalRepo)
+    const revLowerRepo = path.join(revLowerHome, 'upperrepo')
+
+    const revAgyFile = path.join(
+      revCanonicalParent,
+      '.gemini',
+      'antigravity-cli',
+      'settings.json',
+    )
+    mkdirSync(path.dirname(revAgyFile), { recursive: true })
+    writeFileSync(
+      revAgyFile,
+      JSON.stringify({ trustedWorkspaces: [revCanonicalRepo] }),
+      'utf8',
+    )
+    writeFileSync(
+      path.join(revCanonicalParent, '.claude.json'),
+      JSON.stringify({
+        projects: { [revCanonicalRepo]: { hasTrustDialogAccepted: true } },
+      }),
+      'utf8',
+    )
+    mkdirSync(path.join(revCanonicalParent, '.codex'), { recursive: true })
+    writeFileSync(
+      path.join(revCanonicalParent, '.codex', 'config.toml'),
+      `[projects.${JSON.stringify(revCanonicalRepo)}]\ntrust_level = "trusted"\n`,
+      'utf8',
+    )
+    mkdirSync(path.join(revCanonicalParent, '.pi', 'agent'), {
+      recursive: true,
+    })
+    writeFileSync(
+      path.join(revCanonicalParent, '.pi', 'agent', 'trust.json'),
+      JSON.stringify({ [revCanonicalRepo]: true }),
+      'utf8',
+    )
+    seedVelaTrustDb(path.join(revCanonicalParent, '.vela', 'vela.db'), [
+      [revCanonicalRepo, 1],
+    ])
+
+    const revLocalSvc = new GitWorktreeService({
+      home: revLowerHome,
+      env: { PATH: process.env.PATH, HOME: revLowerHome },
+    })
+    const revWt = await revLocalSvc.createWorktree({
+      repoPath: revCanonicalRepo,
+      branchName: 'feat/case-rev',
+      runSetupScript: false,
+    })
+    const revRemoteSvc = new GitWorktreeService({
+      home: revLowerHome,
+      env: { PATH: process.env.PATH, HOME: revLowerHome },
+      machineExec: makeLocalExecAsRemote(revLowerHome),
+    })
+    for (const engine of ['agy', 'claude', 'codex', 'pi', 'vela'] as const) {
+      const localRes = await revLocalSvc.prepareManagedDirectoryTrust({
+        engine,
+        machine: null,
+        targetPath: revWt.worktreePath,
+        policy: { kind: 'inherit', parentRepoPath: revLowerRepo },
+      })
+      expect(localRes.trusted).toBe(true)
+
+      const remoteRes = await revRemoteSvc.prepareManagedDirectoryTrust({
+        engine,
+        machine: 'mac-remote',
+        targetPath: revWt.worktreePath,
+        policy: { kind: 'inherit', parentRepoPath: revLowerRepo },
+      })
+      expect(remoteRes.trusted).toBe(true)
+    }
+
+    revRemoteSvc.dispose()
+    revLocalSvc.dispose()
     remoteService.dispose()
     localService.dispose()
-  })
+  }, 20_000)
 })

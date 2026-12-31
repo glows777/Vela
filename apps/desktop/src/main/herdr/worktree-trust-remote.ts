@@ -34,9 +34,10 @@ except ImportError:
 def darwin_canon(p):
     cur = p
     missing = []
+    open_flags = os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0)
     while True:
         try:
-            fd = os.open(cur, os.O_RDONLY)
+            fd = os.open(cur, open_flags)
             try:
                 raw = fcntl.fcntl(fd, fcntl.F_GETPATH, b'\\x00' * 1024)
                 got = raw.split(b'\\x00', 1)[0].decode('utf-8', 'surrogateescape')
@@ -59,18 +60,27 @@ def realp(p):
         return darwin_canon(rp)
     return rp
 
-def has_untrusted_pr_sentinel(wt_dir):
-    dot_git = os.path.join(wt_dir, '.git')
-    if not os.path.isfile(dot_git) or os.path.islink(dot_git):
-        return False
-    raw = read_regular_text(dot_git)
-    if not raw:
-        return False
-    m = re.search(r'^gitdir:\\s*(.+)$', raw, re.M)
-    if not m:
-        return False
-    gdir = os.path.normpath(os.path.join(wt_dir, m.group(1).strip()))
-    return os.path.lexists(os.path.join(gdir, 'vela-untrusted-pr')) or os.path.lexists(os.path.join(realp(gdir), 'vela-untrusted-pr'))
+def has_untrusted_pr_sentinel(target_dir, wt_root):
+    cur = target_dir
+    while inside_dir(cur, wt_root):
+        dot_git = os.path.join(cur, '.git')
+        if os.path.islink(dot_git):
+            return True
+        if os.path.isfile(dot_git):
+            raw = read_regular_text(dot_git)
+            if raw:
+                m = re.search(r'^gitdir:\\s*(.+)$', raw, re.M)
+                if m:
+                    raw_gdir = m.group(1).strip()
+                    joined_gdir = raw_gdir if os.path.isabs(raw_gdir) else os.path.join(cur, raw_gdir)
+                    canon_gdir = realp(joined_gdir)
+                    if os.path.lexists(os.path.join(joined_gdir, 'vela-untrusted-pr')) or os.path.lexists(os.path.join(canon_gdir, 'vela-untrusted-pr')):
+                        return True
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return False
 
 def candidate_set(p):
     out = set()
@@ -79,14 +89,14 @@ def candidate_set(p):
     exp = os.path.abspath(os.path.expanduser(p))
     out.add(exp)
     out.add(exp.rstrip('/') or '/')
-    rp = os.path.realpath(exp)
+    rp = realp(exp)
     out.add(rp)
     out.add(rp.rstrip('/') or '/')
     return out
 
 def inside_dir(cand, root):
-    r = os.path.realpath(os.path.abspath(root)).rstrip('/') or '/'
-    c = os.path.realpath(os.path.abspath(cand)).rstrip('/') or '/'
+    r = realp(root).rstrip('/') or '/'
+    c = realp(cand).rstrip('/') or '/'
     if c == r:
         return False
     prefix = '/' if r == '/' else r + '/'
@@ -99,8 +109,8 @@ def read_regular_text(file_path):
         return f.read()
 
 def atomic_write_0600(file_path, text):
-    if os.path.islink(file_path):
-        raise RuntimeError('refusing symlink target')
+    if os.path.islink(file_path) or (os.path.lexists(file_path) and not os.path.isfile(file_path)):
+        raise RuntimeError('refusing symlink or non-regular target')
     parent = os.path.dirname(file_path)
     os.makedirs(parent, exist_ok=True)
     tmp = os.path.join(parent, f'.{os.path.basename(file_path)}.{os.getpid()}.{os.urandom(6).hex()}.tmp')
@@ -339,7 +349,7 @@ if op == 'revoke':
             if isinstance(projs, dict):
                 removed = False
                 for k in list(projs.keys()):
-                    if k in cands:
+                    if k in cands or (isinstance(k, str) and os.path.isabs(k) and realp(k) in cands):
                         del projs[k]
                         removed = True
                 if removed:
@@ -355,7 +365,8 @@ if op == 'revoke':
             lines, sections, _ = parse_toml_sections(raw_t)
             drop = set()
             for sec in sections:
-                if sec['path'] in cands:
+                sp = sec['path']
+                if sp is not None and (sp in cands or (os.path.isabs(sp) and realp(sp) in cands)):
                     if sec['has_other']:
                         for idx in sec['level_lines']:
                             drop.add(idx)
@@ -385,12 +396,13 @@ if op == 'revoke':
 direct = (op == 'prepare-project-worktree')
 engine, target_raw = sys.argv[2], sys.argv[3]
 parent_raw = '' if direct else sys.argv[4]
+abs_raw = os.path.abspath(os.path.expanduser(target_raw))
 target = realp(target_raw)
 wt_root = os.path.join(home, '.vela', 'herdr-worktrees')
-if not inside_dir(target, wt_root):
+if os.path.islink(target) or (os.path.islink(abs_raw) and not os.path.exists(target)) or not inside_dir(target, wt_root):
     emit({'trusted': False, 'reason': 'outside_managed_root'})
     sys.exit(0)
-if has_untrusted_pr_sentinel(target):
+if has_untrusted_pr_sentinel(target, wt_root):
     emit({'trusted': False, 'reason': 'untrusted_pr_worktree'})
     sys.exit(0)
 parent_cands = set() if direct else candidate_set(parent_raw)
@@ -415,7 +427,7 @@ if engine == 'claude':
         data['projects'] = projs
     if not direct:
         parent_ok = any(
-            isinstance(v, dict) and v.get('hasTrustDialogAccepted') is True and (k in parent_cands or realp(k) in parent_cands)
+            isinstance(v, dict) and v.get('hasTrustDialogAccepted') is True and (k in parent_cands or (isinstance(k, str) and os.path.isabs(k) and realp(k) in parent_cands))
             for k, v in projs.items()
         )
         if not parent_ok:
@@ -444,7 +456,7 @@ elif engine == 'codex':
         parent_ok = False
         for sec in sections:
             sp = sec['path']
-            if sp is not None and (sp in parent_cands or realp(sp) in parent_cands):
+            if sp is not None and (sp in parent_cands or (os.path.isabs(sp) and realp(sp) in parent_cands)):
                 parent_ok = (sec['level'] == 'trusted')
         if not parent_ok:
             emit({'trusted': False, 'reason': 'parent_not_trusted'})
@@ -527,7 +539,8 @@ elif engine == 'vela':
         try:
             out = {}
             for r in conn.execute('SELECT path, trusted FROM trusted_paths'):
-                out[realp(r[0])] = (r[1] == 1)
+                if isinstance(r[0], str) and r[0].strip():
+                    out[realp(r[0])] = (r[1] == 1)
             return out
         finally:
             conn.close()

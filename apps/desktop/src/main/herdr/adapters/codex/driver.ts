@@ -664,7 +664,11 @@ export const codexCapabilityDriver: EngineCapabilityDriver = {
       await withConfigFileLock(codexFile, () => {
         const raw = readRegularUtf8(codexFile)
         if (!raw) return
-        const { next, changed } = removeCodexProjectTrustInToml(raw, candidates)
+        const { next, changed } = removeCodexProjectTrustInToml(
+          raw,
+          candidates,
+          resolveLocalPathStrict,
+        )
         if (changed) {
           atomicWritePrivateUtf8(codexFile, next)
         }
