@@ -70,11 +70,16 @@ export default function velaPiTelemetry(pi) {
   const MAX_CHUNK_BYTES = 384
   const MAX_OSC_7501_MSG_BYTES = 2048
   const HC_RPC_TIMEOUT_MS = 400
+  const MAX_RPC_BUF_BYTES = 1024 * 1024
   const MAX_DETAIL_CHARS = 240
   const INLINE_DETAIL_CHARS = 100
   let lastSessionId = ''
   let oscSeq = 0
   let rpcSeq = 0
+  let rpcSock = null
+  let rpcEndpoint = ''
+  let rpcBuf = ''
+  const rpcPending = new Map()
   let turnSeq = 0
   let toolSeq = 0
   let turnOpen = false
@@ -91,61 +96,121 @@ export default function velaPiTelemetry(pi) {
   const anonymousTools = []
 
   const hcSocketEndpoint = () => {
-    const raw = process.env.HC_TERMINAL_SOCKET?.trim() || ''
+    const raw =
+      process.env.HC_TERMINAL_SOCKET?.trim() ||
+      process.env.HC_SOCKET?.trim() ||
+      ''
     if (!raw) return ''
     return process.platform === 'win32' && !PIPE_RE.test(raw) ? '\\\\\\\\.\\\\pipe\\\\' + raw : raw
+  }
+
+  const resetHcSocket = () => {
+    const sock = rpcSock
+    rpcSock = null
+    rpcEndpoint = ''
+    rpcBuf = ''
+    for (const entry of rpcPending.values()) {
+      clearTimeout(entry.timer)
+      entry.resolve({ shutdown: true })
+    }
+    rpcPending.clear()
+    try {
+      sock?.destroy()
+    } catch {}
+  }
+
+  const closeHcSocket = () => {
+    if (rpcPending.size === 0) {
+      resetHcSocket()
+      return
+    }
+    const sock = rpcSock
+    rpcSock = null
+    rpcEndpoint = ''
+    rpcBuf = ''
+    for (const entry of rpcPending.values()) {
+      clearTimeout(entry.timer)
+      entry.resolve({ shutdown: true })
+    }
+    rpcPending.clear()
+    try {
+      sock?.end()
+      sock?.unref?.()
+    } catch {}
+  }
+
+  const ensureHcSocket = (endpoint) => {
+    if (rpcSock && !rpcSock.destroyed && rpcEndpoint === endpoint) return rpcSock
+    resetHcSocket()
+    try {
+      const sock = createConnection(endpoint)
+      sock.unref?.()
+      rpcSock = sock
+      rpcEndpoint = endpoint
+      const onDrop = () => {
+        if (rpcSock === sock) resetHcSocket()
+      }
+      sock.on('error', onDrop)
+      sock.on('end', onDrop)
+      sock.on('close', onDrop)
+      sock.on('data', (chunk) => {
+        if (rpcSock !== sock) return
+        rpcBuf += chunk.toString('utf8')
+        if (rpcBuf.length > MAX_RPC_BUF_BYTES) {
+          resetHcSocket()
+          return
+        }
+        let nl = rpcBuf.indexOf('\\n')
+        while (nl >= 0) {
+          const line = rpcBuf.slice(0, nl)
+          rpcBuf = rpcBuf.slice(nl + 1)
+          try {
+            const msg = JSON.parse(line)
+            const entry =
+              msg && typeof msg.id === 'string' ? rpcPending.get(msg.id) : null
+            if (entry) {
+              rpcPending.delete(msg.id)
+              clearTimeout(entry.timer)
+              entry.resolve(msg)
+            }
+          } catch {
+            resetHcSocket()
+            return
+          }
+          nl = rpcBuf.indexOf('\\n')
+        }
+      })
+      return sock
+    } catch {
+      resetHcSocket()
+      return null
+    }
   }
 
   const hcSocketRpc = (method, params, timeoutMs = HC_RPC_TIMEOUT_MS) => {
     const endpoint = hcSocketEndpoint()
     if (!endpoint) return Promise.resolve(null)
+    const sock = ensureHcSocket(endpoint)
+    if (!sock) return Promise.resolve(null)
+    const id = 'vela-pi:' + process.pid + ':' + ++rpcSeq
     return new Promise((resolve) => {
-      let settled = false
-      let buf = ''
-      let timer
-      let sock
-      const finish = (value) => {
-        if (settled) return
-        settled = true
-        if (timer) clearTimeout(timer)
-        try {
-          sock?.destroy()
-        } catch {}
-        resolve(value)
-      }
+      const timer = setTimeout(() => {
+        if (!rpcPending.delete(id)) return
+        resolve(null)
+        if (rpcPending.size === 0) resetHcSocket()
+      }, timeoutMs)
+      timer.unref?.()
+      rpcPending.set(id, { resolve, timer })
       try {
-        sock = createConnection(endpoint)
-        sock.unref?.()
-        sock.on('error', () => finish(null))
-        sock.on('end', () => finish(null))
-        sock.on('data', (chunk) => {
-          buf += chunk.toString('utf8')
-          const nl = buf.indexOf('\\n')
-          if (nl < 0) return
-          try {
-            finish(JSON.parse(buf.slice(0, nl)))
-          } catch {
-            finish(null)
-          }
-        })
-        sock.on('connect', () => {
-          try {
-            sock.write(
-              JSON.stringify({
-                id: 'vela-pi:' + process.pid + ':' + ++rpcSeq,
-                jsonrpc: '2.0',
-                method,
-                params,
-              }) + '\\n',
-            )
-          } catch {
-            finish(null)
-          }
-        })
-        timer = setTimeout(() => finish(null), timeoutMs)
-        timer.unref?.()
+        sock.write(
+          JSON.stringify({ id, jsonrpc: '2.0', method, params }) + '\\n',
+        )
       } catch {
-        finish(null)
+        if (rpcPending.delete(id)) {
+          clearTimeout(timer)
+          resolve(null)
+        }
+        resetHcSocket()
       }
     })
   }
@@ -171,7 +236,7 @@ export default function velaPiTelemetry(pi) {
       }
       if (Object.keys(labels).length > 0) {
         void hcSocketRpc('terminal.label', { terminal: terminalId, labels }, 1500).then((res) => {
-          if (!res || res.error) hcLabelCli(pairs)
+          if (!res) hcLabelCli(pairs)
         })
         return
       }
@@ -198,9 +263,9 @@ export default function velaPiTelemetry(pi) {
         { terminal: terminalId, labels: { [PERM_LABEL_KEY]: mode } },
         1500,
       )
-      if (res && !res.error) {
+      if (res && !res.error && !res.shutdown) {
         if (restoreAsk) pendingAskRestore = false
-      } else {
+      } else if (!res) {
         hcLabelCli([pair])
       }
     })
@@ -555,6 +620,7 @@ export default function velaPiTelemetry(pi) {
 
   pi.on('session_shutdown', (_event, ctx) => {
     if (canEmitOsc(ctx)) endTurn()
+    closeHcSocket()
   })
 
   pi.on('model_select', (event) => {

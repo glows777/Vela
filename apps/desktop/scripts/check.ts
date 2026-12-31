@@ -4,6 +4,7 @@ import { dirname, join, relative, resolve } from 'node:path'
 import { Glob } from 'bun'
 import ts from 'typescript'
 import tokens from '../design/tokens.json'
+import { checkHcSubprocessSpawns } from './check-hc-spawns.ts'
 
 const root = resolve(import.meta.dir, '..')
 
@@ -582,8 +583,21 @@ export async function checkDesktopSecurity(
   )) {
     if (path.startsWith('src/main/testing/')) continue
     const source = await Bun.file(resolve(desktopRoot, path)).text()
-    const sf = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true)
     const checkSyncSafeStorage = path.startsWith('src/main/')
+    const needsCreateRuntime = source.includes('createRuntime')
+    const needsSafeStorage =
+      checkSyncSafeStorage &&
+      (source.includes('safeStorage') ||
+        source.includes('isEncryptionAvailable') ||
+        source.includes('encryptString') ||
+        source.includes('decryptString'))
+    const needsHcSpawn =
+      /\bhc(?:\.exe)?\b/i.test(source) &&
+      /(?:child_process|execFile|spawn|\bexec(?:Sync)?\b)/i.test(source)
+    if (!needsCreateRuntime && !needsSafeStorage && !needsHcSpawn) continue
+    const sf = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true)
+    if (needsHcSpawn) checkHcSubprocessSpawns(sf, path, errors)
+    if (!needsCreateRuntime && !needsSafeStorage) continue
     const electronNamespaces = new Set<string>()
     const safeStorageAliases = new Set<string>(['safeStorage'])
 

@@ -180,7 +180,6 @@ describe('PR checkout security & remote binding regressions (A5a review blockers
       timed_out: false,
     })
     const remoteSvc = new GitWorktreeService({
-      allowHcCliFallback: false,
       machineExec: async (opts) => {
         remoteCalls.push(opts)
         const [cmd, a1, a2] = opts.argv
@@ -502,7 +501,6 @@ describe('PR checkout security & remote binding regressions (A5a review blockers
     // Trigger A: resolveWorktreesRootDir fails -> git fetch is NEVER called.
     const seenGitSubcmds: string[] = []
     const failingRootSvc = new GitWorktreeService({
-      allowHcCliFallback: false,
       machineExec: async (opts) => {
         const [cmd, a1, a2] = opts.argv
         if (cmd === 'git') {

@@ -853,7 +853,6 @@ describe('Projects v2 lazy 7-day GC, manual cleanup, same-path reopen/steer, and
     const remoteSvc = new GitWorktreeService({
       home,
       env: { PATH: process.env.PATH, HOME: home },
-      allowHcCliFallback: false,
       execCommand: async (req) => {
         const script = req.argv[2] ?? ''
         if (script.includes('mkdir -p')) {
