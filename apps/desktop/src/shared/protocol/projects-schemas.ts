@@ -16,6 +16,19 @@ import {
   PROJECT_PROPOSAL_ITEM_DESCRIPTION_MAX_CHARS,
 } from '../projects.ts'
 import { PROTOCOL_CONTROL_CHARS_RE } from './common.ts'
+import {
+  ProjectLibraryEncodingSchema,
+  ProjectLibraryFileTypeFilterSchema,
+  ProjectLibrarySortDirectionSchema,
+  ProjectLibrarySortFieldSchema,
+  ProjectMemoryLayerSchema,
+  ProjectMemoryTypeSchema,
+} from './projects-wire-resources.ts'
+import {
+  ProjectEngineIdWireSchema,
+  ProjectP2PApprovalDecisionSchema,
+  ProjectRoutineTargetSchema,
+} from './projects-wire-schemas.ts'
 
 const SAFE_TEXT_NO_NUL_RE = /^[^\0]*$/
 
@@ -48,13 +61,7 @@ export const NonEmptyTextSchema = (label: string, maxChars: number) =>
     `${label} cannot be empty`,
   )
 
-export const ProjectEngineIdSchema = z.enum([
-  'claude',
-  'codex',
-  'agy',
-  'pi',
-  'vela',
-])
+export const ProjectEngineIdSchema = ProjectEngineIdWireSchema
 
 const ProjectEngineTargetSchema = z.object({
   engine: ProjectEngineIdSchema,
@@ -62,18 +69,22 @@ const ProjectEngineTargetSchema = z.object({
   effort: NonEmptyIdentifierSchema.optional(),
 })
 
-export const ProjectEngineTargetPatchSchema = z.object({
-  engine: ProjectEngineIdSchema.optional(),
-  model: NonEmptyIdentifierSchema.optional(),
-  effort: NonEmptyIdentifierSchema.optional(),
-})
+export const ProjectEngineTargetPatchSchema = z
+  .object({
+    engine: ProjectEngineIdSchema.optional(),
+    model: NonEmptyIdentifierSchema.optional(),
+    effort: NonEmptyIdentifierSchema.optional(),
+  })
+  .meta({ id: 'ProjectEngineTargetPatch' })
 
-export const ProjectEngineDefaultsPatchSchema = z.object({
-  coordinator: ProjectEngineTargetSchema.optional(),
-  defaultThread: ProjectEngineTargetSchema.optional(),
-})
+export const ProjectEngineDefaultsPatchSchema = z
+  .object({
+    coordinator: ProjectEngineTargetSchema.optional(),
+    defaultThread: ProjectEngineTargetSchema.optional(),
+  })
+  .meta({ id: 'ProjectEngineDefaultsPatch' })
 
-export const ProjectRepoSchema = z.object({
+const ProjectRepoSchema = z.object({
   id: NonEmptyIdentifierSchema,
   path: NonEmptyTextSchema('repo path', 4_096),
   machine: NonEmptyIdentifierSchema.nullable().optional().default(null),
@@ -81,31 +92,35 @@ export const ProjectRepoSchema = z.object({
   label: NonEmptyIdentifierSchema.optional(),
 })
 
-export const ProposeThreadItemSchema = z.object({
-  id: NonEmptyIdentifierSchema.optional(),
-  title: NonEmptyTextSchema('proposal title', 512),
-  description: SafeTextSchema(
-    'proposal description',
-    PROJECT_PROPOSAL_ITEM_DESCRIPTION_MAX_CHARS,
-  ).optional(),
-  prompt: SafeTextSchema('proposal prompt', 64_000).optional(),
-  quoteMessageId: NonEmptyIdentifierSchema.optional(),
-  repoId: NonEmptyIdentifierSchema.optional(),
-  repoPath: NonEmptyTextSchema('repoPath', 4_096).optional(),
-  machine: NonEmptyIdentifierSchema.nullable().optional(),
-  branchName: NonEmptyIdentifierSchema.optional(),
-  baseRef: NonEmptyIdentifierSchema.optional(),
-  engine: ProjectEngineTargetSchema.optional(),
-})
+export const ProposeThreadItemSchema = z
+  .object({
+    id: NonEmptyIdentifierSchema.optional(),
+    title: NonEmptyTextSchema('proposal title', 512),
+    description: SafeTextSchema(
+      'proposal description',
+      PROJECT_PROPOSAL_ITEM_DESCRIPTION_MAX_CHARS,
+    ).optional(),
+    prompt: SafeTextSchema('proposal prompt', 64_000).optional(),
+    quoteMessageId: NonEmptyIdentifierSchema.optional(),
+    repoId: NonEmptyIdentifierSchema.optional(),
+    repoPath: NonEmptyTextSchema('repoPath', 4_096).optional(),
+    machine: NonEmptyIdentifierSchema.nullable().optional(),
+    branchName: NonEmptyIdentifierSchema.optional(),
+    baseRef: NonEmptyIdentifierSchema.optional(),
+    engine: ProjectEngineTargetSchema.optional(),
+  })
+  .meta({ id: 'ProjectProposeThreadItemInput' })
 
-export const StartProposedOverridesSchema = z.object({
-  repoId: NonEmptyIdentifierSchema.optional(),
-  branchName: NonEmptyIdentifierSchema.optional(),
-  baseRef: NonEmptyIdentifierSchema.optional(),
-  engineOverride: ProjectEngineTargetPatchSchema.optional(),
-  runSetupScript: z.boolean().optional(),
-  bypassPermissions: z.boolean().optional(),
-})
+export const StartProposedOverridesSchema = z
+  .object({
+    repoId: NonEmptyIdentifierSchema.optional(),
+    branchName: NonEmptyIdentifierSchema.optional(),
+    baseRef: NonEmptyIdentifierSchema.optional(),
+    engineOverride: ProjectEngineTargetPatchSchema.optional(),
+    runSetupScript: z.boolean().optional(),
+    bypassPermissions: z.boolean().optional(),
+  })
+  .meta({ id: 'ProjectStartProposedOverrides' })
 
 export const ThreadApprovalActionSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('select'), optionIndex: z.number().int().min(0) }),
@@ -135,14 +150,6 @@ export const ThreadApprovalActionSchema = z.discriminatedUnion('kind', [
   }),
   z.object({ kind: z.literal('submit') }),
   z.object({ kind: z.literal('cancel') }),
-])
-
-const ProjectMemoryLayerSchema = z.enum(['project', 'account'])
-const ProjectMemoryTypeSchema = z.enum([
-  'user',
-  'feedback',
-  'project',
-  'reference',
 ])
 
 export const ProjectMemoryParamsSchema = z.discriminatedUnion('action', [
@@ -225,11 +232,9 @@ export const ProjectLibraryParamsSchema = z.discriminatedUnion('action', [
     method: z.literal('library'),
     action: z.literal('listTree'),
     projectSlug: ProjectSlugSchema.optional(),
-    type: z
-      .enum(['all', 'folders', 'markdown', 'json', 'code', 'image', 'other'])
-      .optional(),
-    sortBy: z.enum(['name', 'modifiedAt', 'size']).optional(),
-    sortDir: z.enum(['asc', 'desc']).optional(),
+    type: ProjectLibraryFileTypeFilterSchema.optional(),
+    sortBy: ProjectLibrarySortFieldSchema.optional(),
+    sortDir: ProjectLibrarySortDirectionSchema.optional(),
     includeLinkedContents: z.boolean().optional(),
     maxDepth: z.number().int().min(1).max(32).optional(),
   }),
@@ -241,7 +246,7 @@ export const ProjectLibraryParamsSchema = z.discriminatedUnion('action', [
     targetDir: NonEmptyTextSchema('targetDir', 1_024).optional(),
     sourcePath: NonEmptyTextSchema('sourcePath', 4_096).optional(),
     content: SafeTextSchema('content', 8 * 1024 * 1024).optional(),
-    encoding: z.enum(['utf8', 'base64']).optional(),
+    encoding: ProjectLibraryEncodingSchema.optional(),
     overwrite: z.boolean().optional(),
   }),
   z.object({
@@ -269,7 +274,7 @@ export const ProjectLibraryParamsSchema = z.discriminatedUnion('action', [
     projectSlug: ProjectSlugSchema.optional(),
     relativePath: NonEmptyTextSchema('relativePath', 1_024),
     content: SafeTextSchema('content', 8 * 1024 * 1024).optional(),
-    encoding: z.enum(['utf8', 'base64']).optional(),
+    encoding: ProjectLibraryEncodingSchema.optional(),
     sourcePath: NonEmptyTextSchema('sourcePath', 4_096).optional(),
     sourceThreadId: NonEmptyIdentifierSchema.optional(),
     sourceThreadTitle: NonEmptyTextSchema('sourceThreadTitle', 256).optional(),
@@ -337,7 +342,7 @@ export const ProjectMessageParamsSchema = z.discriminatedUnion('action', [
     method: z.literal('message'),
     action: z.literal('resolveApproval'),
     approvalId: NonEmptyIdentifierSchema,
-    decision: z.enum(['allow_once', 'always_allow', 'deny']),
+    decision: ProjectP2PApprovalDecisionSchema,
   }),
   z.object({
     method: z.literal('message'),
@@ -366,6 +371,18 @@ const ProjectRoutineTriggerSchema = z.discriminatedUnion('kind', [
   }),
 ])
 
+export const ProjectRoutineUpsertInputSchema = z
+  .object({
+    id: NonEmptyIdentifierSchema.optional(),
+    name: NonEmptyTextSchema('routine name', 256),
+    prompt: NonEmptyTextSchema('routine prompt', 32_000),
+    enabled: z.boolean().optional().default(true),
+    trigger: ProjectRoutineTriggerSchema,
+    engine: ProjectEngineTargetSchema.optional(),
+    target: ProjectRoutineTargetSchema.optional(),
+  })
+  .meta({ id: 'ProjectRoutineUpsertInput' })
+
 export const ProjectRoutinesParamsSchema = z.discriminatedUnion('action', [
   z.object({
     method: z.literal('routines'),
@@ -377,15 +394,7 @@ export const ProjectRoutinesParamsSchema = z.discriminatedUnion('action', [
     method: z.literal('routines'),
     action: z.literal('upsert'),
     projectSlug: ProjectSlugSchema.optional(),
-    routine: z.object({
-      id: NonEmptyIdentifierSchema.optional(),
-      name: NonEmptyTextSchema('routine name', 256),
-      prompt: NonEmptyTextSchema('routine prompt', 32_000),
-      enabled: z.boolean().optional().default(true),
-      trigger: ProjectRoutineTriggerSchema,
-      engine: ProjectEngineTargetSchema.optional(),
-      target: z.enum(['main', 'thread']).optional(),
-    }),
+    routine: ProjectRoutineUpsertInputSchema,
   }),
   z.object({
     method: z.literal('routines'),
@@ -422,9 +431,27 @@ export const ProjectAttachedOutputParamSchema = z.object({
   description: SafeTextSchema('attached output description', 1_000).optional(),
 })
 
-export const ProjectPresenceViewSchema = z.enum(['channel', 'thread', 'none'])
+export const ProjectPresenceViewSchema = z
+  .enum(['channel', 'thread', 'none'])
+  .meta({ id: 'ProjectPresenceViewKind' })
 
-export const PROJECT_GOAL_SCHEMA = SafeTextSchema(
-  'goal',
-  PROJECT_GOAL_MAX_CHARS,
-)
+const PROJECT_GOAL_SCHEMA = SafeTextSchema('goal', PROJECT_GOAL_MAX_CHARS)
+
+export const PROJECT_MUTABLE_FIELDS = {
+  goal: PROJECT_GOAL_SCHEMA.optional(),
+  repos: z.array(ProjectRepoSchema).max(64).optional(),
+  engineDefaults: ProjectEngineDefaultsPatchSchema.optional(),
+  useAccountMemory: z.boolean().optional(),
+  p2pEnabled: z.boolean().optional(),
+  autoSleepIdleThreads: z.boolean().optional(),
+  worktreeSetupScript: SafeTextSchema('worktreeSetupScript', 1_024).optional(),
+  pinned: z.boolean().optional(),
+}
+
+export const ProjectUpdatePatchSchema = z
+  .object({
+    name: NonEmptyTextSchema('project name', 256).optional(),
+    ...PROJECT_MUTABLE_FIELDS,
+    archived: z.boolean().optional(),
+  })
+  .meta({ id: 'ProjectUpdatePatch' })

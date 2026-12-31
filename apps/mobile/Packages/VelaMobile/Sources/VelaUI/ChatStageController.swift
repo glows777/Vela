@@ -727,21 +727,12 @@ public final class ChatStageController {
 
             _ = try await session.sendMessage(terminal: targetAddress, text: finalText)
             guard isCurrent(generation: generation, address: address) else { return }
-            sendRefusedBlocked = false
-            if let nextAddress = relaunchedAddress {
-                if !draft.isEmpty || !attachments.isEmpty {
-                    stageCarryoverForTerminalSwitch(
-                        targetAddress: nextAddress,
-                        draft: draft,
-                        attachments: attachments,
-                        composerError: nil
-                    )
-                }
-                onTerminalRelaunched?(nextAddress)
-            }
-            if isTui {
-                onSwitchToTerminal()
-            }
+            completeSentMessageTransition(
+                isTui: isTui,
+                relaunchedAddress: relaunchedAddress,
+                onTerminalRelaunched: onTerminalRelaunched,
+                onSwitchToTerminal: onSwitchToTerminal
+            )
         } catch is CancellationError {
             return
         } catch {

@@ -1886,6 +1886,41 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct HerdrMachineAddInput: Codable, Sendable, Equatable {
+        public var target: String?
+        public var via: String?
+        public var name: String?
+        public var session: String?
+        public var temporary: Bool?
+
+        public init(
+            target: String? = nil,
+            via: String? = nil,
+            name: String? = nil,
+            session: String? = nil,
+            temporary: Bool? = nil
+        ) {
+            self.target = target
+            self.via = via
+            self.name = name
+            self.session = session
+            self.temporary = temporary
+        }
+    }
+
+    struct HerdrMachineRenameInput: Codable, Sendable, Equatable {
+        public var machine: String
+        public var newName: String
+
+        public init(
+            machine: String,
+            newName: String
+        ) {
+            self.machine = machine
+            self.newName = newName
+        }
+    }
+
     struct HerdrModeChoice: Codable, Sendable, Equatable {
         public var id: String
         public var label: String
@@ -3407,6 +3442,40 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct HerdrSettingsPatch: Codable, Sendable, Equatable {
+        public var suppressWhenHerdrFrontmost: Bool?
+        public var bypassPermissionsByDefault: Bool?
+        public var injectHostContext: Bool?
+        public var notifyOnTurnComplete: Bool?
+        public var autoSleepMinutes: Int?
+        public var autoRetryTransport: Bool?
+        public var defaultAgent: String?
+        public var mutedTerminals: [String]?
+        public var mutedSpaces: [String]?
+
+        public init(
+            suppressWhenHerdrFrontmost: Bool? = nil,
+            bypassPermissionsByDefault: Bool? = nil,
+            injectHostContext: Bool? = nil,
+            notifyOnTurnComplete: Bool? = nil,
+            autoSleepMinutes: Int? = nil,
+            autoRetryTransport: Bool? = nil,
+            defaultAgent: String? = nil,
+            mutedTerminals: [String]? = nil,
+            mutedSpaces: [String]? = nil
+        ) {
+            self.suppressWhenHerdrFrontmost = suppressWhenHerdrFrontmost
+            self.bypassPermissionsByDefault = bypassPermissionsByDefault
+            self.injectHostContext = injectHostContext
+            self.notifyOnTurnComplete = notifyOnTurnComplete
+            self.autoSleepMinutes = autoSleepMinutes
+            self.autoRetryTransport = autoRetryTransport
+            self.defaultAgent = defaultAgent
+            self.mutedTerminals = mutedTerminals
+            self.mutedSpaces = mutedSpaces
+        }
+    }
+
     struct HerdrSideChatAskInput: Codable, Sendable, Equatable {
         public var terminal: String
         public var question: String
@@ -4055,6 +4124,19 @@ public extension GeneratedProtocol {
             try container.encode(name, forKey: .name)
             try container.encode(folder, forKey: .folder)
             try container.encode(tabs, forKey: .tabs)
+        }
+    }
+
+    struct HerdrSpaceRenameInput: Codable, Sendable, Equatable {
+        public var spaceId: String
+        public var name: String
+
+        public init(
+            spaceId: String,
+            name: String
+        ) {
+            self.spaceId = spaceId
+            self.name = name
         }
     }
 
@@ -5648,5 +5730,640 @@ public extension GeneratedProtocol {
         case getWorktreePrStatus
         case lookupWorktreePr
         case checkoutPrWorktree
+    }
+
+    enum HerdrScopeRequest: Encodable, Sendable, Equatable {
+        case getSnapshot
+        case reconnect
+        case run(input: HerdrRunInput)
+        case launchAgent(intent: HerdrLaunchAgentIntent)
+        case get(terminal: String)
+        case kill(terminal: String)
+        case rm(terminal: String)
+        case restartTerminal(terminal: String)
+        case label(terminal: String, labels: [String: String])
+        case rename(terminal: String, title: String)
+        case markSeen(terminal: String, again: Bool? = nil)
+        case markUnread(terminal: String)
+        case setPinned(terminal: String, pinned: Bool)
+        case send(
+            terminal: String,
+            text: String,
+            opts: HerdrSendOptions? = nil
+        )
+        case keys(terminal: String, keys: [String])
+        case interrupt(terminal: String, timeout: Double? = nil)
+        case put(
+            terminal: String,
+            name: String,
+            dataBase64: String
+        )
+        case readAttachmentImage(
+            terminal: String,
+            path: String,
+            thumbnail: Bool? = nil
+        )
+        case readAssistantImage(
+            terminal: String,
+            path: String,
+            thumbnail: Bool? = nil
+        )
+        case readScreen(terminal: String, styled: Bool? = nil)
+        case renameSpace(input: HerdrSpaceRenameInput)
+        case machineConnect(machine: String)
+        case machineAdd(input: HerdrMachineAddInput)
+        case machineRename(input: HerdrMachineRenameInput)
+        case machineRm(machine: String)
+        case attach(streamId: String, opts: HerdrAttachOptions)
+        case detach(streamId: String)
+        case setActiveTerminal(terminal: String? = nil)
+        case setDraftTerminals(terminals: [String])
+        case getSettings
+        case saveSettings(patch: HerdrSettingsPatch)
+        case getTranscript(terminal: String, watch: Bool = true)
+        case unwatchTranscript(terminal: String)
+        case loadEarlierTranscript(terminal: String)
+        case listTranscriptCandidates(terminal: String)
+        case bindTranscript(
+            terminal: String,
+            sessionId: String,
+            path: String
+        )
+        case getApproval(terminal: String, probeUnreported: Bool? = nil)
+        case resolveApproval(input: HerdrResolveApprovalInput)
+        case askSideChat(input: HerdrSideChatAskInput)
+        case cancelSideChat(input: HerdrSideChatCancelInput)
+        case closeSideChat(input: HerdrSideChatCloseInput)
+        case listCommands(terminal: String)
+        case getReplySuggestions(terminal: String)
+        case getStepSummaries(terminal: String, keys: [String])
+        case getModelControl(terminal: String, refresh: Bool = false)
+        case applyModelChange(input: HerdrModelChangeInput)
+        case resumeTerminal(terminal: String)
+        case sleepTerminal(terminal: String)
+        case wakeTerminal(terminal: String)
+        case reconnectDisconnected(terminal: String)
+        case enqueueMessage(input: HerdrEnqueueMessageInput)
+        case steerMessage(input: HerdrSteerMessageInput)
+        case sendQueuedNow(input: HerdrSendQueuedNowInput)
+        case takeQueuedMessage(input: HerdrQueueItemInput)
+        case removeQueuedMessage(input: HerdrQueueItemInput)
+        case clearQueue(terminal: String)
+        case listRewindPoints(terminal: String)
+        case previewRewind(terminal: String, messageId: String)
+        case executeRewind(input: HerdrRewindInput)
+        case rewindForResend(input: HerdrRewindForResendInput)
+        case branchSession(input: HerdrBranchInput)
+        case setScheduledSend(input: HerdrSetScheduledSendInput)
+        case cancelScheduledSend(terminal: String)
+        case sendScheduledNow(terminal: String)
+        case archiveTerminal(terminal: String)
+        case listArchivedChats
+        case getArchivedTranscript(archiveId: String)
+        case loadEarlierArchivedTranscript(archiveId: String)
+        case reopenArchivedChat(archiveId: String)
+        case forgetArchivedChat(archiveId: String)
+        case searchTranscripts(input: HerdrTranscriptSearchInput)
+        case getPermissionState(terminal: String)
+        case setPermissionMode(input: HerdrSetPermissionModeInput)
+        case snoozeTerminal(input: HerdrSnoozeTerminalInput)
+        case resumeSnoozedNow(terminal: String)
+        case cancelSnooze(terminal: String)
+        case getSubagentTranscript(input: HerdrSubagentTranscriptInput)
+        case listWorktreeBranches(input: HerdrListWorktreeBranchesInput)
+        case inspectWorktree(input: HerdrInspectWorktreeInput)
+        case removeWorktree(input: HerdrRemoveWorktreeInput)
+        case getWorktreePrStatus(input: HerdrGetWorktreePrStatusInput)
+        case lookupWorktreePr(input: HerdrLookupWorktreePrInput)
+        case checkoutPrWorktree(input: HerdrCheckoutPrWorktreeInput)
+
+        enum CodingKeys: String, CodingKey {
+            case method
+            case input
+            case intent
+            case terminal
+            case labels
+            case title
+            case again
+            case pinned
+            case text
+            case opts
+            case keys
+            case timeout
+            case name
+            case dataBase64
+            case path
+            case thumbnail
+            case styled
+            case machine
+            case streamId
+            case terminals
+            case patch
+            case watch
+            case sessionId
+            case probeUnreported
+            case refresh
+            case messageId
+            case archiveId
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .getSnapshot:
+                try container.encode("getSnapshot", forKey: .method)
+            case .reconnect:
+                try container.encode("reconnect", forKey: .method)
+            case .run(let input):
+                try container.encode("run", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .launchAgent(let intent):
+                try container.encode("launchAgent", forKey: .method)
+                try container.encode(intent, forKey: .intent)
+            case .get(let terminal):
+                try container.encode("get", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .kill(let terminal):
+                try container.encode("kill", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .rm(let terminal):
+                try container.encode("rm", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .restartTerminal(let terminal):
+                try container.encode("restartTerminal", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .label(let terminal, let labels):
+                try container.encode("label", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encode(labels, forKey: .labels)
+            case .rename(let terminal, let title):
+                try container.encode("rename", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encode(title, forKey: .title)
+            case .markSeen(let terminal, let again):
+                try container.encode("markSeen", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encodeIfPresent(again, forKey: .again)
+            case .markUnread(let terminal):
+                try container.encode("markUnread", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .setPinned(let terminal, let pinned):
+                try container.encode("setPinned", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encode(pinned, forKey: .pinned)
+            case .send(let terminal, let text, let opts):
+                try container.encode("send", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encode(text, forKey: .text)
+                try container.encodeIfPresent(opts, forKey: .opts)
+            case .keys(let terminal, let keys):
+                try container.encode("keys", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encode(keys, forKey: .keys)
+            case .interrupt(let terminal, let timeout):
+                try container.encode("interrupt", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encodeIfPresent(timeout, forKey: .timeout)
+            case .put(let terminal, let name, let dataBase64):
+                try container.encode("put", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encode(name, forKey: .name)
+                try container.encode(dataBase64, forKey: .dataBase64)
+            case .readAttachmentImage(let terminal, let path, let thumbnail):
+                try container.encode("readAttachmentImage", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encode(path, forKey: .path)
+                try container.encodeIfPresent(thumbnail, forKey: .thumbnail)
+            case .readAssistantImage(let terminal, let path, let thumbnail):
+                try container.encode("readAssistantImage", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encode(path, forKey: .path)
+                try container.encodeIfPresent(thumbnail, forKey: .thumbnail)
+            case .readScreen(let terminal, let styled):
+                try container.encode("readScreen", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encodeIfPresent(styled, forKey: .styled)
+            case .renameSpace(let input):
+                try container.encode("renameSpace", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .machineConnect(let machine):
+                try container.encode("machineConnect", forKey: .method)
+                try container.encode(machine, forKey: .machine)
+            case .machineAdd(let input):
+                try container.encode("machineAdd", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .machineRename(let input):
+                try container.encode("machineRename", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .machineRm(let machine):
+                try container.encode("machineRm", forKey: .method)
+                try container.encode(machine, forKey: .machine)
+            case .attach(let streamId, let opts):
+                try container.encode("attach", forKey: .method)
+                try container.encode(streamId, forKey: .streamId)
+                try container.encode(opts, forKey: .opts)
+            case .detach(let streamId):
+                try container.encode("detach", forKey: .method)
+                try container.encode(streamId, forKey: .streamId)
+            case .setActiveTerminal(let terminal):
+                try container.encode("setActiveTerminal", forKey: .method)
+                if let terminal {
+                    try container.encode(terminal, forKey: .terminal)
+                } else {
+                    try container.encodeNil(forKey: .terminal)
+                }
+            case .setDraftTerminals(let terminals):
+                try container.encode("setDraftTerminals", forKey: .method)
+                try container.encode(terminals, forKey: .terminals)
+            case .getSettings:
+                try container.encode("getSettings", forKey: .method)
+            case .saveSettings(let patch):
+                try container.encode("saveSettings", forKey: .method)
+                try container.encode(patch, forKey: .patch)
+            case .getTranscript(let terminal, let watch):
+                try container.encode("getTranscript", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encode(watch, forKey: .watch)
+            case .unwatchTranscript(let terminal):
+                try container.encode("unwatchTranscript", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .loadEarlierTranscript(let terminal):
+                try container.encode("loadEarlierTranscript", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .listTranscriptCandidates(let terminal):
+                try container.encode("listTranscriptCandidates", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .bindTranscript(let terminal, let sessionId, let path):
+                try container.encode("bindTranscript", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encode(sessionId, forKey: .sessionId)
+                try container.encode(path, forKey: .path)
+            case .getApproval(let terminal, let probeUnreported):
+                try container.encode("getApproval", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encodeIfPresent(probeUnreported, forKey: .probeUnreported)
+            case .resolveApproval(let input):
+                try container.encode("resolveApproval", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .askSideChat(let input):
+                try container.encode("askSideChat", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .cancelSideChat(let input):
+                try container.encode("cancelSideChat", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .closeSideChat(let input):
+                try container.encode("closeSideChat", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .listCommands(let terminal):
+                try container.encode("listCommands", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .getReplySuggestions(let terminal):
+                try container.encode("getReplySuggestions", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .getStepSummaries(let terminal, let keys):
+                try container.encode("getStepSummaries", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encode(keys, forKey: .keys)
+            case .getModelControl(let terminal, let refresh):
+                try container.encode("getModelControl", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+                if refresh != false {
+                    try container.encode(refresh, forKey: .refresh)
+                }
+            case .applyModelChange(let input):
+                try container.encode("applyModelChange", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .resumeTerminal(let terminal):
+                try container.encode("resumeTerminal", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .sleepTerminal(let terminal):
+                try container.encode("sleepTerminal", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .wakeTerminal(let terminal):
+                try container.encode("wakeTerminal", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .reconnectDisconnected(let terminal):
+                try container.encode("reconnectDisconnected", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .enqueueMessage(let input):
+                try container.encode("enqueueMessage", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .steerMessage(let input):
+                try container.encode("steerMessage", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .sendQueuedNow(let input):
+                try container.encode("sendQueuedNow", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .takeQueuedMessage(let input):
+                try container.encode("takeQueuedMessage", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .removeQueuedMessage(let input):
+                try container.encode("removeQueuedMessage", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .clearQueue(let terminal):
+                try container.encode("clearQueue", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .listRewindPoints(let terminal):
+                try container.encode("listRewindPoints", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .previewRewind(let terminal, let messageId):
+                try container.encode("previewRewind", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encode(messageId, forKey: .messageId)
+            case .executeRewind(let input):
+                try container.encode("executeRewind", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .rewindForResend(let input):
+                try container.encode("rewindForResend", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .branchSession(let input):
+                try container.encode("branchSession", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .setScheduledSend(let input):
+                try container.encode("setScheduledSend", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .cancelScheduledSend(let terminal):
+                try container.encode("cancelScheduledSend", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .sendScheduledNow(let terminal):
+                try container.encode("sendScheduledNow", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .archiveTerminal(let terminal):
+                try container.encode("archiveTerminal", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .listArchivedChats:
+                try container.encode("listArchivedChats", forKey: .method)
+            case .getArchivedTranscript(let archiveId):
+                try container.encode("getArchivedTranscript", forKey: .method)
+                try container.encode(archiveId, forKey: .archiveId)
+            case .loadEarlierArchivedTranscript(let archiveId):
+                try container.encode("loadEarlierArchivedTranscript", forKey: .method)
+                try container.encode(archiveId, forKey: .archiveId)
+            case .reopenArchivedChat(let archiveId):
+                try container.encode("reopenArchivedChat", forKey: .method)
+                try container.encode(archiveId, forKey: .archiveId)
+            case .forgetArchivedChat(let archiveId):
+                try container.encode("forgetArchivedChat", forKey: .method)
+                try container.encode(archiveId, forKey: .archiveId)
+            case .searchTranscripts(let input):
+                try container.encode("searchTranscripts", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .getPermissionState(let terminal):
+                try container.encode("getPermissionState", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .setPermissionMode(let input):
+                try container.encode("setPermissionMode", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .snoozeTerminal(let input):
+                try container.encode("snoozeTerminal", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .resumeSnoozedNow(let terminal):
+                try container.encode("resumeSnoozedNow", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .cancelSnooze(let terminal):
+                try container.encode("cancelSnooze", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .getSubagentTranscript(let input):
+                try container.encode("getSubagentTranscript", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .listWorktreeBranches(let input):
+                try container.encode("listWorktreeBranches", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .inspectWorktree(let input):
+                try container.encode("inspectWorktree", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .removeWorktree(let input):
+                try container.encode("removeWorktree", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .getWorktreePrStatus(let input):
+                try container.encode("getWorktreePrStatus", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .lookupWorktreePr(let input):
+                try container.encode("lookupWorktreePr", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .checkoutPrWorktree(let input):
+                try container.encode("checkoutPrWorktree", forKey: .method)
+                try container.encode(input, forKey: .input)
+            }
+        }
+    }
+}
+
+public extension BridgeRPCClientHost {
+    func renameTerminal(_ address: String, title: String) async throws -> HerdrTerminal {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.rename(terminal: address, title: title), as: HerdrTerminal.self)
+    }
+
+    func setPinned(_ address: String, pinned: Bool) async throws -> HerdrTerminal {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.setPinned(terminal: address, pinned: pinned), as: HerdrTerminal.self)
+    }
+
+    func markSeen(_ address: String, again: Bool? = nil) async throws {
+        try await rpcClient.sendVoidRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.markSeen(terminal: address, again: again))
+    }
+
+    func markUnread(_ address: String) async throws {
+        try await rpcClient.sendVoidRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.markUnread(terminal: address))
+    }
+
+    func interruptTerminal(_ address: String, timeout: Double? = nil) async throws -> HerdrInterruptResult {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.interrupt(terminal: address, timeout: timeout), as: HerdrInterruptResult.self)
+    }
+
+    func attachTerminal(streamId: String, options: HerdrAttachOptions) async throws -> HerdrAttachInfo {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.attach(streamId: streamId, opts: options), as: HerdrAttachInfo.self)
+    }
+
+    func sendMessage(
+        terminal: String,
+        text: String,
+        opts: HerdrSendOptions? = nil
+    ) async throws -> HerdrSendResult {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.send(terminal: terminal, text: text, opts: opts), as: HerdrSendResult.self, waitForReconnect: true)
+    }
+
+    func loadEarlierTranscript(terminal: String) async throws -> HerdrTranscriptState<ChatMessage> {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.loadEarlierTranscript(terminal: terminal), as: HerdrTranscriptState<ChatMessage>.self)
+    }
+
+    func listTranscriptCandidates(terminal: String) async throws -> [HerdrTranscriptCandidate] {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.listTranscriptCandidates(terminal: terminal), as: [HerdrTranscriptCandidate].self)
+    }
+
+    func bindTranscript(
+        terminal: String,
+        sessionId: String,
+        path: String
+    ) async throws -> HerdrTranscriptState<ChatMessage> {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.bindTranscript(terminal: terminal, sessionId: sessionId, path: path), as: HerdrTranscriptState<ChatMessage>.self)
+    }
+
+    func getApproval(terminal: String, probeUnreported: Bool? = nil) async throws -> HerdrApprovalSnapshot? {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.getApproval(terminal: terminal, probeUnreported: probeUnreported), as: HerdrApprovalSnapshot?.self)
+    }
+
+    func resolveApproval(_ input: HerdrResolveApprovalInput) async throws -> HerdrResolveApprovalResult {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.resolveApproval(input: input), as: HerdrResolveApprovalResult.self)
+    }
+
+    func getModelControl(terminal: String, refresh: Bool = false) async throws -> HerdrModelState? {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.getModelControl(terminal: terminal, refresh: refresh), as: HerdrModelState?.self)
+    }
+
+    func applyModelChange(_ input: HerdrModelChangeInput) async throws -> HerdrModelChangeResult {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.applyModelChange(input: input), as: HerdrModelChangeResult.self)
+    }
+
+    func listCommands(terminal: String) async throws -> [HerdrSlashCommand] {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.listCommands(terminal: terminal), as: [HerdrSlashCommand].self)
+    }
+
+    func askSideChat(_ input: HerdrSideChatAskInput, timeoutSeconds: Double = 160) async throws -> HerdrSideChatAskResult {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.askSideChat(input: input), as: HerdrSideChatAskResult.self, timeoutSeconds: timeoutSeconds)
+    }
+
+    func enqueueMessage(_ input: HerdrEnqueueMessageInput) async throws -> HerdrQueuedItemSummary {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.enqueueMessage(input: input), as: HerdrQueuedItemSummary.self)
+    }
+
+    func steerMessage(_ input: HerdrSteerMessageInput) async throws -> HerdrSteerMessageResult {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.steerMessage(input: input), as: HerdrSteerMessageResult.self)
+    }
+
+    func sendQueuedNow(terminal: String, id: String? = nil) async throws -> HerdrSendQueuedNowResult {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.sendQueuedNow(input: HerdrSendQueuedNowInput(terminal: terminal, id: id)), as: HerdrSendQueuedNowResult.self, timeoutSeconds: 30)
+    }
+
+    func takeQueuedMessage(terminal: String, id: String) async throws -> HerdrTakenQueuedItem? {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.takeQueuedMessage(input: HerdrQueueItemInput(terminal: terminal, id: id)), as: HerdrTakenQueuedItem?.self, timeoutSeconds: 30)
+    }
+
+    @discardableResult
+    func removeQueuedMessage(terminal: String, id: String) async throws -> Bool {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.removeQueuedMessage(input: HerdrQueueItemInput(terminal: terminal, id: id)), as: Bool.self)
+    }
+
+    func clearQueue(terminal: String) async throws {
+        try await rpcClient.sendVoidRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.clearQueue(terminal: terminal))
+    }
+
+    func getSubagentTranscript(
+        terminal: String,
+        toolUseId: String,
+        limit: Int? = nil
+    ) async throws -> HerdrSubagentTranscriptResult {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.getSubagentTranscript(input: HerdrSubagentTranscriptInput(terminal: terminal, toolUseId: toolUseId, limit: limit)), as: HerdrSubagentTranscriptResult.self)
+    }
+
+    func readScreen(terminal: String, styled: Bool? = nil) async throws -> HerdrReadResult {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.readScreen(terminal: terminal, styled: styled), as: HerdrReadResult.self)
+    }
+
+    func readAttachmentImage(
+        terminal: String,
+        path: String,
+        thumbnail: Bool = false
+    ) async throws -> String? {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.readAttachmentImage(terminal: terminal, path: path, thumbnail: thumbnail ? true : nil), as: String?.self)
+    }
+
+    func getReplySuggestions(terminal: String) async throws -> HerdrReplySuggestionsState {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.getReplySuggestions(terminal: terminal), as: HerdrReplySuggestionsState.self)
+    }
+
+    func getStepSummaries(terminal: String, keys: [String]) async throws -> HerdrStepSummariesResult {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.getStepSummaries(terminal: terminal, keys: keys), as: HerdrStepSummariesResult.self)
+    }
+
+    func resumeTerminal(_ terminal: String) async throws -> HerdrResumeTerminalResult {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.resumeTerminal(terminal: terminal), as: HerdrResumeTerminalResult.self, timeoutSeconds: 30)
+    }
+
+    func sleepTerminal(_ terminal: String) async throws -> HerdrSleepTerminalResult {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.sleepTerminal(terminal: terminal), as: HerdrSleepTerminalResult.self, timeoutSeconds: 30)
+    }
+
+    func listRewindPoints(terminal: String) async throws -> HerdrRewindInfo {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.listRewindPoints(terminal: terminal), as: HerdrRewindInfo.self)
+    }
+
+    func previewRewind(terminal: String, messageId: String) async throws -> HerdrRewindPreview {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.previewRewind(terminal: terminal, messageId: messageId), as: HerdrRewindPreview.self, timeoutSeconds: 45)
+    }
+
+    func snoozeTerminal(_ input: HerdrSnoozeTerminalInput) async throws -> HerdrSnoozeState {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.snoozeTerminal(input: input), as: HerdrSnoozeState.self)
+    }
+
+    @discardableResult
+    func resumeSnoozedNow(terminal: String) async throws -> Bool {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.resumeSnoozedNow(terminal: terminal), as: Bool.self, timeoutSeconds: 30)
+    }
+
+    @discardableResult
+    func cancelSnooze(terminal: String) async throws -> Bool {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.cancelSnooze(terminal: terminal), as: Bool.self)
+    }
+
+    func archiveTerminal(_ terminal: String) async throws -> HerdrArchivedChat {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.archiveTerminal(terminal: terminal), as: HerdrArchivedChat.self)
+    }
+
+    func listArchivedChats() async throws -> [HerdrArchivedChat] {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.listArchivedChats, as: [HerdrArchivedChat].self)
+    }
+
+    func getArchivedTranscript(archiveId: String) async throws -> HerdrTranscriptState<ChatMessage> {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.getArchivedTranscript(archiveId: archiveId), as: HerdrTranscriptState<ChatMessage>.self)
+    }
+
+    func loadEarlierArchivedTranscript(archiveId: String) async throws -> HerdrTranscriptState<ChatMessage> {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.loadEarlierArchivedTranscript(archiveId: archiveId), as: HerdrTranscriptState<ChatMessage>.self)
+    }
+
+    @discardableResult
+    func forgetArchivedChat(archiveId: String) async throws -> Bool {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.forgetArchivedChat(archiveId: archiveId), as: Bool.self)
+    }
+
+    func searchTranscripts(
+        query: String,
+        limit: Int? = 25,
+        includeFinished: Bool? = true
+    ) async throws -> HerdrTranscriptSearchResult {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.searchTranscripts(input: HerdrTranscriptSearchInput(query: query, limit: limit, includeFinished: includeFinished)), as: HerdrTranscriptSearchResult.self)
+    }
+
+    func machineConnect(_ machine: String) async throws {
+        try await rpcClient.sendVoidRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.machineConnect(machine: machine), timeoutSeconds: 30)
+    }
+
+    func machineAdd(_ input: HerdrMachineAddInput) async throws {
+        try await rpcClient.sendVoidRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.machineAdd(input: input), timeoutSeconds: 30)
+    }
+
+    func machineRename(_ input: HerdrMachineRenameInput) async throws {
+        try await rpcClient.sendVoidRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.machineRename(input: input))
+    }
+
+    func machineRm(_ machine: String) async throws {
+        try await rpcClient.sendVoidRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.machineRm(machine: machine))
+    }
+
+    func getHerdrSettings() async throws -> HerdrSettings {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.getSettings, as: HerdrSettings.self)
+    }
+
+    func saveHerdrSettings(_ patch: HerdrSettingsPatch) async throws -> HerdrSettings {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.saveSettings(patch: patch), as: HerdrSettings.self)
+    }
+
+    func getWorktreePrStatus(
+        machine: String?,
+        repoPath: String,
+        branch: String?,
+        refresh: Bool? = nil
+    ) async throws -> HerdrWorktreePrStatus {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.getWorktreePrStatus(input: HerdrGetWorktreePrStatusInput(machine: machine, repoPath: repoPath, branch: branch, refresh: refresh)), as: HerdrWorktreePrStatus.self)
     }
 }

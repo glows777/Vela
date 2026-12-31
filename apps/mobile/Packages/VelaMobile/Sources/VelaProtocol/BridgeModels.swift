@@ -134,74 +134,11 @@ public struct BridgeNotificationSettingsPatch: Encodable, Sendable, Equatable {
     }
 }
 
-/// Locked `scope: "bridge"` RPC requests.
-public enum BridgeScopeRequest: Encodable, Sendable, Equatable {
-    case getBridgeInfo
-    case getNotificationSettings
-    case saveNotificationSettings(patch: BridgeNotificationSettingsPatch)
-    case testNotification(channel: BridgeNotificationChannel? = nil)
+/// Locked `scope: "bridge"` RPC requests (generated from `bridge-contract.ts`).
+public typealias BridgeScopeRequest = GeneratedProtocol.BridgeScopeRequest
 
-    enum CodingKeys: String, CodingKey {
-        case method
-        case patch
-        case channel
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        switch self {
-        case .getBridgeInfo:
-            try container.encode("getBridgeInfo", forKey: .method)
-        case .getNotificationSettings:
-            try container.encode("getNotificationSettings", forKey: .method)
-        case .saveNotificationSettings(let patch):
-            try container.encode("saveNotificationSettings", forKey: .method)
-            try container.encode(patch, forKey: .patch)
-        case .testNotification(let channel):
-            try container.encode("testNotification", forKey: .method)
-            try container.encodeIfPresent(channel, forKey: .channel)
-        }
-    }
-}
-
-/// Locked `scope: "ui"` RPC requests matching `apps/desktop/src/bridge/intelligent-ui.ts`.
-public enum UIScopeRequest: Encodable, Sendable, Equatable {
-    case compile(
-        source: String,
-        streaming: Bool = false,
-        includeRuntime: Bool = false,
-        mode: VelaUiCompileMode = .fenced,
-        ptySoftWrap: Bool = false
-    )
-
-    enum CodingKeys: String, CodingKey {
-        case method
-        case source
-        case streaming
-        case includeRuntime
-        case mode
-        case ptySoftWrap
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.container(keyedBy: CodingKeys.self)
-        switch self {
-        case .compile(let source, let streaming, let includeRuntime, let mode, let ptySoftWrap):
-            try container.encode("compile", forKey: .method)
-            try container.encode(source, forKey: .source)
-            try container.encode(streaming, forKey: .streaming)
-            if includeRuntime {
-                try container.encode(true, forKey: .includeRuntime)
-            }
-            if mode != .fenced {
-                try container.encode(mode, forKey: .mode)
-            }
-            if ptySoftWrap {
-                try container.encode(true, forKey: .ptySoftWrap)
-            }
-        }
-    }
-}
+/// Locked `scope: "ui"` RPC requests (generated from `ui-contract.ts`).
+public typealias UIScopeRequest = GeneratedProtocol.UIScopeRequest
 
 public typealias HerdrAttachMode = GeneratedProtocol.HerdrAttachMode
 

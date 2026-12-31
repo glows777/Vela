@@ -598,6 +598,19 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct ProjectEngineDefaultsPatch: Codable, Sendable, Equatable {
+        public var coordinator: ProjectEngineTarget?
+        public var defaultThread: ProjectEngineTarget?
+
+        public init(
+            coordinator: ProjectEngineTarget? = nil,
+            defaultThread: ProjectEngineTarget? = nil
+        ) {
+            self.coordinator = coordinator
+            self.defaultThread = defaultThread
+        }
+    }
+
     enum ProjectEngineId: String, Codable, Sendable, Equatable {
         case claude
         case codex
@@ -613,6 +626,22 @@ public extension GeneratedProtocol {
 
         public init(
             engine: ProjectEngineId,
+            model: String? = nil,
+            effort: String? = nil
+        ) {
+            self.engine = engine
+            self.model = model
+            self.effort = effort
+        }
+    }
+
+    struct ProjectEngineTargetPatch: Codable, Sendable, Equatable {
+        public var engine: ProjectEngineId?
+        public var model: String?
+        public var effort: String?
+
+        public init(
+            engine: ProjectEngineId? = nil,
             model: String? = nil,
             effort: String? = nil
         ) {
@@ -1700,6 +1729,12 @@ public extension GeneratedProtocol {
         }
     }
 
+    enum ProjectPresenceViewKind: String, Codable, Sendable, Equatable {
+        case channel
+        case thread
+        case none
+    }
+
     struct ProjectPresenceViewResult: Codable, Sendable, Equatable {
         public var projectSlug: String
         public var ok: Bool
@@ -1710,6 +1745,46 @@ public extension GeneratedProtocol {
         ) {
             self.projectSlug = projectSlug
             self.ok = ok
+        }
+    }
+
+    struct ProjectProposeThreadItemInput: Codable, Sendable, Equatable {
+        public var id: String?
+        public var title: String
+        public var description: String?
+        public var prompt: String?
+        public var quoteMessageId: String?
+        public var repoId: String?
+        public var repoPath: String?
+        public var machine: String?
+        public var branchName: String?
+        public var baseRef: String?
+        public var engine: ProjectEngineTarget?
+
+        public init(
+            id: String? = nil,
+            title: String,
+            description: String? = nil,
+            prompt: String? = nil,
+            quoteMessageId: String? = nil,
+            repoId: String? = nil,
+            repoPath: String? = nil,
+            machine: String? = nil,
+            branchName: String? = nil,
+            baseRef: String? = nil,
+            engine: ProjectEngineTarget? = nil
+        ) {
+            self.id = id
+            self.title = title
+            self.description = description
+            self.prompt = prompt
+            self.quoteMessageId = quoteMessageId
+            self.repoId = repoId
+            self.repoPath = repoPath
+            self.machine = machine
+            self.branchName = branchName
+            self.baseRef = baseRef
+            self.engine = engine
         }
     }
 
@@ -2175,6 +2250,34 @@ public extension GeneratedProtocol {
         case manual
     }
 
+    struct ProjectRoutineUpsertInput: Codable, Sendable, Equatable {
+        public var id: String?
+        public var name: String
+        public var prompt: String
+        public var enabled: Bool
+        public var trigger: ProjectRoutineTrigger
+        public var engine: ProjectEngineTarget?
+        public var target: ProjectRoutineTarget?
+
+        public init(
+            id: String? = nil,
+            name: String,
+            prompt: String,
+            enabled: Bool = true,
+            trigger: ProjectRoutineTrigger,
+            engine: ProjectEngineTarget? = nil,
+            target: ProjectRoutineTarget? = nil
+        ) {
+            self.id = id
+            self.name = name
+            self.prompt = prompt
+            self.enabled = enabled
+            self.trigger = trigger
+            self.engine = engine
+            self.target = target
+        }
+    }
+
     struct ProjectRoutinesListResult: Codable, Sendable, Equatable {
         public var routines: [ProjectRoutine]
         public var recentRuns: [ProjectRoutineRunRecord]
@@ -2293,6 +2396,31 @@ public extension GeneratedProtocol {
             self.proposal = proposal
             self.started = started
             self.failed = failed
+        }
+    }
+
+    struct ProjectStartProposedOverrides: Codable, Sendable, Equatable {
+        public var repoId: String?
+        public var branchName: String?
+        public var baseRef: String?
+        public var engineOverride: ProjectEngineTargetPatch?
+        public var runSetupScript: Bool?
+        public var bypassPermissions: Bool?
+
+        public init(
+            repoId: String? = nil,
+            branchName: String? = nil,
+            baseRef: String? = nil,
+            engineOverride: ProjectEngineTargetPatch? = nil,
+            runSetupScript: Bool? = nil,
+            bypassPermissions: Bool? = nil
+        ) {
+            self.repoId = repoId
+            self.branchName = branchName
+            self.baseRef = baseRef
+            self.engineOverride = engineOverride
+            self.runSetupScript = runSetupScript
+            self.bypassPermissions = bypassPermissions
         }
     }
 
@@ -2836,6 +2964,43 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct ProjectUpdatePatch: Codable, Sendable, Equatable {
+        public var name: String?
+        public var goal: String?
+        public var repos: [ProjectRepo]?
+        public var engineDefaults: ProjectEngineDefaultsPatch?
+        public var useAccountMemory: Bool?
+        public var p2pEnabled: Bool?
+        public var autoSleepIdleThreads: Bool?
+        public var worktreeSetupScript: String?
+        public var pinned: Bool?
+        public var archived: Bool?
+
+        public init(
+            name: String? = nil,
+            goal: String? = nil,
+            repos: [ProjectRepo]? = nil,
+            engineDefaults: ProjectEngineDefaultsPatch? = nil,
+            useAccountMemory: Bool? = nil,
+            p2pEnabled: Bool? = nil,
+            autoSleepIdleThreads: Bool? = nil,
+            worktreeSetupScript: String? = nil,
+            pinned: Bool? = nil,
+            archived: Bool? = nil
+        ) {
+            self.name = name
+            self.goal = goal
+            self.repos = repos
+            self.engineDefaults = engineDefaults
+            self.useAccountMemory = useAccountMemory
+            self.p2pEnabled = p2pEnabled
+            self.autoSleepIdleThreads = autoSleepIdleThreads
+            self.worktreeSetupScript = worktreeSetupScript
+            self.pinned = pinned
+            self.archived = archived
+        }
+    }
+
     enum ProjectWakeThreadMode: String, Codable, Sendable, Equatable {
         case alreadyLive = "already_live"
         case sleepService = "sleep_service"
@@ -2941,5 +3106,967 @@ public extension GeneratedProtocol {
         case sendMessage
         case listSubscriptions
         case setPresenceView
+    }
+
+    enum ProjectsScopeRequest: Encodable, Sendable, Equatable {
+        case info(projectSlug: String? = nil, includeOverview: Bool? = nil)
+        case listProjects(includeArchived: Bool? = nil)
+        case createProject(
+            name: String,
+            slug: String? = nil,
+            goal: String? = nil,
+            repos: [ProjectRepo]? = nil,
+            engineDefaults: ProjectEngineDefaultsPatch? = nil,
+            useAccountMemory: Bool? = nil,
+            p2pEnabled: Bool? = nil,
+            autoSleepIdleThreads: Bool? = nil,
+            worktreeSetupScript: String? = nil,
+            pinned: Bool? = nil
+        )
+        case updateProject(projectSlug: String, patch: ProjectUpdatePatch)
+        case archiveProject(projectSlug: String)
+        case unarchiveProject(projectSlug: String)
+        case launchMain(
+            projectSlug: String,
+            title: String? = nil,
+            engineOverride: ProjectEngineTargetPatch? = nil,
+            initialPrompt: String? = nil,
+            bypassPermissions: Bool? = nil
+        )
+        case threads(projectSlug: String? = nil, includeProposals: Bool? = nil)
+        case propose(
+            projectSlug: String? = nil,
+            proposals: [ProjectProposeThreadItemInput],
+            summary: String? = nil,
+            createdByThreadId: String? = nil,
+            quoteMessageId: String? = nil
+        )
+        case startProposedThread(
+            projectSlug: String,
+            proposalId: String,
+            itemId: String,
+            overrides: ProjectStartProposedOverrides? = nil
+        )
+        case dismissProposedThread(
+            projectSlug: String,
+            proposalId: String,
+            itemId: String? = nil
+        )
+        case startAllProposedThreads(
+            projectSlug: String,
+            proposalId: String,
+            overrides: ProjectStartProposedOverrides? = nil
+        )
+        case spawn(
+            projectSlug: String? = nil,
+            title: String,
+            repoId: String? = nil,
+            repoPath: String? = nil,
+            machine: String? = nil,
+            branchName: String? = nil,
+            baseRef: String? = nil,
+            engineOverride: ProjectEngineTargetPatch? = nil,
+            initialPrompt: String? = nil,
+            rootMessageId: String? = nil,
+            runSetupScript: Bool? = nil,
+            bypassPermissions: Bool? = nil
+        )
+        case read(
+            projectSlug: String? = nil,
+            threadId: String,
+            limit: Int? = nil,
+            includeScreen: Bool? = nil,
+            fresh: Bool? = nil
+        )
+        case steer(
+            projectSlug: String? = nil,
+            threadId: String,
+            text: String,
+            force: Bool? = nil,
+            wakeIfSleeping: Bool? = nil
+        )
+        case resolve(projectSlug: String? = nil, threadId: String)
+        case reopen(projectSlug: String? = nil, threadId: String)
+        case cleanupWorktree(
+            projectSlug: String,
+            threadId: String,
+            force: Bool? = nil,
+            deleteBranch: Bool? = nil
+        )
+        case getApproval(
+            projectSlug: String? = nil,
+            threadId: String,
+            probeUnreported: Bool? = nil
+        )
+        case resolveApproval(
+            projectSlug: String,
+            threadId: String,
+            action: HerdrApprovalAction,
+            expectedVersion: Int? = nil,
+            promptFingerprint: String? = nil,
+            expectedForegroundPid: Int? = nil,
+            expectedTurn: Int? = nil,
+            expectedPromptKey: String? = nil,
+            allowUnreported: Bool? = nil
+        )
+        case adoptTerminal(
+            projectSlug: String,
+            terminalAddress: String,
+            title: String? = nil,
+            repoId: String? = nil
+        )
+        case sleepThread(
+            projectSlug: String? = nil,
+            threadId: String,
+            manual: Bool? = nil,
+            reclaimZeroPty: Bool? = nil
+        )
+        case wakeThread(projectSlug: String? = nil, threadId: String)
+        case memoryList(
+            projectSlug: String? = nil,
+            layer: ProjectMemoryLayer? = nil,
+            includeAccount: Bool? = nil
+        )
+        case memoryRead(
+            projectSlug: String? = nil,
+            layer: ProjectMemoryLayer? = nil,
+            filename: String,
+            touchReadAt: Bool? = nil
+        )
+        case memorySearch(
+            projectSlug: String? = nil,
+            layer: ProjectMemoryLayer? = nil,
+            query: String,
+            topK: Int? = nil,
+            includeAccount: Bool? = nil
+        )
+        case memorySave(
+            projectSlug: String? = nil,
+            layer: ProjectMemoryLayer? = nil,
+            name: String,
+            description: String? = nil,
+            type: ProjectMemoryType,
+            content: String,
+            filename: String? = nil,
+            sourceThreadId: String? = nil,
+            sources: [String]? = nil
+        )
+        case memoryQuickAdd(
+            projectSlug: String? = nil,
+            layer: ProjectMemoryLayer? = nil,
+            text: String,
+            name: String? = nil,
+            description: String? = nil,
+            type: ProjectMemoryType? = nil,
+            sourceThreadId: String? = nil
+        )
+        case memoryDelete(
+            projectSlug: String? = nil,
+            layer: ProjectMemoryLayer? = nil,
+            filename: String
+        )
+        case memoryLint(
+            projectSlug: String? = nil,
+            layer: ProjectMemoryLayer? = nil,
+            includeAccount: Bool? = nil
+        )
+        case memoryDream(
+            projectSlug: String? = nil,
+            layer: ProjectMemoryLayer? = nil,
+            dryRun: Bool? = nil
+        )
+        case libraryListTree(
+            projectSlug: String? = nil,
+            type: ProjectLibraryFileTypeFilter? = nil,
+            sortBy: ProjectLibrarySortField? = nil,
+            sortDir: ProjectLibrarySortDirection? = nil,
+            includeLinkedContents: Bool? = nil,
+            maxDepth: Int? = nil
+        )
+        case libraryUpload(
+            projectSlug: String? = nil,
+            relativePath: String? = nil,
+            content: String? = nil,
+            encoding: ProjectLibraryEncoding? = nil,
+            overwrite: Bool? = nil
+        )
+        case libraryCreateFolder(projectSlug: String? = nil, relativePath: String)
+        case libraryRegisterArtifact(
+            projectSlug: String? = nil,
+            relativePath: String,
+            content: String? = nil,
+            encoding: ProjectLibraryEncoding? = nil,
+            sourceThreadId: String? = nil,
+            sourceThreadTitle: String? = nil,
+            description: String? = nil,
+            overwrite: Bool? = nil
+        )
+        case libraryReadFile(
+            projectSlug: String? = nil,
+            targetPath: String,
+            offset: Int? = nil,
+            maxBytes: Int? = nil,
+            linkedFolderId: String? = nil
+        )
+        case libraryRemoveEntry(projectSlug: String? = nil, targetPath: String)
+        case messageNotify(
+            fromProjectSlug: String? = nil,
+            toProjectSlug: String,
+            body: String,
+            correlationId: String? = nil,
+            hop: Int? = nil,
+            fromThreadId: String? = nil
+        )
+        case messageAsk(
+            fromProjectSlug: String? = nil,
+            toProjectSlug: String,
+            body: String,
+            correlationId: String? = nil,
+            hop: Int? = nil,
+            timeoutMs: Int? = nil,
+            fromThreadId: String? = nil
+        )
+        case messageReply(
+            fromProjectSlug: String? = nil,
+            correlationId: String,
+            body: String,
+            fromThreadId: String? = nil
+        )
+        case messageListPendingApprovals(projectSlug: String? = nil)
+        case messageResolveApproval(approvalId: String, decision: ProjectP2PApprovalDecision)
+        case messageListGrants(projectSlug: String? = nil)
+        case messageRevokeGrant(projectSlugA: String, projectSlugB: String)
+        case routinesList(projectSlug: String? = nil, includeRecentRuns: Bool? = nil)
+        case routinesUpsert(projectSlug: String? = nil, routine: ProjectRoutineUpsertInput)
+        case routinesDelete(projectSlug: String? = nil, routineId: String)
+        case routinesRunNow(projectSlug: String? = nil, routineId: String)
+        case handoff(
+            projectSlug: String? = nil,
+            engine: ProjectEngineId? = nil,
+            model: String? = nil,
+            effort: String? = nil,
+            reason: String? = nil,
+            title: String? = nil,
+            deliveryMode: String? = nil
+        )
+        case instructionsRead(projectSlug: String? = nil)
+        case instructionsWrite(projectSlug: String? = nil, content: String)
+        case listMessages(
+            projectSlug: String,
+            target: String? = nil,
+            limit: Int? = nil,
+            beforeMessageId: String? = nil,
+            aroundMessageId: String? = nil
+        )
+        case sendMessage(
+            projectSlug: String,
+            target: String? = nil,
+            content: String,
+            quoteMessageId: String? = nil,
+            attachedOutputs: [ProjectAttachedOutput]? = nil,
+            attachments: [HerdrQueueAttachmentInput]? = nil
+        )
+        case listSubscriptions(projectSlug: String, threadId: String? = nil)
+        case setPresenceView(
+            projectSlug: String,
+            view: ProjectPresenceViewKind,
+            threadId: String? = nil,
+            hasMainDraft: Bool? = nil
+        )
+
+        enum CodingKeys: String, CodingKey {
+            case method
+            case action
+            case projectSlug
+            case includeOverview
+            case includeArchived
+            case name
+            case slug
+            case goal
+            case repos
+            case engineDefaults
+            case useAccountMemory
+            case p2pEnabled
+            case autoSleepIdleThreads
+            case worktreeSetupScript
+            case pinned
+            case patch
+            case title
+            case engineOverride
+            case initialPrompt
+            case bypassPermissions
+            case includeProposals
+            case proposals
+            case summary
+            case createdByThreadId
+            case quoteMessageId
+            case proposalId
+            case itemId
+            case overrides
+            case repoId
+            case repoPath
+            case machine
+            case branchName
+            case baseRef
+            case rootMessageId
+            case runSetupScript
+            case threadId
+            case limit
+            case includeScreen
+            case fresh
+            case text
+            case force
+            case wakeIfSleeping
+            case deleteBranch
+            case probeUnreported
+            case expectedVersion
+            case promptFingerprint
+            case expectedForegroundPid
+            case expectedTurn
+            case expectedPromptKey
+            case allowUnreported
+            case terminalAddress
+            case manual
+            case reclaimZeroPty
+            case layer
+            case includeAccount
+            case filename
+            case touchReadAt
+            case query
+            case topK
+            case description
+            case type
+            case content
+            case sourceThreadId
+            case sources
+            case dryRun
+            case sortBy
+            case sortDir
+            case includeLinkedContents
+            case maxDepth
+            case relativePath
+            case encoding
+            case overwrite
+            case sourceThreadTitle
+            case targetPath
+            case offset
+            case maxBytes
+            case linkedFolderId
+            case fromProjectSlug
+            case toProjectSlug
+            case body
+            case correlationId
+            case hop
+            case fromThreadId
+            case timeoutMs
+            case approvalId
+            case decision
+            case projectSlugA
+            case projectSlugB
+            case includeRecentRuns
+            case routine
+            case routineId
+            case engine
+            case model
+            case effort
+            case reason
+            case deliveryMode
+            case target
+            case beforeMessageId
+            case aroundMessageId
+            case attachedOutputs
+            case attachments
+            case view
+            case hasMainDraft
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .info(let projectSlug, let includeOverview):
+                try container.encode("info", forKey: .method)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(includeOverview, forKey: .includeOverview)
+            case .listProjects(let includeArchived):
+                try container.encode("listProjects", forKey: .method)
+                try container.encodeIfPresent(includeArchived, forKey: .includeArchived)
+            case .createProject(let name, let slug, let goal, let repos, let engineDefaults, let useAccountMemory, let p2pEnabled, let autoSleepIdleThreads, let worktreeSetupScript, let pinned):
+                try container.encode("createProject", forKey: .method)
+                try container.encode(name, forKey: .name)
+                try container.encodeIfPresent(slug, forKey: .slug)
+                try container.encodeIfPresent(goal, forKey: .goal)
+                try container.encodeIfPresent(repos, forKey: .repos)
+                try container.encodeIfPresent(engineDefaults, forKey: .engineDefaults)
+                try container.encodeIfPresent(useAccountMemory, forKey: .useAccountMemory)
+                try container.encodeIfPresent(p2pEnabled, forKey: .p2pEnabled)
+                try container.encodeIfPresent(autoSleepIdleThreads, forKey: .autoSleepIdleThreads)
+                try container.encodeIfPresent(worktreeSetupScript, forKey: .worktreeSetupScript)
+                try container.encodeIfPresent(pinned, forKey: .pinned)
+            case .updateProject(let projectSlug, let patch):
+                try container.encode("updateProject", forKey: .method)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encode(patch, forKey: .patch)
+            case .archiveProject(let projectSlug):
+                try container.encode("archiveProject", forKey: .method)
+                try container.encode(projectSlug, forKey: .projectSlug)
+            case .unarchiveProject(let projectSlug):
+                try container.encode("unarchiveProject", forKey: .method)
+                try container.encode(projectSlug, forKey: .projectSlug)
+            case .launchMain(let projectSlug, let title, let engineOverride, let initialPrompt, let bypassPermissions):
+                try container.encode("launchMain", forKey: .method)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(title, forKey: .title)
+                try container.encodeIfPresent(engineOverride, forKey: .engineOverride)
+                try container.encodeIfPresent(initialPrompt, forKey: .initialPrompt)
+                try container.encodeIfPresent(bypassPermissions, forKey: .bypassPermissions)
+            case .threads(let projectSlug, let includeProposals):
+                try container.encode("threads", forKey: .method)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(includeProposals, forKey: .includeProposals)
+            case .propose(let projectSlug, let proposals, let summary, let createdByThreadId, let quoteMessageId):
+                try container.encode("propose", forKey: .method)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encode(proposals, forKey: .proposals)
+                try container.encodeIfPresent(summary, forKey: .summary)
+                try container.encodeIfPresent(createdByThreadId, forKey: .createdByThreadId)
+                try container.encodeIfPresent(quoteMessageId, forKey: .quoteMessageId)
+            case .startProposedThread(let projectSlug, let proposalId, let itemId, let overrides):
+                try container.encode("startProposedThread", forKey: .method)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encode(proposalId, forKey: .proposalId)
+                try container.encode(itemId, forKey: .itemId)
+                try container.encodeIfPresent(overrides, forKey: .overrides)
+            case .dismissProposedThread(let projectSlug, let proposalId, let itemId):
+                try container.encode("dismissProposedThread", forKey: .method)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encode(proposalId, forKey: .proposalId)
+                try container.encodeIfPresent(itemId, forKey: .itemId)
+            case .startAllProposedThreads(let projectSlug, let proposalId, let overrides):
+                try container.encode("startAllProposedThreads", forKey: .method)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encode(proposalId, forKey: .proposalId)
+                try container.encodeIfPresent(overrides, forKey: .overrides)
+            case .spawn(let projectSlug, let title, let repoId, let repoPath, let machine, let branchName, let baseRef, let engineOverride, let initialPrompt, let rootMessageId, let runSetupScript, let bypassPermissions):
+                try container.encode("spawn", forKey: .method)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encode(title, forKey: .title)
+                try container.encodeIfPresent(repoId, forKey: .repoId)
+                try container.encodeIfPresent(repoPath, forKey: .repoPath)
+                try container.encodeIfPresent(machine, forKey: .machine)
+                try container.encodeIfPresent(branchName, forKey: .branchName)
+                try container.encodeIfPresent(baseRef, forKey: .baseRef)
+                try container.encodeIfPresent(engineOverride, forKey: .engineOverride)
+                try container.encodeIfPresent(initialPrompt, forKey: .initialPrompt)
+                try container.encodeIfPresent(rootMessageId, forKey: .rootMessageId)
+                try container.encodeIfPresent(runSetupScript, forKey: .runSetupScript)
+                try container.encodeIfPresent(bypassPermissions, forKey: .bypassPermissions)
+            case .read(let projectSlug, let threadId, let limit, let includeScreen, let fresh):
+                try container.encode("read", forKey: .method)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encode(threadId, forKey: .threadId)
+                try container.encodeIfPresent(limit, forKey: .limit)
+                try container.encodeIfPresent(includeScreen, forKey: .includeScreen)
+                try container.encodeIfPresent(fresh, forKey: .fresh)
+            case .steer(let projectSlug, let threadId, let text, let force, let wakeIfSleeping):
+                try container.encode("steer", forKey: .method)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encode(threadId, forKey: .threadId)
+                try container.encode(text, forKey: .text)
+                try container.encodeIfPresent(force, forKey: .force)
+                try container.encodeIfPresent(wakeIfSleeping, forKey: .wakeIfSleeping)
+            case .resolve(let projectSlug, let threadId):
+                try container.encode("resolve", forKey: .method)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encode(threadId, forKey: .threadId)
+            case .reopen(let projectSlug, let threadId):
+                try container.encode("reopen", forKey: .method)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encode(threadId, forKey: .threadId)
+            case .cleanupWorktree(let projectSlug, let threadId, let force, let deleteBranch):
+                try container.encode("cleanupWorktree", forKey: .method)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encode(threadId, forKey: .threadId)
+                try container.encodeIfPresent(force, forKey: .force)
+                try container.encodeIfPresent(deleteBranch, forKey: .deleteBranch)
+            case .getApproval(let projectSlug, let threadId, let probeUnreported):
+                try container.encode("getApproval", forKey: .method)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encode(threadId, forKey: .threadId)
+                try container.encodeIfPresent(probeUnreported, forKey: .probeUnreported)
+            case .resolveApproval(let projectSlug, let threadId, let action, let expectedVersion, let promptFingerprint, let expectedForegroundPid, let expectedTurn, let expectedPromptKey, let allowUnreported):
+                try container.encode("resolveApproval", forKey: .method)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encode(threadId, forKey: .threadId)
+                try container.encode(action, forKey: .action)
+                try container.encodeIfPresent(expectedVersion, forKey: .expectedVersion)
+                try container.encodeIfPresent(promptFingerprint, forKey: .promptFingerprint)
+                try container.encodeIfPresent(expectedForegroundPid, forKey: .expectedForegroundPid)
+                try container.encodeIfPresent(expectedTurn, forKey: .expectedTurn)
+                try container.encodeIfPresent(expectedPromptKey, forKey: .expectedPromptKey)
+                try container.encodeIfPresent(allowUnreported, forKey: .allowUnreported)
+            case .adoptTerminal(let projectSlug, let terminalAddress, let title, let repoId):
+                try container.encode("adoptTerminal", forKey: .method)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encode(terminalAddress, forKey: .terminalAddress)
+                try container.encodeIfPresent(title, forKey: .title)
+                try container.encodeIfPresent(repoId, forKey: .repoId)
+            case .sleepThread(let projectSlug, let threadId, let manual, let reclaimZeroPty):
+                try container.encode("sleepThread", forKey: .method)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encode(threadId, forKey: .threadId)
+                try container.encodeIfPresent(manual, forKey: .manual)
+                try container.encodeIfPresent(reclaimZeroPty, forKey: .reclaimZeroPty)
+            case .wakeThread(let projectSlug, let threadId):
+                try container.encode("wakeThread", forKey: .method)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encode(threadId, forKey: .threadId)
+            case .memoryList(let projectSlug, let layer, let includeAccount):
+                try container.encode("memory", forKey: .method)
+                try container.encode("list", forKey: .action)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(layer, forKey: .layer)
+                try container.encodeIfPresent(includeAccount, forKey: .includeAccount)
+            case .memoryRead(let projectSlug, let layer, let filename, let touchReadAt):
+                try container.encode("memory", forKey: .method)
+                try container.encode("read", forKey: .action)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(layer, forKey: .layer)
+                try container.encode(filename, forKey: .filename)
+                try container.encodeIfPresent(touchReadAt, forKey: .touchReadAt)
+            case .memorySearch(let projectSlug, let layer, let query, let topK, let includeAccount):
+                try container.encode("memory", forKey: .method)
+                try container.encode("search", forKey: .action)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(layer, forKey: .layer)
+                try container.encode(query, forKey: .query)
+                try container.encodeIfPresent(topK, forKey: .topK)
+                try container.encodeIfPresent(includeAccount, forKey: .includeAccount)
+            case .memorySave(let projectSlug, let layer, let name, let description, let type, let content, let filename, let sourceThreadId, let sources):
+                try container.encode("memory", forKey: .method)
+                try container.encode("save", forKey: .action)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(layer, forKey: .layer)
+                try container.encode(name, forKey: .name)
+                try container.encodeIfPresent(description, forKey: .description)
+                try container.encode(type, forKey: .type)
+                try container.encode(content, forKey: .content)
+                try container.encodeIfPresent(filename, forKey: .filename)
+                try container.encodeIfPresent(sourceThreadId, forKey: .sourceThreadId)
+                try container.encodeIfPresent(sources, forKey: .sources)
+            case .memoryQuickAdd(let projectSlug, let layer, let text, let name, let description, let type, let sourceThreadId):
+                try container.encode("memory", forKey: .method)
+                try container.encode("quickAdd", forKey: .action)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(layer, forKey: .layer)
+                try container.encode(text, forKey: .text)
+                try container.encodeIfPresent(name, forKey: .name)
+                try container.encodeIfPresent(description, forKey: .description)
+                try container.encodeIfPresent(type, forKey: .type)
+                try container.encodeIfPresent(sourceThreadId, forKey: .sourceThreadId)
+            case .memoryDelete(let projectSlug, let layer, let filename):
+                try container.encode("memory", forKey: .method)
+                try container.encode("delete", forKey: .action)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(layer, forKey: .layer)
+                try container.encode(filename, forKey: .filename)
+            case .memoryLint(let projectSlug, let layer, let includeAccount):
+                try container.encode("memory", forKey: .method)
+                try container.encode("lint", forKey: .action)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(layer, forKey: .layer)
+                try container.encodeIfPresent(includeAccount, forKey: .includeAccount)
+            case .memoryDream(let projectSlug, let layer, let dryRun):
+                try container.encode("memory", forKey: .method)
+                try container.encode("dream", forKey: .action)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(layer, forKey: .layer)
+                try container.encodeIfPresent(dryRun, forKey: .dryRun)
+            case .libraryListTree(let projectSlug, let type, let sortBy, let sortDir, let includeLinkedContents, let maxDepth):
+                try container.encode("library", forKey: .method)
+                try container.encode("listTree", forKey: .action)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(type, forKey: .type)
+                try container.encodeIfPresent(sortBy, forKey: .sortBy)
+                try container.encodeIfPresent(sortDir, forKey: .sortDir)
+                try container.encodeIfPresent(includeLinkedContents, forKey: .includeLinkedContents)
+                try container.encodeIfPresent(maxDepth, forKey: .maxDepth)
+            case .libraryUpload(let projectSlug, let relativePath, let content, let encoding, let overwrite):
+                try container.encode("library", forKey: .method)
+                try container.encode("upload", forKey: .action)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(relativePath, forKey: .relativePath)
+                try container.encodeIfPresent(content, forKey: .content)
+                try container.encodeIfPresent(encoding, forKey: .encoding)
+                try container.encodeIfPresent(overwrite, forKey: .overwrite)
+            case .libraryCreateFolder(let projectSlug, let relativePath):
+                try container.encode("library", forKey: .method)
+                try container.encode("createFolder", forKey: .action)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encode(relativePath, forKey: .relativePath)
+            case .libraryRegisterArtifact(let projectSlug, let relativePath, let content, let encoding, let sourceThreadId, let sourceThreadTitle, let description, let overwrite):
+                try container.encode("library", forKey: .method)
+                try container.encode("registerArtifact", forKey: .action)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encode(relativePath, forKey: .relativePath)
+                try container.encodeIfPresent(content, forKey: .content)
+                try container.encodeIfPresent(encoding, forKey: .encoding)
+                try container.encodeIfPresent(sourceThreadId, forKey: .sourceThreadId)
+                try container.encodeIfPresent(sourceThreadTitle, forKey: .sourceThreadTitle)
+                try container.encodeIfPresent(description, forKey: .description)
+                try container.encodeIfPresent(overwrite, forKey: .overwrite)
+            case .libraryReadFile(let projectSlug, let targetPath, let offset, let maxBytes, let linkedFolderId):
+                try container.encode("library", forKey: .method)
+                try container.encode("readFile", forKey: .action)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encode(targetPath, forKey: .targetPath)
+                try container.encodeIfPresent(offset, forKey: .offset)
+                try container.encodeIfPresent(maxBytes, forKey: .maxBytes)
+                try container.encodeIfPresent(linkedFolderId, forKey: .linkedFolderId)
+            case .libraryRemoveEntry(let projectSlug, let targetPath):
+                try container.encode("library", forKey: .method)
+                try container.encode("removeEntry", forKey: .action)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encode(targetPath, forKey: .targetPath)
+            case .messageNotify(let fromProjectSlug, let toProjectSlug, let body, let correlationId, let hop, let fromThreadId):
+                try container.encode("message", forKey: .method)
+                try container.encode("notify", forKey: .action)
+                try container.encodeIfPresent(fromProjectSlug, forKey: .fromProjectSlug)
+                try container.encode(toProjectSlug, forKey: .toProjectSlug)
+                try container.encode(body, forKey: .body)
+                try container.encodeIfPresent(correlationId, forKey: .correlationId)
+                try container.encodeIfPresent(hop, forKey: .hop)
+                try container.encodeIfPresent(fromThreadId, forKey: .fromThreadId)
+            case .messageAsk(let fromProjectSlug, let toProjectSlug, let body, let correlationId, let hop, let timeoutMs, let fromThreadId):
+                try container.encode("message", forKey: .method)
+                try container.encode("ask", forKey: .action)
+                try container.encodeIfPresent(fromProjectSlug, forKey: .fromProjectSlug)
+                try container.encode(toProjectSlug, forKey: .toProjectSlug)
+                try container.encode(body, forKey: .body)
+                try container.encodeIfPresent(correlationId, forKey: .correlationId)
+                try container.encodeIfPresent(hop, forKey: .hop)
+                try container.encodeIfPresent(timeoutMs, forKey: .timeoutMs)
+                try container.encodeIfPresent(fromThreadId, forKey: .fromThreadId)
+            case .messageReply(let fromProjectSlug, let correlationId, let body, let fromThreadId):
+                try container.encode("message", forKey: .method)
+                try container.encode("reply", forKey: .action)
+                try container.encodeIfPresent(fromProjectSlug, forKey: .fromProjectSlug)
+                try container.encode(correlationId, forKey: .correlationId)
+                try container.encode(body, forKey: .body)
+                try container.encodeIfPresent(fromThreadId, forKey: .fromThreadId)
+            case .messageListPendingApprovals(let projectSlug):
+                try container.encode("message", forKey: .method)
+                try container.encode("listPendingApprovals", forKey: .action)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+            case .messageResolveApproval(let approvalId, let decision):
+                try container.encode("message", forKey: .method)
+                try container.encode("resolveApproval", forKey: .action)
+                try container.encode(approvalId, forKey: .approvalId)
+                try container.encode(decision, forKey: .decision)
+            case .messageListGrants(let projectSlug):
+                try container.encode("message", forKey: .method)
+                try container.encode("listGrants", forKey: .action)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+            case .messageRevokeGrant(let projectSlugA, let projectSlugB):
+                try container.encode("message", forKey: .method)
+                try container.encode("revokeGrant", forKey: .action)
+                try container.encode(projectSlugA, forKey: .projectSlugA)
+                try container.encode(projectSlugB, forKey: .projectSlugB)
+            case .routinesList(let projectSlug, let includeRecentRuns):
+                try container.encode("routines", forKey: .method)
+                try container.encode("list", forKey: .action)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(includeRecentRuns, forKey: .includeRecentRuns)
+            case .routinesUpsert(let projectSlug, let routine):
+                try container.encode("routines", forKey: .method)
+                try container.encode("upsert", forKey: .action)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encode(routine, forKey: .routine)
+            case .routinesDelete(let projectSlug, let routineId):
+                try container.encode("routines", forKey: .method)
+                try container.encode("delete", forKey: .action)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encode(routineId, forKey: .routineId)
+            case .routinesRunNow(let projectSlug, let routineId):
+                try container.encode("routines", forKey: .method)
+                try container.encode("runNow", forKey: .action)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encode(routineId, forKey: .routineId)
+            case .handoff(let projectSlug, let engine, let model, let effort, let reason, let title, let deliveryMode):
+                try container.encode("handoff", forKey: .method)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(engine, forKey: .engine)
+                try container.encodeIfPresent(model, forKey: .model)
+                try container.encodeIfPresent(effort, forKey: .effort)
+                try container.encodeIfPresent(reason, forKey: .reason)
+                try container.encodeIfPresent(title, forKey: .title)
+                try container.encodeIfPresent(deliveryMode, forKey: .deliveryMode)
+            case .instructionsRead(let projectSlug):
+                try container.encode("instructions", forKey: .method)
+                try container.encode("read", forKey: .action)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+            case .instructionsWrite(let projectSlug, let content):
+                try container.encode("instructions", forKey: .method)
+                try container.encode("write", forKey: .action)
+                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
+                try container.encode(content, forKey: .content)
+            case .listMessages(let projectSlug, let target, let limit, let beforeMessageId, let aroundMessageId):
+                try container.encode("listMessages", forKey: .method)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(target, forKey: .target)
+                try container.encodeIfPresent(limit, forKey: .limit)
+                try container.encodeIfPresent(beforeMessageId, forKey: .beforeMessageId)
+                try container.encodeIfPresent(aroundMessageId, forKey: .aroundMessageId)
+            case .sendMessage(let projectSlug, let target, let content, let quoteMessageId, let attachedOutputs, let attachments):
+                try container.encode("sendMessage", forKey: .method)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(target, forKey: .target)
+                try container.encode(content, forKey: .content)
+                try container.encodeIfPresent(quoteMessageId, forKey: .quoteMessageId)
+                try container.encodeIfPresent(attachedOutputs, forKey: .attachedOutputs)
+                try container.encodeIfPresent(attachments, forKey: .attachments)
+            case .listSubscriptions(let projectSlug, let threadId):
+                try container.encode("listSubscriptions", forKey: .method)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(threadId, forKey: .threadId)
+            case .setPresenceView(let projectSlug, let view, let threadId, let hasMainDraft):
+                try container.encode("setPresenceView", forKey: .method)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encode(view, forKey: .view)
+                try container.encodeIfPresent(threadId, forKey: .threadId)
+                try container.encodeIfPresent(hasMainDraft, forKey: .hasMainDraft)
+            }
+        }
+    }
+}
+
+public extension BridgeRPCClientHost {
+    func listProjects(includeArchived: Bool? = nil) async throws -> [ProjectRecord] {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.listProjects(includeArchived: includeArchived), as: [ProjectRecord].self)
+    }
+
+    func projectInfo(slug: String) async throws -> ProjectInfoResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.info(projectSlug: slug), as: ProjectInfoResult.self)
+    }
+
+    func createProject(
+        name: String,
+        slug: String? = nil,
+        goal: String? = nil,
+        repos: [ProjectRepo]? = nil,
+        engineDefaults: ProjectEngineDefaultsPatch? = nil,
+        useAccountMemory: Bool? = nil,
+        p2pEnabled: Bool? = nil,
+        autoSleepIdleThreads: Bool? = nil,
+        worktreeSetupScript: String? = nil,
+        pinned: Bool? = nil
+    ) async throws -> ProjectRecord {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.createProject(name: name, slug: slug, goal: goal, repos: repos, engineDefaults: engineDefaults, useAccountMemory: useAccountMemory, p2pEnabled: p2pEnabled, autoSleepIdleThreads: autoSleepIdleThreads, worktreeSetupScript: worktreeSetupScript, pinned: pinned), as: ProjectRecord.self)
+    }
+
+    func updateProject(slug: String, patch: ProjectUpdatePatch) async throws -> ProjectRecord {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.updateProject(projectSlug: slug, patch: patch), as: ProjectRecord.self)
+    }
+
+    func archiveProject(slug: String) async throws -> ProjectRecord {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.archiveProject(projectSlug: slug), as: ProjectRecord.self)
+    }
+
+    func unarchiveProject(slug: String) async throws -> ProjectRecord {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.unarchiveProject(projectSlug: slug), as: ProjectRecord.self)
+    }
+
+    func listProjectThreadsWithProposals(slug: String) async throws -> ProjectThreadsWithProposalsResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.threads(projectSlug: slug, includeProposals: true), as: ProjectThreadsWithProposalsResult.self)
+    }
+
+    func dismissProposedThread(
+        slug: String,
+        proposalId: String,
+        itemId: String? = nil
+    ) async throws -> ProjectThreadProposal {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.dismissProposedThread(projectSlug: slug, proposalId: proposalId, itemId: itemId), as: ProjectThreadProposal.self)
+    }
+
+    func readProjectThread(
+        slug: String,
+        threadId: String,
+        limit: Int? = nil,
+        includeScreen: Bool? = nil,
+        fresh: Bool? = nil
+    ) async throws -> ProjectReadThreadResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.read(projectSlug: slug, threadId: threadId, limit: limit, includeScreen: includeScreen, fresh: fresh), as: ProjectReadThreadResult.self)
+    }
+
+    func steerProjectThread(
+        slug: String,
+        threadId: String,
+        text: String,
+        force: Bool? = nil,
+        wakeIfSleeping: Bool? = true
+    ) async throws -> ProjectSteerThreadResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.steer(projectSlug: slug, threadId: threadId, text: text, force: force, wakeIfSleeping: wakeIfSleeping), as: ProjectSteerThreadResult.self, timeoutSeconds: 45)
+    }
+
+    func resolveProjectThread(slug: String, threadId: String) async throws -> ProjectThreadRef {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.resolve(projectSlug: slug, threadId: threadId), as: ProjectThreadRef.self)
+    }
+
+    func getProjectThreadApproval(
+        slug: String,
+        threadId: String,
+        probeUnreported: Bool? = nil
+    ) async throws -> ProjectThreadApproval? {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.getApproval(projectSlug: slug, threadId: threadId, probeUnreported: probeUnreported), as: ProjectThreadApproval?.self)
+    }
+
+    func resolveProjectThreadApproval(
+        slug: String,
+        threadId: String,
+        action: HerdrApprovalAction,
+        expectedVersion: Int? = nil,
+        promptFingerprint: String? = nil,
+        expectedForegroundPid: Int? = nil,
+        expectedTurn: Int? = nil,
+        expectedPromptKey: String? = nil,
+        allowUnreported: Bool? = nil
+    ) async throws -> ProjectResolveApprovalResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.resolveApproval(projectSlug: slug, threadId: threadId, action: action, expectedVersion: expectedVersion, promptFingerprint: promptFingerprint, expectedForegroundPid: expectedForegroundPid, expectedTurn: expectedTurn, expectedPromptKey: expectedPromptKey, allowUnreported: allowUnreported), as: ProjectResolveApprovalResult.self)
+    }
+
+    func sleepProjectThread(
+        slug: String,
+        threadId: String,
+        manual: Bool? = true,
+        reclaimZeroPty: Bool? = nil
+    ) async throws -> ProjectSleepThreadResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.sleepThread(projectSlug: slug, threadId: threadId, manual: manual, reclaimZeroPty: reclaimZeroPty), as: ProjectSleepThreadResult.self, timeoutSeconds: 45)
+    }
+
+    func readProjectInstructions(slug: String) async throws -> ProjectInstructionsReadResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.instructionsRead(projectSlug: slug), as: ProjectInstructionsReadResult.self)
+    }
+
+    func writeProjectInstructions(slug: String, content: String) async throws -> ProjectInstructionsWriteResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.instructionsWrite(projectSlug: slug, content: content), as: ProjectInstructionsWriteResult.self)
+    }
+
+    func listProjectMemory(
+        slug: String,
+        layer: ProjectMemoryLayer? = nil,
+        includeAccount: Bool? = nil
+    ) async throws -> [ProjectMemoryFileSummary] {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.memoryList(projectSlug: slug, layer: layer, includeAccount: includeAccount), as: [ProjectMemoryFileSummary].self)
+    }
+
+    func listProjectLibraryTree(
+        slug: String,
+        type: ProjectLibraryFileTypeFilter? = nil,
+        sortBy: ProjectLibrarySortField? = nil,
+        sortDir: ProjectLibrarySortDirection? = nil,
+        includeLinkedContents: Bool? = true,
+        maxDepth: Int? = 6
+    ) async throws -> ProjectLibraryTreeResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.libraryListTree(projectSlug: slug, type: type, sortBy: sortBy, sortDir: sortDir, includeLinkedContents: includeLinkedContents, maxDepth: maxDepth), as: ProjectLibraryTreeResult.self)
+    }
+
+    func readProjectLibraryFile(
+        slug: String,
+        targetPath: String,
+        offset: Int? = nil,
+        maxBytes: Int? = ProjectsHelpers.defaultLibraryReadChunkBytes,
+        linkedFolderId: String? = nil
+    ) async throws -> ProjectLibraryReadFileResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.libraryReadFile(projectSlug: slug, targetPath: targetPath, offset: offset, maxBytes: maxBytes, linkedFolderId: linkedFolderId), as: ProjectLibraryReadFileResult.self)
+    }
+
+    func createProjectLibraryFolder(slug: String, relativePath: String) async throws -> ProjectLibraryNode {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.libraryCreateFolder(projectSlug: slug, relativePath: relativePath), as: ProjectLibraryNode.self)
+    }
+
+    func removeProjectLibraryEntry(slug: String, targetPath: String) async throws -> ProjectRemovedResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.libraryRemoveEntry(projectSlug: slug, targetPath: targetPath), as: ProjectRemovedResult.self)
+    }
+
+    func sendProjectP2PNotify(
+        fromSlug: String,
+        toSlug: String,
+        body: String
+    ) async throws -> ProjectP2PDeliveryReceipt {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.messageNotify(fromProjectSlug: fromSlug, toProjectSlug: toSlug, body: body), as: ProjectP2PDeliveryReceipt.self, timeoutSeconds: 45)
+    }
+
+    func sendProjectP2PAsk(
+        fromSlug: String,
+        toSlug: String,
+        body: String,
+        timeoutMs: Int? = nil
+    ) async throws -> ProjectP2PDeliveryReceipt {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.messageAsk(fromProjectSlug: fromSlug, toProjectSlug: toSlug, body: body, timeoutMs: timeoutMs), as: ProjectP2PDeliveryReceipt.self, timeoutSeconds: 60)
+    }
+
+    func listPendingP2PApprovals(slug: String? = nil) async throws -> [ProjectP2PApprovalRequest] {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.messageListPendingApprovals(projectSlug: slug), as: [ProjectP2PApprovalRequest].self)
+    }
+
+    func resolveP2PApproval(approvalId: String, decision: ProjectP2PApprovalDecision) async throws -> ProjectP2PResolveApprovalResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.messageResolveApproval(approvalId: approvalId, decision: decision), as: ProjectP2PResolveApprovalResult.self, timeoutSeconds: 45)
+    }
+
+    func listP2PGrants(slug: String? = nil) async throws -> [ProjectP2PGrant] {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.messageListGrants(projectSlug: slug), as: [ProjectP2PGrant].self)
+    }
+
+    func revokeP2PGrant(slugA: String, slugB: String) async throws -> ProjectRevokedResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.messageRevokeGrant(projectSlugA: slugA, projectSlugB: slugB), as: ProjectRevokedResult.self)
+    }
+
+    func listProjectRoutines(slug: String) async throws -> ProjectRoutinesListResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.routinesList(projectSlug: slug, includeRecentRuns: true), as: ProjectRoutinesListResult.self)
+    }
+
+    func upsertProjectRoutine(slug: String, routine: ProjectRoutineUpsertInput) async throws -> ProjectRoutine {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.routinesUpsert(projectSlug: slug, routine: routine), as: ProjectRoutine.self)
+    }
+
+    func deleteProjectRoutine(slug: String, routineId: String) async throws -> ProjectDeletedResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.routinesDelete(projectSlug: slug, routineId: routineId), as: ProjectDeletedResult.self)
+    }
+
+    func runProjectRoutineNow(slug: String, routineId: String) async throws -> ProjectRoutineRunRecord {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.routinesRunNow(projectSlug: slug, routineId: routineId), as: ProjectRoutineRunRecord.self, timeoutSeconds: 60)
+    }
+
+    func listProjectMessages(
+        slug: String,
+        target: String? = nil,
+        limit: Int? = nil,
+        beforeMessageId: String? = nil,
+        aroundMessageId: String? = nil
+    ) async throws -> ProjectMessagesPageResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.listMessages(projectSlug: slug, target: target, limit: limit, beforeMessageId: beforeMessageId, aroundMessageId: aroundMessageId), as: ProjectMessagesPageResult.self)
+    }
+
+    func sendProjectMessage(
+        slug: String,
+        target: String? = nil,
+        content: String,
+        quoteMessageId: String? = nil,
+        attachedOutputs: [ProjectAttachedOutput]? = nil,
+        attachments: [HerdrQueueAttachmentInput]? = nil
+    ) async throws -> ProjectSendMessageResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.sendMessage(projectSlug: slug, target: target, content: content, quoteMessageId: quoteMessageId, attachedOutputs: attachedOutputs, attachments: attachments), as: ProjectSendMessageResult.self, timeoutSeconds: 45, waitForReconnect: true)
+    }
+
+    func listProjectSubscriptions(slug: String, threadId: String? = nil) async throws -> ProjectSubscriptionsListResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.listSubscriptions(projectSlug: slug, threadId: threadId), as: ProjectSubscriptionsListResult.self)
+    }
+
+    func setProjectPresenceView(
+        slug: String,
+        view: ProjectPresenceViewKind,
+        threadId: String? = nil,
+        hasMainDraft: Bool? = nil
+    ) async throws -> ProjectPresenceViewResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.setPresenceView(projectSlug: slug, view: view, threadId: threadId, hasMainDraft: hasMainDraft), as: ProjectPresenceViewResult.self)
     }
 }

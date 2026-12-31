@@ -370,22 +370,12 @@ final class ArtifactSessionCrashRegressionTests: XCTestCase {
         let transcriptData = try JSONSerialization.data(withJSONObject: transcriptPayload)
         server.setHandler("getTranscript") { _ in transcriptData }
 
-        let creds = BridgeCredentials(
-            baseURL: URL(string: "http://127.0.0.1:\(server.port)")!,
+        let session = try await VelaTestHelpers.connectLoopbackSession(
+            port: server.port,
             token: token,
-            name: "Loopback"
-        )
-        let session = BridgeSessionModel(
-            credentialStore: InMemoryCredentialStore(initial: creds),
-            defaults: UserDefaults(suiteName: "VelaTest.f1.\(UUID().uuidString)")!
+            label: "LoopbackF1"
         )
         defer { try? session.unpair() }
-
-        let deadline = Date().addingTimeInterval(5.0)
-        while !session.connectionStatus.isConnected && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(30))
-        }
-        XCTAssertTrue(session.connectionStatus.isConnected)
 
         let terminal = HerdrTerminal(
             address: "t-art",
@@ -428,13 +418,11 @@ final class ArtifactSessionCrashRegressionTests: XCTestCase {
                 received.contains("getTranscript"),
                 "ChatStageView must request getTranscript when scenePhase is .active"
             )
-            let waitStart = Date()
-            while server.callCount(for: "getTranscript") <= beforeCount && Date().timeIntervalSince(waitStart) < 3.0 {
-                try await Task.sleep(for: .milliseconds(25))
+            let gotFreshTranscript = try await VelaTestHelpers.waitUntil(timeout: .seconds(3)) {
+                server.callCount(for: "getTranscript") > beforeCount
             }
-            XCTAssertGreaterThan(
-                server.callCount(for: "getTranscript"),
-                beforeCount,
+            XCTAssertTrue(
+                gotFreshTranscript,
                 "Expected a fresh getTranscript call for style=\(style.rawValue)"
             )
 
@@ -449,11 +437,12 @@ final class ArtifactSessionCrashRegressionTests: XCTestCase {
                 ],
             ])
 
-            try await Task.sleep(for: .milliseconds(900))
+            let paintedEnough = try await VelaTestHelpers.waitUntil(timeout: .seconds(3)) {
+                self.countNonBackgroundBodyPixels(in: window) > 40
+            }
             let paintedPixels = countNonBackgroundBodyPixels(in: window)
-            XCTAssertGreaterThan(
-                paintedPixels,
-                40,
+            XCTAssertTrue(
+                paintedEnough && paintedPixels > 40,
                 "ChatStageView viewport must render visible content (not blank) on multi-artifact + 4,000-token dense turn (style=\(style.rawValue), painted=\(paintedPixels))"
             )
             window.isHidden = true

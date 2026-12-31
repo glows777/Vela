@@ -91,13 +91,41 @@ describe('Projects domain HostServiceRouter coverage', () => {
     expect(Object.keys(contract.methods)).toEqual([...PROJECTS_METHODS])
     expect(sharedRouter.hasDomain('projects')).toBe(true)
 
-    const swiftProjectsFile = generateSwiftFiles().find((f) =>
+    const generatedFiles = generateSwiftFiles()
+    const swiftProjectsFile = generatedFiles.find((f) =>
       f.path.endsWith('ProjectsProtocol.generated.swift'),
     )
     expect(swiftProjectsFile).toBeDefined()
     const swiftContent = swiftProjectsFile!.content
     expect(swiftContent).toContain('enum ProjectsRpcMethod:')
+    expect(swiftContent).toContain('enum ProjectsScopeRequest:')
+    expect(swiftContent).toContain('public extension BridgeRPCClientHost')
     expect(swiftContent).not.toContain('case deleteProject')
+    expect(swiftContent).not.toContain('case libraryLinkFolder')
+    expect(swiftContent).not.toContain('case libraryUnlinkFolder')
+    expect(swiftContent).not.toContain('sourcePath:')
+
+    const swiftByFilename = new Map(
+      generatedFiles.map((f) => [f.path.split('/').pop()!, f.content]),
+    )
+    expect(swiftByFilename.get('BridgeProtocol.generated.swift')).toContain(
+      'public protocol BridgeRPCClientHost',
+    )
+    expect(swiftByFilename.get('BridgeProtocol.generated.swift')).toContain(
+      'public enum BridgeScopeRequest:',
+    )
+    expect(swiftByFilename.get('BridgeProtocol.generated.swift')).toContain(
+      'public enum UIScopeRequest:',
+    )
+    expect(swiftByFilename.get('WorkspaceProtocol.generated.swift')).toContain(
+      'enum WorkspaceScopeRequest:',
+    )
+    expect(swiftByFilename.get('HerdrProtocol.generated.swift')).toContain(
+      'enum HerdrScopeRequest:',
+    )
+    expect(swiftByFilename.get('UsageProtocol.generated.swift')).toContain(
+      'enum UsageScopeRequest:',
+    )
 
     let bridgeExposedCount = 0
     let localOnlyCount = 0

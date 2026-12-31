@@ -117,6 +117,17 @@ public enum HerdrApprovalHelpers {
         errorText.range(of: #"\bis blocked\b"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
+    private static func isBlockedBoxSuppressed(
+        terminal: HerdrTerminal,
+        approvalSnapshot: HerdrApprovalSnapshot?,
+        approvalCheckedKey: String?,
+        approvalError: String?
+    ) -> Bool {
+        approvalCheckedKey == blockedObservationKey(for: terminal)
+            && approvalSnapshot == nil
+            && (approvalError?.isEmpty ?? true)
+    }
+
     /// Arbitrated blocked state (`G1`): suppresses false `isBlocked` locks when `getApproval`
     /// confirmed `boxShows` (`nil` snapshot) or transcript `ChatBusy` is active, while keeping
     /// `blocked` immediately when a recognized `screenAsk` dialog is present or send was refused.
@@ -133,24 +144,18 @@ public enum HerdrApprovalHelpers {
         if !terminal.isBlocked {
             return approvalSnapshot != nil
         }
-        if sendRefusedBlocked {
+        if sendRefusedBlocked || approvalSnapshot != nil {
             return true
         }
-        // Any live screen prompt (including interactive-terminal fallbacks) keeps `blocked`.
-        if approvalSnapshot != nil {
-            return true
-        }
-        let boxShows =
-            approvalCheckedKey == blockedObservationKey(for: terminal)
-            && approvalSnapshot == nil
-            && (approvalError?.isEmpty ?? true)
-        if boxShows {
+        if isBlockedBoxSuppressed(
+            terminal: terminal,
+            approvalSnapshot: approvalSnapshot,
+            approvalCheckedKey: approvalCheckedKey,
+            approvalError: approvalError
+        ) {
             return false
         }
-        if isChatBusy(messages: messages, now: now) {
-            return false
-        }
-        return true
+        return !isChatBusy(messages: messages, now: now)
     }
 
     /// Arbitrated working state (`G1`): treats raw `blocked` terminals whose transcript is
@@ -168,15 +173,15 @@ public enum HerdrApprovalHelpers {
         if terminal.status?.state == "working" {
             return true
         }
-        guard terminal.isBlocked, !sendRefusedBlocked else { return false }
-        if approvalSnapshot != nil {
+        guard terminal.isBlocked, !sendRefusedBlocked, approvalSnapshot == nil else {
             return false
         }
-        let boxShows =
-            approvalCheckedKey == blockedObservationKey(for: terminal)
-            && approvalSnapshot == nil
-            && (approvalError?.isEmpty ?? true)
-        if boxShows {
+        guard !isBlockedBoxSuppressed(
+            terminal: terminal,
+            approvalSnapshot: approvalSnapshot,
+            approvalCheckedKey: approvalCheckedKey,
+            approvalError: approvalError
+        ) else {
             return false
         }
         return isChatBusy(messages: messages, now: now)

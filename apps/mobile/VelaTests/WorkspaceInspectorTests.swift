@@ -8,21 +8,7 @@ import XCTest
 final class WorkspaceInspectorTests: XCTestCase {
     @MainActor
     private func connectSession(port: UInt16, token: String) async throws -> BridgeSessionModel {
-        let creds = BridgeCredentials(
-            baseURL: URL(string: "http://127.0.0.1:\(port)")!,
-            token: token,
-            name: "Loopback"
-        )
-        let session = BridgeSessionModel(
-            credentialStore: InMemoryCredentialStore(initial: creds),
-            defaults: UserDefaults(suiteName: "VelaTest.s6.\(UUID().uuidString)")!
-        )
-        let deadline = Date().addingTimeInterval(5.0)
-        while !session.connectionStatus.isConnected && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(30))
-        }
-        XCTAssertTrue(session.connectionStatus.isConnected)
-        return session
+        try await VelaTestHelpers.connectLoopbackSession(port: port, token: token, label: "workspace-inspector")
     }
 
     @MainActor
@@ -195,7 +181,10 @@ final class WorkspaceInspectorTests: XCTestCase {
         let commitTask = Task { @MainActor in
             await controller.commit(stageAll: false, session: session)
         }
-        try await Task.sleep(for: .milliseconds(40))
+        let committingStarted = try await VelaTestHelpers.waitUntil(timeout: .seconds(2)) {
+            controller.isCommitting
+        }
+        XCTAssertTrue(committingStarted)
         XCTAssertTrue(controller.isCommitting)
 
         // Caller edits commitMessage while the remote commit RPC is still awaiting.

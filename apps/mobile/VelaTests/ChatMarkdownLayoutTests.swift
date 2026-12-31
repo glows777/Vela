@@ -223,21 +223,12 @@ final class ChatMarkdownLayoutTests: XCTestCase {
             initialTranscriptData
         }
 
-        let creds = BridgeCredentials(
-            baseURL: URL(string: "http://127.0.0.1:\(server.port)")!,
+        let session = try await VelaTestHelpers.connectLoopbackSession(
+            port: server.port,
             token: token,
-            name: "Loopback"
-        )
-        let session = BridgeSessionModel(
-            credentialStore: InMemoryCredentialStore(initial: creds),
-            defaults: UserDefaults(suiteName: "VelaTest.1134.\(UUID().uuidString)")!
+            label: "Loopback1134"
         )
         defer { try? session.unpair() }
-        let deadline = Date().addingTimeInterval(5.0)
-        while !session.connectionStatus.isConnected && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(30))
-        }
-        XCTAssertTrue(session.connectionStatus.isConnected)
 
         let term = HerdrTerminal(
             address: "t-agy",
