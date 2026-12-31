@@ -2,36 +2,35 @@
  * Startup/wake/restart input-box readiness & `pi` dropped-message / retry-backoff
  * delivery guards across all 5 engines (`agy`, `claude`, `codex`, `pi`, `vela`):
  * 1. `waitForStartupInputBox`: waits for `agy`, `claude`, or `codex` TUI input box
- *    on freshly started/woken/restarted terminals, aborting immediately after 2
- *    consecutive blocking dialogs (e.g. Trust Folder prompt) while letting
- *    engine-specific handlers (`closeClaudeLimitMenu`, `isClaudeSigningIn`,
- *    `takeOverCodexIfHeldElsewhere`, `closeCodexGoalPrompt`) take over cleanly.
+ *    using the unified `evaluateDeliveryGate` (`screen-state/`), aborting after 2
+ *    consecutive blocking dialogs with an engine- & dialog-kind-aware
+ *    `HerdrAgentStartupBlockedError` while letting engine-specific dismissible
+ *    overlays (`claude_limit_menu`, `codex_open_elsewhere`, `codex_goal_prompt`)
+ *    hand off cleanly to `deliverHardenedPrompt`.
  * 2. `waitForPiStartupReady`: waits up to `8000ms` for a freshly started/woken
- *    `pi` / `vela` terminal's composer box to appear and remain still for `800ms`.
+ *    `pi` / `vela` terminal's composer box to appear and remain still for `800ms`,
+ *    aborting with engine-aware `HerdrAgentStartupBlockedError` on persistent
+ *    blocking startup modals while returning early on dismissible `pi_picker`.
  * 3. `pi` `Retrying (N/M)` backoff wait + pre-`0.78.0` / untouched dropped-message
  *    detection & single resend recovery (`PI_DROPPED_MESSAGE`).
  */
 
-import { type HerdrTerminal, normalizeHerdrEngine } from '../../shared/herdr.ts'
-import type { SupportedLocale } from '../../shared/i18n/index.ts'
-import { getMainTranslator } from '../i18n.ts'
-import { stripAnsi } from './ansi.ts'
-import { isScreenDialog } from './approval-prompt-bare.ts'
-import { isCodexHeldElsewhere } from './codex-takeover.ts'
-import { isClaudeLimitMenuOpen } from './limit-menu.ts'
-import { inputBoxShows } from './live-input-box.ts'
+import type { HerdrTerminal } from '../../shared/herdr.ts'
+import { PI_RULE_ROW_RE } from './live-input-box.ts'
 import {
-  composerDraft,
-  extractPiComposer,
-  hasComposerBox,
-  isAgyInputBoxShows,
-  isClaudeSigningIn,
-  isCodexGoalPromptOpen,
-  isPickerOpen,
-  isPiDismissiblePickerOpen,
-  PI_RULE_ROW_RE,
-  waitsOnPerson,
-} from './submit-screen.ts'
+  ENGINE_SCREEN_RULES,
+  evaluateDeliveryGate,
+  HerdrAgentStartupBlockedError,
+  inspectTerminalScreen,
+  isPiRetryingOn,
+  isPiSpinnerOn,
+  normalizeScreenEngine,
+  PI_SPINNER_ROW_RE,
+  prepareScreen,
+  type ScreenEngine,
+} from './screen-state/index.ts'
+
+export { HerdrAgentStartupBlockedError }
 
 const FRESH_START_WINDOW_MS = 15_000
 const FRESH_ENTRY_TTL_MS = 60_000
@@ -51,24 +50,10 @@ export const PI_DROPPED_MESSAGE =
 
 const PI_OLD_HEADER_RE = /\bpi v(\d+)\.(\d+)\.\d+/g
 const PI_NEW_HEADER_RE = /[▀-▟]\s+v(\d+)\.(\d+)\.\d+/g
-const PI_SPINNER_ROW_RE = /^\s*(?:[─━]{1,2}\s+)?[⠀-⣿]\s/
-const PI_RETRYING_RE = /^\s*(?:[─━]{1,2}\s+)?[⠀-⣿]\s+Retrying \(\d+\/\d+\)/m
 const LETTER_OR_DIGIT_RE = /[\p{L}\p{N}]/u
 
 const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms))
-
-export class HerdrAgentStartupBlockedError extends Error {
-  readonly code = 'agent_blocked' as const
-
-  constructor(message?: string, locale?: SupportedLocale) {
-    super(
-      message ??
-        getMainTranslator(locale)('main.herdr.submit.agyStartupBlocked'),
-    )
-    this.name = 'HerdrAgentStartupBlockedError'
-  }
-}
 
 const startedAtByAddress = new Map<string, number>()
 const consumedCreatedKeys = new Map<string, number>()
@@ -95,21 +80,12 @@ function pruneMapByAge(map: Map<string, number>, nowMs: number): void {
   }
 }
 
-const STARTUP_GUARDED_ENGINES = new Set([
-  'agy',
-  'claude',
-  'codex',
-  'pi',
-  'omp',
-  'vela',
-])
-
 /** Returns true when `engine` uses TUI startup input-box readiness waiting. */
 export function isStartupGuardedEngine(
   engine: string | null | undefined,
 ): boolean {
-  const norm = normalizeHerdrEngine(engine)
-  return norm !== null && STARTUP_GUARDED_ENGINES.has(norm)
+  const norm = normalizeScreenEngine(engine)
+  return ENGINE_SCREEN_RULES[norm].startupGuarded
 }
 
 /**
@@ -190,15 +166,33 @@ export type StartupScreenIO = {
   now?: () => number
 }
 
+function trackStartupBlock(
+  decision: ReturnType<typeof evaluateDeliveryGate>,
+  consecutiveDialogs: number,
+): number {
+  if (decision.action !== 'block') return 0
+  const next = consecutiveDialogs + 1
+  if (next >= 2) {
+    throw new HerdrAgentStartupBlockedError({
+      engine: decision.engine,
+      dialogKind: decision.dialogKind,
+      reason: decision.reason,
+      message: decision.message,
+    })
+  }
+  return next
+}
+
 /**
  * Waits up to `waitMs` (`15s`) for a freshly started/woken CLI terminal (`agy`,
- * `claude`, or `codex`) to draw its input box (or an engine-specific overlay
- * handled downstream by `deliverHardenedPrompt`). Throws `HerdrAgentStartupBlockedError`
- * immediately if a blocking startup/trust dialog appears on 2 consecutive reads.
+ * `claude`, or `codex`) to draw its input box (or an engine-specific dismissible
+ * overlay handled downstream by `deliverHardenedPrompt`). Throws an engine- &
+ * dialog-aware `HerdrAgentStartupBlockedError` after 2 consecutive blocked reads.
  */
 async function waitForStartupInputBox(
   io: StartupScreenIO,
-  isReadyScreen: (screen: string) => boolean,
+  address: string,
+  engine: ScreenEngine,
   options?: { waitMs?: number; pollMs?: number },
 ): Promise<string | null> {
   const sleep = io.sleep ?? defaultSleep
@@ -213,45 +207,32 @@ async function waitForStartupInputBox(
     const screen = await io.readScreen()
     if (screen === null) return lastScreen
     lastScreen = screen
-    if (isReadyScreen(screen)) {
+
+    const decision = evaluateDeliveryGate({
+      screen,
+      engine,
+      address,
+      phase: 'startup',
+    })
+    if (decision.action === 'allow' || decision.action === 'dismiss_overlay') {
       return screen
     }
-    if (waitsOnPerson(screen) || isScreenDialog(screen)) {
-      consecutiveDialogs += 1
-      if (consecutiveDialogs >= 2) {
-        throw new HerdrAgentStartupBlockedError()
-      }
-    } else {
-      consecutiveDialogs = 0
-    }
+    consecutiveDialogs = trackStartupBlock(decision, consecutiveDialogs)
     if (now() >= deadline) return lastScreen
     await sleep(pollMs)
   }
 }
 
-function isClaudeStartupReadyScreen(screen: string): boolean {
-  if (isClaudeLimitMenuOpen(screen) || isClaudeSigningIn(screen)) return true
-  if (waitsOnPerson(screen) || isScreenDialog(screen)) return false
-  return (
-    inputBoxShows(screen, { allowBorderlessCodex: false }) ||
-    hasComposerBox(screen, 'claude')
-  )
-}
-
-function isCodexStartupReadyScreen(screen: string): boolean {
-  return (
-    inputBoxShows(screen, { allowBorderlessCodex: true }) ||
-    isCodexHeldElsewhere(screen) ||
-    isCodexGoalPromptOpen(screen)
-  )
-}
-
 /**
- * Waits up to `readyMs` (`8s`) for a freshly started/woken `pi` terminal's composer box
- * to appear and stay still for `stillMs` (`800ms`), returning early if a dialog or picker opens.
+ * Waits up to `readyMs` (`8s`) for a freshly started/woken `pi` / `vela`
+ * terminal's composer box to appear and stay still for `stillMs` (`800ms`),
+ * returning early on dismissible pickers and aborting with an engine-aware
+ * `HerdrAgentStartupBlockedError` on 2 consecutive blocking startup modals.
  */
 async function waitForPiStartupReady(
   io: StartupScreenIO,
+  address: string,
+  engine: ScreenEngine,
   options?: { readyMs?: number; stillMs?: number; pollMs?: number },
 ): Promise<string | null> {
   const sleep = io.sleep ?? defaultSleep
@@ -263,6 +244,7 @@ async function waitForPiStartupReady(
   const from = now()
   let lastScreen = ''
   let since = from
+  let consecutiveDialogs = 0
 
   while (true) {
     const screen = await io.readScreen()
@@ -271,10 +253,21 @@ async function waitForPiStartupReady(
       lastScreen = screen
       since = now()
     }
-    if (waitsOnPerson(screen) || isPickerOpen(screen)) {
+    const decision = evaluateDeliveryGate({
+      screen,
+      engine,
+      address,
+      phase: 'startup',
+    })
+    if (decision.action === 'dismiss_overlay') {
       return screen
     }
-    if (extractPiComposer(screen) !== null && now() - since >= stillMs) {
+    consecutiveDialogs = trackStartupBlock(decision, consecutiveDialogs)
+    if (
+      decision.action === 'allow' &&
+      decision.classification.facts.composer !== null &&
+      now() - since >= stillMs
+    ) {
       return screen
     }
     if (now() - from >= readyMs) {
@@ -287,7 +280,7 @@ async function waitForPiStartupReady(
 /**
  * Runs one-shot startup/wake readiness across all 5 engines (`agy`, `claude`,
  * `codex`, `pi`, `vela`), preserving fresh-start markers whenever startup throws
- * (e.g. Trust Folder dialog) and consuming them only once readiness completes.
+ * (e.g. sign-in or Trust Folder dialog) and consuming them only once readiness completes.
  */
 export async function ensureTerminalStartupReady(input: {
   address: string
@@ -317,33 +310,26 @@ export async function ensureTerminalStartupReady(input: {
   const isFreshStart = input.explicitFreshStart ?? autoFreshStart
   if (!isFreshStart) return
 
+  const resolvedEngine = normalizeScreenEngine(
+    input.engine ?? input.guardEngine,
+  )
+  const rule = ENGINE_SCREEN_RULES[resolvedEngine]
   let ranGuard = false
   try {
-    if (input.engine === 'agy') {
+    if (rule.startupGuarded) {
       ranGuard = true
-      await waitForStartupInputBox(input.io, isAgyInputBoxShows, {
-        waitMs: input.startupWaitMs,
-        pollMs: input.pollMs,
-      })
-    } else if (input.guardEngine === 'claude') {
-      ranGuard = true
-      await waitForStartupInputBox(input.io, isClaudeStartupReadyScreen, {
-        waitMs: input.startupWaitMs,
-        pollMs: input.pollMs,
-      })
-    } else if (input.guardEngine === 'codex') {
-      ranGuard = true
-      await waitForStartupInputBox(input.io, isCodexStartupReadyScreen, {
-        waitMs: input.startupWaitMs,
-        pollMs: input.pollMs,
-      })
-    } else if (input.guardEngine === 'pi' || input.engine === 'vela') {
-      ranGuard = true
-      await waitForPiStartupReady(input.io, {
-        readyMs: input.piReadyMs,
-        stillMs: input.piStillMs,
-        pollMs: input.pollMs,
-      })
+      if (rule.usesPiStillnessStartup) {
+        await waitForPiStartupReady(input.io, input.address, resolvedEngine, {
+          readyMs: input.piReadyMs,
+          stillMs: input.piStillMs,
+          pollMs: input.pollMs,
+        })
+      } else {
+        await waitForStartupInputBox(input.io, input.address, resolvedEngine, {
+          waitMs: input.startupWaitMs,
+          pollMs: input.pollMs,
+        })
+      }
     }
   } catch (error) {
     if (autoFreshStart) {
@@ -385,7 +371,13 @@ export async function closePiPickerIfOpen(input: {
       screen = await input.readScreen()
       inspected = true
     }
-    if (screen === null || !isPiDismissiblePickerOpen(screen)) break
+    if (
+      screen === null ||
+      !inspectTerminalScreen({ screen, engine: 'pi' }).facts
+        .piDismissiblePickerOpen
+    ) {
+      break
+    }
     await input.sendEsc()
     inspected = false
     screen = null
@@ -397,7 +389,7 @@ export async function closePiPickerIfOpen(input: {
 
 export function isPiRetryingScreen(screen: string): boolean {
   if (!screen) return false
-  return PI_RETRYING_RE.test(stripAnsi(screen, 'screen'))
+  return isPiRetryingOn(prepareScreen(screen))
 }
 
 /** Waits up to `maxWaitMs` (`8s`) while `pi` displays `Retrying (N/M)` backoff. */
@@ -426,7 +418,7 @@ function parsePiKeepsEarly(screen: string): {
   keeps: boolean
   known: boolean
 } {
-  const plain = stripAnsi(screen, 'screen')
+  const plain = prepareScreen(screen).cleanRows.join('\n')
   let bestIdx = -1
   let major = ''
   let minor = ''
@@ -480,11 +472,9 @@ function countOccurrences(haystack: string, needle: string): number {
 function extractPiTalkRows(
   screen: string,
 ): { rows: string[]; box: string } | null {
-  if (extractPiComposer(screen) === null) return null
-  const box = composerDraft('pi', screen)
-  const all = stripAnsi(screen, 'screen')
-    .split(/\r?\n/)
-    .map((line) => line.trimEnd())
+  const { facts } = inspectTerminalScreen({ screen, engine: 'pi' })
+  if (facts.composer === null) return null
+  const all = prepareScreen(screen).cleanRows
   const rows: string[] = []
   let rules = 0
   for (let i = all.length - 1; i >= 0; i--) {
@@ -496,7 +486,7 @@ function extractPiTalkRows(
     const trimmed = all[i]!.trim()
     if (trimmed) rows.push(trimmed)
   }
-  return { rows, box }
+  return { rows, box: facts.draft }
 }
 
 /**
@@ -512,11 +502,6 @@ function isPiScreenUntouched(before: string, after: string): boolean {
   const n = Math.min(still.length, now.rows.length)
   if (n === 0) return still.length === now.rows.length
   return still.slice(0, n).join('\n') === now.rows.slice(0, n).join('\n')
-}
-
-function isPiSpinnerVisible(screen: string): boolean {
-  const plain = stripAnsi(screen, 'screen')
-  return plain.split(/\r?\n/).some((row) => PI_SPINNER_ROW_RE.test(row))
 }
 
 export type PiSendTracker = {
@@ -557,7 +542,7 @@ export function preparePiSendTracker(input: {
     piKeeperPidByAddress.set(address, fgPid)
   }
   const marksBefore = countOccurrences(
-    extractLettersAndDigits(stripAnsi(beforeScreen, 'screen')),
+    extractLettersAndDigits(prepareScreen(beforeScreen).cleanRows.join('\n')),
     mark,
   )
   return {
@@ -589,7 +574,7 @@ export async function checkPiPromptLanded(input: {
       const screen = await io.readScreen()
       if (screen === null) return true
       const nowMarks = countOccurrences(
-        extractLettersAndDigits(stripAnsi(screen, 'screen')),
+        extractLettersAndDigits(prepareScreen(screen).cleanRows.join('\n')),
         tracker.mark,
       )
       if (
@@ -633,7 +618,8 @@ export async function checkPiPromptLanded(input: {
 
   if (
     started === true &&
-    (!tracker.beforeScreen || !isPiSpinnerVisible(tracker.beforeScreen))
+    (!tracker.beforeScreen ||
+      !isPiSpinnerOn(prepareScreen(tracker.beforeScreen)))
   ) {
     return { resent: false, dropped: false }
   }

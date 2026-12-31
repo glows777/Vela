@@ -1,75 +1,20 @@
 /**
- * Pure terminal screen inspection for Herdr CLI prompt delivery (`submit-guard.ts`):
- * extracts active CLI composer boxes (`claude`, `codex`, `pi`, `grok`), ignores dimmed
- * placeholders, and detects open approval dialogs, choice prompts, login steps,
- * Codex paused-goal popups, and interactive pickers.
+ * Compatibility facade over `screen-state/` for Herdr CLI prompt delivery
+ * (`submit-guard.ts`, `startup-readiness.ts`, `native-queue*.ts`, `shell-rest.ts`):
+ * preserves all exported screen-inspection helpers while delegating every
+ * predicate to the single memoized `TerminalScreenState` classifier.
  */
 
 import { normalizeHerdrEngine } from '../../shared/herdr.ts'
-import { stripAnsi } from './ansi.ts'
+import { inspectTerminalScreen, prepareScreen } from './screen-state/index.ts'
 import {
-  blankHcNotes,
-  hasAgySubagentApprovalRow,
-  hintRow,
-  PAREN_RE,
-  QUESTION_HEADER_RE,
-  SPACE_TOGGLE_RE,
-  stripFrameLeft,
-  trimFrame,
-} from './approval-prompt-helpers.ts'
-import {
-  inputBoxBelow,
-  inputBoxShows,
-  isInsideLiveInputBox,
-  PI_RULE_ROW_RE,
-  underInputBox,
-} from './live-input-box.ts'
-import {
-  type ExtractedComposer,
   extractClaudeBox,
   extractCodexBox,
   extractGrokBox,
-  extractPiBoxUnchecked,
   isPlaceholderForEngine,
   matchesComposerHeldText,
   type SubmitGuardEngine,
 } from './submit-composer-extract.ts'
-
-export { PI_RULE_ROW_RE }
-
-const PICKER_CLOSE_HINT_RE = /(?:⎋|\besc)\s+close\b/i
-const PICKER_EDGE_RE = /^╰─.*╯$/
-const PICKER_KEYS_RE = /^[│\s]*↑\/↓ models\b/
-const PICKER_SET_DEFAULT_RE = /\bto\s+set\s+as\s+default\b/i
-const PICKER_ACT_HINT_RE = /\bto\s+(?:select|cancel)\b/i
-const EXPLICIT_MODEL_PICKER_RE =
-  /\b(?:select\s+(?:a\s+)?(?:model|thinking|reasoning)|switch\s+model\?|search\s+models|filter\s+models)\b/i
-const MODAL_OVERLAY_RE =
-  /(?:↑\/↓\s*(?:to\s+)?navigate|↑↓\s*(?:to\s+)?navigate|\besc(?:ape)?\s+(?:to\s+)?(?:cancel|close|exit|go back|skip)\b|\b(?:enter|return)\s+(?:to\s+)?(?:confirm|select|submit|accept)\b|\bspace\s+(?:to\s+)?toggle\b|\bswitch\s+model\?|\bselect\s+(?:a\s+)?(?:model|reasoning|an?\s+option)\b|\bsearch\s+models\b|\bfilter\s+models\b|\btype\s+to\s+(?:filter|search)\b)/i
-
-const NUMBERED_OPTION_RE =
-  /^\s*(?:[│|]\s*)?(?:[❯›>]\s*)?(\d+)\.\s+([^\r\n]*?)\s*(?:│[^\r\n]*)?$/
-const NUMBERED_CHOICE_ROW_RE =
-  /^\s*(?:[│|]\s*)?([❯›>→▶]\s*)?((?:\[[ xX✓✔]\]|[☐☑☒])\s*)?(\d{1,2})[.)]\s+((?:\[[ xX✓✔]\]|[☐☑☒])\s*)?\S/u
-const YES_WORD_RE = /^(?:yes|allow|approve|proceed)\b/i
-const NO_WORD_RE = /^(?:no|deny|reject|cancel)\b/i
-const CONFIRM_SUFFIX_RE =
-  /(?:\[(?:Y\/n|y\/N|y\/n|Y\/N)\]|\((?:Y\/n|y\/N|y\/n|Y\/N)\))\s*[:?]?\s*$/
-const CHOICE_CURSOR_RE = /^(\s*)(?:[❯›→▶]|>)\s+\S/
-const CHOICE_MARK_RE = /^(?:[✓✔☒☑☐]|\[[ xX✓✔]\])\s+/
-const EXTRA_CHOICE_HINT_RE = /\b(?:enter|return)\b\s*(?:to\s+)?accept\b/i
-
-const CLAUDE_SIGNIN_MENU_RE = /^[ \t]*select login method:[ \t]*$/i
-const CLAUDE_SIGNIN_CODE_RE = /^[ \t]*paste code here if prompted\b/i
-const CLAUDE_PRESS_ENTER_RE =
-  /^[ \t]*(?:login successful\.\s+)?press (?:enter|return) to continue(?:…|\.{3})?[ \t]*$/i
-
-const GOAL_PROMPT_TITLE_RE = /\bResume paused goal\?[ \t]*$/
-const GOAL_PROMPT_RESUME_RE =
-  /^[ \t]*(?:([❯›>])[ \t]*)?1[.)][ \t]+Resume goal\b/
-const GOAL_PROMPT_LEAVE_RE =
-  /^[ \t]*(?:([❯›>])[ \t]*)?2[.)][ \t]+Leave paused\b/
-const CODEX_TURN_RUNS_RE = /\besc to interrupt\b/i
 
 export function toSubmitGuardEngine(
   raw: string | null | undefined,
@@ -81,75 +26,20 @@ export function toSubmitGuardEngine(
   return null
 }
 
-function splitCleanRows(screen: string): string[] {
-  return stripAnsi(screen, 'screen')
-    .split(/\r?\n/)
-    .map((line) => line.trimEnd())
-}
-
-function splitRawRows(screen: string): string[] {
-  return screen.split(/\r?\n/).map((line) => line.trimEnd())
-}
-
-function collectNonEmptyRows(
-  rows: readonly string[],
-): Array<{ text: string; index: number }> {
-  const out: Array<{ text: string; index: number }> = []
-  for (let i = 0; i < rows.length; i++) {
-    if (rows[i]!.trim() !== '') out.push({ text: rows[i]!, index: i })
-  }
-  return out
-}
-
 /**
  * True when `agy`'s live input box is visible at the bottom of the screen
  * (with no `┃` subagent approval bar and no modal/trust dialog replacing the box).
  */
 export function isAgyInputBoxShows(screen: string): boolean {
-  return (
-    Boolean(screen) && inputBoxShows(screen, { allowBorderlessCodex: false })
-  )
-}
-
-function hasCorePickerCue(
-  nonEmpty: ReadonlyArray<{ text: string; index: number }>,
-): boolean {
-  if (nonEmpty.length === 0) return false
-  for (const row of nonEmpty.slice(-3)) {
-    if (PICKER_CLOSE_HINT_RE.test(row.text)) return true
-  }
-  for (const row of nonEmpty.slice(-6)) {
-    if (
-      PICKER_SET_DEFAULT_RE.test(row.text) &&
-      PICKER_ACT_HINT_RE.test(row.text)
-    ) {
-      return true
-    }
-  }
-  return (
-    nonEmpty.length >= 2 &&
-    PICKER_EDGE_RE.test(nonEmpty.at(-1)!.text.trim()) &&
-    PICKER_KEYS_RE.test(nonEmpty.at(-2)!.text)
-  )
+  if (!screen) return false
+  return inspectTerminalScreen({ screen, engine: 'agy' }).facts
+    .agyInputBoxVisible
 }
 
 /** True when an interactive model/thinking/command picker overlay is open. */
 export function isPickerOpen(screen: string): boolean {
   if (!screen) return false
-  const allRows = blankHcNotes(splitCleanRows(screen))
-  const nonEmpty = collectNonEmptyRows(allRows)
-  if (hasCorePickerCue(nonEmpty)) return true
-  for (const row of nonEmpty.slice(-6)) {
-    if (
-      MODAL_OVERLAY_RE.test(row.text.replace(PAREN_RE, '')) &&
-      !underInputBox(allRows, row.index) &&
-      !inputBoxBelow(allRows, row.index) &&
-      !isInsideLiveInputBox(allRows, row.index, row.index, -1)
-    ) {
-      return true
-    }
-  }
-  return false
+  return inspectTerminalScreen({ screen }).facts.pickerOpen
 }
 
 /**
@@ -158,212 +48,16 @@ export function isPickerOpen(screen: string): boolean {
  * approval or user-question dialogs).
  */
 export function isPiDismissiblePickerOpen(screen: string): boolean {
-  if (!isPickerOpen(screen)) return false
-  if (!waitsOnPerson(screen)) return true
-  const allRows = blankHcNotes(splitCleanRows(screen))
-  const nonEmpty = collectNonEmptyRows(allRows)
-  if (hasCorePickerCue(nonEmpty)) return true
-  return nonEmpty
-    .slice(-12)
-    .some(
-      (row) =>
-        EXPLICIT_MODEL_PICKER_RE.test(row.text) &&
-        !inputBoxBelow(allRows, row.index),
-    )
-}
-
-function hasNumberedApproval(rows: readonly string[]): boolean {
-  const bottom = collectNonEmptyRows(rows).slice(-30)
-  let yesIdx = -1
-  for (let i = 0; i < bottom.length; i++) {
-    const m = NUMBERED_OPTION_RE.exec(bottom[i]!.text)
-    if (m && m[1] === '1' && YES_WORD_RE.test(m[2]!)) {
-      yesIdx = i
-      break
-    }
-  }
-  if (yesIdx < 0) return false
-  for (let i = yesIdx + 1; i < bottom.length; i++) {
-    const m = NUMBERED_OPTION_RE.exec(bottom[i]!.text)
-    if (m && NO_WORD_RE.test(m[2]!)) {
-      return (
-        !inputBoxBelow(rows, bottom[i]!.index) &&
-        !isInsideLiveInputBox(
-          rows,
-          bottom[yesIdx]!.index,
-          bottom[i]!.index,
-          bottom[i]!.index,
-        )
-      )
-    }
-  }
-  return false
-}
-
-function hasConfirmPrompt(rows: readonly string[]): boolean {
-  const nonEmpty = collectNonEmptyRows(rows)
-  for (
-    let i = nonEmpty.length - 1;
-    i >= Math.max(0, nonEmpty.length - 4);
-    i--
-  ) {
-    if (CONFIRM_SUFFIX_RE.test(nonEmpty[i]!.text.trim())) {
-      const idx = nonEmpty[i]!.index
-      return (
-        !inputBoxBelow(rows, idx) && !isInsideLiveInputBox(rows, idx, idx, idx)
-      )
-    }
-  }
-  return false
-}
-
-function choiceHintRow(rows: readonly string[]): number {
-  const h = hintRow(rows)
-  if (h >= 0) return h
-  let seen = 0
-  for (let i = rows.length - 1; i >= 0 && seen < 6; i--) {
-    const t = trimFrame(rows[i]!)
-    if (!t) continue
-    seen++
-    const clean = t.replace(PAREN_RE, '')
-    if (SPACE_TOGGLE_RE.test(clean) || EXTRA_CHOICE_HINT_RE.test(clean)) {
-      return i
-    }
-  }
-  return -1
-}
-
-function hasNumberedCursorMenu(rows: readonly string[]): boolean {
-  const bottom = collectNonEmptyRows(rows).slice(-20)
-  if (bottom.some((r) => CODEX_TURN_RUNS_RE.test(r.text))) return false
-  let firstNumIdx = -1
-  let lastNumIdx = -1
-  let sawCursor = false
-  let sawCheckbox = false
-  let sawQuestionHeader = false
-  let expectedNext = 1
-  for (let i = 0; i < bottom.length; i++) {
-    if (QUESTION_HEADER_RE.test(trimFrame(bottom[i]!.text))) {
-      sawQuestionHeader = true
-    }
-    const m = NUMBERED_CHOICE_ROW_RE.exec(bottom[i]!.text)
-    if (!m) continue
-    const num = Number.parseInt(m[3]!, 10)
-    if (num === 1) {
-      firstNumIdx = i
-      lastNumIdx = i
-      expectedNext = 2
-      sawCursor = Boolean(m[1])
-      sawCheckbox = Boolean(m[2] || m[4])
-    } else if (firstNumIdx >= 0 && num === expectedNext) {
-      lastNumIdx = i
-      expectedNext += 1
-      if (m[1]) sawCursor = true
-      if (m[2] || m[4]) sawCheckbox = true
-    }
-  }
-  const hasContextCue =
-    sawCheckbox || sawQuestionHeader || choiceHintRow(rows) >= 0
-  if (
-    firstNumIdx < 0 ||
-    expectedNext < 3 ||
-    !(sawCursor || sawCheckbox) ||
-    !hasContextCue ||
-    bottom.length - 1 - lastNumIdx > 4
-  ) {
-    return false
-  }
-  const firstIdx = bottom[firstNumIdx]!.index
-  const lastIdx = bottom[lastNumIdx]!.index
-  const hintIdx = choiceHintRow(rows)
-  return (
-    !inputBoxBelow(rows, lastIdx) &&
-    !isInsideLiveInputBox(
-      rows,
-      firstIdx,
-      lastIdx,
-      hintIdx >= 0 ? hintIdx : lastIdx,
-    )
-  )
-}
-
-function hasUnnumberedChoice(rows: readonly string[]): boolean {
-  const hintIdx = choiceHintRow(rows)
-  if (
-    hintIdx < 0 ||
-    underInputBox(rows, hintIdx) ||
-    inputBoxBelow(rows, hintIdx) ||
-    isInsideLiveInputBox(rows, hintIdx, hintIdx, hintIdx)
-  ) {
-    return false
-  }
-  for (let i = hintIdx - 1; i >= 0 && hintIdx - i <= 24; i--) {
-    const line = stripFrameLeft(rows[i]!)
-    const m = CHOICE_CURSOR_RE.exec(line)
-    if (!m) continue
-    if (inputBoxBelow(rows, i) || isInsideLiveInputBox(rows, i, i, hintIdx)) {
-      return false
-    }
-    const prefix = m[0]!.slice(0, -1)
-    let col = prefix.length
-    const mark = CHOICE_MARK_RE.exec(line.slice(prefix.length))
-    if (mark) col += mark[0]!.length
-    const leadOf = (j: number): number => {
-      const stripped = stripFrameLeft(rows[j]!)
-      return stripped.length - stripped.trimStart().length
-    }
-    const levelWith = (j: number): boolean => {
-      const stripped = stripFrameLeft(rows[j]!).replace(/[\s│┃║]+$/, '')
-      if (!stripped.trim()) return false
-      const lead = stripped.length - stripped.trimStart().length
-      if (lead === col) return true
-      const rest = stripped.slice(lead)
-      const siblingMark = CHOICE_MARK_RE.exec(rest)
-      return siblingMark !== null && lead + siblingMark[0]!.length === col
-    }
-    const isContinuationLine = (j: number): boolean =>
-      !levelWith(j) && ((col >= 2 && leadOf(j) === 0) || leadOf(j) > col)
-    for (let j = i + 1; j < hintIdx; j++) {
-      if (!trimFrame(rows[j]!)) continue
-      if (levelWith(j)) return true
-      if (isContinuationLine(j) && trimFrame(rows[j - 1]!) !== '') {
-        continue
-      }
-      break
-    }
-    for (let j = i - 1; j >= 0; j--) {
-      if (!trimFrame(rows[j]!)) continue
-      if (levelWith(j)) return true
-      if (isContinuationLine(j) && j > 0 && trimFrame(rows[j - 1]!) !== '') {
-        continue
-      }
-      break
-    }
-    return false
-  }
-  return false
-}
-
-function hasClaudeSigningIn(rows: readonly string[]): boolean {
-  let seen = 0
-  for (let i = rows.length - 1; i >= 0 && seen < 10; i--) {
-    const row = rows[i]!
-    if (!row.trim()) continue
-    seen++
-    if (CLAUDE_PRESS_ENTER_RE.test(row) && seen === 1) {
-      return true
-    }
-    if (CLAUDE_SIGNIN_MENU_RE.test(row) || CLAUDE_SIGNIN_CODE_RE.test(row)) {
-      return !inputBoxBelow(rows, i)
-    }
-  }
-  return false
+  if (!screen) return false
+  return inspectTerminalScreen({ screen, engine: 'pi' }).facts
+    .piDismissiblePickerOpen
 }
 
 /** True when Claude Code's terminal is on a sign-in step that a GUI prompt would clobber. */
 export function isClaudeSigningIn(screen: string): boolean {
   if (!screen) return false
-  return hasClaudeSigningIn(blankHcNotes(splitCleanRows(screen)))
+  return inspectTerminalScreen({ screen, engine: 'claude' }).facts
+    .claudeSigningIn
 }
 
 /**
@@ -372,115 +66,49 @@ export function isClaudeSigningIn(screen: string): boolean {
  */
 export function isCodexGoalPromptOpen(screen: string): boolean {
   if (!screen) return false
-  const rows = blankHcNotes(splitCleanRows(screen))
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const leave = GOAL_PROMPT_LEAVE_RE.exec(rows[i]!)
-    if (!leave) continue
-    for (let j = i - 1; j >= Math.max(0, i - 4); j--) {
-      const resume = GOAL_PROMPT_RESUME_RE.exec(rows[j]!)
-      if (!resume) continue
-      if (Boolean(resume[1]) === Boolean(leave[1])) return false
-      for (let k = j - 1; k >= Math.max(0, j - 16); k--) {
-        if (GOAL_PROMPT_TITLE_RE.test(rows[k]!)) {
-          return !CODEX_TURN_RUNS_RE.test(rows.slice(i).join('\n'))
-        }
-      }
-      return false
-    }
-    return false
-  }
-  return false
+  return inspectTerminalScreen({ screen, engine: 'codex' }).facts
+    .codexGoalPromptOpen
 }
 
 /** True when the bottom of the screen shows an active approval, choice, confirmation, or login dialog. */
 export function waitsOnPerson(screen: string): boolean {
   if (!screen) return false
-  const rows = blankHcNotes(splitCleanRows(screen))
-  return (
-    hasAgySubagentApprovalRow(rows) >= 0 ||
-    hasNumberedApproval(rows) ||
-    hasNumberedCursorMenu(rows) ||
-    hasConfirmPrompt(rows) ||
-    hasUnnumberedChoice(rows) ||
-    hasClaudeSigningIn(rows)
-  )
+  return inspectTerminalScreen({ screen }).facts.waitsOnPerson
 }
 
 /** True when the screen shows an open approval dialog, confirmation, login step, Codex goal popup, or interactive picker. */
 export function isScreenBlockedOrModal(screen: string): boolean {
-  return (
-    waitsOnPerson(screen) ||
-    isPickerOpen(screen) ||
-    isCodexGoalPromptOpen(screen)
-  )
-}
-
-function extractPiBox(
-  screen: string,
-  cleanRows: readonly string[],
-  rawRows: readonly string[],
-): ExtractedComposer | null {
-  if (isScreenBlockedOrModal(screen)) return null
-  return extractPiBoxUnchecked(cleanRows, rawRows)
+  if (!screen) return false
+  const { facts } = inspectTerminalScreen({ screen })
+  return facts.waitsOnPerson || facts.pickerOpen || facts.codexGoalPromptOpen
 }
 
 /** Extracts text inside Claude Code's `❯` composer box, or `null` if absent. */
 export function extractClaudeComposer(screen: string): string | null {
-  return (
-    extractClaudeBox(splitCleanRows(screen), splitRawRows(screen))?.text ?? null
-  )
+  if (!screen) return null
+  const prepared = prepareScreen(screen)
+  return extractClaudeBox(prepared.cleanRows, prepared.rawRows)?.text ?? null
 }
 
 /** Extracts text inside Codex CLI's `›` composer box, or `null` if absent. */
 export function extractCodexComposer(screen: string): string | null {
-  return (
-    extractCodexBox(splitCleanRows(screen), splitRawRows(screen))?.text ?? null
-  )
+  if (!screen) return null
+  const prepared = prepareScreen(screen)
+  return extractCodexBox(prepared.cleanRows, prepared.rawRows)?.text ?? null
 }
 
 /** Extracts text inside Grok Build's rounded `❯` composer box, or `null` if absent. */
 export function extractGrokComposer(screen: string): string | null {
-  return (
-    extractGrokBox(splitCleanRows(screen), splitRawRows(screen))?.text ?? null
-  )
+  if (!screen) return null
+  const prepared = prepareScreen(screen)
+  return extractGrokBox(prepared.cleanRows, prepared.rawRows)?.text ?? null
 }
 
 /** Extracts text inside `pi`'s boxed editor composer, or `null` if absent or blocked. */
 export function extractPiComposer(screen: string): string | null {
+  if (!screen) return null
   return (
-    extractPiBox(screen, splitCleanRows(screen), splitRawRows(screen))?.text ??
-    null
-  )
-}
-
-/**
- * Returns true when `screen` shows an unblocked composer box for `engine`
- * (covering custom Claude `statusLine` footers that omit `? for shortcuts`).
- */
-export function hasComposerBox(
-  screen: string,
-  engine?: string | null,
-): boolean {
-  if (!screen || isScreenBlockedOrModal(screen)) return false
-  return extractComposerForEngine(screen, engine) !== null
-}
-
-function extractComposerForEngine(
-  screen: string,
-  engine?: string | null,
-): ExtractedComposer | null {
-  const cleanRows = splitCleanRows(screen)
-  const rawRows = splitRawRows(screen)
-  const known = toSubmitGuardEngine(engine)
-  if (known === 'claude') return extractClaudeBox(cleanRows, rawRows)
-  if (known === 'codex') return extractCodexBox(cleanRows, rawRows)
-  if (known === 'grok') return extractGrokBox(cleanRows, rawRows)
-  if (known === 'pi') return extractPiBox(screen, cleanRows, rawRows)
-  return (
-    extractClaudeBox(cleanRows, rawRows) ??
-    extractCodexBox(cleanRows, rawRows) ??
-    extractGrokBox(cleanRows, rawRows) ??
-    extractPiBox(screen, cleanRows, rawRows)
+    inspectTerminalScreen({ screen, engine: 'pi' }).facts.composer?.text ?? null
   )
 }
 
@@ -493,8 +121,12 @@ export function composerHolds(
   text: string,
   engine?: string | null,
 ): boolean {
-  if (!screen || !text.trim() || isScreenBlockedOrModal(screen)) return false
-  const box = extractComposerForEngine(screen, engine)
+  if (!screen || !text.trim()) return false
+  const { facts } = inspectTerminalScreen({ screen, engine })
+  if (facts.waitsOnPerson || facts.pickerOpen || facts.codexGoalPromptOpen) {
+    return false
+  }
+  const box = facts.composer
   if (!box?.text || box.dimmed) return false
   if (isPlaceholderForEngine(box.text, box.engine)) return false
   return matchesComposerHeldText(box, text)
@@ -509,9 +141,6 @@ export function composerDraft(
   screen: string,
 ): string {
   const engine = toSubmitGuardEngine(agent)
-  if (!engine || !screen || isScreenBlockedOrModal(screen)) return ''
-  const box = extractComposerForEngine(screen, engine)
-  if (!box?.text || box.dimmed) return ''
-  if (isPlaceholderForEngine(box.text, engine)) return ''
-  return box.text
+  if (!engine || !screen) return ''
+  return inspectTerminalScreen({ screen, engine }).facts.draft
 }

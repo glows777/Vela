@@ -3,14 +3,7 @@
  * `Esc` dismissal (`closeClaudeLimitMenu`) before model switches or follow-up sends.
  */
 
-import { stripAnsi } from './ansi.ts'
-import { blankHcNotes } from './approval-prompt-helpers.ts'
-import { inputBoxBelow, inputBoxShows } from './live-input-box.ts'
-import { waitsOnPerson } from './submit-screen.ts'
-
-const LIMIT_MENU_ROW_RE =
-  /^[ \t]*(?:[❯›>][ \t]*)?([0-9]{1,2})[.)][ \t]+stop and wait\b.*\blimit\b/i
-const NEXT_NUMBERED_ROW_RE = /^[ \t]*(?:[❯›>][ \t]*)?[0-9]{1,2}[.)][ \t]+\S/
+import { inspectTerminalScreen } from './screen-state/index.ts'
 
 const MAX_CLOSE_ATTEMPTS = 3
 const DEFAULT_SETTLE_MS = 200
@@ -38,26 +31,8 @@ export type CloseLimitMenuResult = {
  */
 export function isClaudeLimitMenuOpen(screen: string): boolean {
   if (!screen) return false
-  const plain = stripAnsi(screen, 'screen')
-  const lines = blankHcNotes(plain.split(/\r?\n/))
-  const own = lines.join('\n')
-
-  let limitRow = -1
-  for (let i = lines.length - 1; i >= Math.max(0, lines.length - 30); i--) {
-    if (LIMIT_MENU_ROW_RE.test(lines[i]!)) {
-      limitRow = i
-      break
-    }
-  }
-  if (limitRow < 0) return false
-  if (inputBoxBelow(lines, limitRow) || inputBoxShows(own)) return false
-  if (waitsOnPerson(own)) return true
-
-  // Also detect Claude's numbered usage-limit menu when footer hints scrolled out of view.
-  for (let j = limitRow + 1; j < Math.min(lines.length, limitRow + 8); j++) {
-    if (NEXT_NUMBERED_ROW_RE.test(lines[j]!)) return true
-  }
-  return false
+  return inspectTerminalScreen({ screen, engine: 'claude' }).facts
+    .claudeLimitMenuOpen
 }
 
 /**

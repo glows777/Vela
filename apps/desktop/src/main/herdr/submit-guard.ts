@@ -3,32 +3,35 @@
  * 1. `ensureSubmitted`: post-send lost-Enter detection & bounded retry (`claude`, `codex`, `pi`, `grok`).
  * 2. `clearDraftBytes`: pre-send stale CLI draft cleanup without disturbing dialogs/placeholders.
  * 3. Engine-aware single-line slash command split: raw-typed for `claude`, bracketed-paste for `pi`/`omp`.
- * 4. Universal false/stale-`blocked` recovery (`!isScreenBlockedOrModal` -> `force: true`) across all engines.
- * 5. `codex 0.180+` `"open in another app"` `'r'` takeover & `"Resume paused goal?"` `Esc` dismissal.
- * 6. `pi` open-picker auto-close, `agy`/`pi` startup/wake readiness, `pi` retry/drop guard,
- *    Claude `signingIn` protection, and `plainPrompt` (`!` / `$`) shell-hijack protection.
+ * 4. Unified `screen-state/` delivery gate (`evaluateDeliveryGate`): false/stale-`blocked` recovery,
+ *    Codex `0.180+` `"open in another app"` `'r'` takeover & `"Resume paused goal?"` `Esc` dismissal,
+ *    `pi` open-picker auto-close, 5-engine startup/wake readiness, `pi` retry/drop guard,
+ *    engine-aware sign-in/folder-trust protection, and `plainPrompt` (`!` / `$`) shell-hijack protection.
  *
  * Kept leaf-level (zero `electron`, `client.ts`, or `commands.ts` imports) to avoid circular dependencies.
  */
 
-import {
-  type HerdrAttachHandle,
-  type HerdrAttachOptions,
-  type HerdrKeysResult,
-  type HerdrReadResult,
-  type HerdrSendOptions,
-  type HerdrSendResult,
-  type HerdrSnapshot,
-  type HerdrTerminal,
-  normalizeHerdrEngine,
+import type {
+  HerdrAttachHandle,
+  HerdrAttachOptions,
+  HerdrKeysResult,
+  HerdrReadResult,
+  HerdrSendOptions,
+  HerdrSendResult,
+  HerdrSnapshot,
+  HerdrTerminal,
 } from '../../shared/herdr.ts'
 import { plainPrompt } from '../../shared/herdr-plain-prompt.ts'
-import { getMainTranslator } from '../i18n.ts'
 import {
   closeCodexGoalPrompt,
   takeOverCodexIfHeldElsewhere,
 } from './codex-takeover.ts'
-import { closeClaudeLimitMenu, isClaudeLimitMenuOpen } from './limit-menu.ts'
+import { closeClaudeLimitMenu } from './limit-menu.ts'
+import {
+  evaluateDeliveryGate,
+  HerdrAgentStartupBlockedError,
+  resolveTerminalScreenEngine,
+} from './screen-state/index.ts'
 import {
   checkPiPromptLanded,
   closePiPickerIfOpen,
@@ -39,14 +42,7 @@ import {
   preparePiSendTracker,
   waitOutPiRetrying,
 } from './startup-readiness.ts'
-import {
-  composerDraft,
-  composerHolds,
-  isClaudeSigningIn,
-  isCodexGoalPromptOpen,
-  isScreenBlockedOrModal,
-  toSubmitGuardEngine,
-} from './submit-screen.ts'
+import { composerHolds, toSubmitGuardEngine } from './submit-screen.ts'
 
 const SUBMIT_SETTLE_MS = 1_500
 const SUBMIT_TRIES = 3
@@ -138,30 +134,6 @@ export type DeliverHardenedPromptOptions = {
 
 const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms))
-
-function resolveTerminalEngine(
-  terminal: HerdrTerminal | undefined,
-): string | null {
-  if (!terminal) return null
-  const candidates = [
-    terminal.foreground?.argv[0],
-    terminal.foreground?.name,
-    terminal.status?.app,
-    terminal.engine,
-    terminal.argv[0],
-  ]
-  for (const raw of candidates) {
-    const engine = toSubmitGuardEngine(raw)
-    if (engine) return engine
-    const norm = normalizeHerdrEngine(raw)
-    if (norm === 'agy' || norm === 'vela') return norm
-  }
-  return (
-    normalizeHerdrEngine(terminal.status?.app) ??
-    normalizeHerdrEngine(terminal.engine) ??
-    null
-  )
-}
 
 /** Builds terminal control bytes (`\x15\x0b`, capped at 12 lines, leading `\x1b` only for `pi` slash popup). */
 export function clearDraftBytes(draft: string, piSlash: boolean): string {
@@ -357,8 +329,8 @@ function isBlockedSendError(error: unknown): boolean {
 }
 
 /**
- * Delivers a GUI chat prompt or slash command to a Herdr terminal with full multi-engine
- * delivery hardening (`G4`–`G8`, `G11-Claude`).
+ * Delivers a GUI chat prompt or slash command to a Herdr terminal with unified
+ * `screen-state/` delivery gating and multi-engine hardening (`G4`–`G8`, `G11`).
  */
 export async function deliverHardenedPrompt(
   client: HerdrPromptDeliveryClient,
@@ -375,7 +347,8 @@ export async function deliverHardenedPrompt(
   const terminal =
     options?.terminal ??
     client.getSnapshot().terminals.find((item) => item.address === address)
-  const engine = resolveTerminalEngine(terminal)
+  const screenEngine = resolveTerminalScreenEngine(terminal)
+  const engine = screenEngine === 'unknown' ? null : screenEngine
   const guardEngine = toSubmitGuardEngine(engine)
   const deliveryMode = resolvePromptDeliveryMode(engine, wireText)
 
@@ -387,9 +360,19 @@ export async function deliverHardenedPrompt(
     return preScreen
   }
 
+  const gateFor = (screen: string, phase: 'pre_send' | 'blocked_recovery') =>
+    evaluateDeliveryGate({
+      screen,
+      engine,
+      terminal,
+      address,
+      deliveryMode,
+      force: false,
+      phase,
+    })
+
   const dismissLimitMenu = async (screen: string) =>
     guardEngine === 'claude' &&
-    isClaudeLimitMenuOpen(screen) &&
     client.readScreen &&
     (client.keys || client.attach)
       ? closeClaudeLimitMenu(
@@ -410,7 +393,7 @@ export async function deliverHardenedPrompt(
         )
       : { screen, closed: false }
 
-  // 1. Freshly started / woken / restarted `agy` or `pi` input-box settle guard.
+  // 1. Freshly started / woken / restarted 5-engine startup input-box settle guard.
   await ensureTerminalStartupReady({
     address,
     engine,
@@ -480,7 +463,8 @@ export async function deliverHardenedPrompt(
     }
   }
 
-  // 4. Claude usage-limit dismiss, Claude `signingIn` protection, and stale CLI draft cleanup.
+  // 4. Unified pre-send delivery gate: Claude limit dismiss, sign-in/folder-trust
+  //    refusal (0 bytes written), stale-blocked slash recovery, and stale draft cleanup.
   let effectiveSendOpts = sendOpts
   let forcedStaleBlocked = false
   const needsPreInspect =
@@ -488,6 +472,7 @@ export async function deliverHardenedPrompt(
     terminal?.state !== 'finished' &&
     Boolean(client.readScreen) &&
     (guardEngine === 'claude' ||
+      guardEngine === 'codex' ||
       deliveryMode !== 'standard' ||
       (options?.clearDraft !== false &&
         guardEngine !== null &&
@@ -499,67 +484,84 @@ export async function deliverHardenedPrompt(
   }
 
   if (preScreen !== null && !effectiveSendOpts?.force) {
-    if (guardEngine === 'claude' && isClaudeLimitMenuOpen(preScreen)) {
+    let gate = gateFor(preScreen, 'pre_send')
+    if (
+      gate.action === 'dismiss_overlay' &&
+      gate.overlayKind === 'claude_limit_menu'
+    ) {
       const dismissed = await dismissLimitMenu(preScreen)
       preScreen = dismissed.screen
-      if (dismissed.closed && !isScreenBlockedOrModal(preScreen)) {
+      gate = gateFor(preScreen, 'pre_send')
+      if (dismissed.closed && gate.action === 'allow') {
         effectiveSendOpts = { ...effectiveSendOpts, force: true }
         forcedStaleBlocked = true
       }
     }
-    if (isClaudeSigningIn(preScreen)) {
-      throw new Error(getMainTranslator()('main.herdr.submit.claudeSigningIn'))
+    if (gate.action === 'block') {
+      if (
+        gate.dialogKind === 'sign_in' ||
+        (terminal?.status?.state !== 'blocked' &&
+          gate.dialogKind === 'folder_trust')
+      ) {
+        throw new HerdrAgentStartupBlockedError({
+          engine: gate.engine,
+          dialogKind: gate.dialogKind,
+          reason: gate.reason,
+          message: gate.message,
+        })
+      }
+      if (deliveryMode !== 'standard') {
+        throw new Error(
+          'The agent has an open dialog or picker: finish or close it on screen first.',
+        )
+      }
     }
     if (
-      terminal?.status?.state === 'blocked' &&
-      deliveryMode !== 'standard' &&
-      !isScreenBlockedOrModal(preScreen)
+      gate.action === 'allow' &&
+      gate.forceStaleBlocked &&
+      deliveryMode !== 'standard'
     ) {
       effectiveSendOpts = { ...effectiveSendOpts, force: true }
       forcedStaleBlocked = true
     }
-    if (deliveryMode !== 'standard' && isScreenBlockedOrModal(preScreen)) {
-      throw new Error(
-        'The agent has an open dialog or picker: finish or close it on screen first.',
-      )
-    }
+
     if (
       options?.clearDraft !== false &&
       guardEngine !== null &&
       client.attach &&
-      (terminal?.status?.state !== 'blocked' || forcedStaleBlocked)
+      gate.action === 'allow' &&
+      (terminal?.status?.state !== 'blocked' || forcedStaleBlocked) &&
+      gate.clearDraft
     ) {
-      const draft = composerDraft(guardEngine, preScreen)
-      if (draft) {
-        const bytes = clearDraftBytes(
-          draft,
-          guardEngine === 'pi' && draft.startsWith('/'),
-        )
-        const settleMs = options?.clearDraftSettleMs ?? CLEAR_DRAFT_SETTLE_MS
-        let clearedDraft = false
-        await writeViaAttach(client, address, terminal, async (handle) => {
-          if (
-            handle.terminal.state !== 'live' ||
-            (!effectiveSendOpts?.force &&
-              handle.terminal.status?.state === 'blocked')
-          ) {
-            return
-          }
-          clearedDraft = true
-          if (bytes.startsWith('\x1b') && bytes.length > 1) {
-            handle.write('\x1b', handle.automaticInput)
-            const escGapMs = Math.min(settleMs, PI_ESC_SPLIT_MS)
-            if (escGapMs > 0) await sleep(escGapMs)
-            handle.write(bytes.slice(1), handle.automaticInput)
-          } else {
-            handle.write(bytes, handle.automaticInput)
-          }
-        })
-        if (clearedDraft) {
-          await sleep(settleMs)
-          preScreen = null
-          screenInspected = false
+      const draft = gate.clearDraft
+      const bytes = clearDraftBytes(
+        draft,
+        guardEngine === 'pi' && draft.startsWith('/'),
+      )
+      const settleMs = options?.clearDraftSettleMs ?? CLEAR_DRAFT_SETTLE_MS
+      let clearedDraft = false
+      await writeViaAttach(client, address, terminal, async (handle) => {
+        if (
+          handle.terminal.state !== 'live' ||
+          (!effectiveSendOpts?.force &&
+            handle.terminal.status?.state === 'blocked')
+        ) {
+          return
         }
+        clearedDraft = true
+        if (bytes.startsWith('\x1b') && bytes.length > 1) {
+          handle.write('\x1b', handle.automaticInput)
+          const escGapMs = Math.min(settleMs, PI_ESC_SPLIT_MS)
+          if (escGapMs > 0) await sleep(escGapMs)
+          handle.write(bytes.slice(1), handle.automaticInput)
+        } else {
+          handle.write(bytes, handle.automaticInput)
+        }
+      })
+      if (clearedDraft) {
+        await sleep(settleMs)
+        preScreen = null
+        screenInspected = false
       }
     }
   }
@@ -651,16 +653,17 @@ export async function deliverHardenedPrompt(
       client.readScreen
     ) {
       let blockedScreen = await safeReadScreenText(client, address)
+      if (blockedScreen === null) throw error
+      let recovery = gateFor(blockedScreen, 'blocked_recovery')
       if (
-        blockedScreen !== null &&
-        guardEngine === 'claude' &&
-        isClaudeLimitMenuOpen(blockedScreen)
+        recovery.action === 'dismiss_overlay' &&
+        recovery.overlayKind === 'claude_limit_menu'
       ) {
         blockedScreen = (await dismissLimitMenu(blockedScreen)).screen
+        recovery = gateFor(blockedScreen, 'blocked_recovery')
       } else if (
-        blockedScreen !== null &&
-        guardEngine === 'codex' &&
-        isCodexGoalPromptOpen(blockedScreen) &&
+        recovery.action === 'dismiss_overlay' &&
+        recovery.overlayKind === 'codex_goal_prompt' &&
         (client.attach || client.keys)
       ) {
         blockedScreen = (
@@ -675,8 +678,9 @@ export async function deliverHardenedPrompt(
             blockedScreen,
           )
         ).screen
+        recovery = gateFor(blockedScreen, 'blocked_recovery')
       }
-      if (blockedScreen !== null && !isScreenBlockedOrModal(blockedScreen)) {
+      if (recovery.action === 'allow' && recovery.forceStaleBlocked) {
         forcedStaleBlocked = true
         effectiveSendOpts = { ...effectiveSendOpts, force: true }
         sendResult = await client.send(address, wireText, effectiveSendOpts)

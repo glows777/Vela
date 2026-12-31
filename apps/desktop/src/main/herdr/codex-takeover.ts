@@ -9,9 +9,11 @@
 
 import type { SupportedLocale } from '../../shared/i18n/index.ts'
 import { getMainTranslator } from '../i18n.ts'
-import { stripAnsi } from './ansi.ts'
-import { blankHcNotes } from './approval-prompt-helpers.ts'
-import { isCodexGoalPromptOpen } from './submit-screen.ts'
+import {
+  hasCodexFootPromptRowOn,
+  inspectTerminalScreen,
+  prepareScreen,
+} from './screen-state/index.ts'
 
 export const CODEX_OPEN_ELSEWHERE_CODE = 'open_elsewhere' as const
 
@@ -19,11 +21,6 @@ const CODEX_TAKEOVER_TIMEOUT_MS = 5_000
 const CODEX_TAKEOVER_POLL_MS = 200
 const CODEX_GOAL_CLOSE_POLL_MS = 200
 const CODEX_GOAL_CLOSE_POLLS = 5
-const CODEX_FOOT_NON_EMPTY_ROWS = 12
-
-const HELD_NOTE_RE =
-  /🔒\s*This conversation is open in another app\b.*?\bClose it there and press R to continue here\./
-const CODEX_INPUT_ROW_RE = /^[ \t]*[❯›>](?:[ \t]|$)/m
 
 const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms))
@@ -40,19 +37,6 @@ export class HerdrCodexOpenElsewhereError extends Error {
   }
 }
 
-function codexScreenFoot(screen: string, maxRows: number): string[] {
-  const plain = stripAnsi(screen, 'screen')
-  const rows = blankHcNotes(plain.split(/\r?\n/))
-  const foot: string[] = []
-  for (let i = rows.length - 1; i >= 0 && foot.length < maxRows; i--) {
-    if (rows[i]!.trim() !== '') {
-      foot.push(rows[i]!)
-    }
-  }
-  foot.reverse()
-  return foot
-}
-
 /**
  * True when Codex replaces its input box with the read-only lock banner
  * (`🔒 This conversation is open in another app ... Close it there and press R to continue here.`)
@@ -60,17 +44,8 @@ function codexScreenFoot(screen: string, maxRows: number): string[] {
  */
 export function isCodexHeldElsewhere(screen: string): boolean {
   if (!screen) return false
-  const foot = codexScreenFoot(screen, CODEX_FOOT_NON_EMPTY_ROWS)
-  for (let i = foot.length - 1; i >= 0; i--) {
-    if (foot[i]!.includes('🔒')) {
-      const tail = foot.slice(i).join('\n')
-      return (
-        !CODEX_INPUT_ROW_RE.test(tail) &&
-        HELD_NOTE_RE.test(tail.replace(/\s+/g, ' '))
-      )
-    }
-  }
-  return false
+  return inspectTerminalScreen({ screen, engine: 'codex' }).facts
+    .codexHeldElsewhere
 }
 
 export type CodexTakeoverIO = {
@@ -109,9 +84,7 @@ export async function takeOverCodexIfHeldElsewhere(
     if (
       after !== null &&
       !isCodexHeldElsewhere(after) &&
-      CODEX_INPUT_ROW_RE.test(
-        codexScreenFoot(after, CODEX_FOOT_NON_EMPTY_ROWS).join('\n'),
-      )
+      hasCodexFootPromptRowOn(prepareScreen(after))
     ) {
       return { screen: after, tookOver: true }
     }
@@ -142,7 +115,10 @@ export async function closeCodexGoalPrompt(
   io: CloseCodexGoalPromptIO,
   initialScreen: string,
 ): Promise<CloseCodexGoalPromptResult> {
-  if (!isCodexGoalPromptOpen(initialScreen)) {
+  const isGoalOpen = (screen: string) =>
+    inspectTerminalScreen({ screen, engine: 'codex' }).facts.codexGoalPromptOpen
+
+  if (!isGoalOpen(initialScreen)) {
     return { screen: initialScreen, closed: false }
   }
   const sleep = io.sleep ?? defaultSleep
@@ -156,7 +132,7 @@ export async function closeCodexGoalPrompt(
   }
 
   let screen = initialScreen
-  for (let i = 0; i < maxPolls && isCodexGoalPromptOpen(screen); i++) {
+  for (let i = 0; i < maxPolls && isGoalOpen(screen); i++) {
     if (pollMs > 0) await sleep(pollMs)
     const after = await io.readScreen()
     if (after === null) break
@@ -165,6 +141,6 @@ export async function closeCodexGoalPrompt(
 
   return {
     screen,
-    closed: !isCodexGoalPromptOpen(screen),
+    closed: !isGoalOpen(screen),
   }
 }
