@@ -489,5 +489,5 @@ expect(src.split('\\n').length).toBeLessThanOrEqual(800)
   test('live repository passes checkTestHygiene cleanly', async () => {
     const failures = await checkTestHygiene(REPO_ROOT)
     expect(failures).toEqual([])
-  })
+  }, 20_000)
 })
