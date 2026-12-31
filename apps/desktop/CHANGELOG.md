@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.17.6] - 2026-12-31
+
 ### Changed
 
 - **Projects v3 Message Stream UX upgrade (`1A` + `2A` + `3A`, Desktop + iOS 26)**: aligned `ProjectMessageStream` turn separation (`1A`) with regular Herdr sessions (`26px` turn gap, `20px` compact drawer, `text-teal` sender label, quiet `Silent` badge for `notify: false`, subtle `border-t-hairline` strictly between consecutive Coordinator/Thread turns, tightly grouped human bubbles + previews, and hover `MessageActionBar` with Copy Markdown & Quote reply into the composer); fixed inline `[[thread:...]]` Markdown projection/rendering (`2A`) so bold (`**[[thread:...]]**`) and bulleted/ordered list pills stay inline without stray `**` or forced block breaks, upgraded `ThreadInlinePill` to an elevated `rounded-full` semantic capsule with Pack A `<StatusMark />`, trailing `›`, restrained emerald/vermilion active ring, and calibrated vertical optical alignment; and upgraded `attached_outputs` (`3A`) so uploaded Herdr raster images render as clickable `176px` `<ImagePreview>` Lightbox thumbnails (with hover `Annotate` and graceful chip fallback) while `url` and non-image `file` outputs collapse into `28px` single-row horizontal chips with frosted hover description tooltips. [#1440](https://github.com/glows777/Vela/issues/1440)
