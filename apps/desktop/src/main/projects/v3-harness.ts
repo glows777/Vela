@@ -455,15 +455,13 @@ export class ProjectV3Harness {
     })
   }
 
-  async handleProposalCreated(
-    projectSlug: string,
-    proposal: ProjectThreadProposal,
-  ): Promise<void> {
+  async handleProposalCreated(slug: string, proposal: ProjectThreadProposal) {
     await appendProposalAnchorMessage(
       this.channelStore,
       this.deps.emit,
-      projectSlug,
+      slug,
       proposal,
+      this.deps.reportBackgroundError,
     )
   }
 

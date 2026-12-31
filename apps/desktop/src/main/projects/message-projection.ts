@@ -17,13 +17,19 @@ import type {
   ProjectThreadProposalItem,
 } from '../../shared/projects.ts'
 import type { ProjectChannelStore } from './channel-store.ts'
+import { SAFE_CHANNEL_ID_RE } from './channel-store-schemas.ts'
 import type { ProjectRuntimeEvent } from './runtime-helpers.ts'
 
 function toCanonicalProposalStatus(
   proposal: ProjectThreadProposal,
 ): CanonicalProjectProposalStatus {
   if (proposal.status === 'dismissed') return 'dismissed'
-  if (proposal.status === 'resolved') return 'started'
+  if (proposal.status === 'resolved') {
+    const hasStarted = proposal.items.some((item) => item.status === 'started')
+    if (!hasStarted) return 'dismissed'
+    const hasFailed = proposal.items.some((item) => item.status === 'failed')
+    return hasFailed ? 'partial' : 'started'
+  }
   const hasSettled = proposal.items.some((item) => item.status !== 'pending')
   return hasSettled ? 'partial' : 'pending'
 }
@@ -32,8 +38,8 @@ function toCanonicalProposalItemStatus(
   status: ProjectThreadProposalItem['status'],
 ): CanonicalProjectThreadProposalItemStatus {
   if (status === 'started') return 'started'
-  if (status === 'dismissed') return 'dismissed'
-  return 'pending'
+  if (status === 'pending') return 'pending'
+  return 'dismissed'
 }
 
 function toCanonicalProposalInline(
@@ -106,29 +112,38 @@ export async function appendProposalAnchorMessage(
   emit: (event: ProjectRuntimeEvent) => void,
   projectSlug: string,
   proposal: ProjectThreadProposal,
-): Promise<ProjectMessage> {
-  const stored = await channelStore.appendMessage(projectSlug, {
-    target: 'channel',
-    author: {
-      kind: 'coordinator',
-      ...(proposal.createdByThreadId
-        ? { threadId: proposal.createdByThreadId }
-        : {}),
-    },
-    content: '',
-    proposalId: proposal.id,
-  })
-  const projected = projectHostProjectMessage(
-    stored,
-    new Map([[proposal.id, proposal]]),
-  )
-  emit({
-    type: 'project_message_appended',
-    projectSlug,
-    target: 'channel',
-    message: projected,
-  })
-  return projected
+  onError?: (cause: unknown) => void,
+): Promise<ProjectMessage | null> {
+  try {
+    const safeThreadId =
+      proposal.createdByThreadId &&
+      SAFE_CHANNEL_ID_RE.test(proposal.createdByThreadId)
+        ? proposal.createdByThreadId
+        : undefined
+    const stored = await channelStore.appendMessage(projectSlug, {
+      target: 'channel',
+      author: {
+        kind: 'coordinator',
+        ...(safeThreadId ? { threadId: safeThreadId } : {}),
+      },
+      content: '',
+      proposalId: proposal.id,
+    })
+    const projected = projectHostProjectMessage(
+      stored,
+      new Map([[proposal.id, proposal]]),
+    )
+    emit({
+      type: 'project_message_appended',
+      projectSlug,
+      target: 'channel',
+      message: projected,
+    })
+    return projected
+  } catch (cause) {
+    onError?.(cause)
+    return null
+  }
 }
 
 /** Wraps a `ProjectRuntimeEvent` emitter so live `project_message_appended` events carry host-projected `displaySegments`. */

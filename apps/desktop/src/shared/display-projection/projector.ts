@@ -163,7 +163,7 @@ export function projectMarkdownDisplaySegments(
     options.maxInlineSourceBytes ?? MAX_ARTIFACT_INLINE_SOURCE_BYTES
   const maxPreviewChars =
     options.maxPreviewChars ?? DEFAULT_PLAIN_PREVIEW_MAX_CHARS
-  const normalized = rawText.replace(/\r\n?/g, '\n')
+  const normalized = (rawText ?? '').replace(/\r\n?/g, '\n')
   const working = streaming
     ? holdbackIncompleteFenceTail(normalized)
     : normalized

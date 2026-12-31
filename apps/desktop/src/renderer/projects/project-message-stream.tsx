@@ -364,7 +364,7 @@ function isHiddenProposalOnlyMessage(
   if (message.content.trim() || (message.attachedOutputs?.length ?? 0) > 0) {
     return false
   }
-  if (segments.length === 0) return Boolean(message.proposalId)
+  if (segments.length === 0) return true
   return segments.every((seg) => {
     if (
       seg.kind !== 'project_inline' ||

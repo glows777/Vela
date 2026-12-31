@@ -486,9 +486,16 @@ describe('Host ProjectMessage.displaySegments projection (read/emit without JSON
     cleanupCallbacks.push(() => runtime.dispose())
 
     const liveChannelMessages: ProjectMessage[] = []
+    const eventOrder: string[] = []
     runtime.subscribe((ev: ProjectRuntimeEvent) => {
+      if (ev.type === 'proposal_created') {
+        eventOrder.push(`proposal_created:${ev.proposal.id}`)
+      }
       if (ev.type === 'project_message_appended' && ev.target === 'channel') {
         liveChannelMessages.push(ev.message)
+        if (ev.message.proposalId) {
+          eventOrder.push(`message_appended:${ev.message.proposalId}`)
+        }
       }
     })
     await runtime.start()
@@ -552,7 +559,12 @@ describe('Host ProjectMessage.displaySegments projection (read/emit without JSON
     expect(followUpRes.status).toBe(200)
     expect(followUpRes.json.result?.isError).toBe(false)
 
-    // 1. Live channel events include the proposal anchor BEFORE the later post_message
+    // 1. Live channel events emit anchored proposal message BEFORE proposal_created (no footer flash) and BEFORE follow-up
+    const appendEventIdx = eventOrder.indexOf(`message_appended:${proposalId}`)
+    const createdEventIdx = eventOrder.indexOf(`proposal_created:${proposalId}`)
+    expect(appendEventIdx).toBeGreaterThanOrEqual(0)
+    expect(createdEventIdx).toBeGreaterThan(appendEventIdx)
+
     const liveProposalIdx = liveChannelMessages.findIndex((msg) =>
       msg.displaySegments?.some(
         (seg) =>
@@ -664,6 +676,43 @@ describe('Host ProjectMessage.displaySegments projection (read/emit without JSON
       expect(
         dismissedSeg.inline.items.every((it) => it.status === 'dismissed'),
       ).toBe(true)
+    }
+
+    // 5. Failed proposal items never project as actionable 'pending' or false 'started',
+    //    and non-channel-safe createdByThreadId never fails proposal creation/anchoring
+    const failedProp = await runtime.proposeThreads(
+      proj.slug,
+      [{ title: 'Will fail', prompt: 'Invalid repo path', repoId: 'missing' }],
+      { createdByThreadId: 'main/1' },
+    )
+    await expect(
+      runtime.startProposedThread(
+        proj.slug,
+        failedProp.id,
+        failedProp.items[0]!.id,
+      ),
+    ).rejects.toThrow()
+    const afterFailed = await runtime.listMessages(proj.slug, 'channel')
+    const failedMsg = afterFailed.messages.find((msg) =>
+      msg.displaySegments?.some(
+        (seg) =>
+          seg.kind === 'project_inline' &&
+          seg.inline.kind === 'propose_threads_card' &&
+          seg.inline.proposalId === failedProp.id,
+      ),
+    )
+    const failedSeg = failedMsg?.displaySegments?.find(
+      (seg) =>
+        seg.kind === 'project_inline' &&
+        seg.inline.kind === 'propose_threads_card',
+    )
+    expect(failedSeg?.kind).toBe('project_inline')
+    if (
+      failedSeg?.kind === 'project_inline' &&
+      failedSeg.inline.kind === 'propose_threads_card'
+    ) {
+      expect(failedSeg.inline.status).toBe('dismissed')
+      expect(failedSeg.inline.items[0]?.status).toBe('dismissed')
     }
   })
 })

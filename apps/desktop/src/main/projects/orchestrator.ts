@@ -268,8 +268,12 @@ export class ProjectOrchestrator {
       next: [...existing, proposal],
       result: undefined,
     }))
+    try {
+      await this.onProposalCreated?.({ projectSlug: project.slug, proposal })
+    } catch (cause) {
+      this.onError?.(cause instanceof Error ? cause : new Error(String(cause)))
+    }
     this.onEvent?.({ type: 'proposal_created', proposal })
-    await this.onProposalCreated?.({ projectSlug: project.slug, proposal })
     return proposal
   }
 

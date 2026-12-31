@@ -137,7 +137,7 @@ export function HerdrChatStageBody({
           branch={branch}
         />
         {footerSlots ? (
-          <div className="flex-none w-full max-w-[720px] mx-auto px-6 pb-2">
+          <div className="flex-none w-full px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pb-2">
             {footerSlots}
           </div>
         ) : null}
@@ -189,7 +189,7 @@ export function HerdrChatStageBody({
         />
       )}
       {!hasInlineTranscript && footerSlots ? (
-        <div className="flex-none w-full max-w-[720px] mx-auto px-6 pb-2 max-h-[45%] overflow-y-auto">
+        <div className="flex-none w-full px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pb-2 max-h-[45%] overflow-y-auto">
           {footerSlots}
         </div>
       ) : null}
