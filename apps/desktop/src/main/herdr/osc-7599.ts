@@ -11,14 +11,6 @@
  *   - `e`: `turn_end`         (optional ASCII turnId <= 64 B)
  */
 
-import {
-  encodeOsc7599Frame,
-  OSC_7599_MAX_CHUNK_BYTES,
-  splitUtf8Chunks,
-} from '@glows777/vela/internal/shared/osc-7599'
-
-export { encodeOsc7599Frame, OSC_7599_MAX_CHUNK_BYTES, splitUtf8Chunks }
-
 export type HerdrStructuredDelta =
   | { type: 'turn_start'; turnId?: string; seq?: number }
   | { type: 'thinking_delta'; delta: string; seq?: number }
@@ -56,36 +48,6 @@ enum ParserState {
   BodyEsc = 3,
   Overflow = 4,
   OverflowEsc = 5,
-}
-
-/** Encodes a `HerdrStructuredDelta` into one or more bounded (`<= 384` raw UTF-8 B) `OSC 7599` frames. */
-export function encodeOsc7599Delta(
-  delta: HerdrStructuredDelta,
-  nextSeq: () => number,
-  maxChunkBytes = OSC_7599_MAX_CHUNK_BYTES,
-): string[] {
-  switch (delta.type) {
-    case 'turn_start':
-      return [encodeOsc7599Frame('s', nextSeq(), delta.turnId ?? '')]
-    case 'thinking_delta':
-      return splitUtf8Chunks(delta.delta, maxChunkBytes).map((chunk) =>
-        encodeOsc7599Frame('k', nextSeq(), chunk),
-      )
-    case 'text_delta':
-      return splitUtf8Chunks(delta.delta, maxChunkBytes).map((chunk) =>
-        encodeOsc7599Frame('t', nextSeq(), chunk),
-      )
-    case 'commentary_delta':
-      return splitUtf8Chunks(delta.delta, maxChunkBytes).map((chunk) =>
-        encodeOsc7599Frame('c', nextSeq(), chunk),
-      )
-    case 'tool_start':
-      return [encodeOsc7599Frame('u', nextSeq(), delta.toolId ?? '')]
-    case 'tool_end':
-      return [encodeOsc7599Frame('v', nextSeq(), delta.toolId ?? '')]
-    case 'turn_end':
-      return [encodeOsc7599Frame('e', nextSeq(), '')]
-  }
 }
 
 export type Osc7599DecoderOptions = {

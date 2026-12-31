@@ -9,6 +9,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { requireHerdrEngineAdapter } from '../src/main/herdr/adapters/registry.ts'
 import {
   branchHerdrSession,
   createHerdrBranchService,
@@ -33,9 +34,6 @@ import {
 } from '../src/main/herdr/rewind-agy.ts'
 import {
   discoverFileRewindPoints,
-  forkClaudeJsonl,
-  forkCodexJsonl,
-  forkPiJsonl,
   resolveBranchCutTarget,
 } from '../src/main/herdr/rewind-fork.ts'
 import type { Message } from '../src/shared/bridge.ts'
@@ -582,7 +580,7 @@ describe('rewind-fork JSONL discovery & forking', () => {
     ])
     expect(discovered.points[1]!.entryId).toBe('u-2')
 
-    const forked = forkClaudeJsonl({
+    const forked = requireHerdrEngineAdapter('claude').rewind.forkLocalFile!({
       sourcePath: src,
       cutByteOffset: discovered.points[1]!.byteOffset,
       homeDir,
@@ -635,7 +633,8 @@ describe('rewind-fork JSONL discovery & forking', () => {
       filePath: srcWithNested,
       homeDir,
     })
-    const forkedNested = forkClaudeJsonl({
+    const forkedNested = requireHerdrEngineAdapter('claude').rewind
+      .forkLocalFile!({
       sourcePath: srcWithNested,
       cutByteOffset: nestedPts.points[1]!.byteOffset,
       homeDir,
@@ -664,7 +663,7 @@ describe('rewind-fork JSONL discovery & forking', () => {
       'Codex turn 2',
     ])
 
-    const forked = forkCodexJsonl({
+    const forked = requireHerdrEngineAdapter('codex').rewind.forkLocalFile!({
       sourcePath: src,
       cutByteOffset: discovered.points[1]!.byteOffset,
       homeDir,
@@ -696,7 +695,7 @@ describe('rewind-fork JSONL discovery & forking', () => {
     expect(discovered.points.map((p) => p.entryId)).toEqual(['e1', 'e3'])
 
     // Rewind before e3 keeps header + e1 + e2 and excludes e-sibling & e3.
-    const forkedBefore = forkPiJsonl({
+    const forkedBefore = requireHerdrEngineAdapter('pi').rewind.forkLocalFile!({
       sourcePath: src,
       targetEntryId: 'e3',
       includeTarget: false,

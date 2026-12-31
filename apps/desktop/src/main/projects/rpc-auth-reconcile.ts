@@ -18,10 +18,10 @@ import {
   type ProjectRecord,
   type ProjectThreadRef,
 } from '../../shared/projects.ts'
+import { isTerminalNotFoundError } from '../herdr/terminal-lifecycle/index.ts'
 import type { ReconcileProjectsOptions, ReconcileResult } from './reconciler.ts'
 import type { ProjectRpcAuthService } from './rpc-auth.ts'
 import type { ProjectRuntimeHerdrHost } from './runtime-helpers.ts'
-import { isTerminalNotFoundError } from './send-retry.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import {
   acquireProjectsControllerLock,

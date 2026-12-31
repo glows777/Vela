@@ -3,10 +3,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MessageView } from '../src/renderer/components/message.tsx'
 import { TodoCard } from '../src/renderer/components/todo-card.tsx'
-import {
-  extractLatestSessionTodos,
-  parseTodoItems,
-} from '../src/renderer/components/todo-model.ts'
+import { parseTodoItems } from '../src/renderer/components/todo-model.ts'
 import { ToolCard } from '../src/renderer/components/tool-card.tsx'
 import type { Message, MessageToolCall } from '../src/shared/bridge.ts'
 
@@ -34,55 +31,6 @@ test('parseTodoItems validates structured todo payloads and rejects malformed in
   expect(
     parseTodoItems({ items: [{ text: 'Step', status: 'unknown' }] }),
   ).toBeNull()
-})
-
-test('extractLatestSessionTodos selects the newest non-error todo list across messages and live tools', () => {
-  expect(extractLatestSessionTodos([])).toBeNull()
-
-  const messages = [
-    {
-      tools: [
-        {
-          id: 't1',
-          name: 'todo',
-          status: 'done' as const,
-          input: { items: [{ text: 'First step', status: 'done' }] },
-        },
-        {
-          id: 't2',
-          name: 'bash',
-          status: 'done' as const,
-          input: { command: 'ls' },
-        },
-      ],
-    },
-    {
-      tools: [
-        {
-          id: 't3',
-          name: 'todo',
-          status: 'error' as const,
-          isError: true,
-          input: { items: [{ text: 'Failed step', status: 'pending' }] },
-        },
-      ],
-    },
-  ]
-
-  expect(extractLatestSessionTodos(messages)).toEqual([
-    { text: 'First step', status: 'done' },
-  ])
-
-  expect(
-    extractLatestSessionTodos(messages, [
-      {
-        id: 't4',
-        name: 'todo',
-        status: 'done',
-        input: { items: [] },
-      },
-    ]),
-  ).toEqual([])
 })
 
 test('TodoCard only marks in-progress items active when explicitly active or inside a live/running tool', () => {

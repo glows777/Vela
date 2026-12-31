@@ -101,11 +101,6 @@ export function parseLeadingSlashCommand(
   }
 }
 
-/** Extracts the lowercase command name from a leading `/command ...` draft. */
-export function parseLeadingSlashCommandName(text: string): string | null {
-  return parseLeadingSlashCommand(text)?.name ?? null
-}
-
 /** True when submitting `text` to `engine` should switch to the interactive Terminal pane. */
 export function isHerdrTuiCommand(input: {
   text: string

@@ -659,7 +659,7 @@ export function resetProjectMessagesStoreForTest(): void {
   listeners.clear()
 }
 
-export function getProjectMessagesSnapshot(): ProjectMessagesStoreState {
+export function getProjectMessagesSnapshotForTest(): ProjectMessagesStoreState {
   return state
 }
 

@@ -7,7 +7,6 @@ import { levelName } from '../src/renderer/components/thinking-slider.tsx'
 import { TodoCard } from '../src/renderer/components/todo-card.tsx'
 import {
   formatCompactStepTools,
-  formatRollupLabel,
   formatStepBlockLabel,
   normalizeToolDisplay,
   summarizeToolGroup,
@@ -169,12 +168,6 @@ describe('Slice 3 i18n: nav & chat helpers and SSR rendering in zh-Hans', () => 
     expect(summarizeToolGroup(tools, 'zh-Hans').label).toBe(
       '运行了 1 条命令、读取了 1 个文件',
     )
-    expect(
-      formatRollupLabel(
-        { durationMs: 12_400, toolCount: 2, hasCommentary: false },
-        'zh-Hans',
-      ),
-    ).toBe('已处理 12 秒')
     expect(formatCompactStepTools(tools, false, 'zh-Hans')).toBe(
       '运行了 1 条命令、读取了 1 个文件',
     )

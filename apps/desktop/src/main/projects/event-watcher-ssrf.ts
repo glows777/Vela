@@ -217,7 +217,7 @@ export function parseSafeWatchUrlSyntax(rawUrl: string): {
 }
 
 /** Validates watch URL and resolves DNS once, returning the URL and pinned public IP record. */
-async function resolveSafeWatchTarget(
+export async function resolveSafeWatchTarget(
   rawUrl: string,
   dnsLookup?: DnsLookupFn,
 ): Promise<{ url: URL; pinned: DnsRecord }> {
@@ -249,17 +249,6 @@ async function resolveSafeWatchTarget(
   const first = records[0]!
   const family = isIP(first.address) as 4 | 6
   return { url, pinned: { address: first.address, family } }
-}
-
-/**
- * Validates that a watched URL is `http:` or `https:`, has no embedded credentials or
- * private/loopback/link-local literal host or IP, and resolves strictly to public IPs.
- */
-export async function assertSafeWatchUrl(
-  rawUrl: string,
-  dnsLookup?: DnsLookupFn,
-): Promise<URL> {
-  return (await resolveSafeWatchTarget(rawUrl, dnsLookup)).url
 }
 
 async function readBoundedWebBody(

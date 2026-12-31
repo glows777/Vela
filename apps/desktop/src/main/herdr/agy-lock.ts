@@ -37,7 +37,7 @@ const remoteOsCache = createPerIoHostCache<string>({
   maxEntries: MAX_REMOTE_OS_CACHE,
 })
 
-export type DarwinLsofRecord = {
+type DarwinLsofRecord = {
   pid: number
   fd: string
   device?: string
@@ -88,26 +88,6 @@ function parseAllDarwinLsofRecords(stdout: string): DarwinLsofRecord[] | null {
     },
   })
   return ok ? records : null
-}
-
-/**
- * Parse `lsof -nPwX -FpfDin` output for a single PID and return its open presence lock records.
- * Returns `null` when output is malformed, truncated, exceeds 4096 descriptors, or lists another PID.
- */
-export function parseDarwinLsofLocks(
-  stdout: string,
-  expectedPid: number,
-): DarwinLsofRecord[] | null {
-  if (!isValidPid(expectedPid)) return null
-  const records = parseAllDarwinLsofRecords(stdout)
-  if (!records || records.length === 0) return null
-  if (records.some((record) => record.pid !== expectedPid)) return null
-  return records.filter(
-    (record) =>
-      /^\d+$/.test(record.fd) &&
-      record.name !== undefined &&
-      isPresenceLockPath(record.name),
-  )
 }
 
 /** Verify a Linux `/proc/<pid>/fdinfo/<fd>` entry proves an exclusive write lock held by `pid`. */

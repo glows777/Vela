@@ -37,15 +37,6 @@ type UserIdentity = Pick<
 const MAX_ANIMATED_USERS = 128
 const animatedUserTokens = new Set<string>()
 
-/** Stable React key so optimistic user sends stay mounted when their persisted row replaces them. */
-export function messageRenderKey(message: UserIdentity): string {
-  if (message.role === 'user') {
-    const clientId = message.clientMessageIds?.[0] ?? message.clientMessageId
-    if (clientId) return `client:${clientId}`
-  }
-  return message.id
-}
-
 function userEntranceToken(message: UserIdentity): string {
   return message.clientMessageIds?.[0] ?? message.clientMessageId ?? message.id
 }

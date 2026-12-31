@@ -21,7 +21,7 @@ import {
   discardComposerDraft,
   getComposerDraftPresenceRevision,
   hasComposerDraft,
-  seedComposerDraft,
+  seedComposerDraftForTest,
   subscribeComposerDraftPresence,
 } from '../src/renderer/components/composer-drafts.ts'
 import { cycleLandmarkFocus } from '../src/renderer/frame/landmark-focus.ts'
@@ -52,7 +52,6 @@ import {
   createTerminalKeyHandler,
 } from '../src/renderer/herdr/terminal-keys.ts'
 import {
-  deriveLightPanelBackground,
   isDarkFullCanvasBuffer,
   isDarkNeutralCssColor,
   isDarkNeutralPanelRgb,
@@ -61,7 +60,10 @@ import {
   shouldRescueLightPanelCell,
   shouldRescueRenderedLightPanelSpan,
 } from '../src/renderer/herdr/terminal-light-panel.ts'
-import { resolveTerminalAppearance } from '../src/renderer/herdr/terminal-theme.ts'
+import {
+  mixHexColors,
+  resolveTerminalAppearance,
+} from '../src/renderer/herdr/terminal-theme.ts'
 import {
   computeGa1FollowScrollTop,
   computeGa1ScrollToShow,
@@ -242,13 +244,13 @@ describe('B4 sidebar anti-jump Working pinning, unread filter, drafts & settled 
       const rev0 = getComposerDraftPresenceRevision()
       expect(hasComposerDraft(key)).toBe(false)
 
-      seedComposerDraft(key, 'hello')
+      seedComposerDraftForTest(key, 'hello')
       expect(hasComposerDraft(key)).toBe(true)
       expect(getComposerDraftPresenceRevision()).toBe(rev0 + 1)
       expect(calls).toBe(1)
 
       // Typing more text does not bump presence revision again.
-      seedComposerDraft(key, 'hello world')
+      seedComposerDraftForTest(key, 'hello world')
       expect(getComposerDraftPresenceRevision()).toBe(rev0 + 1)
       expect(calls).toBe(1)
 
@@ -833,9 +835,7 @@ describe('B4 Codex light-theme dark-panel rescue & terminal original-mode ga1Fol
     expect(isDarkNeutralPanelRgb(90, 20, 20)).toBe(false)
     expect(isDimMidGreyRgb(132, 132, 136)).toBe(true)
     expect(isDimMidGreyRgb(245, 245, 245)).toBe(false)
-    expect(deriveLightPanelBackground('#f7f8f7', '#142526')).toMatch(
-      /^#[0-9a-f]{6}$/,
-    )
+    expect(mixHexColors('#f7f8f7', '#142526', 0.06)).toMatch(/^#[0-9a-f]{6}$/)
 
     // Codex dark-neutral panel with default fg -> rescued.
     expect(
@@ -960,7 +960,7 @@ describe('B4 Codex light-theme dark-panel rescue & terminal original-mode ga1Fol
     })
     expect(lightApp.minimumContrastRatio).toBe(4.5)
     expect(lightApp.surface.lightPanelBackground).toBe(
-      deriveLightPanelBackground('#f7f8f7', '#142526'),
+      mixHexColors('#f7f8f7', '#142526', 0.06),
     )
     const darkApp = resolveTerminalAppearance({
       themeMode: 'dark',

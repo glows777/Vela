@@ -14,11 +14,9 @@ import {
   herdrEngineTag,
   herdrFooterSummary,
   herdrNeedsYou,
-  herdrSidebarStatusMark,
   herdrTabPanesForTerminal,
   herdrTerminalTone,
   isHerdrPinned,
-  isHerdrShell,
 } from '../src/renderer/herdr/herdr-sidebar-model.ts'
 import {
   buildHerdrRunInput,
@@ -31,11 +29,7 @@ import {
   LOCAL_MACHINE_VALUE,
   resolveInitialSpaceSelection,
 } from '../src/renderer/herdr/new-agent-spaces.ts'
-import {
-  classifyHerdrTerminal,
-  herdrProcessCommandLabel,
-  herdrProcessRuntimeTag,
-} from '../src/renderer/herdr/view-helpers.ts'
+import { classifyHerdrTerminal } from '../src/renderer/herdr/view-helpers.ts'
 import {
   HERDR_GUI_LAUNCH_LABEL,
   HERDR_TITLE_LABEL,
@@ -43,6 +37,11 @@ import {
   type HerdrSnapshot,
   type HerdrTerminal,
 } from '../src/shared/herdr.ts'
+import {
+  processCommandLabel as herdrProcessCommandLabel,
+  processRuntimeTag as herdrProcessRuntimeTag,
+  statusMarkOf as herdrSidebarStatusMark,
+} from '../src/shared/herdr-projectors/terminal-classify.ts'
 import {
   makeSnapshot as makeBaseSnapshot,
   makeTerminal as makeBaseTerminal,
@@ -327,26 +326,26 @@ test('herdrDisplayTitle, isHerdrPinned, isHerdrShell, and herdrEngineTag normali
     isHerdrPinned(makeTerminal('t1', { labels: { 'herdr.pinned': '1' } })),
   ).toBe(true)
 
-  expect(isHerdrShell(makeTerminal('t1', { engine: 'shell', argv: [] }))).toBe(
-    true,
-  )
   expect(
-    isHerdrShell(
+    classifyHerdrTerminal(makeTerminal('t1', { engine: 'shell', argv: [] })),
+  ).toBe('shell')
+  expect(
+    classifyHerdrTerminal(
       makeTerminal('t1', {
         engine: 'zsh',
         argv: ['/bin/zsh', '-l'],
         foreground: { pid: 2, name: 'zsh', argv: ['-zsh'], cwd: '/tmp' },
       }),
     ),
-  ).toBe(true)
+  ).toBe('shell')
   expect(
-    isHerdrShell(
+    classifyHerdrTerminal(
       makeTerminal('t1', {
         engine: 'claude-code',
         status: { state: 'working', app: 'claude-code' },
       }),
     ),
-  ).toBe(false)
+  ).toBe('agent')
   expect(
     herdrEngineTag(
       makeTerminal('t1', {

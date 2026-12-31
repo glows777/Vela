@@ -11,7 +11,10 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { buildPairingUri } from '../src/bridge/pair-model.ts'
 import type { BridgeInfo } from '../src/bridge/protocol.ts'
-import { type BridgeServer, createBridgeServer } from '../src/bridge/server.ts'
+import {
+  type BridgeServerHandle,
+  createBridgeServer,
+} from '../src/bridge/server.ts'
 import {
   createHerdrRuntime,
   type HerdrRuntime,
@@ -70,7 +73,7 @@ const DESKTOP_ROOT = resolve(import.meta.dir, '..')
 const activeRouters: HostAwareProjectsRouter[] = []
 const activeRegistries: RemoteHostRegistry[] = []
 const activeWirings: DesktopProjectsWiring[] = []
-const activeBridges: BridgeServer[] = []
+const activeBridges: BridgeServerHandle[] = []
 const activeProjectRuntimes: ProjectRuntime[] = []
 const activeHerdrRuntimes: HerdrRuntime[] = []
 const activeCores: FakeHerdrCore[] = []
@@ -92,7 +95,7 @@ async function startHostStack(options: {
   core: FakeHerdrCore
   herdrRuntime: HerdrRuntime
   projectRuntime?: ProjectRuntime
-  bridge: BridgeServer
+  bridge: BridgeServerHandle
   agentDir: string
 }> {
   const core = new FakeHerdrCore()
@@ -309,14 +312,14 @@ describe('Dual-host Projects routing, aggregation, v3 messaging, normalization, 
     activeWirings.push(localWiring)
     await localWiring.start()
 
-    // Remote Host B (real ProjectRuntime + real BridgeServer)
+    // Remote Host B (real ProjectRuntime + real BridgeServerHandle)
     const hostB = await startHostStack({
       label: 'macb',
       serverId: 'macb-server-001',
       serverName: 'Mac Studio B',
     })
 
-    // Host C (real BridgeServer with Projects disabled -> `not_configured`)
+    // Host C (real BridgeServerHandle with Projects disabled -> `not_configured`)
     const hostC = await startHostStack({
       label: 'noproj',
       withProjects: false,

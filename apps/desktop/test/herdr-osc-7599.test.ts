@@ -10,6 +10,11 @@ import { createServer, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import {
+  encodeOsc7599Frame,
+  OSC_7599_MAX_CHUNK_BYTES,
+  splitUtf8Chunks,
+} from '@glows777/vela/internal/shared/osc-7599'
 import { ensurePiTelemetryExtensionFile } from '../src/main/herdr/adapters/pi/telemetry-extension.ts'
 import { stripAnsi } from '../src/main/herdr/ansi.ts'
 import type { HerdrAttachHandlers } from '../src/main/herdr/commands.ts'
@@ -19,13 +24,9 @@ import {
   type LivePreviewTerminalContext,
 } from '../src/main/herdr/live-stream-hub.ts'
 import {
-  encodeOsc7599Delta,
-  encodeOsc7599Frame,
   type HerdrStructuredDelta,
-  OSC_7599_MAX_CHUNK_BYTES,
   OSC_7599_MAX_FRAME_BYTES,
   Osc7599Decoder,
-  splitUtf8Chunks,
 } from '../src/main/herdr/osc-7599.ts'
 import { HerdrStreamingRevealState } from '../src/renderer/herdr/streaming-reveal-pacer.ts'
 import type { HerdrAttachHandle, HerdrTerminal } from '../src/shared/herdr.ts'
@@ -94,10 +95,7 @@ describe('OSC 7599 codec (Osc7599Decoder + chunked encoder)', () => {
     expect(chunks.join('')).toBe(sample)
 
     let seq = 0
-    const frames = encodeOsc7599Delta(
-      { type: 'text_delta', delta: sample },
-      () => ++seq,
-    )
+    const frames = chunks.map((chunk) => encodeOsc7599Frame('t', ++seq, chunk))
     expect(frames.length).toBe(chunks.length)
     for (const frame of frames) {
       expect(Buffer.byteLength(frame, 'utf8')).toBeLessThanOrEqual(600)

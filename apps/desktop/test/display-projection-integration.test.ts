@@ -9,9 +9,12 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { type BridgeServer, createBridgeServer } from '../src/bridge/server.ts'
+import { encodeOsc7599Frame } from '@glows777/vela/internal/shared/osc-7599'
+import {
+  type BridgeServerHandle,
+  createBridgeServer,
+} from '../src/bridge/server.ts'
 import { HerdrLiveStreamHub } from '../src/main/herdr/live-stream-hub.ts'
-import { encodeOsc7599Frame } from '../src/main/herdr/osc-7599.ts'
 import { encodePiCwd } from '../src/main/herdr/parsers/normalize.ts'
 import { HerdrTranscriptService } from '../src/main/herdr/transcript-service.ts'
 import type { Message } from '../src/shared/bridge.ts'
@@ -46,7 +49,7 @@ import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 const activeServices: HerdrTranscriptService[] = []
 const activeHubs: HerdrLiveStreamHub[] = []
-const activeBridges: BridgeServer[] = []
+const activeBridges: BridgeServerHandle[] = []
 const activeCores: FakeHerdrCore[] = []
 const activeSockets: WebSocket[] = []
 const tempDirs: string[] = []

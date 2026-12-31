@@ -6,7 +6,7 @@ import { ProjectMessageComposer } from '../../src/renderer/projects/project-mess
 import { ProjectMessageStream } from '../../src/renderer/projects/project-message-stream.tsx'
 import {
   applyProjectMessageEvent,
-  getProjectMessagesSnapshot,
+  getProjectMessagesSnapshotForTest,
   projectMessageFeedKey,
   resetProjectMessagesStoreForTest,
 } from '../../src/renderer/projects/project-messages-store.ts'
@@ -89,7 +89,8 @@ describe('Projects v3 live turn status, collapsed inter-agent rows & unified com
       status: { ...baseStatus, phase: 'waking', updatedAt: 1_000 },
     })
     expect(
-      getProjectMessagesSnapshot().turnStatusByKey['vela-core:channel']?.phase,
+      getProjectMessagesSnapshotForTest().turnStatusByKey['vela-core:channel']
+        ?.phase,
     ).toBe('working')
 
     applyLocalePreference('en', undefined, false)
@@ -285,12 +286,12 @@ describe('Projects v3 live turn status, collapsed inter-agent rows & unified com
         updatedAt: 1_000,
       },
     })
-    expect(getProjectMessagesSnapshot().turnStatusByKey[chKey]?.phase).toBe(
-      'working',
-    )
-    expect(getProjectMessagesSnapshot().turnStatusByKey[thKey]?.phase).toBe(
-      'error',
-    )
+    expect(
+      getProjectMessagesSnapshotForTest().turnStatusByKey[chKey]?.phase,
+    ).toBe('working')
+    expect(
+      getProjectMessagesSnapshotForTest().turnStatusByKey[thKey]?.phase,
+    ).toBe('error')
 
     applyProjectsBridgeEvent({
       type: 'main_handed_off',
@@ -299,7 +300,9 @@ describe('Projects v3 live turn status, collapsed inter-agent rows & unified com
       terminalAddress: 'local/m2',
       threadId: 'main',
     })
-    expect(getProjectMessagesSnapshot().turnStatusByKey[chKey]).toBeUndefined()
+    expect(
+      getProjectMessagesSnapshotForTest().turnStatusByKey[chKey],
+    ).toBeUndefined()
 
     applyProjectsBridgeEvent({
       type: 'project_turn_state_changed',
@@ -319,7 +322,9 @@ describe('Projects v3 live turn status, collapsed inter-agent rows & unified com
       threadId: 'main',
       terminalAddress: 'local/m3',
     })
-    expect(getProjectMessagesSnapshot().turnStatusByKey[chKey]).toBeUndefined()
+    expect(
+      getProjectMessagesSnapshotForTest().turnStatusByKey[chKey],
+    ).toBeUndefined()
 
     applyProjectsBridgeEvent({
       type: 'thread_resolved',
@@ -336,7 +341,9 @@ describe('Projects v3 live turn status, collapsed inter-agent rows & unified com
         updatedAt: 2_500,
       },
     })
-    expect(getProjectMessagesSnapshot().turnStatusByKey[thKey]).toBeUndefined()
+    expect(
+      getProjectMessagesSnapshotForTest().turnStatusByKey[thKey],
+    ).toBeUndefined()
 
     // Blocking #2: Retry never re-sends routine/answered/attachment-only stale prompts
     const human1: ProjectMessage = {

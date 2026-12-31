@@ -1,4 +1,4 @@
-/** Shared serializable memory, attachment, workspace preference, and maintenance types. */
+/** Shared serializable memory, attachment, and maintenance types. */
 
 import type {
   KnownTerminalAppId,
@@ -39,13 +39,6 @@ export type ComposerAttachment = {
   isImage: boolean
   path?: string
   dataBase64?: string
-}
-
-export type WorkspacePreference = {
-  defaultDriver?: string
-  defaultThinkingLevel?: string
-  name?: string
-  defaultModel?: string
 }
 
 export type AppInfo = {

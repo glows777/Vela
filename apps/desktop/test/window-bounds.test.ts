@@ -82,7 +82,7 @@ test('resolveWindowBounds returns defaults when saved bounds are absent and clam
   })
 })
 
-test('preferences persist windowBounds alongside theme/stopDaemonOnQuit and ignore malformed bounds', () => {
+test('preferences persist windowBounds alongside theme/reducedMotion and ignore malformed bounds', () => {
   const dir = mkdtempSync(join(tmpdir(), 'vela-bounds-prefs-'))
   dirs.push(dir)
 
@@ -94,16 +94,15 @@ test('preferences persist windowBounds alongside theme/stopDaemonOnQuit and igno
     dir,
   )
   expect(loadPreferences(dir)).toEqual({
-    stopDaemonOnQuit: false,
     theme: 'dark',
     chatTextSize: 'default',
     windowBounds: { x: 100, y: 81, width: 1260, height: 811 },
   })
 
-  // Updating theme/stopDaemonOnQuit preserves saved windowBounds.
-  savePreferences({ stopDaemonOnQuit: true }, dir)
+  // Updating theme/reducedMotion preserves saved windowBounds.
+  savePreferences({ reducedMotion: true }, dir)
   expect(loadPreferences(dir)).toEqual({
-    stopDaemonOnQuit: true,
+    reducedMotion: true,
     theme: 'dark',
     chatTextSize: 'default',
     windowBounds: { x: 100, y: 81, width: 1260, height: 811 },
@@ -113,13 +112,13 @@ test('preferences persist windowBounds alongside theme/stopDaemonOnQuit and igno
   writeFileSync(
     join(dir, 'desktop-preferences.json'),
     JSON.stringify({
-      stopDaemonOnQuit: true,
+      reducedMotion: true,
       theme: 'light',
       windowBounds: { x: 0, y: 0, width: 'wide', height: 700 },
     }),
   )
   expect(loadPreferences(dir)).toEqual({
-    stopDaemonOnQuit: true,
+    reducedMotion: true,
     theme: 'light',
     chatTextSize: 'default',
   })

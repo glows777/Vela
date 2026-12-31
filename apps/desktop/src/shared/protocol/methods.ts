@@ -24,82 +24,13 @@ export const WORKSPACE_INSPECTOR_METHODS = [
   'readFile',
 ] as const
 
-export const BRIDGE_METHODS = [
-  'getBridgeInfo',
-  'getNotificationSettings',
-  'saveNotificationSettings',
-  'testNotification',
-] as const
-
-export const UI_METHODS = [
-  'compile',
-  'render',
-  'dispatch',
-  'dispose',
-  'disposeScope',
-] as const
-
 export const MODELS_CONFIG_REQUEST = 'vela:models-config:request'
-
-export const MODELS_METHODS = [
-  'getState',
-  'saveModel',
-  'upsertProvider',
-  'removeProvider',
-  'listDrivers',
-  'setDefaultDriver',
-  'setUtilityModel',
-  'listVelaModels',
-] as const
 
 export const ARTIFACTS_REQUEST = 'vela:artifacts:request'
 
-export const ARTIFACTS_METHODS = [
-  'register',
-  'update',
-  'setNetwork',
-  'revoke',
-  'revokeScope',
-  'list',
-  'readText',
-  'openPopout',
-  'openPopoutUrl',
-  'openMcpAppPopout',
-  'openInBrowser',
-  'saveFile',
-  'copyImage',
-] as const
-
 export const OPEN_ARTIFACTS_REQUEST = 'vela:open-artifacts:request'
 
-export const OPEN_ARTIFACTS_METHODS = [
-  'getStatus',
-  'listArtifacts',
-  'view',
-  'sendShellCommand',
-  'getContext',
-  'reconnect',
-  'attachSession',
-  'detachSession',
-  'setSessionStatus',
-  'setTheme',
-  'listAgentIntegrations',
-  'manageAgentIntegration',
-] as const
-
 export const INTEGRATIONS_REQUEST = 'vela:integrations:request'
-
-export const INTEGRATIONS_METHODS = [
-  'getBadge',
-  'getSnapshot',
-  'manageSkill',
-  'installMissingSkill',
-  'manageHook',
-  'manageOpenArtifacts',
-  'installMissingOpenArtifacts',
-  'manageCliLauncher',
-  'updateAll',
-] as const
 
 export const USAGE_REQUEST = 'vela:usage:request'
 
@@ -151,7 +82,6 @@ export const PROJECTS_METHODS = [
 ] as const
 
 export const HERDR_REQUEST = 'vela:herdr-request'
-export const HERDR_HOST_CONTEXT_HOOK = 'vela:herdr-host-context-hook'
 export const HERDR_SNAPSHOT = 'vela:herdr-snapshot'
 export const HERDR_SNAPSHOT_DELTA = 'vela:herdr-snapshot-delta'
 export const HERDR_ATTACH_EVENT = 'vela:herdr-attach-event'
@@ -288,10 +218,6 @@ export function isExposureAllowed(
 
 export function isBridgeExposed(exposure: RpcMethodExposure): boolean {
   return isExposureAllowed(exposure, 'bridge')
-}
-
-export function isLocalElectronOnly(exposure: RpcMethodExposure): boolean {
-  return !isExposureAllowed(exposure, 'bridge')
 }
 
 export type BridgeErrorCode =

@@ -7,16 +7,10 @@ import {
   LAYOUT_STORAGE_KEY,
   resetLayoutStoreForTest,
   setLayoutHerdrSidebarSort,
-  setLayoutInspectorTab,
-  setLayoutPanelWidth,
   setLayoutSidebarWidth,
-  setLayoutThreadsDrawerOpen,
   useLayoutSelector,
 } from '../src/renderer/frame/layout-store.ts'
-import {
-  loadHerdrSidebarSortMode,
-  saveHerdrSidebarSortMode,
-} from '../src/renderer/herdr/herdr-sidebar-sort.ts'
+import { saveHerdrSidebarSortMode } from '../src/renderer/herdr/herdr-sidebar-sort.ts'
 
 const originalLocalStorage = Object.getOwnPropertyDescriptor(
   globalThis,
@@ -71,8 +65,6 @@ describe('LayoutStore (vela:layout:v1)', () => {
     const store = installMockLocalStorage()
 
     setLayoutSidebarWidth(340)
-    setLayoutPanelWidth('rail', 460)
-    setLayoutPanelWidth('inspector', 600)
     setLayoutHerdrSidebarSort('status')
 
     const rawV1 = store.get(LAYOUT_STORAGE_KEY)
@@ -80,59 +72,14 @@ describe('LayoutStore (vela:layout:v1)', () => {
     const parsed = JSON.parse(rawV1!) as Record<string, unknown>
     expect(parsed.version).toBe(1)
     expect(parsed.sidebarWidth).toBe(340)
-    expect(parsed.railWidth).toBe(460)
-    expect(parsed.inspectorWidth).toBe(600)
     expect(parsed.herdrSidebarSort).toBe('status')
 
     expect(store.get('vela:sidebar-width')).toBe('340')
-    expect(store.get('vela:rail-width')).toBe('460')
-    expect(store.get('vela:inspector-width')).toBe('600')
     expect(store.get('vela:herdr-sidebar-sort')).toBe('status')
 
     setLayoutSidebarWidth(null)
     expect(store.has('vela:sidebar-width')).toBe(false)
     expect(getLayoutSnapshot().sidebarWidth).toBeNull()
-  })
-
-  test('enforces 64-scope LRU cap for threadsDrawerByProject and inspectorTabByScope (including numeric keys)', () => {
-    const store = installMockLocalStorage()
-
-    for (let i = 0; i < LAYOUT_MAX_SCOPES; i++) {
-      setLayoutThreadsDrawerOpen(String(i), i % 2 === 0)
-      setLayoutInspectorTab(`scope-${i}`, `tab-${i}`)
-    }
-
-    // Touch key '0' and 'scope-0' so they become MRU; key '1' / 'scope-1' should evict next.
-    setLayoutThreadsDrawerOpen('0', false)
-    setLayoutInspectorTab('scope-0', 'Changes')
-
-    setLayoutThreadsDrawerOpen('extra-project', true)
-    setLayoutInspectorTab('scope-extra', 'Files')
-
-    const snap = getLayoutSnapshot()
-    expect(Object.keys(snap.threadsDrawerByProject)).toHaveLength(
-      LAYOUT_MAX_SCOPES,
-    )
-    expect(snap.threadsDrawerByProject['0']).toBe(false)
-    expect(snap.threadsDrawerByProject['1']).toBeUndefined()
-    expect(snap.threadsDrawerByProject['extra-project']).toBe(true)
-
-    expect(Object.keys(snap.inspectorTabByScope)).toHaveLength(
-      LAYOUT_MAX_SCOPES,
-    )
-    expect(snap.inspectorTabByScope['scope-0']).toBe('Changes')
-    expect(snap.inspectorTabByScope['scope-1']).toBeUndefined()
-    expect(snap.inspectorTabByScope['scope-extra']).toBe('Files')
-
-    // Reloading from raw JSON preserves capped scopes cleanly.
-    resetLayoutStoreForTest()
-    const reloaded = getLayoutSnapshot()
-    expect(Object.keys(reloaded.threadsDrawerByProject)).toHaveLength(
-      LAYOUT_MAX_SCOPES,
-    )
-    expect(reloaded.threadsDrawerByProject['1']).toBeUndefined()
-    expect(reloaded.threadsDrawerByProject['extra-project']).toBe(true)
-    expect(store.get(LAYOUT_STORAGE_KEY)).toBeDefined()
   })
 
   test('returns referentially stable snapshot when localStorage has not changed', () => {
@@ -143,18 +90,22 @@ describe('LayoutStore (vela:layout:v1)', () => {
   })
 
   test('useLayoutSelector selects scoped layout state inside React', () => {
-    installMockLocalStorage()
-    setLayoutThreadsDrawerOpen('proj-1', false)
-    setLayoutInspectorTab('scope-1', 'Changes')
+    installMockLocalStorage({
+      [LAYOUT_STORAGE_KEY]: JSON.stringify({
+        version: 1,
+        sidebarWidth: 300,
+        herdrSidebarSort: 'time',
+      }),
+    })
 
     function Probe() {
-      const open = useLayoutSelector((s) => s.threadsDrawerByProject['proj-1'])
-      const tab = useLayoutSelector((s) => s.inspectorTabByScope['scope-1'])
-      return createElement('span', null, `${String(open)}:${String(tab)}`)
+      const width = useLayoutSelector((s) => s.sidebarWidth)
+      const sort = useLayoutSelector((s) => s.herdrSidebarSort)
+      return createElement('span', null, `${String(width)}:${String(sort)}`)
     }
 
     expect(renderToStaticMarkup(createElement(Probe))).toBe(
-      '<span>false:Changes</span>',
+      '<span>300:time</span>',
     )
   })
 
@@ -197,7 +148,7 @@ describe('LayoutStore (vela:layout:v1)', () => {
   test('routes herdr sidebar sort through LayoutStore', () => {
     const store = installMockLocalStorage()
     saveHerdrSidebarSortMode('name')
-    expect(loadHerdrSidebarSortMode()).toBe('name')
+    expect(getLayoutSnapshot().herdrSidebarSort).toBe('name')
     expect(
       (
         JSON.parse(store.get(LAYOUT_STORAGE_KEY)!) as {

@@ -3,11 +3,7 @@
  * Kept free of `electron` imports so headless bridges and unit tests can execute it directly.
  */
 
-import { parseContractRequest } from '../../shared/protocol/contract.ts'
-import {
-  type WorkspaceContractRequest,
-  workspaceRpcContract,
-} from '../../shared/protocol/workspace-contract.ts'
+import type { WorkspaceContractRequest } from '../../shared/protocol/workspace-contract.ts'
 import {
   listWorkspaceDir,
   readWorkspaceFile,
@@ -73,13 +69,4 @@ export async function dispatchValidatedWorkspaceInspectorRequest(
   } finally {
     await resolved.cleanup()
   }
-}
-
-/** Validates and executes a single Workspace Inspector request. */
-export async function dispatchWorkspaceInspectorRequest(
-  request: unknown,
-  deps: WorkspaceResolverDeps,
-): Promise<unknown> {
-  const req = parseContractRequest(workspaceRpcContract, request)
-  return dispatchValidatedWorkspaceInspectorRequest(req, deps)
 }

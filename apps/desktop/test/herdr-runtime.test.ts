@@ -17,7 +17,10 @@ import {
   createHerdrRuntime,
   type HerdrRuntime,
 } from '../src/main/herdr/runtime.ts'
-import { dispatchWorkspaceInspectorRequest } from '../src/main/workspace-inspector/dispatch.ts'
+import {
+  createHostServiceRouter,
+  registerWorkspaceDomain,
+} from '../src/main/protocol-router/index.ts'
 import type { Message } from '../src/shared/bridge.ts'
 import type {
   HerdrAttachEvent,
@@ -585,7 +588,7 @@ describe('Electron-free HerdrRuntime and Workspace Inspector dispatch', () => {
     ).rejects.toThrow('Herdr runtime is disposed')
   })
 
-  test('dispatchWorkspaceInspectorRequest executes directly without Electron', async () => {
+  test('workspace domain router executes directly without Electron', async () => {
     const repo = makeTempDir('vela-inspector-dispatch-')
     execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo })
     execFileSync('git', ['config', 'user.email', 'test@example.com'], {
@@ -594,33 +597,37 @@ describe('Electron-free HerdrRuntime and Workspace Inspector dispatch', () => {
     execFileSync('git', ['config', 'user.name', 'Test User'], { cwd: repo })
     writeFileSync(join(repo, 'hello.txt'), 'hello workspace\n', 'utf8')
 
-    const deps = makeLocalWorkspaceResolverDeps(repo, 'local-direct')
+    const router = createHostServiceRouter()
+    registerWorkspaceDomain(
+      router,
+      makeLocalWorkspaceResolverDeps(repo, 'local-direct'),
+    )
+    const dispatchWs = (req: unknown) =>
+      router.dispatch('workspace', req, { caller: 'local-electron-only' })
     const target = { kind: 'herdr' as const, address: 'local-direct' }
 
-    const listing = (await dispatchWorkspaceInspectorRequest(
-      { method: 'listDir', target },
-      deps,
-    )) as WorkspaceDirListing
+    const listing = (await dispatchWs({
+      method: 'listDir',
+      target,
+    })) as WorkspaceDirListing
     expect(listing.entries.map((entry) => entry.name)).toContain('hello.txt')
 
-    const preview = (await dispatchWorkspaceInspectorRequest(
-      { method: 'readFile', target, path: 'hello.txt' },
-      deps,
-    )) as WorkspaceFilePreview
+    const preview = (await dispatchWs({
+      method: 'readFile',
+      target,
+      path: 'hello.txt',
+    })) as WorkspaceFilePreview
     expect(preview.content).toBe('hello workspace\n')
 
-    const status = (await dispatchWorkspaceInspectorRequest(
-      { method: 'gitStatus', target },
-      deps,
-    )) as WorkspaceGitStatus
+    const status = (await dispatchWs({
+      method: 'gitStatus',
+      target,
+    })) as WorkspaceGitStatus
     expect(status.isRepo).toBe(true)
     expect(status.files.some((entry) => entry.path === 'hello.txt')).toBe(true)
 
     await expect(
-      dispatchWorkspaceInspectorRequest(
-        { method: 'readFile', target, path: '../escape.txt' },
-        deps,
-      ),
+      dispatchWs({ method: 'readFile', target, path: '../escape.txt' }),
     ).rejects.toThrow('path traversal')
   })
 

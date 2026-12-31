@@ -444,7 +444,6 @@ describe('renderer i18n hot-switching & quiet mode (1A)', () => {
       notificationsMuted: false,
       notificationStyle: 'hud',
       pinnedWorkspaces: [],
-      workspacePreferences: {},
       homeDir: '/tmp',
       appInfo: {
         name: 'Vela',

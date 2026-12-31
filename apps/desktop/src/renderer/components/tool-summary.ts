@@ -380,25 +380,6 @@ function formatTurnDuration(
     : t('chat.tool.durHours', { hours })
 }
 
-export function formatRollupLabel(
-  opts: {
-    durationMs?: number
-    toolCount: number
-    hasCommentary: boolean
-  },
-  locale: SupportedLocale = getLocaleState().locale,
-): string {
-  const t = createTranslator(locale)
-  const dur = formatTurnDuration(opts.durationMs, locale)
-  if (dur) return t('chat.tool.rollupWorkedFor', { duration: dur })
-  if (opts.toolCount > 0) {
-    return t('chat.tool.rollupWorkedSteps', { count: opts.toolCount })
-  }
-  return opts.hasCommentary
-    ? t('chat.tool.rollupWorked')
-    : t('chat.live.thought')
-}
-
 export type StepBlockIconKind =
   | 'terminal'
   | 'globe'

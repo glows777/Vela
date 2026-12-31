@@ -8,8 +8,6 @@ import {
   getFilesPanelState,
   getHerdrTabState,
   getInspectorScopeKeysForTest,
-  getProjectInspectorMaximized,
-  getProjectInspectorOpen,
   herdrScopeKey,
   INSPECTOR_STATE_MAX_SCOPES,
   patchChangePanelState,
@@ -18,8 +16,6 @@ import {
   pruneHerdrInspectorScopes,
   resetInspectorStateStoreForTest,
   setHerdrTabState,
-  setProjectInspectorMaximized,
-  setProjectInspectorOpen,
   touchInspectorScope,
 } from '../src/renderer/inspector/inspector-state-store.ts'
 import type { DesktopBridge } from '../src/shared/bridge.ts'
@@ -98,14 +94,14 @@ describe('inspector-state-store LRU and eviction', () => {
 
     // Promote t-0 to MRU; adding one more scope must evict t-1 (oldest untouched).
     touchInspectorScope(herdrScopeKey('t-0'))
-    setProjectInspectorOpen('proj-extra', true)
+    patchFilesPanelState('proj-extra', { selectedPath: 'README.md' })
 
     expect(getInspectorScopeKeysForTest()).toHaveLength(
       INSPECTOR_STATE_MAX_SCOPES,
     )
     expect(getHerdrTabState(herdrScopeKey('t-0'))?.drawer).toBe('files')
     expect(getHerdrTabState(herdrScopeKey('t-1'))).toBeUndefined()
-    expect(getProjectInspectorOpen('proj-extra')).toBe(true)
+    expect(getFilesPanelState('proj-extra')?.selectedPath).toBe('README.md')
 
     // Ephemeral inspector state never touches localStorage.
     expect(storage.size).toBe(0)
@@ -137,7 +133,6 @@ describe('inspector-state-store LRU and eviction', () => {
       selectedAddress: null,
       lastSpaceTerminalAddress: null,
     })
-    setProjectInspectorOpen('hub-proj-a', true)
     patchFilesPanelState('session:hub-proj-a', { selectedPath: 'README.md' })
 
     // Disconnected, unavailable, disabled, or connected-empty snapshots never wipe cache.
@@ -169,7 +164,6 @@ describe('inspector-state-store LRU and eviction', () => {
     expect(getHerdrTabState(herdrScopeKey('t-live'))?.drawer).toBe('change')
     expect(getHerdrTabState(herdrScopeKey('t-launching'))?.drawer).toBe('files')
     expect(getHerdrTabState(herdrScopeKey('t-gone'))).toBeUndefined()
-    expect(getProjectInspectorOpen('hub-proj-a')).toBe(true)
     expect(getFilesPanelState('session:hub-proj-a')?.selectedPath).toBe(
       'README.md',
     )
@@ -206,19 +200,6 @@ describe('inspector-state-store LRU and eviction', () => {
       getHerdrTabState(herdrScopeKey('rohan/t-remote-offline'))?.drawer,
     ).toBe('files')
     expect(getHerdrTabState(herdrScopeKey('box/t-remote-gone'))).toBeUndefined()
-  })
-
-  test('persists SessionInspector maximized per scope and resets it when inspector closes', () => {
-    setProjectInspectorOpen('hub-a', true)
-    setProjectInspectorMaximized('hub-a', true)
-    setProjectInspectorOpen('hub-b', true)
-
-    expect(getProjectInspectorMaximized('hub-a')).toBe(true)
-    expect(getProjectInspectorMaximized('hub-b')).toBe(false)
-
-    setProjectInspectorOpen('hub-a', false)
-    expect(getProjectInspectorOpen('hub-a')).toBe(false)
-    expect(getProjectInspectorMaximized('hub-a')).toBe(false)
   })
 
   test('patches Files, Change, and Commit panel states independently per scope', () => {

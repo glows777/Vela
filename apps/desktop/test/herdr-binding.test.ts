@@ -25,12 +25,10 @@ import {
   readLinuxProcFds,
   selectUniqueCodexSession,
 } from '../src/main/herdr/adapters/codex/fallback-fd.ts'
-import { parseCodexOsc7577ResumeCommand } from '../src/main/herdr/adapters/codex/index.ts'
 import {
   findAgyPresenceLock,
   isConversationDbPath,
   isPresenceLockPath,
-  parseDarwinLsofLocks,
   parseLinuxFdInfoLock,
   selectFallbackAgyConversationDb,
   selectSinglePresenceLock,
@@ -52,6 +50,7 @@ import type {
 } from '../src/main/herdr/parsers/types.ts'
 import { persistAutoSessionLabel } from '../src/main/herdr/transcript-load.ts'
 import { HERDR_GUI_LAUNCH_LABEL } from '../src/shared/herdr.ts'
+import { extractCodexOsc7577ResumeId as parseCodexOsc7577ResumeCommand } from '../src/shared/herdr-resume.ts'
 
 const UUID_A = '11111111-2222-3333-4444-555555555555'
 const UUID_B = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
@@ -133,37 +132,13 @@ function makeIO(
 }
 
 describe('agy lock pure helpers', () => {
-  test('parses Darwin lsof records and rejects malformed or multi-PID output', () => {
+  test('validates presence lock path format', () => {
     const lockPath = `/home/alice/.gemini/antigravity-cli/presence/${UUID_A}.lock`
-    const valid = [
-      'p4200',
-      'fcwd',
-      'n/home/alice',
-      'f7',
-      'D0x1000004',
-      'i9988',
-      `n${lockPath}`,
-      'f8',
-      'n/tmp/other.txt',
-      '',
-    ].join('\n')
 
     expect(isPresenceLockPath(lockPath)).toBe(true)
     expect(isPresenceLockPath('/home/alice/presence/not-a-uuid.lock')).toBe(
       false,
     )
-    expect(parseDarwinLsofLocks(valid, 4200)).toEqual([
-      {
-        pid: 4200,
-        fd: '7',
-        device: '0x1000004',
-        inode: '9988',
-        name: lockPath,
-      },
-    ])
-    expect(parseDarwinLsofLocks(valid, 9999)).toBeNull()
-    expect(parseDarwinLsofLocks(valid.slice(0, -1), 4200)).toBeNull()
-    expect(parseDarwinLsofLocks('p4200\nf7\nD0x1\n', 4200)).toBeNull()
   })
 
   test('verifies Linux fdinfo exclusive lock lines', () => {

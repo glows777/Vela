@@ -9,7 +9,7 @@
  */
 
 import type { Terminal } from '@xterm/xterm'
-import { mixHexColors, type ResolvedTerminalSurface } from './terminal-theme.ts'
+import type { ResolvedTerminalSurface } from './terminal-theme.ts'
 
 const DARK_PANEL_MAX_CHANNEL = 96
 const NEUTRAL_SPREAD_MAX = 24
@@ -124,14 +124,6 @@ export function isDimMidGreyRgb(r: number, g: number, b: number): boolean {
     hi >= DIM_FG_MIN_CHANNEL &&
     hi <= DIM_FG_MAX_CHANNEL
   )
-}
-
-/** Derives the rescued light panel surface color (`mix(bg, fg, 0.06)`). */
-export function deriveLightPanelBackground(
-  backgroundHex: string,
-  foregroundHex: string,
-): string {
-  return mixHexColors(backgroundHex, foregroundHex, 0.06)
 }
 
 /**

@@ -217,11 +217,3 @@ export function useHerdrRevealSnapshot(
     store ? store.getSnapshot : RETURN_NULL,
   )
 }
-
-/** Convenience hook combining store sync + subscription (used by tests & standalone callers). */
-export function useHerdrStreamingReveal(
-  input: StreamingRevealInput,
-): StreamingRevealOutput {
-  const store = useHerdrRevealStore(input)
-  return useHerdrRevealSnapshot(store)
-}

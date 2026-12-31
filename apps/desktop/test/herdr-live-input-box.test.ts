@@ -5,8 +5,17 @@ import {
 } from '../src/main/herdr/approval-parser.ts'
 import { isScreenDialog } from '../src/main/herdr/approval-prompt-bare.ts'
 import { isClaudeLimitMenuOpen } from '../src/main/herdr/limit-menu.ts'
-import { inputBoxShows } from '../src/main/herdr/live-input-box.ts'
+import { inputBoxShowsLines } from '../src/main/herdr/live-input-box.ts'
 import { inspectTerminalScreen } from '../src/main/herdr/screen-state/index.ts'
+import { prepareScreen } from '../src/main/herdr/screen-state/prepared.ts'
+
+function inputBoxShows(
+  screen: string,
+  options?: { allowBorderlessCodex?: boolean },
+): boolean {
+  if (!screen) return false
+  return inputBoxShowsLines(prepareScreen(screen).ownRows, options)
+}
 
 describe('live-input-box: unified cross-engine composer and dialog-guard boundaries', () => {
   test('recognizes Codex borderless composers without swallowing real Codex choice dialogs or draft continuations', () => {

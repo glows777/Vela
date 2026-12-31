@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { StreamDeltaEvent } from '@glows777/vela'
+import { encodeOsc7599Frame } from '@glows777/vela/internal/shared/osc-7599'
 import type { HerdrAttachHandlers } from '../src/main/herdr/commands.ts'
 import {
   HerdrLivePreviewStream,
@@ -10,7 +11,6 @@ import {
   HerdrLiveStreamHub,
   type LivePreviewTerminalContext,
 } from '../src/main/herdr/live-stream-hub.ts'
-import { encodeOsc7599Frame } from '../src/main/herdr/osc-7599.ts'
 import { HerdrTranscriptService } from '../src/main/herdr/transcript-service.ts'
 import type { Message } from '../src/shared/bridge.ts'
 import type {

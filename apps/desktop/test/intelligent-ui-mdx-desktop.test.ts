@@ -3,9 +3,12 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
   createIntelligentUiPool,
-  dispatchIntelligentUiRequest,
   type IntelligentUiPool,
 } from '../src/main/intelligent-ui/pool.ts'
+import {
+  createHostServiceRouter,
+  registerUiDomain,
+} from '../src/main/protocol-router/index.ts'
 import {
   LiveMotionContext,
   type LiveMotionScopeValue,
@@ -76,35 +79,48 @@ function h(
 }
 
 describe('IntelligentUiPool MDX mode & ptySoftWrap plumbing', () => {
-  test('validates mode and ptySoftWrap in dispatchIntelligentUiRequest and streams MDX without whole-tree freeze', async () => {
+  test('validates mode and ptySoftWrap in ui domain router and streams MDX without whole-tree freeze', async () => {
     const pool = trackedPool()
+    const router = createHostServiceRouter()
+    registerUiDomain(router, {
+      compiler: { dispatchValidated: () => null },
+      pool,
+    })
 
-    expect(() =>
-      dispatchIntelligentUiRequest(pool, {
-        method: 'render',
-        input: {
-          instanceId: 'bad-mode',
-          scope: 's:1',
-          source: 'Hi',
-          streaming: false,
-          mode: 'html',
+    await expect(
+      router.dispatch(
+        'ui',
+        {
+          method: 'render',
+          input: {
+            instanceId: 'bad-mode',
+            scope: 's:1',
+            source: 'Hi',
+            streaming: false,
+            mode: 'html',
+          },
         },
-      }),
-    ).toThrow(/Invalid Intelligent UI compile mode/)
+        { caller: 'local-electron-only' },
+      ),
+    ).rejects.toThrow()
 
-    expect(() =>
-      dispatchIntelligentUiRequest(pool, {
-        method: 'render',
-        input: {
-          instanceId: 'bad-wrap',
-          scope: 's:1',
-          source: 'Hi',
-          streaming: false,
-          mode: 'mdx',
-          ptySoftWrap: 'yes',
+    await expect(
+      router.dispatch(
+        'ui',
+        {
+          method: 'render',
+          input: {
+            instanceId: 'bad-wrap',
+            scope: 's:1',
+            source: 'Hi',
+            streaming: false,
+            mode: 'mdx',
+            ptySoftWrap: 'yes',
+          },
         },
-      }),
-    ).toThrow(/Invalid Intelligent UI ptySoftWrap/)
+        { caller: 'local-electron-only' },
+      ),
+    ).rejects.toThrow()
 
     // Frame 1: forward reference before <vela-js> arrives — __velaSafe renders `…` immediately (no freeze).
     const frame1 = `For **{qps} QPS**, SQLite WAL beats Redis.`
@@ -133,17 +149,21 @@ describe('IntelligentUiPool MDX mode & ptySoftWrap plumbing', () => {
       '',
       '<Slider label="Target\n  QPS" value={qps} min={100} max={5000} onChange={setQps} />',
     ].join('\n')
-    const r2 = (await dispatchIntelligentUiRequest(pool, {
-      method: 'render',
-      input: {
-        instanceId: 'mdx-stream-1',
-        scope: 'session:mdx',
-        source: frame2,
-        streaming: true,
-        mode: 'mdx',
-        ptySoftWrap: true,
+    const r2 = (await router.dispatch(
+      'ui',
+      {
+        method: 'render',
+        input: {
+          instanceId: 'mdx-stream-1',
+          scope: 'session:mdx',
+          source: frame2,
+          streaming: true,
+          mode: 'mdx',
+          ptySoftWrap: true,
+        },
       },
-    })) as Awaited<ReturnType<IntelligentUiPool['render']>>
+      { caller: 'local-electron-only' },
+    )) as Awaited<ReturnType<IntelligentUiPool['render']>>
     expect(r2.status).toBe('ready')
     expect(r2.stale).toBe(false)
     const slider = findNode(r2.tree?.root, (n) => n.type === 'Slider')!

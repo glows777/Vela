@@ -12,10 +12,9 @@ import {
   DialogTrigger,
 } from './ui/dialog.tsx'
 import { MacCheckboxTile } from './ui/mac-checkbox-tile.tsx'
-import { MacPopupMenu } from './ui/mac-popup-menu.tsx'
 import { MacSegmented } from './ui/mac-segmented.tsx'
+import { Select } from './ui/select.tsx'
 import { Switch } from './ui/switch.tsx'
-import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs.tsx'
 import '../styles/base.css'
 import '../styles/specimen.css'
 
@@ -26,6 +25,9 @@ function Specimen() {
   const [pressed, setPressed] = useState(false)
   const [sourceKind, setSourceKind] = useState<'local' | 'lark'>('local')
   const [envChoice, setEnvChoice] = useState<'local' | 'docker'>('local')
+  const [panelTab, setPanelTab] = useState<'overview' | 'preferences'>(
+    'overview',
+  )
   const [skillChecked, setSkillChecked] = useState(true)
 
   useEffect(() => installSystemThemeSync(), [])
@@ -106,7 +108,7 @@ function Specimen() {
               </DialogClose>
             </DialogContent>
           </Dialog>
-          <MacPopupMenu
+          <Select
             label="Sample environment"
             value={envChoice}
             options={[
@@ -141,19 +143,25 @@ function Specimen() {
       </section>
       <section aria-labelledby="tabs-heading">
         <p className="eyebrow">03 / NAVIGATION</p>
-        <h2 id="tabs-heading">Tabs and switch</h2>
-        <Tabs defaultValue="overview">
-          <TabsList aria-label="Sample panels">
-            <TabsTrigger value="overview">Overview</TabsTrigger>
-            <TabsTrigger value="preferences">Preferences</TabsTrigger>
-          </TabsList>
-          <TabsContent value="overview">
-            Vela segmented tabs switch panels directly.
-          </TabsContent>
-          <TabsContent value="preferences">
+        <h2 id="tabs-heading">Segmented panels and switch</h2>
+        <MacSegmented
+          label="Sample panels"
+          value={panelTab}
+          options={[
+            { value: 'overview', label: 'Overview' },
+            { value: 'preferences', label: 'Preferences' },
+          ]}
+          onChange={setPanelTab}
+        />
+        <div style={{ marginTop: 12 }}>
+          {panelTab === 'overview' ? (
+            <p className="muted">
+              Vela segmented controls switch panels directly.
+            </p>
+          ) : (
             <Switch label="Sample preference" defaultChecked />
-          </TabsContent>
-        </Tabs>
+          )}
+        </div>
       </section>
       <section aria-labelledby="palette-heading">
         <p className="eyebrow">04 / COLOUR</p>

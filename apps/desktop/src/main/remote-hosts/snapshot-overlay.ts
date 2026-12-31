@@ -11,7 +11,6 @@ import type {
   HerdrTerminal,
 } from '../../shared/herdr.ts'
 import { PROJECT_LABEL_KEY } from '../../shared/projects.ts'
-import { herdrRpcContract } from '../../shared/protocol/herdr-contract.ts'
 import type { HerdrResponseRewriteKind } from '../../shared/protocol/routing.ts'
 import {
   formatBridgeTerminalAddress,
@@ -131,24 +130,6 @@ export function applyHerdrResponseRewrite(
       return _exhaustive
     }
   }
-}
-
-/**
- * Rewrites terminal address fields returned by remote `scope: 'herdr'` RPCs
- * using the `responseRewrite` policy declared in `herdrRpcContract`.
- */
-export function rewriteRemoteHerdrResponse(
-  method: string,
-  data: unknown,
-  hostId: RemoteHostId,
-): unknown {
-  if (!Object.hasOwn(herdrRpcContract.methods, method)) return data
-  const routing =
-    herdrRpcContract.methods[method as keyof typeof herdrRpcContract.methods]
-      .routing
-  const kind =
-    routing.kind === 'local-only' ? 'none' : (routing.responseRewrite ?? 'none')
-  return applyHerdrResponseRewrite(kind, data, hostId)
 }
 
 export type RemoteHostSnapshotEntry = {

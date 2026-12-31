@@ -16,7 +16,10 @@ import { z } from 'zod'
 import * as realSetupHooks from '../../../packages/vela/src/cli/setup-hooks.ts'
 import { generateSwiftFiles } from '../../../scripts/generate-host-protocol.ts'
 import { createBridgeUiCompiler } from '../src/bridge/intelligent-ui.ts'
-import { type BridgeServer, createBridgeServer } from '../src/bridge/server.ts'
+import {
+  type BridgeServerHandle,
+  createBridgeServer,
+} from '../src/bridge/server.ts'
 import { OpenArtifactsClient } from '../src/main/artifacts/open-artifacts-client.ts'
 import { createArtifactRegistry } from '../src/main/artifacts/registry.ts'
 import { createArtifactWorkspaceProxy } from '../src/main/artifacts/workspace-proxy.ts'
@@ -41,10 +44,7 @@ import {
   parseContractRequest,
 } from '../src/shared/protocol/contract.ts'
 import { HOST_PROTOCOL_CONTRACTS } from '../src/shared/protocol/index.ts'
-import {
-  isBridgeExposed,
-  isLocalElectronOnly,
-} from '../src/shared/protocol/methods.ts'
+import { isBridgeExposed } from '../src/shared/protocol/methods.ts'
 import {
   FakeHerdrCore,
   makeTerminalRecord,
@@ -59,7 +59,7 @@ const { IntegrationsService } = await import(
 const DESKTOP_ROOT = resolve(import.meta.dir, '..')
 const execFileAsync = promisify(execFile)
 
-const activeBridges: BridgeServer[] = []
+const activeBridges: BridgeServerHandle[] = []
 const activeCores: FakeHerdrCore[] = []
 const activeSockets: WebSocket[] = []
 const activePools: IntelligentUiPool[] = []
@@ -189,7 +189,7 @@ type WsRes =
   | { ok: true; data: unknown }
   | { ok: false; error: { code: string; message: string } }
 
-async function openRawWsClient(bridge: BridgeServer): Promise<{
+async function openRawWsClient(bridge: BridgeServerHandle): Promise<{
   request(scope: string, payload: Record<string, unknown>): Promise<WsRes>
   close(): Promise<void>
 }> {
@@ -543,7 +543,7 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
             `${scope}.${method} must be emitted in Swift generated protocol`,
           ).toBe(true)
         } else {
-          expect(isLocalElectronOnly(spec.exposure)).toBe(true)
+          expect(isBridgeExposed(spec.exposure)).toBe(false)
           localOnlyCount.total++
 
           // Local-only methods must NOT be authorized for 'bridge'.

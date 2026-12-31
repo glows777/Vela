@@ -13,7 +13,7 @@ import { integrationsRpcContract } from '../../shared/protocol/integrations-cont
 import type { HostDomainHandle, HostServiceRouter } from './router.ts'
 
 /** Dispatches an already Zod-validated request against an `IntegrationsBridge`. */
-export function dispatchValidatedIntegrationsRequest(
+function dispatchValidatedIntegrationsRequest(
   bridge: IntegrationsBridge,
   valid: IntegrationsRequest,
 ): Promise<unknown> {

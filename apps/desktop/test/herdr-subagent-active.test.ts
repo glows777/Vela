@@ -11,9 +11,22 @@ import { join } from 'node:path'
 import { HerdrNotificationController } from '../src/main/herdr/notifications.ts'
 import { HerdrSleepService } from '../src/main/herdr/sleep-service.ts'
 import {
+  createPendingSubagentFoldState,
   filterLivePendingSubagents,
-  parsePendingSubagents,
+  foldPendingSubagentLine,
+  snapshotPendingSubagents,
 } from '../src/main/herdr/subagent-active-detect.ts'
+
+function parsePendingSubagents(
+  engine: Parameters<typeof createPendingSubagentFoldState>[0],
+  lines: readonly string[],
+  fallbackMs: number,
+) {
+  const fold = createPendingSubagentFoldState(engine)
+  for (const line of lines) foldPendingSubagentLine(fold, line, fallbackMs)
+  return snapshotPendingSubagents(fold)
+}
+
 import {
   isAgySubagentTranscriptDone,
   isCodexSubagentTranscriptDone,

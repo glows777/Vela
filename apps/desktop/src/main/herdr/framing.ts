@@ -11,7 +11,6 @@ export const FRAME_CREDIT = 1
 export const FRAME_CLOSE = 2
 export const FRAME_RESIZE = 3
 export const FRAME_FOCUS = 4
-export const FRAME_FACTS = 5
 export const FRAME_AUTOMATIC_INPUT = 6
 export const FRAME_SIZE_CONTROL = 7
 

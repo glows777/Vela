@@ -6,10 +6,7 @@ import {
   peekCodeBlockState,
   saveCodeBlockState,
 } from '../src/renderer/components/code-block-state.ts'
-import {
-  MessageView,
-  messageRenderKey,
-} from '../src/renderer/components/message.tsx'
+import { MessageView } from '../src/renderer/components/message.tsx'
 import type { DisplayMessage, Message } from '../src/shared/bridge.ts'
 
 function wrapStates(markup: string): string[] {
@@ -121,22 +118,4 @@ test('split native-part answerMessage threads the (previousCall, textOrdinal) cu
     }),
   )
   expect(wrapStates(collisionMarkup)).toEqual(['false'])
-})
-
-test('messageRenderKey keeps the first coalesced clientMessageId stable', () => {
-  expect(
-    messageRenderKey({
-      id: 'pending:1',
-      role: 'user',
-      clientMessageId: 'idA',
-    }),
-  ).toBe('client:idA')
-  expect(
-    messageRenderKey({
-      id: 'm-coalesced',
-      role: 'user',
-      clientMessageId: 'idB',
-      clientMessageIds: ['idA', 'idB'],
-    }),
-  ).toBe('client:idA')
 })

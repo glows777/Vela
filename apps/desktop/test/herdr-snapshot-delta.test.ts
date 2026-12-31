@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { type BridgeServer, createBridgeServer } from '../src/bridge/server.ts'
+import {
+  type BridgeServerHandle,
+  createBridgeServer,
+} from '../src/bridge/server.ts'
 import { HerdrClient } from '../src/main/herdr/client.ts'
 import { buildReconciledHerdrSnapshot } from '../src/main/herdr/client-snapshot.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../src/shared/herdr.ts'
@@ -24,7 +27,7 @@ import { makeTerminal as makeBaseTerminal } from './support/fixtures.ts'
 
 const activeCores: FakeHerdrCore[] = []
 const activeClients: HerdrClient[] = []
-const activeBridges: BridgeServer[] = []
+const activeBridges: BridgeServerHandle[] = []
 const activeSockets: WebSocket[] = []
 const tempDirs: string[] = []
 

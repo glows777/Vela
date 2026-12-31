@@ -44,10 +44,10 @@ import {
   resolveTerminalSessionIdentity,
   type SessionIdentityTier,
 } from '../herdr/session-identity.ts'
+import { isTerminalNotFoundError } from '../herdr/terminal-lifecycle/index.ts'
 import type { GitWorktreeService } from '../herdr/worktree-service.ts'
 import type { ManagedTrustPolicy } from '../herdr/worktree-trust.ts'
 import { attachProjectSessionBundleToArgv } from './launcher-argv.ts'
-import { isTerminalNotFoundError } from './send-retry.ts'
 import type { MaterializedProjectSessionBundle } from './session-bundle.ts'
 import type { ProjectStore } from './store.ts'
 
