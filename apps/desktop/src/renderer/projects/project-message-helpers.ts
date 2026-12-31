@@ -296,3 +296,24 @@ export async function openAttachedOutput(
     return errorMessage(cause)
   }
 }
+
+/** Extracts a calm single-line plain preview from a collapsed inter-agent relay message. */
+export function extractRelaySnippet(content: string): string {
+  const lines = content.split(/\r?\n/)
+  for (const raw of lines) {
+    const cleaned = raw
+      .replace(/^\s*#{1,6}\s+/, '')
+      .replace(/^\s*[-*+]\s+/, '')
+      .replace(/^\s*>\s?/, '')
+      .replace(/\[\[thread:[^\]|]+(?:\|([^\]]+))?\]\]/g, (_, label) =>
+        label ? String(label).trim() : '',
+      )
+      .replace(/[*_`~]+/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (cleaned) {
+      return cleaned.length > 140 ? `${cleaned.slice(0, 140)}…` : cleaned
+    }
+  }
+  return ''
+}

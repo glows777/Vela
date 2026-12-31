@@ -118,8 +118,6 @@ public struct ProjectInlineSegmentView: View {
             ?? liveStatus.map(statusMarkState(for:))
             ?? status.map(statusMarkState(for:))
             ?? .working
-        let isWaiting = markState == .blocked
-
         return Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             if let handlers {
@@ -130,22 +128,7 @@ public struct ProjectInlineSegmentView: View {
                 UIPasteboard.general.string = threadId
             }
         } label: {
-            HStack(spacing: 6) {
-                VelaStatusMark(state: markState, size: 11)
-                Text(verbatim: displayLabel)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(isWaiting ? colors.blocked : colors.ink)
-                    .lineLimit(1)
-                Image(systemName: "arrow.up.right")
-                    .font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(isWaiting ? colors.blocked.opacity(0.8) : colors.inkTertiary)
-            }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 6)
-            .background(isWaiting ? colors.blockedSoft : colors.surface, in: Capsule())
-            .overlay(
-                Capsule().stroke(isWaiting ? colors.blockedRing : colors.hairlineStrong, lineWidth: 0.75)
-            )
+            ProjectThreadPillCapsuleLabel(label: displayLabel, markState: markState, colors: colors)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(VelaL10n.r("Project thread \(displayLabel)", locale: locale))
@@ -167,6 +150,42 @@ public struct ProjectInlineSegmentView: View {
         case "ready_for_review", "ready", "done": .done
         default: .working
         }
+    }
+}
+
+/// Shared Direction 2A semantic capsule label for Project thread pills across
+/// `ProjectInlineSegmentView` and `ProjectMessageRowView`.
+struct ProjectThreadPillCapsuleLabel: View {
+    let label: String
+    let markState: HerdrStatusMarkState
+    let colors: VelaMonoColors
+
+    private var isWaiting: Bool { markState == .blocked }
+    private var isLive: Bool { markState == .working || markState == .thinking }
+
+    var body: some View {
+        HStack(spacing: 5) {
+            VelaStatusMark(state: markState, size: 11)
+            Text(verbatim: label)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(isWaiting ? colors.blocked : colors.ink)
+                .lineLimit(1)
+            Image(systemName: "chevron.right")
+                .font(.system(size: 9.5, weight: .semibold))
+                .foregroundStyle(isWaiting ? colors.blocked.opacity(0.85) : colors.inkTertiary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(
+            isWaiting ? colors.blockedSoft : (isLive ? colors.liveSoft.opacity(0.6) : colors.surface),
+            in: Capsule()
+        )
+        .overlay(
+            Capsule().stroke(
+                isWaiting ? colors.blockedRing : (isLive ? colors.live.opacity(0.32) : colors.hairlineStrong),
+                lineWidth: 0.75
+            )
+        )
     }
 }
 

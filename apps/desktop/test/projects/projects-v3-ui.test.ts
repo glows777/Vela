@@ -686,6 +686,30 @@ describe('Projects v3 attached_outputs helpers & URL security', () => {
 })
 
 describe('Projects v3 pure Message Stream, controls, Pending Decisions & bilingual SSR', () => {
+  function renderStreamHtml(
+    ctx: ProjectInlineContextValue,
+    messages: ProjectMessage[],
+    extra?: { terminalAddress?: string; composerDraftKey?: string },
+  ): string {
+    return renderToStaticMarkup(
+      createElement(
+        ProjectInlineContext.Provider,
+        { value: ctx },
+        createElement(ProjectMessageStream, {
+          projectSlug: 'vela-core',
+          target: 'channel',
+          messages,
+          hasMore: false,
+          loading: false,
+          loadingEarlier: false,
+          loaded: true,
+          error: null,
+          ...extra,
+        }),
+      ),
+    )
+  }
+
   test('ProjectMessageStream renders pure messages with timestamps, [[thread]] pills, attached_outputs, and zero thinking/tool chrome', () => {
     const thread = makeThread('th-1', {
       title: 'Auth Hardening',
@@ -719,22 +743,7 @@ describe('Projects v3 pure Message Stream, controls, Pending Decisions & bilingu
       }),
     ]
 
-    const html = renderToStaticMarkup(
-      createElement(
-        ProjectInlineContext.Provider,
-        { value: ctx },
-        createElement(ProjectMessageStream, {
-          projectSlug: 'vela-core',
-          target: 'channel',
-          messages,
-          hasMore: false,
-          loading: false,
-          loadingEarlier: false,
-          loaded: true,
-          error: null,
-        }),
-      ),
-    )
+    const html = renderStreamHtml(ctx, messages)
 
     expect(html).toContain('Please audit token rotation')
     expect(html).toContain('data-project-message-time="m-1"')
@@ -1013,5 +1022,116 @@ describe('Projects v3 pure Message Stream, controls, Pending Decisions & bilingu
       expect(manualHtml).toContain('data-project-turn-retry="true"')
       expect(manualHtml).toContain('data-project-turn-open-session="true"')
     }
+  })
+
+  test('ProjectMessageStream 1A/2A/3A fixes inline bold & bulleted thread pills, renders human image previews, consecutive-agent dividers, Silent badge, and compact output chips', () => {
+    const tEffort = makeThread('thr_effort', {
+      title: 'Fix #1433: Effort popover width',
+      status: 'working',
+    })
+    const tModal = makeThread('thr_modal', {
+      title: 'Fix #1434: Updates modal layout',
+      status: 'done',
+    })
+    const tWait = makeThread('thr_wait', {
+      title: 'Review SSH hard-stop',
+      status: 'waiting_human',
+    })
+    const ctx = makeInlineCtx([tEffort, tModal, tWait], {
+      activeThreadId: 'thr_effort',
+    })
+
+    const messages: ProjectMessage[] = [
+      makeMessage('m_coord_1', {
+        author: { kind: 'coordinator' },
+        content: [
+          '- **已立刻建单并拉起修复线程**：[**#1433**](https://github.com/glows777/Vela/issues/1433) → **[[thread:thr_effort]]**（与手上 3 条线程零文件冲突）',
+          '- 1. **[[thread:thr_modal]] · Slice 2**：确认纵向排版，同时看 [[thread:thr_wait]]。',
+          '- 保留行内代码 `[[thread:not-a-pill]]` 不转胶囊。',
+        ].join('\n'),
+        timestamp: Date.UTC(2026, 11, 31, 9, 51, 0),
+        attachedOutputs: [
+          {
+            kind: 'url',
+            label: 'Issue #1433',
+            pathOrUrl: 'https://github.com/glows777/Vela/issues/1433',
+            description: 'Effort quick-popover adaptive width',
+          },
+          {
+            kind: 'file',
+            label: 'README.md',
+            pathOrUrl: '/Users/dev/Vela/README.md',
+          },
+        ],
+      }),
+      makeMessage('m_human_img', {
+        author: { kind: 'human' },
+        content: '这里也太丑了吧？',
+        timestamp: Date.UTC(2026, 11, 31, 9, 53, 0),
+        attachedOutputs: [
+          {
+            kind: 'file',
+            label: 'image-6.png',
+            pathOrUrl:
+              '/Users/dev/.local/state/herdr-core/default/files/t1nv/image-6.png',
+          },
+        ],
+      }),
+      makeMessage('m_coord_2', {
+        author: { kind: 'coordinator' },
+        content: 'PR #1432 已合入。',
+        notify: false,
+        timestamp: Date.UTC(2026, 11, 31, 9, 54, 0),
+      }),
+      makeMessage('m_coord_3', {
+        author: { kind: 'coordinator' },
+        content: '确实太挤了，已建单 #1434。',
+        timestamp: Date.UTC(2026, 11, 31, 9, 55, 0),
+      }),
+    ]
+
+    const html = renderStreamHtml(ctx, messages, {
+      terminalAddress: 'local/t1nv',
+      composerDraftKey: 'vela-core:channel',
+    })
+
+    // 2A: bold & bulleted thread pills stay inline inside <ul><li> with ZERO raw stray **
+    expect(html).not.toContain('→ **')
+    expect(html).not.toContain('**（与手上')
+    expect(html).toMatch(
+      /<li[^>]*>[\s\S]*data-project-thread-pill="thr_effort"[\s\S]*（与手上 3 条线程零文件冲突）<\/li>/,
+    )
+    expect(html).toContain('data-project-thread-pill="thr_modal"')
+    expect(html).toContain('data-project-thread-pill="thr_wait"')
+    expect(html).toContain('data-active="true"')
+    expect(html).not.toContain('data-project-thread-pill="not-a-pill"')
+    expect(html).toContain('<code>[[thread:not-a-pill]]</code>')
+
+    // 1A: 26px turn gap, text-teal sender, Silent badge, hover action row, and consecutive-agent divider ONLY on m_coord_3
+    expect(html).toContain('gap-[26px]')
+    expect(html).toContain('text-teal')
+    expect(html).toContain('data-project-message-silent="true"')
+    expect(html).toContain('vela-action-row')
+    expect(html).not.toMatch(
+      /data-project-message="m_coord_1"[^>]*data-consecutive-agent="true"/,
+    )
+    expect(html).not.toMatch(
+      /data-project-message="m_coord_2"[^>]*data-consecutive-agent="true"/,
+    )
+    expect(html).toMatch(
+      /data-project-message="m_coord_3"[^>]*data-consecutive-agent="true"/,
+    )
+
+    // 3A + Problem 1: human raster image renders <ImagePreview> container, while URL & non-image file render compact chips
+    expect(html).toContain('data-project-attached-images="true"')
+    expect(html).toContain('data-project-image-preview="true"')
+    expect(html).toContain('data-project-attached-chips="true"')
+    expect(html).toContain('github.com')
+
+    // Without terminalAddress, raster image gracefully falls back to a compact chip
+    const fallbackHtml = renderStreamHtml(ctx, [messages[1]!])
+    expect(fallbackHtml).not.toContain('data-project-image-preview="true"')
+    expect(fallbackHtml).toContain('data-attached-output-kind="file"')
+    expect(fallbackHtml).toContain('image-6.png')
   })
 })

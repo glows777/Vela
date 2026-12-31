@@ -20,6 +20,7 @@ import {
   encodeAssistantImageSentinel,
   parseAssistantImageMarkdownTarget,
 } from '../../shared/assistant-images.ts'
+import { decodeThreadPillSentinel } from '../../shared/display-projection/project-inline.ts'
 import {
   extractMdxFallbackMarkdown,
   hasVelaMdxSignal,
@@ -33,6 +34,10 @@ import {
 } from '../../shared/streaming-markdown-heal.ts'
 import { useI18n } from '../i18n.tsx'
 import { IntelligentUiBlock } from '../intelligent-ui/index.ts'
+import {
+  ProjectInlineSegment,
+  useProjectInlineContext,
+} from '../projects/project-inline-context.tsx'
 import { vela } from '../vela.ts'
 import { CodeBlock } from './code-block.tsx'
 import {
@@ -247,6 +252,22 @@ function MessageLink({
   const { t } = useI18n()
   const [failed, setFailed] = useState(false)
   const mediaLayout = useContext(InlineMediaLayoutContext)
+  const projectInlineCtx = useProjectInlineContext()
+  const threadPill = decodeThreadPillSentinel(href)
+  if (threadPill) {
+    if (!projectInlineCtx) return <>{children}</>
+    return (
+      <ProjectInlineSegment
+        inline={{
+          kind: 'thread_pill',
+          threadId: threadPill.threadId,
+          ...(threadPill.label ? { label: threadPill.label } : {}),
+          ...(threadPill.status ? { status: threadPill.status } : {}),
+          raw: '',
+        }}
+      />
+    )
+  }
   const localImagePath = decodeAssistantImageSentinel(href)
   if (localImagePath) {
     if (containsImageElement(node?.children)) return <>{children}</>
@@ -301,6 +322,13 @@ function MessageLink({
 }
 
 const markdownUrlTransform: UrlTransform = (href, key, node) => {
+  if (
+    key === 'href' &&
+    node.tagName === 'a' &&
+    decodeThreadPillSentinel(href)
+  ) {
+    return href
+  }
   if (
     (key === 'src' && node.tagName === 'img') ||
     (key === 'href' && node.tagName === 'a')

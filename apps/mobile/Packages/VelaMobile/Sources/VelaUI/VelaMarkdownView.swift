@@ -24,6 +24,7 @@ public struct VelaMarkdownView: View {
     public var hostHasMath: Bool?
     public var terminalAddress: String?
     public var session: BridgeSessionModel?
+    public var onOpenProjectThread: ((String) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -36,7 +37,8 @@ public struct VelaMarkdownView: View {
         isHostProjectedProse: Bool = false,
         hostHasMath: Bool? = nil,
         terminalAddress: String? = nil,
-        session: BridgeSessionModel? = nil
+        session: BridgeSessionModel? = nil,
+        onOpenProjectThread: ((String) -> Void)? = nil
     ) {
         self.markdown = markdown
         self.textSize = textSize
@@ -47,6 +49,7 @@ public struct VelaMarkdownView: View {
         self.hostHasMath = hostHasMath
         self.terminalAddress = terminalAddress
         self.session = session
+        self.onOpenProjectThread = onOpenProjectThread
     }
 
     public var body: some View {
@@ -100,7 +103,14 @@ public struct VelaMarkdownView: View {
         .textual.overflowMode(.scroll)
         .textual.textSelection(.enabled)
         .environment(\.openURL, OpenURLAction { url in
-            SafeMarkdownGuard.isAllowedExternalURL(url) ? .systemAction : .discarded
+            if let threadId = ProjectsMessagesHelpers.parseThreadPillSentinelURL(url),
+               let onOpenProjectThread
+            {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onOpenProjectThread(threadId)
+                return .handled
+            }
+            return SafeMarkdownGuard.isAllowedExternalURL(url) ? .systemAction : .discarded
         })
     }
 }

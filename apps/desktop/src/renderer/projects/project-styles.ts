@@ -35,11 +35,20 @@ export const projectStyles = {
   dropdownHint: 'text-subtle text-[11px] font-mono tabular-nums flex-none',
   dropdownSep: 'h-px border-0 bg-hairline my-[3px] mx-1.5',
 
-  // Inline Thread Pill (consumed from H1 CanonicalDisplaySegment `project_inline`)
+  // Inline Thread Pill (Direction 2A: elevated semantic capsule distinct from flat inline `code`)
   threadPill:
-    'inline-flex items-center gap-[5px] py-[1px] pr-2 pl-[7px] mx-[2px] border-0 rounded-[6px] bg-fill-quiet text-ink text-[13.5px] font-medium leading-[1.45] align-baseline cursor-default [transition:background-color_110ms_var(--vela-ease-standard),transform_90ms_var(--vela-ease-standard)] hover:bg-sidebar-selected active:scale-[0.98]',
-  threadPillWaiting: 'bg-need-soft text-accent-ink hover:bg-accent-soft',
-  threadPillActive: 'shadow-[0_0_0_1.5px_var(--vela-ink)]',
+    'group/pill relative -top-[1px] inline-flex items-center gap-[5px] max-w-full py-[1.5px] pr-[6px] pl-[7px] mx-[2px] border border-paper-edge rounded-full bg-paper text-ink text-[12.5px] font-medium leading-[1.35] align-middle cursor-pointer select-none shadow-[0_1px_2px_rgba(0,0,0,0.045)] [transition:background-color_120ms_var(--vela-ease-standard),border-color_120ms_var(--vela-ease-standard),box-shadow_120ms_var(--vela-ease-standard),transform_90ms_var(--vela-ease-standard)] hover:border-border-strong hover:bg-surface-subtle active:scale-[0.985] focus-visible:outline-2 focus-visible:outline-focus-ring focus-visible:outline-offset-1',
+  threadPillLive:
+    'border-[color-mix(in_oklab,var(--vela-live-dot)_28%,var(--vela-paper-edge))] bg-[color-mix(in_oklab,var(--vela-live-dot)_5.5%,var(--vela-paper))] hover:border-[color-mix(in_oklab,var(--vela-live-dot)_50%,var(--vela-border-strong))] hover:bg-[color-mix(in_oklab,var(--vela-live-dot)_10%,var(--vela-paper))]',
+  threadPillWaiting:
+    'border-need-ring bg-need-soft text-accent-ink hover:border-accent hover:bg-accent-soft',
+  threadPillActive:
+    'bg-live-soft border-live-dot shadow-[0_0_0_2px_color-mix(in_oklab,var(--vela-live-dot)_20%,transparent)]',
+  threadPillWaitingActive:
+    'bg-need-soft border-accent shadow-[0_0_0_2px_var(--vela-need-ring)]',
+  threadPillLabel: 'min-w-0 truncate',
+  threadPillChevron:
+    'flex-none text-subtle opacity-75 transition-[transform,opacity] duration-120 ease-standard group-hover/pill:translate-x-[1.5px] group-hover/pill:opacity-100',
 
   // Start new threads batch proposal card (Direction 1A: compact decision list + prompt disclosure + auto-collapsed settled strip)
   proposalCard:
@@ -206,6 +215,8 @@ export const projectStyles = {
 
   // Projects v3 Pure Message Log, Quoted Root, Subscriptions, Attached Outputs & Pending Decisions
   msgTimestamp: 'text-subtle text-[11px] tabular-nums select-none',
+  silentBadge:
+    'inline-flex items-center h-[17px] px-1.5 rounded-full bg-fill-quiet border border-hairline text-[10px] font-medium text-subtle leading-none select-none',
   systemMessageRow:
     'flex items-center justify-center gap-2 py-1.5 px-3 rounded-[9px] bg-surface-subtle text-[12px] text-muted',
   legacyHintCard:
@@ -221,18 +232,22 @@ export const projectStyles = {
   subscriptionBar: 'flex items-center flex-wrap gap-1.5',
   subscriptionBadge:
     'vela-tactile inline-flex items-center gap-1 h-[22px] px-[7px] border border-hairline rounded-full bg-paper text-ink font-mono text-[11px] tabular-nums cursor-default hover:border-border-strong hover:bg-surface-subtle',
-  attachedList: 'flex flex-col gap-1.5 pt-1',
-  attachedCard:
-    'vela-tactile w-full flex items-start gap-2.5 px-3 py-2 rounded-[11px] border border-hairline bg-paper text-left cursor-default [transition:border-color_110ms_var(--vela-ease-standard),background-color_110ms_var(--vela-ease-standard)] hover:border-border-strong hover:bg-surface-subtle',
-  attachedIcon:
-    'grid place-items-center size-[24px] rounded-[7px] bg-fill-quiet text-muted flex-none mt-0.5',
-  attachedInfo: 'flex-1 min-w-0 flex flex-col gap-0.5',
-  attachedTitleRow: 'flex items-center gap-1.5 min-w-0',
-  attachedLabel: 'text-[12.5px] font-semibold text-ink truncate',
-  attachedKindPill:
-    'px-1.5 py-px rounded-[5px] bg-fill-quiet text-[10px] font-medium text-subtle flex-none',
-  attachedDesc: 'text-[12px] text-muted leading-[1.4] line-clamp-2',
-  attachedMeta: 'font-mono text-[11px] text-subtle truncate',
+  attachedOutputsWrap: 'flex flex-col gap-1.5 pt-0.5',
+  attachedImageRow: 'flex flex-wrap items-end gap-1.5 max-w-full',
+  attachedChipRow: 'flex flex-wrap items-center gap-1.5 max-w-full',
+  attachedChip:
+    'vela-tactile group/chip inline-flex items-center gap-1.5 h-[28px] max-w-full px-2 rounded-[8px] border border-hairline bg-paper text-ink text-[12px] font-medium leading-none shadow-[0_1px_1.5px_rgba(0,0,0,0.025)] cursor-pointer [transition:border-color_110ms_var(--vela-ease-standard),background-color_110ms_var(--vela-ease-standard)] hover:border-border-strong hover:bg-surface-subtle focus-visible:outline-2 focus-visible:outline-focus-ring focus-visible:outline-offset-1',
+  attachedChipIcon: 'flex-none text-muted',
+  attachedChipLabel: 'min-w-0 truncate font-medium text-ink',
+  attachedChipHost:
+    'flex-none font-mono text-[10.5px] text-subtle max-w-[140px] truncate',
+  attachedChipArrow:
+    'flex-none text-subtle opacity-70 transition-opacity duration-110 group-hover/chip:opacity-100 group-hover/chip:text-ink',
+  attachedTooltip:
+    'pointer-events-none fixed z-50 max-w-[320px] px-2.5 py-2 rounded-[10px] bg-popover backdrop-blur-[18px] hc:backdrop-blur-none shadow-popover flex flex-col gap-0.5 text-left',
+  attachedTooltipTitle: 'text-[12px] font-semibold text-ink leading-[1.35]',
+  attachedTooltipDesc: 'text-[11.5px] text-muted leading-[1.4] line-clamp-3',
+  attachedTooltipMeta: 'font-mono text-[10.5px] text-subtle truncate',
   drilldownModeBar:
     'flex flex-none items-center justify-between gap-2 flex-wrap px-3.5 py-1.5 border-b border-b-hairline bg-paper',
   decisionCard:

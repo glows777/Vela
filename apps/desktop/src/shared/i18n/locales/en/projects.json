@@ -476,6 +476,7 @@
   "projects.v3.messages.sendAria": "Send message",
   "projects.v3.messages.sendPlaceholderChannel": "Message Coordinator…",
   "projects.v3.messages.sendPlaceholderThread": "Message this thread…",
+  "projects.v3.messages.silentBadge": "Silent",
   "projects.v3.mode.aria": "Conversation view mode",
   "projects.v3.mode.messages": "Messages",
   "projects.v3.mode.session": "Session",
