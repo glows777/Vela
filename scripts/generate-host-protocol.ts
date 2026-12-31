@@ -14,7 +14,16 @@ import {
 } from '../apps/desktop/src/shared/protocol/index.ts'
 import { isBridgeExposed } from '../apps/desktop/src/shared/protocol/methods.ts'
 import {
+  extractScopeRpcCases,
+  type JsonSchema,
+  renderBridgeRpcClientHostProtocol,
+  renderClientHostExtension,
+  renderScopeRequestEnum,
+  renderWorkspaceStagePaths,
+} from './host-protocol-rpc-codegen.ts'
+import {
   ENUM_CASE_OVERRIDES,
+  STRUCT_FIELD_TYPE_OVERRIDES,
   STRUCT_INIT_DEFAULTS,
   SWIFT_KEYWORDS,
   TIMESTAMP_INT64_FIELDS,
@@ -26,21 +35,6 @@ const GENERATED_DIR = resolve(
   ROOT,
   'apps/mobile/Packages/VelaMobile/Sources/VelaProtocol/Generated',
 )
-
-type JsonSchema = {
-  type?: string | string[]
-  enum?: unknown[]
-  const?: unknown
-  properties?: Record<string, JsonSchema>
-  required?: string[]
-  items?: JsonSchema
-  additionalProperties?: boolean | JsonSchema
-  propertyNames?: JsonSchema
-  anyOf?: JsonSchema[]
-  oneOf?: JsonSchema[]
-  $ref?: string
-  $defs?: Record<string, JsonSchema>
-}
 
 type SwiftField = {
   jsonName: string
@@ -186,24 +180,42 @@ function resolveSwiftType(
 function buildFields(typeName: string, schema: JsonSchema): SwiftField[] {
   const properties = schema.properties ?? {}
   const required = new Set(schema.required ?? [])
-  const overrides = STRUCT_INIT_DEFAULTS[typeName] ?? {}
+  const defaultOverrides = STRUCT_INIT_DEFAULTS[typeName] ?? {}
+  const fieldTypeOverrides = STRUCT_FIELD_TYPE_OVERRIDES[typeName] ?? {}
   const fields: SwiftField[] = []
   for (const [jsonName, propSchema] of Object.entries(properties)) {
-    const isRequired = required.has(jsonName)
-    const resolved = resolveSwiftType(propSchema, jsonName)
-    const isOptional = !isRequired || resolved.isNullable
-    const swiftType =
-      isOptional && !resolved.swiftType.endsWith('?')
-        ? `${resolved.swiftType}?`
-        : resolved.swiftType
+    const typeOverride = fieldTypeOverrides[jsonName]
+    const isRequired =
+      typeOverride?.isRequired !== undefined
+        ? typeOverride.isRequired
+        : required.has(jsonName)
+    let swiftType: string
+    let isNullable = false
+    let isOptional: boolean
+    if (typeOverride) {
+      swiftType = typeOverride.swiftType
+      isOptional =
+        typeOverride.isOptional !== undefined
+          ? typeOverride.isOptional
+          : swiftType.endsWith('?')
+    } else {
+      const resolved = resolveSwiftType(propSchema, jsonName)
+      isNullable = resolved.isNullable
+      isOptional = !isRequired || resolved.isNullable
+      swiftType =
+        isOptional && !resolved.swiftType.endsWith('?')
+          ? `${resolved.swiftType}?`
+          : resolved.swiftType
+    }
     const swiftName = toCamelCase(jsonName)
-    const defaultExpr = overrides[jsonName] ?? (isOptional ? 'nil' : undefined)
+    const defaultExpr =
+      defaultOverrides[jsonName] ?? (isOptional ? 'nil' : undefined)
     fields.push({
       jsonName,
       swiftName,
       swiftType,
       isOptional,
-      isNullable: resolved.isNullable,
+      isNullable,
       isRequired,
       defaultExpr,
     })
@@ -578,9 +590,54 @@ export function generateSwiftFiles(): Array<{ path: string; content: string }> {
   }
   const rootSchema = z.toJSONSchema(z.object(combined), {
     io: 'input',
+    unrepresentable: 'any',
   }) as JsonSchema
   const defs = rootSchema.$defs ?? {}
   const sortedNames = Object.keys(defs).sort()
+
+  const rpcHelpers = { escapeSwiftIdent, toCamelCase, resolveSwiftType }
+  const bridgeCases = extractScopeRpcCases(
+    'bridge',
+    'BridgeScopeRequest',
+    HOST_PROTOCOL_CONTRACTS.bridge.methods,
+    combined,
+    rpcHelpers,
+  )
+  const uiCases = extractScopeRpcCases(
+    'ui',
+    'UIScopeRequest',
+    HOST_PROTOCOL_CONTRACTS.ui.methods,
+    combined,
+    rpcHelpers,
+  )
+  const workspaceCases = extractScopeRpcCases(
+    'workspace',
+    'WorkspaceScopeRequest',
+    HOST_PROTOCOL_CONTRACTS.workspace.methods,
+    combined,
+    rpcHelpers,
+  )
+  const herdrCases = extractScopeRpcCases(
+    'herdr',
+    'HerdrScopeRequest',
+    HOST_PROTOCOL_CONTRACTS.herdr.methods,
+    combined,
+    rpcHelpers,
+  )
+  const projectsCases = extractScopeRpcCases(
+    'projects',
+    'ProjectsScopeRequest',
+    HOST_PROTOCOL_CONTRACTS.projects.methods,
+    combined,
+    rpcHelpers,
+  )
+  const usageCases = extractScopeRpcCases(
+    'usage',
+    'UsageScopeRequest',
+    HOST_PROTOCOL_CONTRACTS.usage.methods,
+    combined,
+    rpcHelpers,
+  )
 
   const projectModelSet = new Set(
     Object.keys(HOST_PROTOCOL_CONTRACTS.projects.models),
@@ -614,6 +671,7 @@ export function generateSwiftFiles(): Array<{ path: string; content: string }> {
     names: string[],
     extraBlocks: string[],
     declareNamespace: boolean,
+    topLevelBlocks: string[] = [],
   ): string => {
     const body = [
       ...names.map((name) =>
@@ -624,7 +682,9 @@ export function generateSwiftFiles(): Array<{ path: string; content: string }> {
     const wrapperHeader = declareNamespace
       ? 'public enum GeneratedProtocol {\n'
       : 'public extension GeneratedProtocol {\n'
-    return `${header}${wrapperHeader}${body}\n}\n`
+    const trailing =
+      topLevelBlocks.length > 0 ? `\n\n${topLevelBlocks.join('\n\n')}` : ''
+    return `${header}${wrapperHeader}${body}\n}${trailing}\n`
   }
 
   return [
@@ -658,8 +718,25 @@ export function generateSwiftFiles(): Array<{ path: string; content: string }> {
             HOST_PROTOCOL_CONTRACTS.openArtifacts.methods,
             true,
           ),
+          renderScopeRequestEnum(
+            'BridgeScopeRequest',
+            bridgeCases,
+            true,
+            rpcHelpers,
+          ),
+          renderScopeRequestEnum('UIScopeRequest', uiCases, true, rpcHelpers),
         ],
         true,
+        [
+          renderBridgeRpcClientHostProtocol(),
+          renderClientHostExtension(
+            'bridge',
+            'BridgeScopeRequest',
+            bridgeCases,
+            combined,
+            rpcHelpers,
+          ),
+        ],
       ),
     },
     {
@@ -667,13 +744,29 @@ export function generateSwiftFiles(): Array<{ path: string; content: string }> {
       content: renderFile(
         workspaceNames,
         [
+          renderWorkspaceStagePaths(false),
           renderRpcMethodEnum(
             'WorkspaceRpcMethod',
             HOST_PROTOCOL_CONTRACTS.workspace.methods,
             false,
           ),
+          renderScopeRequestEnum(
+            'WorkspaceScopeRequest',
+            workspaceCases,
+            false,
+            rpcHelpers,
+          ),
         ],
         false,
+        [
+          renderClientHostExtension(
+            'workspace',
+            'WorkspaceScopeRequest',
+            workspaceCases,
+            combined,
+            rpcHelpers,
+          ),
+        ],
       ),
     },
     {
@@ -686,8 +779,23 @@ export function generateSwiftFiles(): Array<{ path: string; content: string }> {
             HOST_PROTOCOL_CONTRACTS.herdr.methods,
             false,
           ),
+          renderScopeRequestEnum(
+            'HerdrScopeRequest',
+            herdrCases,
+            false,
+            rpcHelpers,
+          ),
         ],
         false,
+        [
+          renderClientHostExtension(
+            'herdr',
+            'HerdrScopeRequest',
+            herdrCases,
+            combined,
+            rpcHelpers,
+          ),
+        ],
       ),
     },
     {
@@ -700,8 +808,23 @@ export function generateSwiftFiles(): Array<{ path: string; content: string }> {
             HOST_PROTOCOL_CONTRACTS.projects.methods,
             false,
           ),
+          renderScopeRequestEnum(
+            'ProjectsScopeRequest',
+            projectsCases,
+            false,
+            rpcHelpers,
+          ),
         ],
         false,
+        [
+          renderClientHostExtension(
+            'projects',
+            'ProjectsScopeRequest',
+            projectsCases,
+            combined,
+            rpcHelpers,
+          ),
+        ],
       ),
     },
     {
@@ -714,8 +837,23 @@ export function generateSwiftFiles(): Array<{ path: string; content: string }> {
             HOST_PROTOCOL_CONTRACTS.usage.methods,
             false,
           ),
+          renderScopeRequestEnum(
+            'UsageScopeRequest',
+            usageCases,
+            false,
+            rpcHelpers,
+          ),
         ],
         false,
+        [
+          renderClientHostExtension(
+            'usage',
+            'UsageScopeRequest',
+            usageCases,
+            combined,
+            rpcHelpers,
+          ),
+        ],
       ),
     },
   ]

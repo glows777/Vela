@@ -15,21 +15,11 @@ import XCTest
 @MainActor
 final class ProjectDisplaySegmentsRenderTests: XCTestCase {
     private func connectSession(port: UInt16, token: String) async throws -> BridgeSessionModel {
-        let creds = BridgeCredentials(
-            baseURL: URL(string: "http://127.0.0.1:\(port)")!,
+        try await VelaTestHelpers.connectLoopbackSession(
+            port: port,
             token: token,
-            name: "Loopback-ProjectSegments"
+            label: "Loopback-ProjectSegments"
         )
-        let session = BridgeSessionModel(
-            credentialStore: InMemoryCredentialStore(initial: creds),
-            defaults: UserDefaults(suiteName: "VelaTest.projseg.\(UUID().uuidString)")!
-        )
-        let deadline = Date().addingTimeInterval(5.0)
-        while !session.connectionStatus.isConnected && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(30))
-        }
-        XCTAssertTrue(session.connectionStatus.isConnected)
-        return session
     }
 
     private func renderInWindow<V: View>(

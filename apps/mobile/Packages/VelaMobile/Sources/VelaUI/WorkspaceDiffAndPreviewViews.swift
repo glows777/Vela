@@ -54,38 +54,17 @@ struct WorkspaceDiffView: View {
                             description: Text(VelaL10n.r("No text differences found for \(patch.path)."))
                         )
                     } else {
-                        VStack(spacing: 0) {
-                            HStack(spacing: 8) {
-                                Text(patch.path)
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(colors.inkSecondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Spacer()
-                                if patch.truncated {
-                                    Label(VelaL10n.r("Truncated"), systemImage: "scissors")
-                                        .font(.caption2.weight(.semibold))
-                                        .foregroundStyle(colors.blocked)
-                                }
+                        WorkspaceScrollableDocumentView(path: patch.path, colors: colors) {
+                            if patch.truncated {
+                                Label(VelaL10n.r("Truncated"), systemImage: "scissors")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(colors.blocked)
                             }
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 8)
-                            .background(colors.surfaceSubtle)
-
-                            ScrollView([.vertical, .horizontal]) {
-                                LazyVStack(alignment: .leading, spacing: 0) {
-                                    ForEach(rows) { row in
-                                        diffRowView(row, colors: colors)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, alignment: .topLeading)
-                                .padding(.vertical, 8)
+                        } content: {
+                            ForEach(rows) { row in
+                                diffRowView(row, colors: colors)
                             }
-                            .defaultScrollAnchor(.topLeading)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                            .textSelection(.enabled)
                         }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
                 }
             }
@@ -346,52 +325,31 @@ struct WorkspaceFilePreviewView: View {
                 } else {
                     let lines = preview.content.components(separatedBy: "\n")
                     let formattedSize = VelaL10n.formatByteSize(preview.size)
-                    VStack(spacing: 0) {
-                        HStack(spacing: 8) {
-                            Text(preview.path)
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(colors.inkSecondary)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer()
-                            Text(VelaL10n.r("\(preview.lineCount)L · \(formattedSize)"))
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(colors.inkTertiary)
-                            if preview.truncated {
-                                Text(VelaL10n.r("Truncated"))
-                                    .font(.caption2.weight(.semibold))
-                                    .foregroundStyle(colors.blocked)
-                            }
+                    WorkspaceScrollableDocumentView(path: preview.path, colors: colors) {
+                        Text(VelaL10n.r("\(preview.lineCount)L · \(formattedSize)"))
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(colors.inkTertiary)
+                        if preview.truncated {
+                            Text(VelaL10n.r("Truncated"))
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(colors.blocked)
                         }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(colors.surfaceSubtle)
-
-                        ScrollView([.vertical, .horizontal]) {
-                            LazyVStack(alignment: .leading, spacing: 0) {
-                                ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
-                                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                                        Text(verbatim: "\(idx + 1)")
-                                            .font(.system(size: 11, design: .monospaced))
-                                            .foregroundStyle(colors.inkTertiary)
-                                            .frame(width: 40, alignment: .trailing)
-                                        Text(line.isEmpty ? " " : line)
-                                            .font(.system(size: 12, design: .monospaced))
-                                            .foregroundStyle(colors.ink)
-                                            .fixedSize(horizontal: true, vertical: false)
-                                    }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 1.5)
-                                }
+                    } content: {
+                        ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
+                            HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                Text(verbatim: "\(idx + 1)")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(colors.inkTertiary)
+                                    .frame(width: 40, alignment: .trailing)
+                                Text(line.isEmpty ? " " : line)
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .foregroundStyle(colors.ink)
+                                    .fixedSize(horizontal: true, vertical: false)
                             }
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                            .padding(.vertical, 8)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 1.5)
                         }
-                        .defaultScrollAnchor(.topLeading)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .textSelection(.enabled)
                     }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
             }
         }
@@ -481,6 +439,42 @@ struct DiffStatLabel: View {
             }
             .font(.caption2.monospaced().weight(.semibold))
         }
+    }
+}
+
+private struct WorkspaceScrollableDocumentView<HeaderTrailing: View, Content: View>: View {
+    let path: String
+    let colors: VelaMonoColors
+    @ViewBuilder let headerTrailing: () -> HeaderTrailing
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text(path)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(colors.inkSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer()
+                headerTrailing()
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .background(colors.surfaceSubtle)
+
+            ScrollView([.vertical, .horizontal]) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    content()
+                }
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .padding(.vertical, 8)
+            }
+            .defaultScrollAnchor(.topLeading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .textSelection(.enabled)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 #endif

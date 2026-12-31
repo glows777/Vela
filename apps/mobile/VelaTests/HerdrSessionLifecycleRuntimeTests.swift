@@ -10,23 +10,9 @@ import XCTest
 /// - Authoritative host snapshot reconciliation for scheduled sends (zero stale resurrection)
 /// - `StreamingRevealDriver` segment sync & `sendScheduledNow` in-flight concurrency guard
 @MainActor
-final class SliceF3ParityRegressionsTests: XCTestCase {
+final class HerdrSessionLifecycleRuntimeTests: XCTestCase {
     private func connectSession(port: UInt16, token: String) async throws -> BridgeSessionModel {
-        let creds = BridgeCredentials(
-            baseURL: URL(string: "http://127.0.0.1:\(port)")!,
-            token: token,
-            name: "Loopback-F3-Regressions"
-        )
-        let session = BridgeSessionModel(
-            credentialStore: InMemoryCredentialStore(initial: creds),
-            defaults: UserDefaults(suiteName: "VelaTest.f3.reg.\(UUID().uuidString)")!
-        )
-        let deadline = Date().addingTimeInterval(5.0)
-        while !session.connectionStatus.isConnected && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(30))
-        }
-        XCTAssertTrue(session.connectionStatus.isConnected)
-        return session
+        try await VelaTestHelpers.connectLoopbackSession(port: port, token: token, label: "session-lifecycle")
     }
 
     func testAutoWakeIuiRevealDriverAndScheduledInFlightGuard() async throws {

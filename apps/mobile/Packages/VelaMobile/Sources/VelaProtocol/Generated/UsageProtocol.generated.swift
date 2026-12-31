@@ -757,4 +757,90 @@ public extension GeneratedProtocol {
         case getPreferences
         case setIncludedEngines
     }
+
+    enum UsageScopeRequest: Encodable, Sendable, Equatable {
+        case getStats(
+            period: UsagePeriod? = nil,
+            date: String? = nil,
+            engine: UsageEngine? = nil,
+            host: String? = nil,
+            model: String? = nil
+        )
+        case getQuotas(force: Bool? = nil)
+        case refresh(includeRemote: Bool? = nil, forceRemote: Bool? = nil)
+        case getPreferences
+        case setIncludedEngines(includedEngines: [String: Bool])
+
+        enum CodingKeys: String, CodingKey {
+            case method
+            case period
+            case date
+            case engine
+            case host
+            case model
+            case force
+            case includeRemote
+            case forceRemote
+            case includedEngines
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .getStats(let period, let date, let engine, let host, let model):
+                try container.encode("getStats", forKey: .method)
+                try container.encodeIfPresent(period, forKey: .period)
+                if let trimmed = date?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                    try container.encode(trimmed, forKey: .date)
+                }
+                try container.encodeIfPresent(engine, forKey: .engine)
+                if let trimmed = host?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                    try container.encode(trimmed, forKey: .host)
+                }
+                if let trimmed = model?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
+                    try container.encode(trimmed, forKey: .model)
+                }
+            case .getQuotas(let force):
+                try container.encode("getQuotas", forKey: .method)
+                try container.encodeIfPresent(force, forKey: .force)
+            case .refresh(let includeRemote, let forceRemote):
+                try container.encode("refresh", forKey: .method)
+                try container.encodeIfPresent(includeRemote, forKey: .includeRemote)
+                try container.encodeIfPresent(forceRemote, forKey: .forceRemote)
+            case .getPreferences:
+                try container.encode("getPreferences", forKey: .method)
+            case .setIncludedEngines(let includedEngines):
+                try container.encode("setIncludedEngines", forKey: .method)
+                try container.encode(includedEngines, forKey: .includedEngines)
+            }
+        }
+    }
+}
+
+public extension BridgeRPCClientHost {
+    func usageGetStats(
+        period: UsagePeriod? = nil,
+        date: String? = nil,
+        engine: UsageEngine? = nil,
+        host: String? = nil,
+        model: String? = nil
+    ) async throws -> UsageStatsResponse {
+        try await rpcClient.sendRequest(scope: .usage, payload: GeneratedProtocol.UsageScopeRequest.getStats(period: period, date: date, engine: engine, host: host, model: model), as: UsageStatsResponse.self, timeoutSeconds: 30)
+    }
+
+    func usageGetQuotas(force: Bool? = nil) async throws -> UsageQuotasResponse {
+        try await rpcClient.sendRequest(scope: .usage, payload: GeneratedProtocol.UsageScopeRequest.getQuotas(force: force), as: UsageQuotasResponse.self)
+    }
+
+    func usageRefresh(includeRemote: Bool? = nil, forceRemote: Bool? = nil) async throws -> UsageRefreshResult {
+        try await rpcClient.sendRequest(scope: .usage, payload: GeneratedProtocol.UsageScopeRequest.refresh(includeRemote: includeRemote, forceRemote: forceRemote), as: UsageRefreshResult.self, timeoutSeconds: 45)
+    }
+
+    func usageGetPreferences() async throws -> UsagePreferences {
+        try await rpcClient.sendRequest(scope: .usage, payload: GeneratedProtocol.UsageScopeRequest.getPreferences, as: UsagePreferences.self)
+    }
+
+    func usageSetIncludedEngines(_ includedEngines: [String: Bool]) async throws -> UsagePreferences {
+        try await rpcClient.sendRequest(scope: .usage, payload: GeneratedProtocol.UsageScopeRequest.setIncludedEngines(includedEngines: includedEngines), as: UsagePreferences.self)
+    }
 }

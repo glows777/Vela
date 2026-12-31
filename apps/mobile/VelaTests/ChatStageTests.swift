@@ -22,21 +22,7 @@ final class ChatStageTests: XCTestCase {
 
     @MainActor
     private func connectSession(port: UInt16, token: String) async throws -> BridgeSessionModel {
-        let creds = BridgeCredentials(
-            baseURL: URL(string: "http://127.0.0.1:\(port)")!,
-            token: token,
-            name: "Loopback"
-        )
-        let session = BridgeSessionModel(
-            credentialStore: InMemoryCredentialStore(initial: creds),
-            defaults: UserDefaults(suiteName: "VelaTest.s5.\(UUID().uuidString)")!
-        )
-        let deadline = Date().addingTimeInterval(5.0)
-        while !session.connectionStatus.isConnected && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(30))
-        }
-        XCTAssertTrue(session.connectionStatus.isConnected)
-        return session
+        try await VelaTestHelpers.connectLoopbackSession(port: port, token: token, label: "chat-stage")
     }
 
     @MainActor
@@ -174,7 +160,10 @@ final class ChatStageTests: XCTestCase {
         let loadA = Task { @MainActor in
             await controller.loadTranscriptSnapshot(terminal: termA, session: session)
         }
-        try await Task.sleep(for: .milliseconds(50))
+        let startedLoading = try await VelaTestHelpers.waitUntil(timeout: .seconds(2)) {
+            controller.isLoadingTranscript
+        }
+        XCTAssertTrue(startedLoading)
 
         // Switch mid-flight from A -> B.
         controller.syncActiveTerminal(to: termB.address, session: session)
@@ -294,7 +283,10 @@ final class ChatStageTests: XCTestCase {
         let inactiveUnwatch = Task { @MainActor in
             await session.unwatchTranscript(terminal: term.address)
         }
-        try await Task.sleep(for: .milliseconds(25))
+        let unwatchDispatched = try await VelaTestHelpers.waitUntil(timeout: .seconds(2)) {
+            server.callCount(for: "unwatchTranscript") >= 1
+        }
+        XCTAssertTrue(unwatchDispatched)
         let lifecycle2 = Task { @MainActor in
             await controller.watchTranscriptLifecycle(terminal: term, session: session)
         }
@@ -303,10 +295,10 @@ final class ChatStageTests: XCTestCase {
         await inactiveUnwatch.value
         await lifecycle1.value
 
-        let deadline = Date().addingTimeInterval(3.0)
-        while server.callCount(for: "getTranscript") < 2 && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(25))
+        let rewatched = try await VelaTestHelpers.waitUntil(timeout: .seconds(3)) {
+            server.callCount(for: "getTranscript") >= 2
         }
+        XCTAssertTrue(rewatched)
         let watchEvents = server.orderedMethods().filter { $0 == "getTranscript" || $0 == "unwatchTranscript" }
         XCTAssertEqual(
             watchEvents.last,
@@ -344,7 +336,10 @@ final class ChatStageTests: XCTestCase {
         let sendTask = Task { @MainActor in
             await controller.submitComposer(terminal: term, session: session, onSwitchToTerminal: {})
         }
-        try await Task.sleep(for: .milliseconds(40))
+        let draftCleared = try await VelaTestHelpers.waitUntil(timeout: .seconds(2)) {
+            controller.draft.isEmpty && controller.attachments.isEmpty
+        }
+        XCTAssertTrue(draftCleared, "Submitted draft should clear immediately before upload finishes")
         XCTAssertEqual(controller.draft, "", "Submitted draft should clear immediately before upload finishes")
         XCTAssertTrue(controller.attachments.isEmpty)
 
@@ -363,7 +358,10 @@ final class ChatStageTests: XCTestCase {
         let failTask = Task { @MainActor in
             await controller.submitComposer(terminal: term, session: session, onSwitchToTerminal: {})
         }
-        try await Task.sleep(for: .milliseconds(40))
+        let failDraftCleared = try await VelaTestHelpers.waitUntil(timeout: .seconds(2)) {
+            controller.draft.isEmpty
+        }
+        XCTAssertTrue(failDraftCleared)
         controller.draft = "Do not clobber me"
         controller.attachments = [att2]
         await failTask.value

@@ -27,7 +27,7 @@ import { type PROJECTS_METHODS, PROJECTS_REQUEST } from './methods.ts'
 import {
   NonEmptyIdentifierSchema,
   NonEmptyTextSchema,
-  PROJECT_GOAL_SCHEMA,
+  PROJECT_MUTABLE_FIELDS,
   ProjectAttachedOutputParamSchema,
   ProjectEngineDefaultsPatchSchema,
   ProjectEngineIdSchema,
@@ -37,9 +37,10 @@ import {
   ProjectMemoryParamsSchema,
   ProjectMessageParamsSchema,
   ProjectPresenceViewSchema,
-  ProjectRepoSchema,
   ProjectRoutinesParamsSchema,
+  ProjectRoutineUpsertInputSchema,
   ProjectSlugSchema,
+  ProjectUpdatePatchSchema,
   ProposeThreadItemSchema,
   SafeTextSchema,
   StartProposedOverridesSchema,
@@ -55,17 +56,6 @@ import {
 
 const LOCAL_AND_BRIDGE = ['local-electron-only', 'bridge'] as const
 const LOCAL_ONLY = 'local-electron-only' as const
-
-const PROJECT_MUTABLE_FIELDS = {
-  goal: PROJECT_GOAL_SCHEMA.optional(),
-  repos: z.array(ProjectRepoSchema).max(64).optional(),
-  engineDefaults: ProjectEngineDefaultsPatchSchema.optional(),
-  useAccountMemory: z.boolean().optional(),
-  p2pEnabled: z.boolean().optional(),
-  autoSleepIdleThreads: z.boolean().optional(),
-  worktreeSetupScript: SafeTextSchema('worktreeSetupScript', 1_024).optional(),
-  pinned: z.boolean().optional(),
-}
 
 export const projectsRpcContract =
   defineRoutedRpcContract<ProjectsRoutingPolicy>()({
@@ -112,11 +102,7 @@ export const projectsRpcContract =
         params: z.object({
           method: z.literal('updateProject'),
           projectSlug: ProjectSlugSchema,
-          patch: z.object({
-            name: NonEmptyTextSchema('project name', 256).optional(),
-            ...PROJECT_MUTABLE_FIELDS,
-            archived: z.boolean().optional(),
-          }),
+          patch: ProjectUpdatePatchSchema,
         }),
         result: z.unknown(),
       },
@@ -317,6 +303,7 @@ export const projectsRpcContract =
           method: z.literal('resolveApproval'),
           projectSlug: ProjectSlugSchema,
           threadId: NonEmptyIdentifierSchema,
+          action: ThreadApprovalActionSchema,
           expectedVersion: z.number().int().min(1).optional(),
           promptFingerprint: NonEmptyIdentifierSchema.optional(),
           expectedForegroundPid: z.number().int().nullable().optional(),
@@ -325,7 +312,6 @@ export const projectsRpcContract =
             'expectedPromptKey',
             32_768,
           ).optional(),
-          action: ThreadApprovalActionSchema,
           allowUnreported: z.boolean().optional(),
         }),
         result: z.unknown(),
@@ -480,7 +466,16 @@ export const projectsRpcContract =
         result: z.unknown(),
       },
     },
-    models: PROJECTS_PROTOCOL_MODELS,
+    models: {
+      ...PROJECTS_PROTOCOL_MODELS,
+      ProjectEngineTargetPatch: ProjectEngineTargetPatchSchema,
+      ProjectEngineDefaultsPatch: ProjectEngineDefaultsPatchSchema,
+      ProjectUpdatePatch: ProjectUpdatePatchSchema,
+      ProjectProposeThreadItemInput: ProposeThreadItemSchema,
+      ProjectStartProposedOverrides: StartProposedOverridesSchema,
+      ProjectRoutineUpsertInput: ProjectRoutineUpsertInputSchema,
+      ProjectPresenceViewKind: ProjectPresenceViewSchema,
+    },
   })
 
 export type ProjectsContractRequest = InferContractParamsUnion<

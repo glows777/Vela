@@ -226,22 +226,7 @@ public struct TerminalContextMenuItems: View {
                 .accessibilityIdentifier("restartAgentMenuItem")
             }
 
-            if !terminal.isProjectTerminal {
-                Button {
-                    actions.movingToProjectTerminal = terminal
-                } label: {
-                    Label(VelaL10n.r("Move to Project…", locale: locale), systemImage: "folder.badge.plus")
-                }
-            }
-
-            if let onNewAgentHere {
-                Button {
-                    let ctx = HerdrSidebarQueries.resolveSpaceContext(for: terminal, in: session.snapshot)
-                    onNewAgentHere(NewAgentSpacePrefill(machine: ctx.machine, cwd: ctx.cwd, spaceId: ctx.realSpaceId))
-                } label: {
-                    Label(VelaL10n.r("New Agent Here"), systemImage: "plus.circle")
-                }
-            }
+            moveAndSpawnButtons
 
             if session.isTerminalSleeping(terminal.address) {
                 Button {
@@ -292,22 +277,7 @@ public struct TerminalContextMenuItems: View {
                 Label(VelaL10n.r("Kill Terminal"), systemImage: "xmark.circle")
             }
         } else {
-            if !terminal.isProjectTerminal {
-                Button {
-                    actions.movingToProjectTerminal = terminal
-                } label: {
-                    Label(VelaL10n.r("Move to Project…", locale: locale), systemImage: "folder.badge.plus")
-                }
-            }
-
-            if let onNewAgentHere {
-                Button {
-                    let ctx = HerdrSidebarQueries.resolveSpaceContext(for: terminal, in: session.snapshot)
-                    onNewAgentHere(NewAgentSpacePrefill(machine: ctx.machine, cwd: ctx.cwd, spaceId: ctx.realSpaceId))
-                } label: {
-                    Label(VelaL10n.r("New Agent Here"), systemImage: "plus.circle")
-                }
-            }
+            moveAndSpawnButtons
 
             Button(role: .destructive) {
                 Task {
@@ -319,6 +289,26 @@ public struct TerminalContextMenuItems: View {
                 }
             } label: {
                 Label(VelaL10n.r("Remove"), systemImage: "trash")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var moveAndSpawnButtons: some View {
+        if !terminal.isProjectTerminal {
+            Button {
+                actions.movingToProjectTerminal = terminal
+            } label: {
+                Label(VelaL10n.r("Move to Project…", locale: locale), systemImage: "folder.badge.plus")
+            }
+        }
+
+        if let onNewAgentHere {
+            Button {
+                let ctx = HerdrSidebarQueries.resolveSpaceContext(for: terminal, in: session.snapshot)
+                onNewAgentHere(NewAgentSpacePrefill(machine: ctx.machine, cwd: ctx.cwd, spaceId: ctx.realSpaceId))
+            } label: {
+                Label(VelaL10n.r("New Agent Here"), systemImage: "plus.circle")
             }
         }
     }

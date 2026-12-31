@@ -29,6 +29,21 @@ public struct ProjectInlineCardIds: Sendable, Equatable {
         self.proposalIds = proposalIds
         self.p2pRequestIds = p2pRequestIds
     }
+
+    public mutating func collect(from segments: [CanonicalDisplaySegment]?) {
+        guard let segments else { return }
+        for seg in segments {
+            guard case .projectInline(_, let inline) = seg else { continue }
+            switch inline {
+            case .proposeThreadsCard(let proposalId, _, _, _, _):
+                proposalIds.insert(proposalId)
+            case .p2pApprovalCard(let requestId, _, _, _, _, _, _, _):
+                p2pRequestIds.insert(requestId)
+            case .threadPill:
+                break
+            }
+        }
+    }
 }
 
 public struct ProjectThreadStatusGroup: Sendable, Equatable, Identifiable {
@@ -232,28 +247,12 @@ public enum ProjectsHelpers {
         turns: [CanonicalTurn],
         livePreview: HerdrLivePreview? = nil
     ) -> ProjectInlineCardIds {
-        var proposalIds: Set<String> = []
-        var p2pIds: Set<String> = []
-        func scan(_ segments: [CanonicalDisplaySegment]?) {
-            guard let segments else { return }
-            for seg in segments {
-                if case .projectInline(_, let inline) = seg {
-                    switch inline {
-                    case .proposeThreadsCard(let proposalId, _, _, _, _):
-                        proposalIds.insert(proposalId)
-                    case .p2pApprovalCard(let requestId, _, _, _, _, _, _, _):
-                        p2pIds.insert(requestId)
-                    case .threadPill:
-                        break
-                    }
-                }
-            }
-        }
+        var ids = ProjectInlineCardIds()
         for turn in turns {
-            scan(turn.displaySegments)
+            ids.collect(from: turn.displaySegments)
         }
-        scan(livePreview?.displaySegments)
-        return ProjectInlineCardIds(proposalIds: proposalIds, p2pRequestIds: p2pIds)
+        ids.collect(from: livePreview?.displaySegments)
+        return ids
     }
 
     /// Constructs a `ProjectRoutineTrigger` when saving from the compact iOS routine editor,

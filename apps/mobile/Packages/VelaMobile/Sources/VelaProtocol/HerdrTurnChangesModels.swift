@@ -182,7 +182,7 @@ public enum HerdrTurnChangesExtractor {
     }
 
     private static func collectRelevantEditWriteTools(from turn: CanonicalTurn) -> [MessageToolCall] {
-        collectTools(from: turn).filter { tool in
+        turn.allToolCalls.filter { tool in
             guard tool.isError != true && tool.status != .error else { return false }
             let lower = tool.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             return editToolNames.contains(lower) || writeToolNames.contains(lower)
@@ -271,17 +271,7 @@ public enum HerdrTurnChangesExtractor {
         let oldLines = splitLines(hunk.oldStr ?? "")
         let newLines = splitLines(hunk.newStr ?? "")
 
-        // Compute common prefix & suffix so focused edits show crisp context + removals + additions.
-        var prefix = 0
-        while prefix < oldLines.count && prefix < newLines.count && oldLines[prefix] == newLines[prefix] {
-            prefix += 1
-        }
-        var oldEnd = oldLines.count
-        var newEnd = newLines.count
-        while oldEnd > prefix && newEnd > prefix && oldLines[oldEnd - 1] == newLines[newEnd - 1] {
-            oldEnd -= 1
-            newEnd -= 1
-        }
+        let (prefix, oldEnd, newEnd) = diffChangeBounds(oldLines: oldLines, newLines: newLines)
 
         var out: [TurnDiffPreviewLine] = []
         var nextId = 0
@@ -378,22 +368,21 @@ public enum HerdrTurnChangesExtractor {
 
     // MARK: - Internal Helpers
 
-    private static func collectTools(from turn: CanonicalTurn) -> [MessageToolCall] {
-        var out: [MessageToolCall] = []
-        var seen = Set<String>()
-        for seg in turn.segments {
-            if case .steps(_, let group) = seg {
-                for item in group.items {
-                    if case .tool(_, let call) = item, seen.insert(call.id).inserted {
-                        out.append(call)
-                    }
-                }
-            }
+    private static func diffChangeBounds(
+        oldLines: [String],
+        newLines: [String]
+    ) -> (prefix: Int, oldEnd: Int, newEnd: Int) {
+        var prefix = 0
+        while prefix < oldLines.count && prefix < newLines.count && oldLines[prefix] == newLines[prefix] {
+            prefix += 1
         }
-        for call in turn.message.tools ?? [] where seen.insert(call.id).inserted {
-            out.append(call)
+        var oldEnd = oldLines.count
+        var newEnd = newLines.count
+        while oldEnd > prefix && newEnd > prefix && oldLines[oldEnd - 1] == newLines[newEnd - 1] {
+            oldEnd -= 1
+            newEnd -= 1
         }
-        return out
+        return (prefix, oldEnd, newEnd)
     }
 
     private static func extractEditHunks(from input: AnyJSON?, idPrefix: String) -> [TurnEditHunk] {
@@ -504,16 +493,7 @@ public enum HerdrTurnChangesExtractor {
         let newLines = splitLines(newStr ?? "")
         if oldLines == newLines { return (0, 0) }
 
-        var prefix = 0
-        while prefix < oldLines.count && prefix < newLines.count && oldLines[prefix] == newLines[prefix] {
-            prefix += 1
-        }
-        var oldEnd = oldLines.count
-        var newEnd = newLines.count
-        while oldEnd > prefix && newEnd > prefix && oldLines[oldEnd - 1] == newLines[newEnd - 1] {
-            oldEnd -= 1
-            newEnd -= 1
-        }
+        let (prefix, oldEnd, newEnd) = diffChangeBounds(oldLines: oldLines, newLines: newLines)
         return (added: max(0, newEnd - prefix), removed: max(0, oldEnd - prefix))
     }
 }

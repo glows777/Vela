@@ -109,6 +109,14 @@ public typealias ProjectSubscriptionsListResult = GeneratedProtocol.ProjectSubsc
 public typealias ProjectPresenceViewResult = GeneratedProtocol.ProjectPresenceViewResult
 public typealias ProjectReconcileMainStatus = GeneratedProtocol.ProjectReconcileMainStatus
 public typealias ProjectBridgeEvent = GeneratedProtocol.ProjectBridgeEvent
+public typealias ProjectEngineTargetPatch = GeneratedProtocol.ProjectEngineTargetPatch
+public typealias ProjectEngineDefaultsPatch = GeneratedProtocol.ProjectEngineDefaultsPatch
+public typealias ProjectUpdatePatch = GeneratedProtocol.ProjectUpdatePatch
+public typealias ProjectProposeThreadItemInput = GeneratedProtocol.ProjectProposeThreadItemInput
+public typealias ProjectStartProposedOverrides = GeneratedProtocol.ProjectStartProposedOverrides
+public typealias ProjectRoutineUpsertInput = GeneratedProtocol.ProjectRoutineUpsertInput
+public typealias ProjectPresenceViewKind = GeneratedProtocol.ProjectPresenceViewKind
+public typealias ProjectsScopeRequest = GeneratedProtocol.ProjectsScopeRequest
 
 extension ProjectRecord: Identifiable {}
 extension ProjectRepo: Identifiable {}

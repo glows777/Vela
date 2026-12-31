@@ -420,13 +420,14 @@ public enum VelaL10n {
         locale: Locale = .current,
         bundle: Bundle = VelaL10n.resourceBundle
     ) -> String {
-        switch status {
-        case .pending: return tr("Pending", locale: locale, bundle: bundle)
-        case .allowedOnce: return tr("Allowed once", locale: locale, bundle: bundle)
-        case .alwaysAllowed: return tr("Always allowed", locale: locale, bundle: bundle)
-        case .denied: return tr("Denied", locale: locale, bundle: bundle)
-        case .expired: return tr("Expired", locale: locale, bundle: bundle)
+        let mapped: ProjectP2PApprovalStatus = switch status {
+        case .pending: .pending
+        case .allowedOnce: .allowedOnce
+        case .alwaysAllowed: .alwaysAllowed
+        case .denied: .denied
+        case .expired: .expired
         }
+        return projectWireP2PStatusLabel(mapped, locale: locale, bundle: bundle)
     }
 
     public static func projectWireP2PStatusLabel(
