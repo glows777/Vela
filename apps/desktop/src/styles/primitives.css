@@ -1744,12 +1744,16 @@
   }
 
   .vela-thinking-quick.vela-popover-up {
-    transform-origin: bottom center;
+    transform-origin: var(--vela-picker-caret-x) bottom;
   }
 
   .vela-thinking-quick {
-    --vela-picker-width: min(var(--vela-picker-size), calc(100dvw - 20px));
-    --vela-picker-size: 335px;
+    --vela-picker-size: 240px;
+    --vela-picker-width: min(
+      max(160px, var(--vela-picker-size)),
+      calc(100dvw - 20px)
+    );
+    --vela-picker-caret-x: 50%;
     --vela-picker-x: clamp(
       10px,
       calc(anchor(--level center) - var(--vela-picker-width) / 2),
@@ -1765,18 +1769,6 @@
     background: var(--vela-paper);
   }
 
-  .vela-thinking-quick:has([data-count="3"]) {
-    --vela-picker-size: 236px;
-  }
-
-  .vela-thinking-quick:has([data-count="5"]) {
-    --vela-picker-size: 310px;
-  }
-
-  .vela-thinking-quick:has([data-count="7"]) {
-    --vela-picker-size: 343px;
-  }
-
   .vela-thinking-quick:has([data-count]):not(:has([role="alert"])) {
     overflow: visible;
   }
@@ -1784,7 +1776,7 @@
   .vela-thinking-quick:has([data-count])::after {
     content: "";
     position: absolute;
-    left: 50%;
+    left: var(--vela-picker-caret-x);
     bottom: -4px;
     width: 9px;
     height: 9px;
@@ -2368,6 +2360,11 @@
   .vela-thinking-stops [data-stop] {
     position: absolute;
     bottom: 0;
+    display: inline-flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    width: max-content;
     height: 18px;
     line-height: 18px;
     translate: -50% 0;
@@ -2380,12 +2377,34 @@
     transition: color 120ms ease;
   }
 
-  .vela-thinking-stops [data-stop]:first-child {
+  /* Reserve bold advance width so selecting a stop never jitters layout or eats stop gaps. */
+  .vela-thinking-stops [data-stop]::after {
+    content: attr(data-label);
+    font-weight: 600;
+    height: 0;
+    line-height: 0;
+    overflow: hidden;
+    visibility: hidden;
+    pointer-events: none;
+    user-select: none;
+  }
+
+  .vela-thinking-stops [data-stop]:first-child,
+  .vela-thinking-stops [data-stop][data-clamp="start"] {
+    align-items: flex-start;
     translate: 0 0;
   }
 
-  .vela-thinking-stops [data-stop]:nth-last-child(1 of [data-stop]) {
+  .vela-thinking-stops [data-stop]:last-child,
+  .vela-thinking-stops [data-stop][data-clamp="end"] {
+    align-items: flex-end;
     translate: -100% 0;
+  }
+
+  .vela-thinking-stops [data-stop][data-hidden="true"] {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
   }
 
   .vela-thinking-stops [data-selected="false"]:hover {
@@ -2397,11 +2416,6 @@
     background: transparent;
     color: var(--vela-ink);
     font-weight: 600;
-  }
-
-  .vela-thinking-slider[data-count="7"] {
-    font-size: 10.5px;
-    letter-spacing: -0.25px;
   }
 
   [data-theme="high-contrast"] .vela-thinking-rail {

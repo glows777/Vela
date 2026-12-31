@@ -5,13 +5,25 @@ import {
   useSpring,
   useTransform,
 } from 'motion/react'
-import { type PointerEvent, useEffect, useRef, useState } from 'react'
+import {
+  type PointerEvent,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import {
   createTranslator,
   type SupportedLocale,
 } from '../../shared/i18n/index.ts'
 import { getLocaleState, useI18n } from '../i18n.tsx'
 import { velaMotion } from '../ui/motion.ts'
+import {
+  computeIdealSliderWidth,
+  computeStopLayout,
+} from './thinking-slider-layout.ts'
 import { styles } from './thinking-slider-styles.ts'
 
 const TRACK_INSET = 8
@@ -42,6 +54,22 @@ function clamp(v: number, min: number, max: number) {
   return Math.max(min, Math.min(max, v))
 }
 
+type MeasuredStops = {
+  key: string
+  widths: number[]
+  availableWidth: number
+}
+
+function sameMeasurements(a: MeasuredStops | null, b: MeasuredStops): boolean {
+  if (!a || a.key !== b.key) return false
+  if (Math.abs(a.availableWidth - b.availableWidth) >= 0.5) return false
+  if (a.widths.length !== b.widths.length) return false
+  for (let i = 0; i < a.widths.length; i++) {
+    if (Math.abs(a.widths[i]! - b.widths[i]!) >= 0.25) return false
+  }
+  return true
+}
+
 /**
  * Elastic tactile discrete slider inspired by Apple controls and `uiarc/elastic-slider`.
  * Drives fill (`scaleX`) and thumb (`left`) through Motion spring values so dragging stays
@@ -54,6 +82,7 @@ export function ThinkingSlider({
   disabled,
   quick,
   scrub,
+  onIdealWidthChange,
   onChange,
 }: {
   levels: readonly string[]
@@ -61,14 +90,19 @@ export function ThinkingSlider({
   disabled?: boolean
   quick?: boolean
   scrub?: number
+  onIdealWidthChange?: (idealSliderWidth: number) => void
   onChange: (level: string, close?: boolean) => void
 }) {
   const { locale, t } = useI18n()
   const reduced = useReducedMotion() ?? false
   const input = useRef<HTMLInputElement>(null)
+  const sliderRef = useRef<HTMLDivElement>(null)
   const drag = useRef<{ id: number; offset: number } | null>(null)
+  const onIdealWidthChangeRef = useRef(onIdealWidthChange)
+  onIdealWidthChangeRef.current = onIdealWidthChange
   const [dragging, setDragging] = useState(false)
   const [pendingIndex, setPendingIndex] = useState<number>()
+  const [measured, setMeasured] = useState<MeasuredStops | null>(null)
   const last = Math.max(0, levels.length - 1)
   const current = levels.indexOf(value ?? '')
   const activePos = scrub ?? pendingIndex ?? current
@@ -77,6 +111,11 @@ export function ThinkingSlider({
   const displayLabel = selected
     ? levelName(selected, locale)
     : t('common.status.default')
+  const stopLabels = useMemo(
+    () => levels.map((level) => levelName(level, locale)),
+    [levels, locale],
+  )
+  const levelsKey = `${locale}\0${stopLabels.join('\0')}`
 
   const targetFraction =
     last > 0 && index >= 0 ? clamp(activePos / last, 0, 1) : 0
@@ -101,6 +140,93 @@ export function ThinkingSlider({
   useEffect(() => {
     if (quick) input.current?.focus({ preventScroll: true })
   }, [quick])
+
+  const measureStops = useCallback(() => {
+    const sliderEl = sliderRef.current
+    if (!sliderEl || levels.length < 2) return
+    const stopEls = sliderEl.querySelectorAll<HTMLElement>('[data-stop]')
+    if (stopEls.length !== levels.length) return
+
+    // Compensate for popover enter-scale transforms (`@starting-style`) so label widths
+    // are measured in true untransformed CSS pixels from frame 0.
+    const sliderRectWidth = sliderEl.getBoundingClientRect().width
+    const sliderLayoutWidth = sliderEl.offsetWidth
+    const scaleX =
+      sliderLayoutWidth > 0 && sliderRectWidth > 0
+        ? sliderRectWidth / sliderLayoutWidth
+        : 1
+
+    const widths = Array.from(stopEls, (el) => {
+      const rectW = el.getBoundingClientRect().width
+      const unscaledW = scaleX > 0 ? rectW / scaleX : rectW
+      return Math.max(el.offsetWidth, unscaledW)
+    })
+    if (widths.every((w) => w <= 0)) return
+
+    const idealWidth = computeIdealSliderWidth(widths)
+    if (onIdealWidthChangeRef.current) {
+      onIdealWidthChangeRef.current(idealWidth)
+    } else if (quick) {
+      const quickPopover = sliderEl.closest<HTMLElement>('.vela-thinking-quick')
+      if (quickPopover) {
+        const cs = getComputedStyle(quickPopover)
+        const chromeX =
+          (Number.parseFloat(cs.paddingLeft) || 0) +
+          (Number.parseFloat(cs.paddingRight) || 0) +
+          (Number.parseFloat(cs.borderLeftWidth) || 0) +
+          (Number.parseFloat(cs.borderRightWidth) || 0)
+        const nextSize = `${Math.ceil(idealWidth + chromeX)}px`
+        if (
+          quickPopover.style.getPropertyValue('--vela-picker-size') !== nextSize
+        ) {
+          quickPopover.style.setProperty('--vela-picker-size', nextSize)
+        }
+      }
+    }
+
+    // Re-read available track width after quick-popover sizing has applied.
+    const availableWidth = sliderEl.clientWidth || sliderEl.offsetWidth
+    if (availableWidth <= 0) return
+
+    const next: MeasuredStops = { key: levelsKey, widths, availableWidth }
+    setMeasured((prev) => (sameMeasurements(prev, next) ? prev : next))
+  }, [levels.length, levelsKey, quick])
+
+  useLayoutEffect(() => {
+    measureStops()
+    const sliderEl = sliderRef.current
+    if (!sliderEl || levels.length < 2) return
+    let cancelled = false
+    const ro =
+      typeof ResizeObserver === 'function'
+        ? new ResizeObserver(() => measureStops())
+        : null
+    ro?.observe(sliderEl)
+
+    const fonts = typeof document !== 'undefined' ? document.fonts : undefined
+    const onFonts = () => {
+      if (!cancelled) measureStops()
+    }
+    fonts?.ready?.then(onFonts, () => {})
+    fonts?.addEventListener?.('loadingdone', onFonts)
+
+    return () => {
+      cancelled = true
+      ro?.disconnect()
+      fonts?.removeEventListener?.('loadingdone', onFonts)
+    }
+  }, [measureStops, levels.length])
+
+  const stopLayout = useMemo(() => {
+    if (
+      !measured ||
+      measured.key !== levelsKey ||
+      measured.widths.length !== levels.length
+    ) {
+      return null
+    }
+    return computeStopLayout(measured.widths, measured.availableWidth, index)
+  }, [measured, levelsKey, levels.length, index])
 
   if (levels.length < 2) {
     return (
@@ -166,8 +292,10 @@ export function ThinkingSlider({
         </div>
       )}
       <div
+        ref={sliderRef}
         className={styles.slider}
         data-count={levels.length}
+        data-crowded={stopLayout?.crowded ? 'true' : undefined}
         data-dragging={dragging || scrub !== undefined}
         data-disabled={disabled}
         onPointerDown={(e) => {
@@ -282,16 +410,30 @@ export function ThinkingSlider({
           )}
         </motion.div>
         <div className={styles.stops} aria-hidden="true">
-          {levels.map((level, i) => (
-            <span
-              key={level}
-              data-stop={i}
-              data-selected={i === index}
-              style={{ left: `${(100 * i) / last}%` }}
-            >
-              {levelName(level, locale)}
-            </span>
-          ))}
+          {levels.map((level, i) => {
+            const label = stopLabels[i] ?? levelName(level, locale)
+            const hidden = stopLayout ? !stopLayout.visible[i] : false
+            const clampMode = stopLayout?.clamp[i] ?? 'none'
+            const stopLeft =
+              clampMode === 'start'
+                ? '0%'
+                : clampMode === 'end'
+                  ? '100%'
+                  : `${(100 * i) / last}%`
+            return (
+              <span
+                key={level}
+                data-stop={i}
+                data-label={label}
+                data-selected={i === index}
+                data-hidden={hidden ? 'true' : undefined}
+                data-clamp={clampMode !== 'none' ? clampMode : undefined}
+                style={{ left: stopLeft }}
+              >
+                {label}
+              </span>
+            )
+          })}
         </div>
       </div>
     </>
