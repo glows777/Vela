@@ -920,4 +920,97 @@ time.sleep(30)
       service.dispose()
     }
   })
+
+  test('remote 1-RTT LookScript indexes Codex .jsonl.zst rollouts and prefers uncompressed .jsonl when both exist', async () => {
+    const fakeRemoteHome = makeTempDir('vela-look-zst-home-')
+    const localHome = makeTempDir('vela-look-zst-local-')
+    const dayDir = join(
+      fakeRemoteHome,
+      '.codex',
+      'sessions',
+      '2026',
+      '12',
+      '20',
+    )
+    mkdirSync(dayDir, { recursive: true })
+    const zstOnly = join(
+      dayDir,
+      `rollout-2026-12-20T09-00-00-${UUID_1}.jsonl.zst`,
+    )
+    const bothPlain = join(
+      dayDir,
+      `rollout-2026-12-20T10-00-00-${UUID_2}.jsonl`,
+    )
+    const bothZst = join(
+      dayDir,
+      `rollout-2026-12-20T10-00-00-${UUID_2}.jsonl.zst`,
+    )
+    writeFileSync(zstOnly, 'zst-bytes', 'utf8')
+    writeFileSync(bothPlain, '{"type":"session_meta"}\n', 'utf8')
+    writeFileSync(bothZst, 'zst-bytes', 'utf8')
+
+    const { argv, requested } = buildRemoteLookCommand({})
+    const proc = spawnSync(argv[0]!, argv.slice(1), {
+      env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: fakeRemoteHome },
+      encoding: 'utf8',
+    })
+    expect(proc.status).toBe(0)
+    const look = parseRemoteLookOutput(proc.stdout, requested)
+    expect(look).not.toBeNull()
+    expect(look!.files.codex.paths).toContain(
+      `.codex/sessions/2026/12/20/rollout-2026-12-20T09-00-00-${UUID_1}.jsonl.zst`,
+    )
+    expect(look!.files.codex.paths).toContain(
+      `.codex/sessions/2026/12/20/rollout-2026-12-20T10-00-00-${UUID_2}.jsonl`,
+    )
+
+    let execCalls = 0
+    const io: TranscriptIO = {
+      homeDir: localHome,
+      isLocal: () => false,
+      readLocalFile: async () => null,
+      readLines: async () => ({ text: '', first: 1, last: 0, lines: 0 }),
+      exec: async (req) => {
+        execCalls++
+        const r = spawnSync(req.argv[0]!, req.argv.slice(1), {
+          cwd: fakeRemoteHome,
+          env: {
+            PATH: process.env.PATH ?? '/usr/bin:/bin',
+            HOME: fakeRemoteHome,
+          },
+          encoding: 'utf8',
+        })
+        return { code: r.status, stdout: r.stdout, stderr: r.stderr }
+      },
+    }
+
+    const boundZst = await resolveSessionBinding({
+      terminal: makeRemoteTerminal('sshbox/t-zst', {
+        argv: ['codex', 'resume', UUID_1],
+        labels: { 'vela.session': `codex:id:${UUID_1}` },
+      }),
+      io,
+    })
+    expect(boundZst).toMatchObject({
+      kind: 'file',
+      engine: 'codex',
+      sessionId: UUID_1,
+      path: `.codex/sessions/2026/12/20/rollout-2026-12-20T09-00-00-${UUID_1}.jsonl.zst`,
+    })
+
+    const boundPlain = await resolveSessionBinding({
+      terminal: makeRemoteTerminal('sshbox/t-both', {
+        argv: ['codex', 'resume', UUID_2],
+        labels: { 'vela.session': `codex:id:${UUID_2}` },
+      }),
+      io,
+    })
+    expect(boundPlain).toMatchObject({
+      kind: 'file',
+      engine: 'codex',
+      sessionId: UUID_2,
+      path: `.codex/sessions/2026/12/20/rollout-2026-12-20T10-00-00-${UUID_2}.jsonl`,
+    })
+    expect(execCalls).toBeLessThanOrEqual(2)
+  })
 })

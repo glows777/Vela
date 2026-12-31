@@ -66,8 +66,12 @@ const GOAL_PROMPT_LEAVE_RE =
   /^[ \t]*(?:([❯›>])[ \t]*)?2[.)][ \t]+Leave paused\b/
 
 const CODEX_FOOT_NON_EMPTY_ROWS = 12
+const HELD_BANNER_LEAD_RE =
+  /(?:🔒\s*)?this conversation is open in another (?:app|window|client|session)\b/i
 const HELD_NOTE_RE =
-  /🔒\s*This conversation is open in another app\b.*?\bClose it there and press R to continue here\./
+  /(?:🔒\s*)?this conversation is open in another (?:app|window|client|session)\b.*?(?:\bclose it there and press r to continue here\b|\br\s+to\s+retry\b.*?\bf\s+to\s+fork\b|\bpress\s+r\s+to\s+(?:continue|retry|take\s*over)\b)/i
+const HELD_RETRY_FORK_QUIT_RE =
+  /\br\s+to\s+retry\b.*?\bf\s+to\s+fork\b.*?\bq\s+to\s+quit\b/i
 const CODEX_INPUT_ROW_RE = /^[ \t]*[❯›>](?:[ \t]|$)/m
 const AGY_MODEL_GO_BACK_RE = /^Keyboard:.*\besc\s+Go Back\b/im
 
@@ -250,15 +254,21 @@ export function hasCodexFootPromptRowOn(prepared: PreparedScreen): boolean {
 export function isCodexHeldElsewhereOn(prepared: PreparedScreen): boolean {
   const foot = prepared.nonEmptyOwn.slice(-CODEX_FOOT_NON_EMPTY_ROWS)
   for (let i = foot.length - 1; i >= 0; i--) {
-    if (foot[i]!.text.includes('🔒')) {
+    const rowText = foot[i]!.text
+    if (CODEX_INPUT_ROW_RE.test(rowText)) return false
+    if (
+      rowText.includes('🔒') ||
+      HELD_BANNER_LEAD_RE.test(rowText) ||
+      /\br\s+to\s+retry\b/i.test(rowText)
+    ) {
       const tail = foot
         .slice(i)
         .map((row) => row.text)
         .join('\n')
-      return (
-        !CODEX_INPUT_ROW_RE.test(tail) &&
-        HELD_NOTE_RE.test(tail.replace(/\s+/g, ' '))
-      )
+      const flat = tail.replace(/\s+/g, ' ')
+      if (HELD_NOTE_RE.test(flat) || HELD_RETRY_FORK_QUIT_RE.test(flat)) {
+        return true
+      }
     }
   }
   return false

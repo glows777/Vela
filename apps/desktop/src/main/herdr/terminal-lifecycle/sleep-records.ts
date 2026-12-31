@@ -37,6 +37,10 @@ import {
 } from '../parsers/normalize.ts'
 import type { SessionBinding } from '../parsers/types.ts'
 import {
+  normalizeTierLabel,
+  PERMISSION_MODE_LABEL,
+} from '../permission-inspect.ts'
+import {
   ensurePersistedSessionIdentity,
   formatVelaSessionLabel,
   type ResolvedSessionIdentity,
@@ -73,6 +77,7 @@ export type StoredSleepRecord = {
   spaceId?: string
   title: string | null
   pinned?: boolean
+  permissionMode?: 'ask' | 'bypass'
   sleptAtMs: number
   asleep: boolean
   resting: boolean
@@ -234,6 +239,9 @@ function parseStoredRecord(raw: unknown): StoredSleepRecord | null {
       : {}),
     title: typeof o.title === 'string' && o.title ? o.title : null,
     ...(o.pinned === true ? { pinned: true } : {}),
+    ...(o.permissionMode === 'ask' || o.permissionMode === 'bypass'
+      ? { permissionMode: o.permissionMode }
+      : {}),
     sleptAtMs:
       typeof o.sleptAtMs === 'number' && Number.isFinite(o.sleptAtMs)
         ? o.sleptAtMs
@@ -259,6 +267,9 @@ export function buildSleepDraftRecord(input: {
   const spaceId = resolveExplicitSpaceIdForTerminal(terminal, snapshot, {
     walkParents: false,
   })
+  const permissionMode = normalizeTierLabel(
+    terminal.labels[PERMISSION_MODE_LABEL],
+  )
   return {
     address,
     agent: ref.engine,
@@ -273,6 +284,7 @@ export function buildSleepDraftRecord(input: {
       terminal.title.trim() ||
       null,
     ...(terminal.labels[HERDR_PINNED_LABEL] === '1' ? { pinned: true } : {}),
+    ...(permissionMode ? { permissionMode } : {}),
     sleptAtMs: nowMs,
     asleep: false,
     resting: false,
@@ -288,6 +300,9 @@ export function buildRelaunchLabels(
     'vela.session': formatVelaSessionLabel(rec.agent, rec.sessionId),
     ...(rec.title ? { [HERDR_TITLE_LABEL]: rec.title } : {}),
     ...(rec.pinned ? { [HERDR_PINNED_LABEL]: '1' } : {}),
+    ...(rec.permissionMode
+      ? { [PERMISSION_MODE_LABEL]: rec.permissionMode }
+      : {}),
     ...(rec.agent === 'pi' && safePiPath
       ? { 'pi.session_file': safePiPath }
       : {}),

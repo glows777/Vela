@@ -11,6 +11,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -587,5 +588,62 @@ describe('Remote shadow-git checkpoints (real python3 + git)', () => {
       store.restore(repo, cpFile!.tree, { machine: 'devbox' }),
     ).rejects.toThrow(WorkspaceContainmentError)
     expect(readFileSync(outside, 'utf8')).toBe('OUTSIDE\n')
+  })
+
+  test('remote Python take_snapshot clears stale regular index.lock (>60s), preserves fresh lock, and rejects symlink index.lock', async () => {
+    const remoteHome = makeTempDir('vela-remote-lock-home-')
+    const localBase = makeTempDir('vela-remote-lock-local-')
+    const repo = createGitRepo('vela-remote-lock-repo-')
+    const outsideTarget = join(makeTempDir('vela-remote-lock-out-'), 'keep.txt')
+    writeFileSync(outsideTarget, 'KEEP-REMOTE\n', 'utf8')
+
+    const { machineExec } = createRealPythonMachineExec(remoteHome)
+    const store = new HerdrCheckpointStore({
+      baseDir: localBase,
+      machineExec,
+    })
+
+    const cp1 = await store.snapshot(repo, { force: true, machine: 'devbox' })
+    expect(cp1).not.toBeNull()
+
+    const digest = createHash('sha256')
+      .update(realpathSync(repo))
+      .digest('hex')
+      .slice(0, 20)
+    const lockPath = join(
+      remoteHome,
+      '.vela',
+      'rewind-shadows',
+      digest,
+      'index.lock',
+    )
+
+    // 1. Stale regular index.lock (>60s old) is unlinked cleanly before git add.
+    writeFileSync(lockPath, 'stale-remote', 'utf8')
+    const staleSec = Date.now() / 1000 - 90
+    utimesSync(lockPath, staleSec, staleSec)
+    writeFileSync(join(repo, 'app.ts'), 'const a = 99\n', 'utf8')
+
+    const cp2 = await store.snapshot(repo, { force: true, machine: 'devbox' })
+    expect(cp2).not.toBeNull()
+    expect(cp2!.tree).not.toBe(cp1!.tree)
+    expect(existsSync(lockPath)).toBe(false)
+
+    // 2. Fresh index.lock (<60s old) is NOT removed prematurely.
+    writeFileSync(lockPath, 'fresh-remote', 'utf8')
+    const freshSec = Date.now() / 1000 - 5
+    utimesSync(lockPath, freshSec, freshSec)
+    await expect(
+      store.snapshot(repo, { force: true, machine: 'devbox' }),
+    ).rejects.toThrow(/index\.lock/i)
+    expect(existsSync(lockPath)).toBe(true)
+    rmSync(lockPath, { force: true })
+
+    // 3. Symlink index.lock raises WorkspaceContainmentError and never touches target.
+    symlinkSync(outsideTarget, lockPath)
+    await expect(
+      store.snapshot(repo, { force: true, machine: 'devbox' }),
+    ).rejects.toThrow(WorkspaceContainmentError)
+    expect(readFileSync(outsideTarget, 'utf8')).toBe('KEEP-REMOTE\n')
   })
 })

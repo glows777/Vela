@@ -32,6 +32,7 @@ import {
   runForkFollowUpTurn,
   sideChatFail,
 } from '../../side-chat-io.ts'
+import { isTranscriptFilePath } from '../../transcript-store/addressing.ts'
 import {
   builtinCommand as builtin,
   commandScanSpec,
@@ -400,8 +401,8 @@ export const codexAdapter: HerdrEngineAdapter = {
     return listEngineFileCandidates({
       engine: 'codex',
       depth: 4,
-      localFilter: (name) => name.endsWith('.jsonl'),
-      remoteGlob: '*.jsonl',
+      localFilter: isTranscriptFilePath,
+      remoteGlob: ['*.jsonl', '*.jsonl.zst'],
       driver: codexCapabilityDriver,
       on: ctx.on,
       io: ctx.io,

@@ -8,6 +8,7 @@
 import { createHmac } from 'node:crypto'
 import {
   HerdrNotificationController,
+  type HerdrNotificationControllerOptions,
   type HerdrNotificationPayload,
   isHerdrAppFrontmost,
 } from '../main/herdr/notifications.ts'
@@ -328,6 +329,7 @@ export type BridgeWebhookNotifierOptions = {
   awaitSnoozeCheck?: (address: string) => Promise<boolean>
   isTerminalActiveSubagents?: (address: string) => boolean
   awaitActiveSubagentsCheck?: (address: string) => Promise<boolean>
+  resolvePreview?: HerdrNotificationControllerOptions['resolvePreview']
   env?: Record<string, string | undefined>
   onDeliveryError?: (channel: BridgeNotificationChannel, error: unknown) => void
 }
@@ -362,6 +364,7 @@ export class BridgeWebhookNotifier {
       awaitSnoozeCheck: options.awaitSnoozeCheck,
       isTerminalActiveSubagents: options.isTerminalActiveSubagents,
       awaitActiveSubagentsCheck: options.awaitActiveSubagentsCheck,
+      resolvePreview: options.resolvePreview,
       env: options.env,
     })
   }

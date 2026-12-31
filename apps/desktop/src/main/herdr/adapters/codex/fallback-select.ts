@@ -8,9 +8,10 @@ import { basename, dirname, posix, resolve } from 'node:path'
 import { isExcludedCodexLeftSession } from '../../codex-left-session.ts'
 import { assertUnderAllowedRoot } from '../../parsers/normalize.ts'
 import type { CodexLeftSessionState } from '../../parsers/types.ts'
+import { isZstdTranscriptPath } from '../../transcript-store/addressing.ts'
 
 const CODEX_ROLLOUT_RE =
-  /^rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?\.jsonl$/i
+  /^rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})?\.jsonl(?:\.zst)?$/i
 const CODEX_LOCK_RE =
   /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.lock$/i
 const CODEX_FRESHNESS_GRACE_MS = 60_000
@@ -196,6 +197,17 @@ function resolveForLock(
       path: matching[0]![0],
       sessionId: lock.sessionId,
       lockVerified: true,
+    }
+  }
+  if (matching.length > 1) {
+    const plain = matching.filter(([path]) => !isZstdTranscriptPath(path))
+    if (plain.length === 1) {
+      return {
+        kind: 'rollout',
+        path: plain[0]![0],
+        sessionId: lock.sessionId,
+        lockVerified: true,
+      }
     }
   }
   if (matching.length === 0) {

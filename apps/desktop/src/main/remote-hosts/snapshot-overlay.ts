@@ -201,13 +201,46 @@ export function overlayRemoteProjectSnapshot(
   > = []
   const scheduledSends: Array<readonly [string, HerdrScheduledSend]> = []
 
+  const localRemoteByIdentity = new Map<string, string>()
+  const localRemoteAddrs = new Set<string>()
+  for (const terminal of localSnapshot.terminals) {
+    if (terminal.machine === null) continue
+    localRemoteAddrs.add(terminal.address)
+    const identity = terminal.identity?.trim()
+    if (identity) localRemoteByIdentity.set(identity, terminal.address)
+  }
+
   for (const { hostId, snapshot } of remoteSnapshots) {
     const projectAddrs = new Set<string>()
+    const remoteByAddr = new Map<string, HerdrTerminal>()
     for (const terminal of snapshot.terminals) {
+      remoteByAddr.set(terminal.address, terminal)
       if (!terminal.labels[PROJECT_LABEL_KEY]?.trim()) continue
       projectAddrs.add(terminal.address)
       extraTerminals.push(rewriteRemoteHerdrTerminal(terminal, hostId))
     }
+
+    if (snapshot.sleeping) {
+      for (const [rawAddr, sleepEntry] of Object.entries(snapshot.sleeping)) {
+        if (projectAddrs.has(rawAddr)) continue
+        const remoteTerm = remoteByAddr.get(rawAddr)
+        const remoteIdentity = remoteTerm?.identity?.trim()
+        const matchedLocalAddr =
+          (remoteIdentity
+            ? localRemoteByIdentity.get(remoteIdentity)
+            : undefined) ??
+          (localRemoteAddrs.has(`${hostId}/${rawAddr}`)
+            ? `${hostId}/${rawAddr}`
+            : undefined)
+        if (
+          matchedLocalAddr &&
+          !(matchedLocalAddr in (localSnapshot.sleeping ?? {}))
+        ) {
+          sleeping.push([matchedLocalAddr, sleepEntry])
+        }
+      }
+    }
+
     if (projectAddrs.size === 0) continue
 
     for (const rawAddr of projectAddrs) {
@@ -238,7 +271,7 @@ export function overlayRemoteProjectSnapshot(
     }
   }
 
-  if (extraTerminals.length === 0) return localSnapshot
+  if (extraTerminals.length === 0 && sleeping.length === 0) return localSnapshot
 
   const mergedSessionTitles = mergeKeyedMap(
     localSnapshot.sessionTitles,

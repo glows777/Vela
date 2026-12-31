@@ -6,7 +6,7 @@
  * without errors, and caches CLI / OAuth probes with bounded TTLs.
  */
 
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import {
   closeSync,
   existsSync,
@@ -17,17 +17,20 @@ import {
   readSync,
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import type { UsageQuotaCard, UsageQuotasResponse } from '../../shared/usage.ts'
 import {
   parseAgyUsageOutput,
   parseClaudeOAuthUsagePayload,
+  parseCodexAppServerRateLimits,
   parseCodexRateLimitsFromLines,
+  parseCodexRateLimitsRecordFromLines,
 } from './quotas-parsers.ts'
 
 export {
   parseAgyUsageOutput,
   parseClaudeOAuthUsagePayload,
+  parseCodexAppServerRateLimits,
   parseCodexRateLimitsFromLines,
 }
 
@@ -35,8 +38,9 @@ const AGY_CACHE_TTL_MS = 2 * 60 * 1000
 const AGY_TIMEOUT_MS = 10_000
 const CLAUDE_CACHE_TTL_MS = 5 * 60 * 1000
 const CLAUDE_TIMEOUT_MS = 4_000
+const CODEX_PROBE_TIMEOUT_MS = 5_000
 const CODEX_TAIL_BYTES = 512 * 1024
-const CODEX_MAX_FILES_TO_CHECK = 8
+const CODEX_MAX_FILES_TO_CHECK = 12
 const CLAUDE_OAUTH_USAGE_URL = 'https://api.anthropic.com/api/oauth/usage'
 
 type QuotaExecFileFn = (
@@ -49,6 +53,7 @@ export type UsageQuotasServiceOptions = {
   homeDir?: string
   env?: Record<string, string | undefined>
   execFileFn?: QuotaExecFileFn
+  probeCodexRateLimits?: () => Promise<UsageQuotaCard | null>
   fetchFn?: typeof fetch
   now?: () => number
 }
@@ -75,8 +80,21 @@ function defaultExecFile(
   })
 }
 
-function collectRecentCodexFiles(
+function resolveCodexHomeDir(
   homeDir: string,
+  env: Record<string, string | undefined>,
+): string {
+  const raw = env.CODEX_HOME?.trim()
+  if (!raw) return join(homeDir, '.codex')
+  if (raw === '~') return homeDir
+  if (raw.startsWith('~/') || raw.startsWith('~\\')) {
+    return resolve(join(homeDir, raw.slice(2)))
+  }
+  return resolve(raw)
+}
+
+function collectRecentCodexFiles(
+  codexHomeDir: string,
 ): Array<{ path: string; mtimeMs: number; size: number }> {
   const found: Array<{ path: string; mtimeMs: number; size: number }> = []
   const walk = (dir: string, depth = 0) => {
@@ -102,9 +120,107 @@ function collectRecentCodexFiles(
       }
     }
   }
-  walk(join(homeDir, '.codex', 'sessions'))
+  walk(join(codexHomeDir, 'sessions'))
   found.sort((a, b) => b.mtimeMs - a.mtimeMs)
   return found.slice(0, CODEX_MAX_FILES_TO_CHECK)
+}
+
+function probeCodexAppServerRateLimits(
+  env: Record<string, string | undefined>,
+  now: () => number,
+  timeoutMs = CODEX_PROBE_TIMEOUT_MS,
+): Promise<UsageQuotaCard | null> {
+  return new Promise((resolvePromise) => {
+    let settled = false
+    let sentRead = false
+    let buf = ''
+    let child: ReturnType<typeof spawn>
+    try {
+      const codexBin = 'codex'
+      child = spawn(codexBin, ['app-server'], {
+        env: { ...env } as NodeJS.ProcessEnv,
+        stdio: ['pipe', 'pipe', 'ignore'],
+      })
+    } catch {
+      resolvePromise(null)
+      return
+    }
+
+    const finish = (card: UsageQuotaCard | null) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      try {
+        child.stdin?.end()
+      } catch {
+        // ignore
+      }
+      try {
+        child.kill('SIGTERM')
+      } catch {
+        // ignore
+      }
+      child.unref()
+      resolvePromise(card)
+    }
+
+    const timer = setTimeout(() => finish(null), timeoutMs)
+    timer.unref?.()
+
+    child.on('error', () => finish(null))
+    child.on('exit', () => finish(null))
+    child.stdout?.on('data', (chunk: Buffer | string) => {
+      if (settled) return
+      buf += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+      let nl = buf.indexOf('\n')
+      while (nl >= 0) {
+        const line = buf.slice(0, nl).trim()
+        buf = buf.slice(nl + 1)
+        nl = buf.indexOf('\n')
+        if (!line.startsWith('{')) continue
+        let msg: Record<string, unknown>
+        try {
+          msg = JSON.parse(line) as Record<string, unknown>
+        } catch {
+          continue
+        }
+        if (msg.id === 1 && !sentRead) {
+          if (msg.error) {
+            finish(null)
+            return
+          }
+          sentRead = true
+          try {
+            child.stdin?.write(
+              `${JSON.stringify({ jsonrpc: '2.0', method: 'initialized' })}\n` +
+                `${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'account/rateLimits/read', params: null })}\n`,
+            )
+          } catch {
+            finish(null)
+            return
+          }
+        } else if (msg.id === 2) {
+          finish(
+            msg.error ? null : parseCodexAppServerRateLimits(msg.result, now()),
+          )
+          return
+        }
+      }
+    })
+
+    try {
+      child.stdin?.write(
+        `${JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: { clientInfo: { name: 'vela', version: '1.0.0' } },
+        })}\n`,
+      )
+    } catch {
+      finish(null)
+    }
+  })
 }
 
 function readTailLines(filePath: string, size: number): string[] {
@@ -194,6 +310,7 @@ export class UsageQuotasService {
   private readonly homeDir: string
   private readonly env: Record<string, string | undefined>
   private readonly execFileFn: QuotaExecFileFn
+  private readonly probeCodexRateLimits?: () => Promise<UsageQuotaCard | null>
   private readonly fetchFn: typeof fetch
   private readonly now: () => number
 
@@ -212,6 +329,7 @@ export class UsageQuotasService {
     this.homeDir = options?.homeDir ?? homedir()
     this.env = options?.env ?? process.env
     this.execFileFn = options?.execFileFn ?? defaultExecFile
+    this.probeCodexRateLimits = options?.probeCodexRateLimits
     this.fetchFn = options?.fetchFn ?? fetch
     this.now = options?.now ?? Date.now
   }
@@ -221,7 +339,7 @@ export class UsageQuotasService {
     const fetchedAtMs = Math.trunc(this.now())
     const [agyCard, codexCard, claudeCard] = await Promise.all([
       this.fetchAgyQuota(force),
-      Promise.resolve(this.readCodexQuota()),
+      this.fetchCodexQuota(force),
       this.fetchClaudeQuota(force),
     ])
     const cards: UsageQuotaCard[] = []
@@ -261,20 +379,56 @@ export class UsageQuotasService {
     return run
   }
 
-  private readCodexQuota(): UsageQuotaCard | null {
+  private async fetchCodexQuota(
+    force: boolean,
+  ): Promise<UsageQuotaCard | null> {
+    const codexHomeDir = resolveCodexHomeDir(this.homeDir, this.env)
+    if (force) {
+      if (this.probeCodexRateLimits) {
+        try {
+          const live = await this.probeCodexRateLimits()
+          if (live) return live
+        } catch {
+          // Fall back to local transcript files.
+        }
+      } else if (existsSync(codexHomeDir)) {
+        const live = await probeCodexAppServerRateLimits(
+          { ...this.env, CODEX_HOME: codexHomeDir },
+          this.now,
+        )
+        if (live) return live
+      }
+    }
+    return this.readCodexQuota(codexHomeDir)
+  }
+
+  private readCodexQuota(codexHomeDir: string): UsageQuotaCard | null {
     const nowMs = this.now()
-    for (const file of collectRecentCodexFiles(this.homeDir)) {
+    let best: {
+      card: UsageQuotaCard
+      sortTsMs: number
+      mtimeMs: number
+    } | null = null
+    for (const file of collectRecentCodexFiles(codexHomeDir)) {
       try {
-        const card = parseCodexRateLimitsFromLines(
+        const parsed = parseCodexRateLimitsRecordFromLines(
           readTailLines(file.path, file.size),
           nowMs,
         )
-        if (card) return card
+        if (!parsed) continue
+        const sortTsMs = parsed.recordTimestampMs ?? file.mtimeMs
+        if (
+          !best ||
+          sortTsMs > best.sortTsMs ||
+          (sortTsMs === best.sortTsMs && file.mtimeMs > best.mtimeMs)
+        ) {
+          best = { card: parsed.card, sortTsMs, mtimeMs: file.mtimeMs }
+        }
       } catch {
         // Continue to next recent session file.
       }
     }
-    return null
+    return best?.card ?? null
   }
 
   private async fetchClaudeQuota(

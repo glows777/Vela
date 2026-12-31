@@ -7,6 +7,7 @@ import {
   HERDR_GUI_LAUNCH_LABEL,
   HERDR_PINNED_LABEL,
   HERDR_SEEN_LABEL,
+  HERDR_SLEEPING_LABEL,
   HERDR_TITLE_LABEL,
   type HerdrActiveSubagentsState,
   type HerdrDisconnectedInfo,
@@ -112,6 +113,24 @@ export function isPureShellTerminal(terminal: HerdrTerminal): boolean {
   return true
 }
 
+function isSleepingMarkerLabel(terminal: HerdrTerminal): boolean {
+  const raw = terminal.labels[HERDR_SLEEPING_LABEL]?.trim().toLowerCase()
+  return Boolean(raw && raw !== '0' && raw !== 'false')
+}
+
+function engineFromSessionLabels(terminal: HerdrTerminal): string | null {
+  for (const key of ['vela.session', 'alma.session'] as const) {
+    const raw = terminal.labels[key]?.trim()
+    if (!raw) continue
+    const sep = raw.indexOf(':')
+    if (sep <= 0) continue
+    const norm = normalizeHerdrEngine(raw.slice(0, sep))
+    if (norm && KNOWN_AGENT_ENGINES.has(norm)) return norm
+  }
+  if (terminal.labels['pi.session_file']?.trim()) return 'pi'
+  return null
+}
+
 /**
  * Classifies a Herdr terminal into `'shell'`, `'agent'`, or `'process'`.
  */
@@ -121,13 +140,16 @@ export function classifyTerminalKind(
   disconnectedInfo?: HerdrDisconnectedInfo,
 ): HerdrSidebarTerminalKind {
   if (sleepState || disconnectedInfo) return 'agent'
-  if (isPureShellTerminal(terminal)) return 'shell'
   if (
-    terminal.labels[HERDR_GUI_LAUNCH_LABEL] === '1' ||
+    isSleepingMarkerLabel(terminal) ||
     terminal.labels['vela.session']?.trim() ||
     terminal.labels['alma.session']?.trim() ||
     terminal.labels['pi.session_file']?.trim()
   ) {
+    return 'agent'
+  }
+  if (isPureShellTerminal(terminal)) return 'shell'
+  if (terminal.labels[HERDR_GUI_LAUNCH_LABEL] === '1') {
     return 'agent'
   }
   const candidates = [
@@ -153,14 +175,16 @@ export function engineTagOf(
   if (sleepState) return sleepState.agent
   if (disconnectedInfo) return disconnectedInfo.agent
   const fromStatus = normalizeHerdrEngine(terminal.status?.app)
-  if (fromStatus) return fromStatus
+  if (fromStatus && !SHELL_NAMES.has(fromStatus)) return fromStatus
   const fromEngine = normalizeHerdrEngine(terminal.engine)
-  if (fromEngine && fromEngine !== 'shell') return fromEngine
+  if (fromEngine && !SHELL_NAMES.has(fromEngine)) return fromEngine
   const fromFg = normalizeHerdrEngine(terminal.foreground?.name)
-  if (fromFg) return fromFg
+  if (fromFg && !SHELL_NAMES.has(fromFg)) return fromFg
   const fromArgv = normalizeHerdrEngine(terminal.argv[0])
-  if (fromArgv) return fromArgv
-  return fromEngine ?? 'shell'
+  if (fromArgv && !SHELL_NAMES.has(fromArgv)) return fromArgv
+  const fromLabel = engineFromSessionLabels(terminal)
+  if (fromLabel) return fromLabel
+  return fromStatus ?? fromFg ?? fromArgv ?? fromEngine ?? 'shell'
 }
 
 function stripAgentTitlePrefix(rawTitle: string): string {

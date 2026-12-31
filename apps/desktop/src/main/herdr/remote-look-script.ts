@@ -623,7 +623,7 @@ const REMOTE_LOOK_SH_SCRIPT = [
   'fi',
   'cxdir="$HOME/.codex/sessions"',
   'if [ ! -L "$HOME/.codex" ] && [ -d "$cxdir" ] && [ ! -L "$cxdir" ]; then',
-  `  cx_list=$(cd "$HOME" 2>/dev/null && find .codex/sessions -maxdepth 4 -type f -name "rollout-*.jsonl" 2>/dev/null | head -n ${MAX_INDEX_FILES + 1} || true)`,
+  `  cx_list=$(cd "$HOME" 2>/dev/null && find .codex/sessions -maxdepth 4 -type f \\( -name "rollout-*.jsonl" -o -name "rollout-*.jsonl.zst" \\) 2>/dev/null | head -n ${MAX_INDEX_FILES + 1} || true)`,
   '  if [ -n "$cx_list" ]; then',
   '    printf \'%s\\n\' "$cx_list" | {',
   '      cxcnt=0; cxcomp=1',

@@ -408,6 +408,7 @@ export function parseCodexCatalogModels(jsonText: string): HerdrModelChoice[] {
 
 export type CatalogLookupResult = {
   models: HerdrModelChoice[]
+  activeConfigModel?: string
   error?: string
 }
 

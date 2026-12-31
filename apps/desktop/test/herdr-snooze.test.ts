@@ -1036,45 +1036,147 @@ describe('HerdrSnoozeService scheduling, bounce guard, persistence & wake', () =
     expect(backedOff?.attempt).toBe(2)
     expect(backedOff?.resumeAtMs).toBeGreaterThan(nowMs)
 
-    // 2. resumeSnoozedNow -> working -> <10s quota error MUST re-snooze (transient dismissed never poisons flicker guard).
+    // 2. resumeSnoozedNow & cancelOnManualInput -> working -> <10s quota error MUST re-snooze.
+    const verifyResnoozeOnQuickError = (
+      turn: number,
+      includeWorkingStep: boolean,
+    ) => {
+      if (includeWorkingStep) {
+        nowMs += 500
+        fake.setTerminals([
+          makeTerminal('t-wake', {
+            engine: 'agy',
+            turn,
+            status: { state: 'working', app: 'antigravity' },
+            status_ms: nowMs,
+          }),
+        ])
+        svc.observeSnapshot(fake.getSnapshot())
+      }
+      nowMs += 2_000
+      fake.setTerminals([
+        makeTerminal('t-wake', {
+          engine: 'agy',
+          turn,
+          status: { state: 'error', app: 'antigravity', msg },
+          status_ms: nowMs,
+        }),
+      ])
+      svc.observeSnapshot(fake.getSnapshot())
+      expect(svc.isSnoozed('t-wake')).toBe(true)
+    }
+
     expect(await svc.resumeSnoozedNow('t-wake')).toBe(true)
     expect(svc.isSnoozed('t-wake')).toBe(false)
-    nowMs += 2_000
-    fake.setTerminals([
-      makeTerminal('t-wake', {
-        engine: 'agy',
-        turn: 11,
-        status: { state: 'error', app: 'antigravity', msg },
-        status_ms: nowMs,
-      }),
-    ])
-    svc.observeSnapshot(fake.getSnapshot())
-    expect(svc.isSnoozed('t-wake')).toBe(true)
+    verifyResnoozeOnQuickError(11, false)
 
-    // 3. cancelOnManualInput -> working -> <10s quota error MUST also re-snooze cleanly.
     svc.cancelOnManualInput('t-wake')
-    nowMs += 500
-    fake.setTerminals([
-      makeTerminal('t-wake', {
-        engine: 'agy',
-        turn: 12,
-        status: { state: 'working', app: 'antigravity' },
-        status_ms: nowMs,
-      }),
-    ])
-    svc.observeSnapshot(fake.getSnapshot())
-    nowMs += 2_000
-    fake.setTerminals([
-      makeTerminal('t-wake', {
-        engine: 'agy',
-        turn: 12,
-        status: { state: 'error', app: 'antigravity', msg },
-        status_ms: nowMs,
-      }),
-    ])
-    svc.observeSnapshot(fake.getSnapshot())
-    expect(svc.isSnoozed('t-wake')).toBe(true)
+    verifyResnoozeOnQuickError(12, true)
 
+    svc.dispose()
+  })
+
+  test('auto-clears snooze when a snoozed terminal enters a real non-rate-limit blocked approval and restores notifications', async () => {
+    const dir = makeTempDir()
+    let nowMs = Date.UTC(2026, 11, 29, 10, 0, 0)
+    const term = makeTerminal('t-approval', {
+      engine: 'claude',
+      turn: 3,
+      status: { state: 'idle', app: 'claude-code' },
+      status_ms: nowMs,
+    })
+    const fake = makeFakeClient([term])
+    const presented: Array<{ address: string; state: string }> = []
+    let notifyCtrl!: HerdrNotificationController
+    const baseSetSnoozed = fake.client.setSnoozed
+    fake.client.setSnoozed = (next) => {
+      baseSetSnoozed(next)
+      notifyCtrl?.observeSnapshot(fake.getSnapshot())
+    }
+
+    const svc = new HerdrSnoozeService({
+      client: fake.client,
+      userDataDir: dir,
+      now: () => nowMs,
+    })
+    notifyCtrl = new HerdrNotificationController({
+      present: (payload) => {
+        presented.push({ address: payload.address, state: payload.state })
+        return undefined
+      },
+      onNavigateTerminal: () => {},
+      isWindowFocused: () => false,
+      isDedupEnabled: () => false,
+      isTerminalSnoozed: (address) => svc.isSnoozed(address),
+      awaitSnoozeCheck: (address) => svc.awaitPendingEvaluation(address),
+    })
+
+    // Seed baseline snapshot and snooze the terminal.
+    notifyCtrl.observeSnapshot(fake.getSnapshot())
+    svc.observeSnapshot(fake.getSnapshot())
+    svc.snoozeTerminal({ terminal: 't-approval', untilMs: nowMs + 15 * 60_000 })
+    expect(svc.isSnoozed('t-approval')).toBe(true)
+
+    // 1. Entering a Claude rate-limit menu keeps snooze armed.
+    nowMs += 5_000
+    fake.screens.set(
+      't-approval',
+      [
+        'What do you want to do?',
+        "You've hit your limit · resets 5pm (Asia/Shanghai)",
+        '❯ 1. Stop and wait for limit to reset',
+        '  2. Switch to extra usage',
+      ].join('\n'),
+    )
+    fake.setTerminals([
+      makeTerminal('t-approval', {
+        engine: 'claude',
+        turn: 3,
+        status: { state: 'blocked', kind: 'question', app: 'claude-code' },
+        status_ms: nowMs,
+      }),
+    ])
+    svc.observeSnapshot(fake.getSnapshot())
+    notifyCtrl.observeSnapshot(fake.getSnapshot())
+    await svc.awaitPendingEvaluation('t-approval')
+    expect(svc.isSnoozed('t-approval')).toBe(true)
+    expect(presented).toHaveLength(0)
+
+    // 2. Entering a real non-rate-limit blocked approval clears snooze and restores notifications!
+    nowMs += 5_000
+    fake.screens.set(
+      't-approval',
+      [
+        'Bash command',
+        '  git push origin main',
+        'Do you want to proceed?',
+        '❯ 1. Yes',
+        '  2. No',
+      ].join('\n'),
+    )
+    fake.setTerminals([
+      makeTerminal('t-approval', {
+        engine: 'claude',
+        turn: 4,
+        status: {
+          state: 'blocked',
+          kind: 'permission',
+          app: 'claude-code',
+          msg: 'Allow Bash?',
+        },
+        status_ms: nowMs,
+      }),
+    ])
+    svc.observeSnapshot(fake.getSnapshot())
+    notifyCtrl.observeSnapshot(fake.getSnapshot())
+    await svc.awaitPendingEvaluation('t-approval')
+    await new Promise((r) => setTimeout(r, 20))
+
+    expect(svc.isSnoozed('t-approval')).toBe(false)
+    expect(fake.getSnapshot().snoozed?.['t-approval']).toBeUndefined()
+    expect(presented).toEqual([{ address: 't-approval', state: 'blocked' }])
+
+    notifyCtrl.dispose()
     svc.dispose()
   })
 })

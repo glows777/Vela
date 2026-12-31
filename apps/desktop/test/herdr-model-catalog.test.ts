@@ -9,6 +9,7 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { executeEffortChange } from '../src/main/herdr/model-apply.ts'
 import {
   CATALOG_MISS_TTL_MS,
   CATALOG_SUCCESS_TTL_MS,
@@ -21,7 +22,17 @@ import {
   parsePiModels,
   sortEfforts,
 } from '../src/main/herdr/model-catalog.ts'
-import type { HerdrExecOptions, HerdrExecResult } from '../src/shared/herdr.ts'
+import {
+  assembleHerdrModelState,
+  resolveCodexModelId,
+} from '../src/main/herdr/model-match.ts'
+import type {
+  HerdrExecOptions,
+  HerdrExecResult,
+  HerdrModelChoice,
+  HerdrTerminal,
+} from '../src/shared/herdr.ts'
+import { makeTerminal } from './support/fixtures.ts'
 
 function makeExecResult(
   overrides: Partial<HerdrExecResult> = {},
@@ -907,6 +918,149 @@ describe('HerdrModelCatalog', () => {
       const res3 = await catalog.get('gpu-box', 'codex', true)
       expect(res3.models).toEqual([])
       expect(res3.error).toContain('not found on remote host')
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('matches short Codex slugs to gateway-prefixed catalog entries (preferring active config model) so reasoning effort switching works behind gateways', async () => {
+    const singleGateway: HerdrModelChoice[] = [
+      {
+        id: 'gate/gpt-5.4',
+        label: 'gate/gpt-5.4',
+        efforts: ['low', 'medium', 'high', 'xhigh'],
+      },
+    ]
+    expect(resolveCodexModelId('gpt-5.4', singleGateway)).toBe('gate/gpt-5.4')
+    expect(resolveCodexModelId('GPT-5.4', singleGateway)).toBe('gate/gpt-5.4')
+
+    const multiGateway: HerdrModelChoice[] = [
+      {
+        id: 'gate-a/gpt-5.4',
+        label: 'gate-a/gpt-5.4',
+        efforts: ['low', 'medium', 'high'],
+      },
+      {
+        id: 'gate-b/gpt-5.4',
+        label: 'gate-b/gpt-5.4',
+        efforts: ['low', 'medium', 'high', 'xhigh'],
+      },
+    ]
+    // Ambiguous without preferred config model leaves short slug untouched.
+    expect(resolveCodexModelId('gpt-5.4', multiGateway)).toBe('gpt-5.4')
+
+    const root = mkdtempSync(join(tmpdir(), 'vela-codex-gw-'))
+    try {
+      const codexDir = join(root, '.codex')
+      mkdirSync(codexDir, { recursive: true })
+      writeFileSync(
+        join(codexDir, 'config.toml'),
+        ['profile = "gw"', '[profiles.gw]', 'model = "gate-b/gpt-5.4"'].join(
+          '\n',
+        ),
+      )
+      writeFileSync(
+        join(codexDir, 'models_cache.json'),
+        JSON.stringify({
+          models: [
+            {
+              slug: 'gate-a/gpt-5.4',
+              display_name: 'gate-a/gpt-5.4',
+              visibility: 'list',
+              supported_reasoning_levels: [{ effort: 'medium' }],
+            },
+            {
+              slug: 'gate-b/gpt-5.4',
+              display_name: 'gate-b/gpt-5.4',
+              visibility: 'list',
+              supported_reasoning_levels: [
+                { effort: 'medium' },
+                { effort: 'xhigh' },
+              ],
+            },
+          ],
+        }),
+      )
+      const catalog = new HerdrModelCatalog({
+        client: { machineExec: async () => makeExecResult() },
+        localHomeDir: root,
+        localEnv: {},
+      })
+      const lookup = await catalog.get(null, 'codex')
+      const term = makeTerminal({
+        address: 't-codex-gw',
+        engine: 'codex',
+        argv: ['codex'],
+        status: { state: 'idle', app: 'codex' },
+      }) as HerdrTerminal
+      const state = assembleHerdrModelState({
+        terminal: term,
+        via: 'codex',
+        models: lookup.models,
+        parsed: {
+          model: 'gpt-5.4',
+          modelLabel: 'gpt-5.4',
+          effort: 'medium',
+          mode: 'default',
+        },
+        meta: null,
+        activeConfigModel: lookup.activeConfigModel,
+      })
+      expect(state.current.model).toBe('gate-b/gpt-5.4')
+      expect(state.efforts).toEqual(['medium', 'xhigh'])
+
+      // executeEffortChange resolves short slug to gateway-prefixed slug before issuing /model.
+      const sentCommands: string[] = []
+      const res = await executeEffortChange(
+        {
+          client: {
+            get: async () => term,
+            keys: async () => ({ turn: 1, status: 'idle' }),
+          },
+          isDisposed: () => false,
+          disposedResult: { ok: false, code: 'failed', message: 'disposed' },
+          pollIntervalMs: 1,
+          confirmTimeoutMs: 50,
+          modeStepDelayMs: 1,
+          modeStepPollMs: 10,
+          sleep: async () => {},
+          now: () => 1_000,
+          safeReadScreen: async () =>
+            'Model changed to gate/gpt-5.4 (high)\n› \ngpt-5.4 high · 100% left',
+          safeReadTranscriptMeta: async () => null,
+          buildState: async (_t, _v, opts) => ({
+            ...state,
+            models: singleGateway,
+            current: {
+              ...state.current,
+              model: 'gate/gpt-5.4',
+              ...opts?.overrideCurrent,
+            },
+          }),
+          sendSlashCommand: async (_addr, cmd) => {
+            sentCommands.push(cmd)
+            return null
+          },
+          verifyLiveAndSafeScreen: async () => ({
+            ok: true,
+            live: term,
+            via: 'codex',
+            screen: '› \ngpt-5.4 medium · 100% left',
+          }),
+        },
+        term,
+        'codex',
+        state.binding,
+        'high',
+        '› \ngpt-5.4 medium · 100% left',
+        {
+          ...state,
+          models: singleGateway,
+          current: { model: 'gpt-5.4', effort: 'medium', mode: 'default' },
+        },
+      )
+      expect(res.ok).toBe(true)
+      expect(sentCommands).toEqual(['/model gate/gpt-5.4 --reasoning=high'])
     } finally {
       rmSync(root, { recursive: true, force: true })
     }

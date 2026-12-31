@@ -444,6 +444,30 @@ export async function deliverHardenedPrompt(
     })
   }
 
+  const runCodexTakeover = (screen: string) =>
+    takeOverCodexIfHeldElsewhere(
+      {
+        readScreen: readCurrentScreen,
+        pressR: () => sendControlKey(client, address, terminal, 'r', ['r']),
+        sleep,
+        timeoutMs: options?.codexTakeoverTimeoutMs,
+        pollMs: options?.codexTakeoverPollMs,
+      },
+      screen,
+    )
+
+  const runCodexGoalClose = (screen: string) =>
+    closeCodexGoalPrompt(
+      {
+        readScreen: readCurrentScreen,
+        sendEsc: () =>
+          sendControlKey(client, address, terminal, '\x1b', ['esc']),
+        sleep,
+        pollMs: options?.codexGoalPollMs,
+      },
+      screen,
+    )
+
   // 3. Codex `0.180+` read-only `"open in another app"` takeover + `"Resume paused goal?"` dismiss.
   if (
     !sendOpts?.force &&
@@ -454,27 +478,8 @@ export async function deliverHardenedPrompt(
   ) {
     if (!screenInspected) await readCurrentScreen()
     if (preScreen !== null) {
-      const taken = await takeOverCodexIfHeldElsewhere(
-        {
-          readScreen: readCurrentScreen,
-          pressR: () => sendControlKey(client, address, terminal, 'r', ['r']),
-          sleep,
-          timeoutMs: options?.codexTakeoverTimeoutMs,
-          pollMs: options?.codexTakeoverPollMs,
-        },
-        preScreen,
-      )
-      const goalClosed = await closeCodexGoalPrompt(
-        {
-          readScreen: readCurrentScreen,
-          sendEsc: () =>
-            sendControlKey(client, address, terminal, '\x1b', ['esc']),
-          sleep,
-          pollMs: options?.codexGoalPollMs,
-        },
-        taken.screen,
-      )
-      preScreen = goalClosed.screen
+      const taken = await runCodexTakeover(preScreen)
+      preScreen = (await runCodexGoalClose(taken.screen)).screen
     }
   }
 
@@ -678,21 +683,17 @@ export async function deliverHardenedPrompt(
         recovery = gateFor(blockedScreen, 'blocked_recovery')
       } else if (
         recovery.action === 'dismiss_overlay' &&
+        recovery.overlayKind === 'codex_open_elsewhere' &&
+        (client.attach || client.keys)
+      ) {
+        blockedScreen = (await runCodexTakeover(blockedScreen)).screen
+        recovery = gateFor(blockedScreen, 'blocked_recovery')
+      } else if (
+        recovery.action === 'dismiss_overlay' &&
         recovery.overlayKind === 'codex_goal_prompt' &&
         (client.attach || client.keys)
       ) {
-        blockedScreen = (
-          await closeCodexGoalPrompt(
-            {
-              readScreen: () => safeReadScreenText(client, address),
-              sendEsc: () =>
-                sendControlKey(client, address, terminal, '\x1b', ['esc']),
-              sleep,
-              pollMs: options?.codexGoalPollMs,
-            },
-            blockedScreen,
-          )
-        ).screen
+        blockedScreen = (await runCodexGoalClose(blockedScreen)).screen
         recovery = gateFor(blockedScreen, 'blocked_recovery')
       }
       if (recovery.action === 'allow' && recovery.forceStaleBlocked) {
