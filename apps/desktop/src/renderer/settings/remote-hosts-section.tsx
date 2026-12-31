@@ -95,6 +95,9 @@ export function RemoteHostsSection({
   const [importingMachines, setImportingMachines] = useState<
     ReadonlySet<string>
   >(() => new Set())
+  const [savingHcMachines, setSavingHcMachines] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
   const [hcProbeFailures, setHcProbeFailures] = useState<
     Record<string, HcProbeFailure>
   >({})
@@ -259,16 +262,17 @@ export function RemoteHostsSection({
         setHcProbeFailures((prev) => ({ ...prev, [machine.name]: probe }))
         return
       }
-      const saved = await remoteHostsApi.importFromHc(machine.name, {
-        name: probe.serverName,
-      })
-      if (!mountedRef.current) return
       setHcProbeFailures((prev) => {
         if (!(machine.name in prev)) return prev
         const next = { ...prev }
         delete next[machine.name]
         return next
       })
+      setSavingHcMachines((prev) => addToSet(prev, machine.name))
+      const saved = await remoteHostsApi.importFromHc(machine.name, {
+        name: probe.serverName,
+      })
+      if (!mountedRef.current) return
       setHosts((prev) => upsertHostSummary(prev, saved))
       showFeedback(
         t('settings.remoteHosts.hcImportedFeedback', { name: saved.name }),
@@ -281,6 +285,7 @@ export function RemoteHostsSection({
       importingRef.current.delete(machine.name)
       if (mountedRef.current) {
         setImportingMachines((prev) => removeFromSet(prev, machine.name))
+        setSavingHcMachines((prev) => removeFromSet(prev, machine.name))
       }
     }
   }
@@ -351,6 +356,7 @@ export function RemoteHostsSection({
   }
 
   const handleToggleReauth = (hostId: RemoteHostId) => {
+    if (reauthSubmitting) return
     setReauthError(null)
     setReauthInput('')
     setReauthHostId((current) => (current === hostId ? null : hostId))
@@ -479,12 +485,14 @@ export function RemoteHostsSection({
         {hosts.map((host) => {
           const isReconnecting = reconnectingIds.has(host.id)
           const isReimporting = reimportingIds.has(host.id)
+          const isReauthOpen =
+            reauthHostId === host.id && host.status.state === 'auth_required'
           const hostBusy =
             !canMutate ||
             isReconnecting ||
             isReimporting ||
             removingIds.has(host.id) ||
-            (reauthHostId === host.id && reauthSubmitting)
+            (isReauthOpen && reauthSubmitting)
           return (
             <RemoteHostRow
               key={host.id}
@@ -495,13 +503,10 @@ export function RemoteHostsSection({
               busy={hostBusy}
               reconnecting={isReconnecting}
               reimporting={isReimporting}
-              reauthOpen={
-                reauthHostId === host.id &&
-                host.status.state === 'auth_required'
-              }
-              reauthInput={reauthHostId === host.id ? reauthInput : ''}
-              reauthSubmitting={reauthHostId === host.id && reauthSubmitting}
-              reauthError={reauthHostId === host.id ? reauthError : null}
+              reauthOpen={isReauthOpen}
+              reauthInput={isReauthOpen ? reauthInput : ''}
+              reauthSubmitting={isReauthOpen && reauthSubmitting}
+              reauthError={isReauthOpen ? reauthError : null}
               onReconnect={() => void handleReconnect(host)}
               onReimportFromHc={() => void handleReimportFromHc(host)}
               onToggleReauth={() => handleToggleReauth(host.id)}
@@ -520,6 +525,7 @@ export function RemoteHostsSection({
             key={machine.name}
             machine={machine}
             importing={importingMachines.has(machine.name)}
+            savingCredentials={savingHcMachines.has(machine.name)}
             disabled={!canMutate || importingMachines.has(machine.name)}
             probeFailure={hcProbeFailures[machine.name]}
             copiedId={copiedId}
@@ -639,6 +645,7 @@ export function RemoteHostsSection({
               error={addError}
               submitting={submittingAdd}
               submitLabel={t('settings.remoteHosts.connectButton')}
+              hintTarget="add"
               onCancel={resetAddForm}
             />
           </form>
