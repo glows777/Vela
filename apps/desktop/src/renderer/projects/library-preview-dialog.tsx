@@ -1,9 +1,6 @@
 /**
- * Centered `720px` Library File Preview Dialog:
- * - Reuses Vela's real `<MarkdownArtifactStage />` for Markdown
- * - Reuses Vela's real `<MediaArtifactStage />` (`<PanZoomCanvas />`) for images & SVGs
- * - Reuses Vela's real `<StandardCodeBlock />` for JSON / Code / UTF-8 text
- * - Shows **`Open <Thread> ->`** in the topbar when the file has `sourceThreadId`
+ * Centered `720px` Library File Preview Dialog reusing `<MarkdownArtifactStage />`,
+ * `<MediaArtifactStage />`, and `<StandardCodeBlock />`.
  */
 
 import { ArrowRight, FileText, Sparkles, X } from 'lucide-react'
@@ -21,7 +18,11 @@ import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { useOverlayLayer } from '../ui/overlay-stack.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
-import { useRetainedDialogPresence } from './project-dialog-footer.tsx'
+import {
+  ProjectErrorAlert,
+  ProjectModalShell,
+  useRetainedDialogPresence,
+} from './project-dialog-footer.tsx'
 import { projectStyles } from './project-styles.ts'
 import { projectsE3Styles as styles } from './projects-e3-styles.ts'
 import {
@@ -29,38 +30,41 @@ import {
   readProjectLibraryFile,
 } from './projects-resources-actions.ts'
 
-function inferCodeLanguage(name: string, mimeType?: string): string {
-  const ext = name.split('.').pop()?.toLowerCase() ?? ''
-  if (ext === 'json' || mimeType === 'application/json') return 'json'
-  if (ext === 'ts' || ext === 'tsx') return ext
-  if (ext === 'js' || ext === 'jsx' || ext === 'mjs' || ext === 'cjs')
-    return 'javascript'
-  if (ext === 'py') return 'python'
-  if (ext === 'rs') return 'rust'
-  if (ext === 'go') return 'go'
-  if (ext === 'swift') return 'swift'
-  if (ext === 'sh' || ext === 'zsh' || ext === 'bash') return 'bash'
-  if (ext === 'yml' || ext === 'yaml') return 'yaml'
-  if (ext === 'css') return 'css'
-  if (ext === 'html' || ext === 'htm') return 'html'
-  if (ext === 'sql') return 'sql'
-  if (ext === 'toml') return 'toml'
-  return 'text'
+const CODE_LANG_BY_EXT: Record<string, string> = {
+  json: 'json',
+  ts: 'ts',
+  tsx: 'tsx',
+  js: 'javascript',
+  jsx: 'javascript',
+  mjs: 'javascript',
+  cjs: 'javascript',
+  py: 'python',
+  rs: 'rust',
+  go: 'go',
+  swift: 'swift',
+  sh: 'bash',
+  zsh: 'bash',
+  bash: 'bash',
+  yml: 'yaml',
+  yaml: 'yaml',
+  css: 'css',
+  html: 'html',
+  htm: 'html',
+  sql: 'sql',
+  toml: 'toml',
 }
 
-function formatKindLabel(node: LibraryNode): string {
-  switch (node.fileCategory) {
-    case 'markdown':
-      return 'Markdown'
-    case 'json':
-      return 'JSON'
-    case 'code':
-      return 'Code'
-    case 'image':
-      return 'Image'
-    default:
-      return node.mimeType?.split('/').pop()?.toUpperCase() || 'File'
-  }
+const KIND_LABELS: Record<string, string> = {
+  markdown: 'Markdown',
+  json: 'JSON',
+  code: 'Code',
+  image: 'Image',
+}
+
+function inferCodeLanguage(name: string, mimeType?: string): string {
+  const ext = name.split('.').pop()?.toLowerCase() ?? ''
+  if (mimeType === 'application/json') return 'json'
+  return CODE_LANG_BY_EXT[ext] ?? 'text'
 }
 
 export function LibraryPreviewDialog({
@@ -99,10 +103,9 @@ export function LibraryPreviewDialog({
   })
 
   const nodePath = node?.path ?? null
-  const rawLinkedId = node?.linkedFolderId
   const explicitLinkedId =
-    rawLinkedId && nodePath && !nodePath.startsWith('@linked/')
-      ? rawLinkedId
+    node?.linkedFolderId && nodePath && !nodePath.startsWith('@linked/')
+      ? node.linkedFolderId
       : undefined
   const isLikelyMedia = Boolean(
     node &&
@@ -131,8 +134,8 @@ export function LibraryPreviewDialog({
       ...(isLikelyMedia ? { maxBytes: LIBRARY_MAX_READ_CHUNK_BYTES } : {}),
       ...(explicitLinkedId ? { linkedFolderId: explicitLinkedId } : {}),
     })
-      .then((res) => {
-        if (!cancelled) setLoadedState({ path: nodePath, result: res })
+      .then((result) => {
+        if (!cancelled) setLoadedState({ path: nodePath, result })
       })
       .catch((cause) => {
         if (!cancelled) {
@@ -168,13 +171,11 @@ export function LibraryPreviewDialog({
       (loadingPath === activeNode.path ||
         (open && activeNode.path === nodePath)),
   )
-
   const sourceThreadId = loaded?.sourceThreadId ?? activeNode.sourceThreadId
-  const matchedThread = sourceThreadId
-    ? threads.find((item) => item.id === sourceThreadId)
-    : undefined
   const threadTitle =
-    matchedThread?.title ??
+    (sourceThreadId
+      ? threads.find((item) => item.id === sourceThreadId)?.title
+      : undefined) ??
     loaded?.sourceThreadTitle ??
     activeNode.sourceThreadTitle ??
     sourceThreadId
@@ -209,9 +210,7 @@ export function LibraryPreviewDialog({
         setErrorState({ path: requestPath, message: errorMessage(cause) })
       }
     } finally {
-      if (activePathRef.current === requestPath) {
-        setLoadingMore(false)
-      }
+      if (activePathRef.current === requestPath) setLoadingMore(false)
     }
   }
 
@@ -226,11 +225,15 @@ export function LibraryPreviewDialog({
     activeNode.fileCategory === 'markdown' ||
     loaded?.mimeType === 'text/markdown' ||
     /\.(?:md|markdown)$/i.test(activeNode.name)
-
-  const buildImageSrc = (file: LibraryReadFileResult): string => {
+  const kindLabel =
+    (activeNode.fileCategory && KIND_LABELS[activeNode.fileCategory]) ||
+    activeNode.mimeType?.split('/').pop()?.toUpperCase() ||
+    'File'
+  const buildImageSrc = (file: LibraryReadFileResult) => {
     const mime = file.mimeType || (isSvg ? 'image/svg+xml' : 'image/png')
-    if (file.encoding === 'base64') return `data:${mime};base64,${file.content}`
-    return `data:${mime};charset=utf-8,${encodeURIComponent(file.content)}`
+    return file.encoding === 'base64'
+      ? `data:${mime};base64,${file.content}`
+      : `data:${mime};charset=utf-8,${encodeURIComponent(file.content)}`
   }
 
   const truncatedFooter = loaded?.hasMore ? (
@@ -257,170 +260,150 @@ export function LibraryPreviewDialog({
   ) : null
 
   return (
-    <>
-      <div
-        className={styles.modalBackdrop}
-        data-state={open ? 'open' : 'closed'}
-        data-library-preview-backdrop="true"
-        aria-hidden="true"
-        onClick={open ? onClose : undefined}
-      />
-      <div className={styles.modalStage}>
-        <div
-          ref={contentRef}
-          className={styles.previewDialog}
-          role="dialog"
-          aria-modal="true"
-          aria-hidden={!open || undefined}
-          inert={!open}
-          data-state={open ? 'open' : 'closed'}
-          data-overlay-layer="dialog"
-          aria-label={activeNode.name}
-          data-library-preview-dialog={activeNode.path}
-        >
-          <header className={styles.previewHead}>
-            <div className={styles.previewTitleWrap}>
-              {sourceThreadId ? (
-                <Sparkles
-                  size={15}
-                  className="text-muted flex-none"
-                  aria-hidden="true"
-                />
-              ) : (
-                <FileText
-                  size={15}
-                  className="text-muted flex-none"
-                  aria-hidden="true"
-                />
-              )}
-              <h3 className={styles.previewTitle} title={activeNode.name}>
-                {activeNode.name}
-              </h3>
-              <span className={styles.previewMetaPill}>
-                {formatKindLabel(activeNode)} ·{' '}
-                {formatLibraryBytes(loaded?.totalBytes ?? activeNode.sizeBytes)}
-              </span>
-            </div>
+    <ProjectModalShell
+      open={open}
+      contentRef={contentRef}
+      backdropClassName={styles.modalBackdrop}
+      stageClassName={styles.modalStage}
+      dialogClassName={styles.previewDialog}
+      backdropDataAttr="data-library-preview-backdrop"
+      dialogDataAttrs={{ 'data-library-preview-dialog': activeNode.path }}
+      ariaLabel={activeNode.name}
+      onClose={onClose}
+    >
+      <header className={styles.previewHead}>
+        <div className={styles.previewTitleWrap}>
+          {sourceThreadId ? (
+            <Sparkles
+              size={15}
+              className="text-muted flex-none"
+              aria-hidden="true"
+            />
+          ) : (
+            <FileText
+              size={15}
+              className="text-muted flex-none"
+              aria-hidden="true"
+            />
+          )}
+          <h3 className={styles.previewTitle} title={activeNode.name}>
+            {activeNode.name}
+          </h3>
+          <span className={styles.previewMetaPill}>
+            {kindLabel} ·{' '}
+            {formatLibraryBytes(loaded?.totalBytes ?? activeNode.sizeBytes)}
+          </span>
+        </div>
 
-            <div className="flex items-center gap-1.5 flex-none">
-              {sourceThreadId && threadTitle ? (
+        <div className="flex items-center gap-1.5 flex-none">
+          {sourceThreadId && threadTitle ? (
+            <button
+              type="button"
+              className={projectStyles.btnOutline}
+              data-library-preview-open-thread={sourceThreadId}
+              onClick={() => {
+                onClose()
+                onOpenThread(sourceThreadId)
+              }}
+            >
+              <span>
+                {t('projects.library.previewOpenThread', {
+                  thread: threadTitle,
+                })}
+              </span>
+              <ArrowRight size={12} aria-hidden="true" />
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className={projectStyles.iconBtn}
+            aria-label={t('projects.library.previewCloseAria')}
+            title={t('projects.library.previewCloseAria')}
+            data-library-preview-close="true"
+            onClick={onClose}
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        </div>
+      </header>
+
+      <div className={styles.previewBody}>
+        {loading ? (
+          <div className="flex flex-1 items-center justify-center gap-2 text-[13px] text-muted">
+            <StatusMark state="loading" size={15} />
+            <span>{t('projects.library.previewLoading')}</span>
+          </div>
+        ) : error ? (
+          <ProjectErrorAlert
+            message={error}
+            className="m-5 px-3.5 py-2.5 rounded-[10px] text-[12.5px]"
+          />
+        ) : loaded ? (
+          isImage && !loaded.hasMore ? (
+            <MediaArtifactStage
+              kind={isSvg ? 'svg' : 'image'}
+              src={buildImageSrc(loaded)}
+              title={loaded.name}
+              resolveSvgText={
+                isSvg && loaded.encoding === 'utf8'
+                  ? async () => loaded.content
+                  : undefined
+              }
+              dataAttributes={{ 'data-library-preview-stage': 'media' }}
+            />
+          ) : isImage || loaded.isBinary || loaded.encoding === 'base64' ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
+              <FileText size={28} className="text-subtle" aria-hidden="true" />
+              <p className="m-0 max-w-[420px] text-[13px] text-muted">
+                {t(
+                  onReveal
+                    ? 'projects.library.binaryDesc'
+                    : 'projects.library.binaryDescRemote',
+                  {
+                    mime: loaded.mimeType,
+                    size: formatLibraryBytes(loaded.totalBytes),
+                  },
+                )}
+              </p>
+              {onReveal ? (
                 <button
                   type="button"
                   className={projectStyles.btnOutline}
-                  data-library-preview-open-thread={sourceThreadId}
-                  onClick={() => {
-                    onClose()
-                    onOpenThread(sourceThreadId)
-                  }}
+                  onClick={() => onReveal(activeNode)}
                 >
-                  <span>
-                    {t('projects.library.previewOpenThread', {
-                      thread: threadTitle,
-                    })}
-                  </span>
-                  <ArrowRight size={12} aria-hidden="true" />
+                  {t('projects.library.revealInFinder')}
                 </button>
               ) : null}
-              <button
-                type="button"
-                className={projectStyles.iconBtn}
-                aria-label={t('projects.library.previewCloseAria')}
-                title={t('projects.library.previewCloseAria')}
-                data-library-preview-close="true"
-                onClick={onClose}
-              >
-                <X size={15} aria-hidden="true" />
-              </button>
             </div>
-          </header>
-
-          <div className={styles.previewBody}>
-            {loading ? (
-              <div className="flex flex-1 items-center justify-center gap-2 text-[13px] text-muted">
-                <StatusMark state="loading" size={15} />
-                <span>{t('projects.library.previewLoading')}</span>
-              </div>
-            ) : error ? (
+          ) : isMarkdown ? (
+            <div className="flex flex-1 min-h-0 flex-col">
+              <MarkdownArtifactStage
+                source={loaded.content}
+                title={loaded.name}
+                artifactPath={loaded.path}
+                paddingClassName="px-6 py-5"
+                dataAttributes={{ 'data-library-preview-stage': 'markdown' }}
+              />
+              {truncatedFooter}
+            </div>
+          ) : (
+            <div className="flex flex-1 min-h-0 flex-col">
               <div
-                className="m-5 px-3.5 py-2.5 rounded-[10px] border border-need-ring bg-need-soft text-accent-ink text-[12.5px]"
-                role="alert"
+                className="flex-1 min-h-0 overflow-y-auto p-5"
+                data-library-preview-stage="code"
               >
-                {error}
+                <StandardCodeBlock
+                  language={inferCodeLanguage(loaded.name, loaded.mimeType)}
+                  source={loaded.content}
+                >
+                  <code>{loaded.content}</code>
+                </StandardCodeBlock>
               </div>
-            ) : loaded ? (
-              isImage && !loaded.hasMore ? (
-                <MediaArtifactStage
-                  kind={isSvg ? 'svg' : 'image'}
-                  src={buildImageSrc(loaded)}
-                  title={loaded.name}
-                  resolveSvgText={
-                    isSvg && loaded.encoding === 'utf8'
-                      ? async () => loaded.content
-                      : undefined
-                  }
-                  dataAttributes={{ 'data-library-preview-stage': 'media' }}
-                />
-              ) : isImage || loaded.isBinary || loaded.encoding === 'base64' ? (
-                <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center">
-                  <FileText
-                    size={28}
-                    className="text-subtle"
-                    aria-hidden="true"
-                  />
-                  <p className="m-0 max-w-[420px] text-[13px] text-muted">
-                    {t(
-                      onReveal
-                        ? 'projects.library.binaryDesc'
-                        : 'projects.library.binaryDescRemote',
-                      {
-                        mime: loaded.mimeType,
-                        size: formatLibraryBytes(loaded.totalBytes),
-                      },
-                    )}
-                  </p>
-                  {onReveal ? (
-                    <button
-                      type="button"
-                      className={projectStyles.btnOutline}
-                      onClick={() => onReveal(activeNode)}
-                    >
-                      {t('projects.library.revealInFinder')}
-                    </button>
-                  ) : null}
-                </div>
-              ) : isMarkdown ? (
-                <div className="flex flex-1 min-h-0 flex-col">
-                  <MarkdownArtifactStage
-                    source={loaded.content}
-                    title={loaded.name}
-                    artifactPath={loaded.path}
-                    paddingClassName="px-6 py-5"
-                    dataAttributes={{
-                      'data-library-preview-stage': 'markdown',
-                    }}
-                  />
-                  {truncatedFooter}
-                </div>
-              ) : (
-                <div className="flex flex-1 min-h-0 flex-col">
-                  <div
-                    className="flex-1 min-h-0 overflow-y-auto p-5"
-                    data-library-preview-stage="code"
-                  >
-                    <StandardCodeBlock
-                      language={inferCodeLanguage(loaded.name, loaded.mimeType)}
-                      source={loaded.content}
-                    >
-                      <code>{loaded.content}</code>
-                    </StandardCodeBlock>
-                  </div>
-                  {truncatedFooter}
-                </div>
-              )
-            ) : null}
-          </div>
-        </div>
+              {truncatedFooter}
+            </div>
+          )
+        ) : null}
       </div>
-    </>
+    </ProjectModalShell>
   )
 }

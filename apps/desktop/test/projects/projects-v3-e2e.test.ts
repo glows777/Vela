@@ -527,33 +527,40 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
     await decisions.locator('[data-decision-p2p="p2p-v3-1"]').waitFor()
     await decisions.locator('[data-decision-waiting-thread="th-1"]').waitFor()
 
-    // Verify default 1280x800 viewport geometry, ResizeObserver auto-pinning (unclipped footer + zero spurious Jump button), and zero horizontal overflow
+    // Verify default 1280x800 viewport geometry, shared <Conversation> auto-pinning (unclipped footer + zero spurious Jump button), and zero horizontal overflow
     await waitUntil(
       () =>
         page.evaluate(() => {
           const stream = document.querySelector<HTMLElement>(
             '[data-project-message-stream="vela-core:channel"]',
           )
+          const scroller = stream?.querySelector<HTMLElement>(
+            '[data-conversation-scroll="true"]',
+          )
           const btn = document.querySelector<HTMLElement>(
             '[data-proposal-start-all="prop-v3-1"]',
           )
-          const jump = document.querySelector(
-            '[data-project-jump-latest="true"]',
+          const jump = stream?.querySelector(
+            '[data-project-jump-latest="true"], button[aria-label*="bottom"], button[aria-label*="latest"], button[aria-label*="底部"]',
           )
-          if (!stream || !btn) return false
-          const streamRect = stream.getBoundingClientRect()
+          if (!stream || !scroller || !btn) return false
+          const streamRect = scroller.getBoundingClientRect()
           const btnRect = btn.getBoundingClientRect()
           return (
-            stream.scrollHeight - stream.scrollTop - stream.clientHeight <= 2 &&
+            stream.querySelector('[data-following="true"]') !== null &&
+            scroller.scrollHeight -
+              scroller.scrollTop -
+              scroller.clientHeight <=
+              2 &&
             btnRect.bottom <= streamRect.bottom + 2 &&
             jump === null
           )
         }),
-      'ProjectMessageStream ResizeObserver pinned to bottom with unclipped Proposal footer and zero Jump overlap',
+      'ProjectMessageStream <Conversation> pinned to bottom with unclipped Proposal footer and zero Jump overlap',
     )
     const overflowCheck = await page.evaluate(() => {
       const main = document.querySelector<HTMLElement>(
-        '[data-project-message-stream="vela-core:channel"]',
+        '[data-project-message-stream="vela-core:channel"] [data-conversation-scroll="true"]',
       )
       const overviewEl = document.querySelector<HTMLElement>(
         '[data-project-overview="true"]',

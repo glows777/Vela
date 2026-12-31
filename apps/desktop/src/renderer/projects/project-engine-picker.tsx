@@ -1,8 +1,7 @@
 /**
  * Right-aligned `248px`-track 5-engine / Model / Effort picker for
- * `Project Settings › General`, reusing Vela's `HerdrModelList`,
- * `ThinkingSlider`, `AgentIcon`, and native top-layer `<dialog popover="auto">`
- * with CSS Anchor Positioning so popovers never clip inside scrolling modals.
+ * `Project Settings › General`, reusing `HerdrModelList`, `ThinkingSlider`,
+ * `AgentIcon`, and native top-layer `<dialog popover="auto">`.
  */
 
 import { ChevronDown, ChevronsUpDown } from 'lucide-react'
@@ -33,14 +32,7 @@ import { filterHerdrModels } from '../herdr/use-herdr-model.ts'
 import { useI18n } from '../i18n.tsx'
 import { Select } from '../ui/select.tsx'
 import { vela } from '../vela.ts'
-
-const PROJECT_ENGINES: readonly ProjectEngineId[] = [
-  'claude',
-  'codex',
-  'agy',
-  'pi',
-  'vela',
-]
+import { PROJECT_ENGINE_IDS } from './project-dialog-footer.tsx'
 
 const DEFAULT_EFFORTS: readonly string[] = ['low', 'medium', 'high', 'max']
 
@@ -79,16 +71,16 @@ export function ProjectEngineModelPicker({
     setCustomModel(value.model ?? '')
   }, [value.model])
 
-  const matchingLiveAddress = useMemo(() => {
-    const terms = herdrSnapshot?.terminals ?? []
-    const match = terms.find(
-      (term) =>
-        term.state === 'live' &&
-        (term.engine === value.engine ||
-          term.status?.app?.startsWith(value.engine)),
-    )
-    return match?.address ?? null
-  }, [herdrSnapshot?.terminals, value.engine])
+  const matchingLiveAddress = useMemo(
+    () =>
+      (herdrSnapshot?.terminals ?? []).find(
+        (term) =>
+          term.state === 'live' &&
+          (term.engine === value.engine ||
+            term.status?.app?.startsWith(value.engine)),
+      )?.address ?? null,
+    [herdrSnapshot?.terminals, value.engine],
+  )
 
   useEffect(() => {
     if (!open) return
@@ -96,8 +88,7 @@ export function ProjectEngineModelPicker({
     setLoading(true)
     setQuery('')
     setActiveIndex(-1)
-
-    const loadCatalog = async (): Promise<HerdrModelChoice[]> => {
+    void (async (): Promise<HerdrModelChoice[]> => {
       if (value.engine === 'vela' && vela?.modelsConfig?.listVelaModels) {
         const list = await vela.modelsConfig.listVelaModels().catch(() => [])
         if (list.length > 0) return list
@@ -110,9 +101,7 @@ export function ProjectEngineModelPicker({
         if (ctrl?.models?.length) return ctrl.models
       }
       return []
-    }
-
-    void loadCatalog()
+    })()
       .then((list) => {
         if (!cancelled) setModels(list)
       })
@@ -130,31 +119,28 @@ export function ProjectEngineModelPicker({
   )
   const hasSearch = models.length > 6
   const selectedChoice = models.find((m) => m.id === value.model)
-  const availableEfforts =
-    selectedChoice?.efforts && selectedChoice.efforts.length > 0
-      ? selectedChoice.efforts
-      : DEFAULT_EFFORTS
+  const availableEfforts = selectedChoice?.efforts?.length
+    ? selectedChoice.efforts
+    : DEFAULT_EFFORTS
 
   const closePopover = () => {
-    const dialog = popRef.current
-    if (dialog?.matches(':popover-open')) dialog.hidePopover()
+    if (popRef.current?.matches(':popover-open')) popRef.current.hidePopover()
   }
 
-  const commitModel = (modelId: string | undefined) => {
-    const clean = modelId?.trim() || undefined
+  const commitTarget = (patch: {
+    model?: string | undefined
+    effort?: string | undefined
+  }) => {
+    const model =
+      'model' in patch ? patch.model?.trim() || undefined : value.model
+    const effort =
+      'effort' in patch
+        ? patch.effort?.trim().toLowerCase() || undefined
+        : value.effort
     onChange({
       engine: value.engine,
-      ...(clean ? { model: clean } : {}),
-      ...(value.effort ? { effort: value.effort } : {}),
-    })
-  }
-
-  const commitEffort = (effort: string | undefined) => {
-    const clean = effort?.trim().toLowerCase() || undefined
-    onChange({
-      engine: value.engine,
-      ...(value.model ? { model: value.model } : {}),
-      ...(clean ? { effort: clean } : {}),
+      ...(model ? { model } : {}),
+      ...(effort ? { effort } : {}),
     })
   }
 
@@ -171,7 +157,7 @@ export function ProjectEngineModelPicker({
       listEl: listRef.current,
       onActiveIndexChange: setActiveIndex,
       onSelect: (id) => {
-        commitModel(id)
+        commitTarget({ model: id })
         closePopover()
       },
     })
@@ -193,7 +179,7 @@ export function ProjectEngineModelPicker({
           label={t('projects.settings.engineAria')}
           value={value.engine}
           disabled={disabled}
-          options={PROJECT_ENGINES.map((id) => ({
+          options={PROJECT_ENGINE_IDS.map((id) => ({
             value: id,
             label: agentDisplayName(id),
             icon: <AgentIcon engine={id} size={13} />,
@@ -251,9 +237,7 @@ export function ProjectEngineModelPicker({
             setQuery('')
             setActiveIndex(-1)
           }}
-          onToggle={(event) => {
-            setOpen(event.newState === 'open')
-          }}
+          onToggle={(event) => setOpen(event.newState === 'open')}
         >
           {loading ? (
             <div className="py-2 text-[12px] text-subtle">
@@ -275,7 +259,7 @@ export function ProjectEngineModelPicker({
               searchRef={searchRef}
               listRef={listRef}
               onSelect={(modelId) => {
-                commitModel(modelId)
+                commitTarget({ model: modelId })
                 closePopover()
               }}
             />
@@ -293,13 +277,13 @@ export function ProjectEngineModelPicker({
                 onChange={(e) => setCustomModel(e.target.value)}
                 onBlur={() => {
                   if ((customModel.trim() || undefined) !== value.model) {
-                    commitModel(customModel)
+                    commitTarget({ model: customModel })
                   }
                 }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') {
                     e.preventDefault()
-                    commitModel(customModel)
+                    commitTarget({ model: customModel })
                     closePopover()
                   }
                 }}
@@ -312,7 +296,7 @@ export function ProjectEngineModelPicker({
               levels={availableEfforts}
               value={value.effort}
               disabled={Boolean(disabled)}
-              onChange={(level) => commitEffort(level)}
+              onChange={(effort) => commitTarget({ effort })}
             />
           </div>
         </dialog>

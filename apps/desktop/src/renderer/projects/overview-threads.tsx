@@ -143,36 +143,34 @@ function resolveThreadStepText(
   return thread.branch || t('projects.threads.stepDone')
 }
 
-export function OverviewThreadsTab({
-  threads,
-  terminalsByAddress,
-  herdrContext,
-  todosByThreadId,
-  worktreeMetaById,
-  pendingProposals = [],
-  pendingP2PApprovals = [],
-  projectNameBySlug,
-  searchOpen,
-  searchQuery,
-  onSearchQueryChange,
-  onOpenThread,
-  onCleanupWorktree,
-  onStartProposalItem,
-  onDismissProposalItem,
-  onStartAllProposal,
-  onResolveP2P,
-}: OverviewDecisionProps & {
-  threads: readonly ProjectThreadRef[]
-  terminalsByAddress: ReadonlyMap<string, HerdrTerminal>
-  herdrContext?: ProjectHerdrStatusContext
-  todosByThreadId: Readonly<Record<string, ProjectThreadTodoSummary | null>>
-  worktreeMetaById: ReadonlyMap<string, ProjectThreadWorktreeMeta>
-  searchOpen: boolean
-  searchQuery: string
-  onSearchQueryChange: (next: string) => void
-  onOpenThread: (threadId: string) => void
-  onCleanupWorktree?: (thread: ProjectThreadRef) => void
-}) {
+export function OverviewThreadsTab(
+  props: OverviewDecisionProps & {
+    threads: readonly ProjectThreadRef[]
+    terminalsByAddress: ReadonlyMap<string, HerdrTerminal>
+    herdrContext?: ProjectHerdrStatusContext
+    todosByThreadId: Readonly<Record<string, ProjectThreadTodoSummary | null>>
+    worktreeMetaById: ReadonlyMap<string, ProjectThreadWorktreeMeta>
+    searchOpen: boolean
+    searchQuery: string
+    onSearchQueryChange: (next: string) => void
+    onOpenThread: (threadId: string) => void
+    onCleanupWorktree?: (thread: ProjectThreadRef) => void
+  },
+) {
+  const {
+    threads,
+    terminalsByAddress,
+    herdrContext,
+    todosByThreadId,
+    worktreeMetaById,
+    searchOpen,
+    searchQuery,
+    onSearchQueryChange,
+    onOpenThread,
+    onCleanupWorktree,
+    ...decisionProps
+  } = props
+  const { pendingProposals = [], pendingP2PApprovals = [] } = decisionProps
   const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
   const [sortMode, setSortMode] = useState<ThreadsSortMode>('priority')
@@ -226,46 +224,29 @@ export function OverviewThreadsTab({
         return b.thread.updatedAt - a.thread.updatedAt
       })
 
-    return {
-      waiting_human: entries.filter(
-        (e) => e.effectiveStatus === 'waiting_human',
-      ),
-      working: entries.filter((e) => e.effectiveStatus === 'working'),
-      ready_for_review: entries.filter(
-        (e) => e.effectiveStatus === 'ready_for_review',
-      ),
-      done: entries.filter((e) => e.effectiveStatus === 'done'),
+    const buckets: Record<ProjectThreadStatus, typeof entries> = {
+      waiting_human: [],
+      working: [],
+      ready_for_review: [],
+      done: [],
     }
+    for (const entry of entries) buckets[entry.effectiveStatus].push(entry)
+    return buckets
   }, [threads, terminalsByAddress, herdrContext, searchQuery, sortMode, t])
 
-  const groups: ReadonlyArray<{
-    status: ProjectThreadStatus
-    label: string
-    items: (typeof grouped)[ProjectThreadStatus]
-    waitingTone?: boolean
-  }> = [
-    {
-      status: 'waiting_human',
-      label: t('projects.threads.groupWaiting'),
-      items: grouped.waiting_human,
-      waitingTone: true,
-    },
-    {
-      status: 'working',
-      label: t('projects.threads.groupWorking'),
-      items: grouped.working,
-    },
-    {
-      status: 'ready_for_review',
-      label: t('projects.threads.groupReady'),
-      items: grouped.ready_for_review,
-    },
-    {
-      status: 'done',
-      label: t('projects.threads.groupDone'),
-      items: grouped.done,
-    },
-  ]
+  const groups = (
+    [
+      ['waiting_human', t('projects.threads.groupWaiting'), true],
+      ['working', t('projects.threads.groupWorking'), false],
+      ['ready_for_review', t('projects.threads.groupReady'), false],
+      ['done', t('projects.threads.groupDone'), false],
+    ] as const
+  ).map(([status, label, waitingTone]) => ({
+    status,
+    label,
+    items: grouped[status],
+    waitingTone,
+  }))
 
   const totalMatches =
     grouped.waiting_human.length +
@@ -323,18 +304,12 @@ export function OverviewThreadsTab({
       </div>
 
       <OverviewPendingDecisions
-        pendingProposals={pendingProposals}
-        pendingP2PApprovals={pendingP2PApprovals}
+        {...decisionProps}
         waitingThreads={grouped.waiting_human.map(({ thread, step }) => ({
           thread,
           step,
         }))}
-        projectNameBySlug={projectNameBySlug}
         onOpenThread={onOpenThread}
-        onStartProposalItem={onStartProposalItem}
-        onDismissProposalItem={onDismissProposalItem}
-        onStartAllProposal={onStartAllProposal}
-        onResolveP2P={onResolveP2P}
       />
 
       {totalMatches === 0 && !hasPendingDecisions ? (

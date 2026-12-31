@@ -25,20 +25,13 @@ import { Select } from '../ui/select.tsx'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { vela } from '../vela.ts'
 import {
+  PROJECT_ENGINE_IDS,
   ProjectFormDialogFooter,
   useProjectDialogAsync,
 } from './project-dialog-footer.tsx'
 import { ProjectForwardedTurn } from './project-forwarded-turn.tsx'
 import { sendP2PMessage, spawnProjectThread } from './projects-actions.ts'
 import { projectRecordKey } from './projects-store.ts'
-
-const ENGINES: readonly ProjectEngineId[] = [
-  'claude',
-  'codex',
-  'agy',
-  'pi',
-  'vela',
-]
 
 export function NewThreadDialog({
   open,
@@ -125,7 +118,7 @@ export function NewThreadDialog({
               id="proj-thread-engine"
               label={t('projects.newThread.engineLabel')}
               value={engine}
-              options={ENGINES.map((id) => ({
+              options={PROJECT_ENGINE_IDS.map((id) => ({
                 value: id,
                 label: agentDisplayName(id),
               }))}

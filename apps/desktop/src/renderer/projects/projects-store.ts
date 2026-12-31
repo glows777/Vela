@@ -1,10 +1,7 @@
 /**
  * Multi-host client store for Vela Projects (`window.vela.projects`),
  * keyed by composite `ProjectKey` (`<slug>` for local, `@<hostId>/<slug>` for
- * remote hosts). Bridges live `PROJECTS_EVENT` broadcasts, remote host
- * reconnect auto-refresh / offline read-only cache retention, per-host refresh
- * generation coordination, host-scoped refresh error surfacing, and effective
- * thread status derivation into React via `useSyncExternalStore`.
+ * remote hosts).
  */
 
 import type {
@@ -27,10 +24,10 @@ import {
 import { shallowEqual } from '../desktop-store.ts'
 import { errorMessage } from '../errors.ts'
 import {
+  createExternalStore,
   projectHostIdOf,
   projectRecordKey,
   splitProjectKey,
-  useCachedExternalStore,
 } from './project-key-helpers.ts'
 import {
   applyProjectMessageEvent,
@@ -84,11 +81,9 @@ export {
   totalProjectsWaitingCount,
 }
 
-let state: ProjectsStoreState = INITIAL_PROJECTS_STORE_STATE
 let started = false
 let unsubscribeEvent: (() => void) | null = null
 let unsubscribeHosts: (() => void) | null = null
-const listeners = new Set<() => void>()
 const inflightDetails = new Map<
   ProjectKey,
   { seq: number; promise: Promise<ProjectDetailState | null> }
@@ -98,23 +93,23 @@ const detailMutationSeq = new Map<ProjectKey, number>()
 let nextDetailRequestSeq = 0
 const hostRefreshGen = new Map<RemoteHostId, number>()
 
-function emit(): void {
-  for (const listener of [...listeners]) listener()
-}
-
-function bumpDetailMutationSeq(key: ProjectKey): void {
-  detailMutationSeq.set(key, (detailMutationSeq.get(key) ?? 0) + 1)
-}
+const store = createExternalStore<ProjectsStoreState>(
+  INITIAL_PROJECTS_STORE_STATE,
+  {
+    onSubscribe: () => {
+      if (!started) startProjectsStore()
+    },
+    onEmpty: () => {
+      if (!hasProjectsBridge()) stopProjectsStore()
+    },
+  },
+)
 
 function pruneDetailTracking(predicate: (key: ProjectKey) => boolean): void {
-  for (const key of inflightDetails.keys()) {
-    if (predicate(key)) inflightDetails.delete(key)
-  }
-  for (const key of detailRequestSeq.keys()) {
-    if (predicate(key)) detailRequestSeq.delete(key)
-  }
-  for (const key of detailMutationSeq.keys()) {
-    if (predicate(key)) detailMutationSeq.delete(key)
+  for (const map of [inflightDetails, detailRequestSeq, detailMutationSeq]) {
+    for (const key of map.keys()) {
+      if (predicate(key)) map.delete(key)
+    }
   }
 }
 
@@ -154,6 +149,13 @@ function isConfiguredRemoteHost(hostId: string | undefined): boolean {
   return hostsSnap.hosts.some((item) => item.id === hostId)
 }
 
+function isHostStale(hostId: RemoteHostId | undefined, gen: number): boolean {
+  return Boolean(
+    hostId &&
+      (!isConfiguredRemoteHost(hostId) || getHostGeneration(hostId) !== gen),
+  )
+}
+
 function omitHostError(
   record: Record<RemoteHostId, string>,
   hostId: RemoteHostId,
@@ -164,18 +166,25 @@ function omitHostError(
   return next
 }
 
-export function updateProjectsStoreState(
-  updater: (prev: ProjectsStoreState) => ProjectsStoreState,
-): void {
-  const next = updater(state)
-  if (next === state) return
-  state = next
-  emit()
-}
+export const updateProjectsStoreState = store.update
 
 export function getProjectsBridge(): ProjectsBridge | undefined {
-  if (typeof window === 'undefined') return undefined
-  return window.vela?.projects
+  return typeof window === 'undefined' ? undefined : window.vela?.projects
+}
+
+/** Shared host-aware RPC resolver for project actions, resources, and turn controls. */
+export function requireProjectRpc(projectKey: ProjectKey) {
+  const bridge = getProjectsBridge()
+  if (!bridge) throw new Error('Projects runtime is unavailable.')
+  const parsed = splitProjectKey(projectKey)
+  return {
+    bridge,
+    ...parsed,
+    target: {
+      projectSlug: parsed.projectSlug,
+      ...(parsed.hostId ? { hostId: parsed.hostId } : {}),
+    },
+  }
 }
 
 export function hasProjectsBridge(): boolean {
@@ -197,19 +206,16 @@ export function applyProjectsBridgeEvent(event: ProjectsBridgeEvent): void {
     pruneDetailTracking((key) => key === deletedKey)
   }
   const mutatedKey = liveMutationKeyForEvent(event)
-  if (mutatedKey) bumpDetailMutationSeq(mutatedKey)
+  if (mutatedKey) {
+    detailMutationSeq.set(
+      mutatedKey,
+      (detailMutationSeq.get(mutatedKey) ?? 0) + 1,
+    )
+  }
   const reduced = reduceProjectsBridgeEvent(event)
-  if (reduced.forwardMessageEvent) {
-    applyProjectMessageEvent(event)
-  }
-  if (reduced.update) {
-    updateProjectsStoreState(reduced.update)
-  }
-  if (reduced.reloadKeys) {
-    for (const key of reduced.reloadKeys) {
-      void loadProjectDetail(key)
-    }
-  }
+  if (reduced.forwardMessageEvent) applyProjectMessageEvent(event)
+  if (reduced.update) updateProjectsStoreState(reduced.update)
+  for (const key of reduced.reloadKeys ?? []) void loadProjectDetail(key)
 }
 
 export async function refreshRemoteHostProjects(
@@ -220,9 +226,7 @@ export async function refreshRemoteHostProjects(
   const gen = bumpHostGeneration(hostId)
   try {
     const raw = await bridge.listProjects({ includeArchived: false, hostId })
-    if (getHostGeneration(hostId) !== gen || !isConfiguredRemoteHost(hostId)) {
-      return []
-    }
+    if (isHostStale(hostId, gen)) return []
     const hostProjects = sortProjects(
       (Array.isArray(raw) ? raw : []).map((p) =>
         normalizeProjectHost(p, hostId),
@@ -230,24 +234,23 @@ export async function refreshRemoteHostProjects(
     )
     const freshKeys = new Set(hostProjects.map(projectRecordKey))
     const hostPrefix = `@${hostId}/`
-    pruneDetailTracking(
-      (key) => key.startsWith(hostPrefix) && !freshKeys.has(key),
-    )
+    const isStaleKey = (key: ProjectKey) =>
+      key.startsWith(hostPrefix) && !freshKeys.has(key)
+    pruneDetailTracking(isStaleKey)
 
     updateProjectsStoreState((prev) => {
-      const pruned = pruneKeysFromState(
-        prev,
-        (key) => key.startsWith(hostPrefix) && !freshKeys.has(key),
-      )
-      const otherProjects = pruned.projects.filter(
-        (p) => !projectRecordKey(p).startsWith(hostPrefix),
-      )
+      const pruned = pruneKeysFromState(prev, isStaleKey)
       return {
         ...pruned,
         available: true,
         ready: true,
         hostErrorsByHostId: omitHostError(pruned.hostErrorsByHostId, hostId),
-        projects: sortProjects([...otherProjects, ...hostProjects]),
+        projects: sortProjects([
+          ...pruned.projects.filter(
+            (p) => !projectRecordKey(p).startsWith(hostPrefix),
+          ),
+          ...hostProjects,
+        ]),
       }
     })
 
@@ -256,14 +259,10 @@ export async function refreshRemoteHostProjects(
         loadProjectDetail(projectRecordKey(p)).catch(() => null),
       ),
     )
-    if (getHostGeneration(hostId) === gen && isConfiguredRemoteHost(hostId)) {
-      refreshLoadedProjectMessagesForHost(hostId)
-    }
+    if (!isHostStale(hostId, gen)) refreshLoadedProjectMessagesForHost(hostId)
     return hostProjects
   } catch (cause) {
-    if (getHostGeneration(hostId) !== gen || !isConfiguredRemoteHost(hostId)) {
-      return []
-    }
+    if (isHostStale(hostId, gen)) return []
     const msg = errorMessage(cause)
     updateProjectsStoreState((prev) => ({
       ...prev,
@@ -282,36 +281,30 @@ function handleRemoteHostsTransition(
   const prevById = new Map(prevHosts.map((h) => [h.id, h]))
   const nextById = new Map(nextHosts.map((h) => [h.id, h]))
 
-  // Prune projects & cached state for hosts that were explicitly removed and
-  // advance their generation so any in-flight RPCs cannot resurrect them.
   for (const prev of prevHosts) {
-    if (!nextById.has(prev.id)) {
-      bumpHostGeneration(prev.id)
-      const hostPrefix = `@${prev.id}/`
-      pruneDetailTracking((key) => key.startsWith(hostPrefix))
-      clearProjectMessagesForHost(prev.id)
-      updateProjectsStoreState((cur) => {
-        const pruned = pruneKeysFromState(cur, (key) =>
-          key.startsWith(hostPrefix),
-        )
-        return {
-          ...pruned,
-          hostErrorsByHostId: omitHostError(pruned.hostErrorsByHostId, prev.id),
-        }
-      })
-    }
+    if (nextById.has(prev.id)) continue
+    bumpHostGeneration(prev.id)
+    const hostPrefix = `@${prev.id}/`
+    const matchHost = (key: ProjectKey) => key.startsWith(hostPrefix)
+    pruneDetailTracking(matchHost)
+    clearProjectMessagesForHost(prev.id)
+    updateProjectsStoreState((cur) => {
+      const pruned = pruneKeysFromState(cur, matchHost)
+      return {
+        ...pruned,
+        hostErrorsByHostId: omitHostError(pruned.hostErrorsByHostId, prev.id),
+      }
+    })
   }
 
   for (const next of nextHosts) {
     const prev = prevById.get(next.id)
-    // Refresh projects, details, and loaded messages when a remote host connects/reconnects.
     if (
       next.status.state === 'connected' &&
       prev?.status.state !== 'connected'
     ) {
       void refreshRemoteHostProjects(next.id)
     }
-    // Keep cached hostName labels in sync when a host is renamed.
     if (prev && prev.name !== next.name) {
       const hostPrefix = `@${next.id}/`
       updateProjectsStoreState((cur) => {
@@ -340,8 +333,7 @@ export async function refreshProjectsList(): Promise<ProjectRecord[]> {
   const bridge = getProjectsBridge()
   if (!bridge) return []
   const startHostGens = new Map(hostRefreshGen)
-  const hostsAtStart = getRemoteHostsStoreSnapshot().hosts
-  for (const h of hostsAtStart) {
+  for (const h of getRemoteHostsStoreSnapshot().hosts) {
     if (!startHostGens.has(h.id)) startHostGens.set(h.id, 0)
   }
 
@@ -351,26 +343,18 @@ export async function refreshProjectsList(): Promise<ProjectRecord[]> {
     const fetchedAll = sortProjects(
       (Array.isArray(raw) ? raw : []).map((p) => normalizeProjectHost(p)),
     )
-    // Drop fetched entries for removed remote hosts OR hosts whose dedicated
-    // refresh ran at a newer generation while this aggregate RPC was in flight.
     const eligibleFetched = fetchedAll.filter((p) => {
       if (isLocalProjectHostId(p.hostId)) return true
-      const hid = p.hostId!
-      if (!isConfiguredRemoteHost(hid)) return false
-      return getHostGeneration(hid) === (startHostGens.get(hid) ?? 0)
+      return !isHostStale(p.hostId, startHostGens.get(p.hostId!) ?? 0)
     })
-    const eligibleFetchedKeys = new Set(eligibleFetched.map(projectRecordKey))
-    const currentHosts = getRemoteHostsStoreSnapshot().hosts
+    const eligibleKeys = new Set(eligibleFetched.map(projectRecordKey))
     const offlineHostIds = new Set(
-      currentHosts
-        .filter((h) => h.status.state !== 'connected')
+      getRemoteHostsStoreSnapshot()
+        .hosts.filter((h) => h.status.state !== 'connected')
         .map((h) => h.id),
     )
 
     updateProjectsStoreState((prev) => {
-      // Preserve cached remote projects when:
-      // 1. A newer per-host refresh advanced that host's generation, OR
-      // 2. The configured host is currently offline (read-only offline cache).
       const preservedRemote = prev.projects.filter((p) => {
         if (isLocalProjectHostId(p.hostId)) return false
         const hid = p.hostId!
@@ -378,10 +362,7 @@ export async function refreshProjectsList(): Promise<ProjectRecord[]> {
         if (getHostGeneration(hid) !== (startHostGens.get(hid) ?? 0)) {
           return true
         }
-        return (
-          offlineHostIds.has(hid) &&
-          !eligibleFetchedKeys.has(projectRecordKey(p))
-        )
+        return offlineHostIds.has(hid) && !eligibleKeys.has(projectRecordKey(p))
       })
       return {
         ...prev,
@@ -397,7 +378,7 @@ export async function refreshProjectsList(): Promise<ProjectRecord[]> {
         loadProjectDetail(projectRecordKey(p)).catch(() => null),
       ),
     )
-    return state.projects
+    return store.get().projects
   } catch (cause) {
     updateProjectsStoreState((prev) => ({
       ...prev,
@@ -450,15 +431,7 @@ export function syncProjectLibraryScope(
       ...prev,
       detailsByKey: {
         ...prev.detailsByKey,
-        [key]: {
-          ...cur,
-          ...(scope.libraryRootPath !== undefined
-            ? { libraryRootPath: scope.libraryRootPath }
-            : {}),
-          ...(scope.linkedFolders !== undefined
-            ? { linkedFolders: scope.linkedFolders }
-            : {}),
-        },
+        [key]: { ...cur, ...scope },
       },
     }
   })
@@ -489,15 +462,9 @@ async function loadProjectDetailInternal(
         includeOverview: true,
         ...(hostId ? { hostId } : {}),
       })
-      if (
-        hostId &&
-        (!isConfiguredRemoteHost(hostId) ||
-          getHostGeneration(hostId) !== startGen)
-      ) {
-        return null
-      }
+      if (isHostStale(hostId, startGen)) return null
       if (detailRequestSeq.get(key) !== reqSeq) {
-        return state.detailsByKey[key] ?? null
+        return store.get().detailsByKey[key] ?? null
       }
       if ((detailMutationSeq.get(key) ?? 0) !== startMutationSeq) {
         if (mutationRetries < 1) {
@@ -506,16 +473,16 @@ async function loadProjectDetailInternal(
           }
           return await loadProjectDetailInternal(key, true, mutationRetries + 1)
         }
-        const liveDetail = state.detailsByKey[key]
+        const liveDetail = store.get().detailsByKey[key]
         if (liveDetail) return liveDetail
       }
       const normalizedProject = normalizeProjectHost(info.project, hostId)
-      const prevDetail = state.detailsByKey[key]
+      const prevDetail = store.get().detailsByKey[key]
       const incomingProposals = info.pendingProposals ?? []
       const pendingProposals = incomingProposals.filter(
         (p) => p.status === 'pending',
       )
-      const actionableFailedProposals = incomingProposals.filter(
+      const actionableFailed = incomingProposals.filter(
         (p) => p.status !== 'pending',
       )
       const libraryScope = extractLibraryScopeFromTree(info.libraryTree)
@@ -537,59 +504,51 @@ async function loadProjectDetailInternal(
       const hasWork =
         detail.threads.length > 0 || detail.pendingProposals.length > 0
       updateProjectsStoreState((prev) => {
-        const touched = Boolean(prev.overviewTouchedByKey[key])
-        const nextOverviewOpen = touched
-          ? (prev.overviewOpenByKey[key] ?? hasWork)
-          : hasWork
         const nextDetailErrors = { ...prev.detailErrorsByKey }
         delete nextDetailErrors[key]
-        const prevResolvedForKey = prev.resolvedProposalsByKey[key]
+        const prevResolved = prev.resolvedProposalsByKey[key]
         const incomingIds = new Set(incomingProposals.map((p) => p.id))
-        const retainedResolvedEntries = prevResolvedForKey
-          ? Object.entries(prevResolvedForKey).filter(
+        const retained = prevResolved
+          ? Object.entries(prevResolved).filter(
               ([id, p]) =>
                 !incomingIds.has(id) &&
                 !p.items.some((item) => item.status === 'failed'),
             )
           : []
-        const prunedStaleFailed =
-          prevResolvedForKey !== undefined &&
-          retainedResolvedEntries.length !==
-            Object.keys(prevResolvedForKey).length
-        const nextResolvedProposals =
-          actionableFailedProposals.length > 0 || prunedStaleFailed
-            ? {
-                ...prev.resolvedProposalsByKey,
-                [key]: {
-                  ...Object.fromEntries(retainedResolvedEntries),
-                  ...Object.fromEntries(
-                    actionableFailedProposals.map((p) => [p.id, p]),
-                  ),
-                },
-              }
-            : prev.resolvedProposalsByKey
+        const prunedFailed =
+          prevResolved !== undefined &&
+          retained.length !== Object.keys(prevResolved).length
         return {
           ...prev,
           projects: upsertProjectRecord(prev.projects, normalizedProject),
           detailsByKey: { ...prev.detailsByKey, [key]: detail },
           detailErrorsByKey: nextDetailErrors,
-          resolvedProposalsByKey: nextResolvedProposals,
+          resolvedProposalsByKey:
+            actionableFailed.length > 0 || prunedFailed
+              ? {
+                  ...prev.resolvedProposalsByKey,
+                  [key]: {
+                    ...Object.fromEntries(retained),
+                    ...Object.fromEntries(
+                      actionableFailed.map((p) => [p.id, p]),
+                    ),
+                  },
+                }
+              : prev.resolvedProposalsByKey,
           overviewOpenByKey: {
             ...prev.overviewOpenByKey,
-            [key]: nextOverviewOpen,
+            [key]: prev.overviewTouchedByKey[key]
+              ? (prev.overviewOpenByKey[key] ?? hasWork)
+              : hasWork,
           },
         }
       })
       return detail
     } catch (cause) {
       if (
-        hostId &&
-        (!isConfiguredRemoteHost(hostId) ||
-          getHostGeneration(hostId) !== startGen)
+        isHostStale(hostId, startGen) ||
+        detailRequestSeq.get(key) !== reqSeq
       ) {
-        return null
-      }
-      if (detailRequestSeq.get(key) !== reqSeq) {
         return null
       }
       const message = errorMessage(cause)
@@ -610,9 +569,7 @@ async function loadProjectDetailInternal(
       })
       return null
     } finally {
-      if (inflightDetails.get(key)?.seq === reqSeq) {
-        inflightDetails.delete(key)
-      }
+      if (inflightDetails.get(key)?.seq === reqSeq) inflightDetails.delete(key)
     }
   })()
 
@@ -631,14 +588,17 @@ export function startProjectsStore(): void {
   if (started) return
   const bridge = getProjectsBridge()
   if (!bridge) {
-    if (!state.ready) {
-      state = { ...INITIAL_PROJECTS_STORE_STATE, available: false, ready: true }
-      emit()
+    if (!store.get().ready) {
+      store.set({
+        ...INITIAL_PROJECTS_STORE_STATE,
+        available: false,
+        ready: true,
+      })
     }
     return
   }
   started = true
-  state = { ...state, available: true }
+  store.update((prev) => ({ ...prev, available: true }))
   startRemoteHostsStore()
   unsubscribeHosts = onRemoteHostsChange(handleRemoteHostsTransition)
   unsubscribeEvent = bridge.onEvent(applyProjectsBridgeEvent)
@@ -662,36 +622,16 @@ export function resetProjectsStoreForTest(): void {
   nextDetailRequestSeq = 0
   resetProjectMessagesStoreForTest()
   resetRemoteHostsStoreForTest()
-  state = INITIAL_PROJECTS_STORE_STATE
-  listeners.clear()
+  store.reset()
 }
 
-export function getProjectsStoreSnapshot(): ProjectsStoreState {
-  return state
-}
-
-function subscribe(listener: () => void): () => void {
-  if (!started) startProjectsStore()
-  listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
-    if (listeners.size === 0 && !hasProjectsBridge()) {
-      stopProjectsStore()
-    }
-  }
-}
+export const getProjectsStoreSnapshot = store.get
 
 export function useProjectsSelector<T>(
   selector: (snap: ProjectsStoreState) => T,
   isEqual: (a: T, b: T) => boolean = Object.is,
 ): T {
-  return useCachedExternalStore(
-    subscribe,
-    () => state,
-    INITIAL_PROJECTS_STORE_STATE,
-    selector,
-    isEqual,
-  )
+  return store.useSelector(selector, isEqual)
 }
 
 export function setProjectOverviewOpen(

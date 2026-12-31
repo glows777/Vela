@@ -15,6 +15,7 @@ import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { Switch } from '../ui/switch.tsx'
+import { ProjectErrorAlert } from './project-dialog-footer.tsx'
 import { ProjectRoutineDialog } from './project-routine-dialog.tsx'
 import { projectStyles } from './project-styles.ts'
 import { projectsE3Styles as styles } from './projects-e3-styles.ts'
@@ -265,14 +266,7 @@ export function OverviewRoutinesTab({ project }: { project: ProjectRecord }) {
         </button>
       </div>
 
-      {error ? (
-        <div
-          className="px-3 py-2 rounded-[9px] border border-need-ring bg-need-soft text-accent-ink text-[12px]"
-          role="alert"
-        >
-          {error}
-        </div>
-      ) : null}
+      <ProjectErrorAlert message={error} />
 
       {loading && routines.length === 0 ? (
         <div className="py-8 text-center text-[12.5px] text-subtle">

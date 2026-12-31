@@ -2,10 +2,8 @@
  * Unified Projects v3 `Messages`-mode interaction controller shared across
  * `ProjectMainPane`, `ThreadDrilldown`, and `ThreadFullscreenDialog`:
  * - Clean `projects.stopTurn` cancellation (prevents Unclosed Turn Guard re-nudges).
- * - Running-turn `Enter` delivery (`PROJECT_RUNNING_ENTER_DELIVERY_MODE`),
- *   explicit `Cmd/Ctrl+Enter` / button mid-turn `Steer`, and visible `<HerdrQueueDock />`.
- * - Human message `Rewind` (`ProjectRewindDialog`) and inline `Edit & Resend`
- *   with honest disabled tooltips when unavailable.
+ * - Running-turn `Enter` delivery, explicit mid-turn `Steer`, and `<HerdrQueueDock />`.
+ * - Human message `Rewind` (`ProjectRewindDialog`) and inline `Edit & Resend`.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -49,23 +47,7 @@ import {
 } from './project-turn-controls-actions.ts'
 import { isProjectTurnActive } from './project-turn-status-bar.tsx'
 
-type ProjectEditResendState = {
-  messageId: string
-  savedDraft: string
-}
-
-export function useProjectMessageInteractions({
-  projectKey,
-  target,
-  messages,
-  turnStatus,
-  queue,
-  terminal,
-  draftKey,
-  disabled = false,
-  isMac = false,
-  onFocusComposer,
-}: {
+export function useProjectMessageInteractions(opts: {
   projectKey: ProjectKey
   target: 'channel' | string
   messages: readonly ProjectMessage[]
@@ -77,28 +59,39 @@ export function useProjectMessageInteractions({
   isMac?: boolean
   onFocusComposer?: () => void
 }) {
+  const {
+    projectKey,
+    target,
+    messages,
+    turnStatus,
+    queue,
+    terminal,
+    draftKey,
+  } = opts
+  const disabled = opts.disabled ?? false
+  const isMac = opts.isMac ?? false
   const { t } = useI18n()
   const { hostId, projectSlug } = splitProjectKey(projectKey)
   const isTurnRunning = isProjectTurnActive(turnStatus, terminal)
-  const isBlocked = Boolean(terminal && terminal.status?.state === 'blocked')
-  const isLiveTerminal = Boolean(terminal && terminal.state === 'live')
+  const isBlocked = terminal?.status?.state === 'blocked'
+  const isLiveTerminal = terminal?.state === 'live'
 
   const [queueBusy, setQueueBusy] = useState(false)
   const [interactionError, setInteractionError] = useState<string | null>(null)
   const [rewindInfo, setRewindInfo] = useState<ProjectRewindInfo | null>(null)
   const [rewindRefreshSeq, setRewindRefreshSeq] = useState(0)
-  const [rewindDialog, setRewindDialog] = useState<{
-    open: boolean
-    messageId: string | null
-  }>({ open: false, messageId: null })
-  const [editing, setEditing] = useState<ProjectEditResendState | null>(null)
+  const [rewindMsgId, setRewindMsgId] = useState<string | null>(null)
+  const [editing, setEditing] = useState<{
+    messageId: string
+    savedDraft: string
+  } | null>(null)
 
   const scopeKey = `${projectKey}:${target}`
   const [trackedScope, setTrackedScope] = useState(scopeKey)
   if (trackedScope !== scopeKey) {
     setTrackedScope(scopeKey)
     setRewindInfo(null)
-    setRewindDialog({ open: false, messageId: null })
+    setRewindMsgId(null)
     setEditing(null)
     setInteractionError(null)
   }
@@ -126,12 +119,10 @@ export function useProjectMessageInteractions({
     const seq = ++rewindFetchSeqRef.current
     void listProjectRewindPointsV3(projectKey, target)
       .then((info) => {
-        if (rewindFetchSeqRef.current !== seq) return
-        setRewindInfo(info)
+        if (rewindFetchSeqRef.current === seq) setRewindInfo(info)
       })
       .catch(() => {
-        if (rewindFetchSeqRef.current !== seq) return
-        setRewindInfo(null)
+        if (rewindFetchSeqRef.current === seq) setRewindInfo(null)
       })
   }, [
     disabled,
@@ -144,45 +135,58 @@ export function useProjectMessageInteractions({
 
   const rewindPointsByMessageId = useMemo(() => {
     const map = new Map<string, ProjectRewindPoint>()
-    if (!rewindInfo?.supported) return map
-    for (const pt of rewindInfo.points) {
-      map.set(pt.projectMessageId, pt)
+    if (rewindInfo?.supported) {
+      for (const pt of rewindInfo.points) map.set(pt.projectMessageId, pt)
     }
     return map
   }, [rewindInfo])
 
-  const cancelEdit = useCallback(() => {
-    if (!editing) return
-    composerDraft(projectMessageComposerDraftKey(draftKey)).write(
-      editing.savedDraft,
-    )
-    setEditing(null)
-    setInteractionError(null)
-  }, [draftKey, editing])
+  const emitScopeEvent = useCallback(
+    (
+      ev:
+        | { type: 'project_turn_state_changed'; status: ProjectTurnStatus }
+        | { type: 'project_queue_changed'; queue: ProjectTargetQueueState }
+        | { type: 'project_message_appended'; message: ProjectMessage },
+    ) => {
+      applyProjectMessageEvent({
+        ...ev,
+        projectSlug,
+        target,
+        ...(hostId ? { hostId } : {}),
+      })
+    },
+    [hostId, projectSlug, target],
+  )
+
+  const onFocusComposer = opts.onFocusComposer
+  const restoreDraft = useCallback(
+    (text: string, focus = false) => {
+      composerDraft(projectMessageComposerDraftKey(draftKey)).write(text)
+      if (focus) onFocusComposer?.()
+    },
+    [draftKey, onFocusComposer],
+  )
 
   const handleStop = useCallback(() => {
     if (disabled) return
     setInteractionError(null)
     void stopProjectTurnV3(projectKey, target)
       .then((res) => {
-        if (!res.turnStatus) return
-        applyProjectMessageEvent({
-          type: 'project_turn_state_changed',
-          projectSlug,
-          target,
-          status: res.turnStatus,
-          ...(hostId ? { hostId } : {}),
-        })
+        if (res.turnStatus) {
+          emitScopeEvent({
+            type: 'project_turn_state_changed',
+            status: res.turnStatus,
+          })
+        }
       })
-      .catch((cause) => {
-        setInteractionError(errorMessage(cause))
-      })
-  }, [disabled, hostId, projectKey, projectSlug, target])
+      .catch((cause) => setInteractionError(errorMessage(cause)))
+  }, [disabled, emitScopeEvent, projectKey, target])
 
   const handleSend = useCallback(
     async (text: string, attachments?: HerdrQueueAttachmentInput[]) => {
       if (disabled) return
       setInteractionError(null)
+      const attachOpt = attachments?.length ? { attachments } : {}
       if (editing) {
         const rewound = await rewindProjectMessageV3(
           projectKey,
@@ -190,18 +194,19 @@ export function useProjectMessageInteractions({
           editing.messageId,
           'conversation',
         )
-        if (!rewound.ok) {
-          throw new Error(rewound.message)
-        }
+        if (!rewound.ok) throw new Error(rewound.message)
         setEditing(null)
         setRewindRefreshSeq((n) => n + 1)
-        await sendProjectMessageWithDeliveryV3(projectKey, target, text, {
-          ...(attachments && attachments.length > 0 ? { attachments } : {}),
-        })
+        await sendProjectMessageWithDeliveryV3(
+          projectKey,
+          target,
+          text,
+          attachOpt,
+        )
         return
       }
       await sendProjectMessageWithDeliveryV3(projectKey, target, text, {
-        ...(attachments && attachments.length > 0 ? { attachments } : {}),
+        ...attachOpt,
         ...(isTurnRunning
           ? { deliveryMode: PROJECT_RUNNING_ENTER_DELIVERY_MODE }
           : {}),
@@ -216,108 +221,71 @@ export function useProjectMessageInteractions({
       setInteractionError(null)
       if (editing) setEditing(null)
       await sendProjectMessageWithDeliveryV3(projectKey, target, text, {
-        ...(attachments && attachments.length > 0 ? { attachments } : {}),
+        ...(attachments?.length ? { attachments } : {}),
         deliveryMode: 'steer',
       })
     },
     [disabled, editing, projectKey, target],
   )
 
-  const handleQueuePromote = useCallback(
-    (itemId?: string) => {
+  const runQueueOp = useCallback(
+    (task: () => Promise<void>) => {
       if (disabled || queueBusy) return
       setQueueBusy(true)
       setInteractionError(null)
-      void promoteQueuedProjectMessageV3(projectKey, target, itemId)
-        .then((res) => {
-          applyProjectMessageEvent({
-            type: 'project_queue_changed',
-            projectSlug,
-            target,
-            queue: res.queue,
-            ...(hostId ? { hostId } : {}),
-          })
-          if (res.message) {
-            applyProjectMessageEvent({
-              type: 'project_message_appended',
-              projectSlug,
-              target,
-              message: res.message,
-              ...(hostId ? { hostId } : {}),
-            })
-          }
-        })
-        .catch((cause) => {
-          setInteractionError(errorMessage(cause))
-        })
-        .finally(() => {
-          setQueueBusy(false)
-        })
+      void task()
+        .catch((cause) => setInteractionError(errorMessage(cause)))
+        .finally(() => setQueueBusy(false))
     },
-    [disabled, hostId, projectKey, projectSlug, queueBusy, target],
+    [disabled, queueBusy],
+  )
+
+  const handleQueuePromote = useCallback(
+    (itemId?: string) =>
+      runQueueOp(async () => {
+        const res = await promoteQueuedProjectMessageV3(
+          projectKey,
+          target,
+          itemId,
+        )
+        emitScopeEvent({ type: 'project_queue_changed', queue: res.queue })
+        if (res.message) {
+          emitScopeEvent({
+            type: 'project_message_appended',
+            message: res.message,
+          })
+        }
+      }),
+    [emitScopeEvent, projectKey, runQueueOp, target],
   )
 
   const handleQueueRemove = useCallback(
-    (itemId?: string, restoreToDraft = false) => {
-      if (disabled || queueBusy) return
-      setQueueBusy(true)
-      setInteractionError(null)
-      void cancelQueuedProjectMessageV3(projectKey, target, itemId)
-        .then((res) => {
-          applyProjectMessageEvent({
-            type: 'project_queue_changed',
-            projectSlug,
-            target,
-            queue: res.queue,
-            ...(hostId ? { hostId } : {}),
-          })
-          if (restoreToDraft && res.cancelledItem?.content) {
-            composerDraft(projectMessageComposerDraftKey(draftKey)).write(
-              res.cancelledItem.content,
-            )
-            onFocusComposer?.()
-          }
-        })
-        .catch((cause) => {
-          setInteractionError(errorMessage(cause))
-        })
-        .finally(() => {
-          setQueueBusy(false)
-        })
-    },
-    [
-      disabled,
-      draftKey,
-      hostId,
-      onFocusComposer,
-      projectKey,
-      projectSlug,
-      queueBusy,
-      target,
-    ],
+    (itemId?: string, restoreToDraft = false) =>
+      runQueueOp(async () => {
+        const res = await cancelQueuedProjectMessageV3(
+          projectKey,
+          target,
+          itemId,
+        )
+        emitScopeEvent({ type: 'project_queue_changed', queue: res.queue })
+        if (restoreToDraft && res.cancelledItem?.content) {
+          restoreDraft(res.cancelledItem.content, true)
+        }
+      }),
+    [emitScopeEvent, projectKey, restoreDraft, runQueueOp, target],
   )
 
   const handleQueuePopLast = useCallback((): boolean => {
-    if (disabled || queueBusy || !queue || queue.items.length === 0) {
-      return false
-    }
-    const last = queue.items[queue.items.length - 1]
+    const last =
+      !disabled && !queueBusy ? queue?.items[queue.items.length - 1] : undefined
     if (!last) return false
     handleQueueRemove(last.id, true)
     return true
   }, [disabled, handleQueueRemove, queue, queueBusy])
 
   const handleQueueSteerFirst = useCallback((): boolean => {
-    if (
-      disabled ||
-      queueBusy ||
-      isBlocked ||
-      !queue ||
-      queue.items.length === 0
-    ) {
-      return false
-    }
-    const first = queue.items[0]
+    const first =
+      !disabled && !queueBusy && !isBlocked ? queue?.items[0] : undefined
     if (!first) return false
     handleQueuePromote(first.id)
     return true
@@ -326,21 +294,18 @@ export function useProjectMessageInteractions({
   const getHumanMessageActions = useCallback(
     (message: ProjectMessage): Partial<MessageActionHandlers> => {
       const matched = rewindPointsByMessageId.get(message.id)
-      let disabledReason: string | undefined
-      if (disabled) {
-        disabledReason = t('projects.v3.rewind.disabledSessionNotLive')
-      } else if (isTurnRunning) {
-        disabledReason = t('projects.v3.rewind.disabledBusy')
-      } else if (!isLiveTerminal) {
-        disabledReason = t('projects.v3.rewind.disabledSessionNotLive')
-      } else if (rewindInfo && !rewindInfo.supported) {
-        disabledReason = localizedProjectRewindReason(rewindInfo.reason, t)
-      } else if (rewindInfo && !matched) {
-        disabledReason = t('projects.v3.rewind.disabledNotInSession')
-      } else if (!rewindInfo) {
-        disabledReason = t('herdr.rewind.loading')
-      }
-
+      const disabledReason =
+        disabled || !isLiveTerminal
+          ? t('projects.v3.rewind.disabledSessionNotLive')
+          : isTurnRunning
+            ? t('projects.v3.rewind.disabledBusy')
+            : rewindInfo && !rewindInfo.supported
+              ? localizedProjectRewindReason(rewindInfo.reason, t)
+              : rewindInfo && !matched
+                ? t('projects.v3.rewind.disabledNotInSession')
+                : !rewindInfo
+                  ? t('herdr.rewind.loading')
+                  : undefined
       const canRewind = Boolean(matched && !disabledReason)
       const canEdit = Boolean(
         canRewind && matched?.modes.includes('conversation'),
@@ -349,16 +314,16 @@ export function useProjectMessageInteractions({
         onEdit: () => {
           if (!canEdit) return
           const draft = composerDraft(projectMessageComposerDraftKey(draftKey))
-          const savedDraft = editing ? editing.savedDraft : draft.text
-          setEditing({ messageId: message.id, savedDraft })
-          draft.write(matched?.content ?? message.content)
-          onFocusComposer?.()
+          setEditing({
+            messageId: message.id,
+            savedDraft: editing ? editing.savedDraft : draft.text,
+          })
+          restoreDraft(matched?.content ?? message.content, true)
         },
         editDisabled: !canEdit,
         ...(disabledReason ? { editHint: disabledReason } : {}),
         onRewind: () => {
-          if (!canRewind) return
-          setRewindDialog({ open: true, messageId: message.id })
+          if (canRewind) setRewindMsgId(message.id)
         },
         rewindDisabled: !canRewind,
         ...(disabledReason ? { rewindHint: disabledReason } : {}),
@@ -370,7 +335,7 @@ export function useProjectMessageInteractions({
       editing,
       isLiveTerminal,
       isTurnRunning,
-      onFocusComposer,
+      restoreDraft,
       rewindInfo,
       rewindPointsByMessageId,
       t,
@@ -383,59 +348,58 @@ export function useProjectMessageInteractions({
       setInteractionError(null)
       setRewindRefreshSeq((n) => n + 1)
       if (result.mode !== 'code' && result.restoredContent) {
-        composerDraft(projectMessageComposerDraftKey(draftKey)).write(
-          result.restoredContent,
-        )
-        onFocusComposer?.()
+        restoreDraft(result.restoredContent, true)
       }
     },
-    [draftKey, onFocusComposer],
+    [restoreDraft],
   )
 
   const herdrQueue = useMemo(() => toHerdrTerminalQueueState(queue), [queue])
 
-  const queueDockNode = herdrQueue ? (
-    <HerdrQueueDock
-      queue={herdrQueue}
-      isWorking={isTurnRunning}
-      isBlocked={isBlocked}
-      isMac={isMac}
-      busy={queueBusy}
-      onSendNow={(id) => handleQueuePromote(id)}
-      onEdit={(id) => handleQueueRemove(id, true)}
-      onRemove={(id) => handleQueueRemove(id, false)}
-      onClear={() => handleQueueRemove(undefined, false)}
-    />
-  ) : null
-
-  const editBannerNode = editing ? (
-    <HerdrEditResendBanner onCancel={cancelEdit} />
-  ) : null
-
-  const rewindDialogNode = (
-    <ProjectRewindDialog
-      open={rewindDialog.open}
-      projectKey={projectKey}
-      target={target}
-      initialMessageId={rewindDialog.messageId}
-      onOpenChange={(next) => {
-        if (!next) setRewindDialog({ open: false, messageId: null })
-      }}
-      onCompleted={handleRewindCompleted}
-    />
-  )
-
   return {
-    isTurnRunning,
     interactionError,
     handleSend,
-    handleSteer,
-    handleStop,
-    handleQueuePopLast,
-    handleQueueSteerFirst,
     getHumanMessageActions,
-    queueDockNode,
-    editBannerNode,
-    rewindDialogNode,
+    composerProps: {
+      queueSlot: herdrQueue ? (
+        <HerdrQueueDock
+          queue={herdrQueue}
+          isWorking={isTurnRunning}
+          isBlocked={isBlocked}
+          isMac={isMac}
+          busy={queueBusy}
+          onSendNow={(id) => handleQueuePromote(id)}
+          onEdit={(id) => handleQueueRemove(id, true)}
+          onRemove={(id) => handleQueueRemove(id, false)}
+          onClear={() => handleQueueRemove(undefined, false)}
+        />
+      ) : null,
+      editBannerSlot: editing ? (
+        <HerdrEditResendBanner
+          onCancel={() => {
+            restoreDraft(editing.savedDraft)
+            setEditing(null)
+            setInteractionError(null)
+          }}
+        />
+      ) : null,
+      onSend: handleSend,
+      onSteer: handleSteer,
+      onStop: handleStop,
+      onQueuePopLast: handleQueuePopLast,
+      onQueueSteerFirst: handleQueueSteerFirst,
+    },
+    rewindDialogNode: (
+      <ProjectRewindDialog
+        open={rewindMsgId !== null}
+        projectKey={projectKey}
+        target={target}
+        initialMessageId={rewindMsgId}
+        onOpenChange={(next) => {
+          if (!next) setRewindMsgId(null)
+        }}
+        onCompleted={handleRewindCompleted}
+      />
+    ),
   }
 }

@@ -19,23 +19,18 @@ import {
 import { shallowEqual } from '../desktop-store.ts'
 
 export type SplitProjectKey = {
-  /** Pure `<slug>` accepted by `ProjectSlugSchema` on main/Bridge. */
   projectSlug: string
-  /** Omitted for local projects so legacy single-host RPC shapes stay intact. */
   hostId?: string
-  /** Canonical composite key (`<slug>` local, `@<hostId>/<slug>` remote). */
   key: ProjectKey
   isRemote: boolean
 }
 
-/** Returns the canonical `ProjectKey` for a `ProjectRecord`. */
 export function projectRecordKey(
   project: Pick<ProjectRecord, 'hostId' | 'slug'>,
 ): ProjectKey {
   return formatProjectKey(project.hostId, project.slug)
 }
 
-/** Returns `'local'` or the owning remote `hostId` for a `ProjectRecord`. */
 export function projectHostIdOf(
   project: Pick<ProjectRecord, 'hostId'>,
 ): string {
@@ -44,18 +39,10 @@ export function projectHostIdOf(
     : project.hostId!
 }
 
-/**
- * Splits a `ProjectKey` (or plain local `<slug>`) into pure `projectSlug`,
- * optional remote `hostId`, canonical `key`, and `isRemote`.
- */
 export function splitProjectKey(projectKey: ProjectKey): SplitProjectKey {
   const { hostId, slug } = parseProjectKey(projectKey)
   if (isLocalProjectHostId(hostId)) {
-    return {
-      projectSlug: slug,
-      key: slug,
-      isRemote: false,
-    }
+    return { projectSlug: slug, key: slug, isRemote: false }
   }
   return {
     projectSlug: slug,
@@ -65,21 +52,14 @@ export function splitProjectKey(projectKey: ProjectKey): SplitProjectKey {
   }
 }
 
-/** Builds a cached `useSyncExternalStore` selector hook. */
-export function useCachedExternalStore<S, T>(
+function useCachedExternalStore<S, T>(
   subscribeStore: (listener: () => void) => () => void,
   getStoreState: () => S,
   initialState: S,
   selector: (snap: S) => T,
   isEqual: (a: T, b: T) => boolean = shallowEqual,
 ): T {
-  const cacheRef = useRef<{
-    hasValue: boolean
-    snap: S
-    selector: (snap: S) => T
-    isEqual: (a: T, b: T) => boolean
-    value: T
-  }>({
+  const cacheRef = useRef({
     hasValue: false,
     snap: initialState,
     selector,
@@ -101,12 +81,52 @@ export function useCachedExternalStore<S, T>(
     cache.snap = nextSnap
     cache.selector = selector
     cache.isEqual = isEqual
-    if (cache.hasValue && isEqual(cache.value, nextValue)) {
-      return cache.value
-    }
+    if (cache.hasValue && isEqual(cache.value, nextValue)) return cache.value
     cache.value = nextValue
     cache.hasValue = true
     return nextValue
   }
   return useSyncExternalStore(subscribeStore, getSnap, getSnap)
+}
+
+/** Creates a minimal reactive store with cached `useSyncExternalStore` selector support. */
+export function createExternalStore<S>(
+  initialState: S,
+  opts?: {
+    onSubscribe?: () => void
+    onEmpty?: () => void
+    onChange?: (prev: S, next: S) => void
+  },
+) {
+  let current = initialState
+  const listeners = new Set<() => void>()
+  const emit = () => {
+    for (const listener of [...listeners]) listener()
+  }
+  const get = () => current
+  const set = (next: S) => {
+    if (next === current) return
+    const prev = current
+    current = next
+    emit()
+    opts?.onChange?.(prev, next)
+  }
+  const update = (updater: (prev: S) => S) => set(updater(current))
+  const subscribe = (listener: () => void) => {
+    opts?.onSubscribe?.()
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+      if (listeners.size === 0) opts?.onEmpty?.()
+    }
+  }
+  const reset = () => {
+    current = initialState
+    listeners.clear()
+  }
+  const useSelector = <T>(
+    selector: (snap: S) => T,
+    isEqual: (a: T, b: T) => boolean = shallowEqual,
+  ) => useCachedExternalStore(subscribe, get, initialState, selector, isEqual)
+  return { get, set, update, reset, useSelector }
 }

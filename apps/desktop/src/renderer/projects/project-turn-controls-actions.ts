@@ -18,9 +18,8 @@ import type {
   ProjectStopTurnResult,
   ProjectTargetQueueState,
 } from '../../shared/projects.ts'
-import type { ProjectsBridge } from '../../shared/projects-bridge.ts'
 import type { ProjectKey } from '../../shared/remote-hosts.ts'
-import { splitProjectKey } from './project-key-helpers.ts'
+import { requireProjectRpc } from './projects-store.ts'
 
 /**
  * Default delivery mode when pressing Enter while a Project turn is running.
@@ -29,15 +28,6 @@ import { splitProjectKey } from './project-key-helpers.ts'
  */
 export const PROJECT_RUNNING_ENTER_DELIVERY_MODE: ProjectMessageDeliveryMode =
   'queue'
-
-function requireProjectsBridge(): ProjectsBridge {
-  const bridge =
-    typeof window !== 'undefined' ? window.vela?.projects : undefined
-  if (!bridge) {
-    throw new Error('Projects runtime bridge is unavailable.')
-  }
-  return bridge
-}
 
 export function toHerdrTerminalQueueState(
   queue: ProjectTargetQueueState | null | undefined,
@@ -60,16 +50,11 @@ export async function stopProjectTurnV3(
   projectKey: ProjectKey,
   target: 'channel' | string = 'channel',
 ): Promise<ProjectStopTurnResult> {
-  const bridge = requireProjectsBridge()
+  const { bridge, target: scope } = requireProjectRpc(projectKey)
   if (typeof bridge.stopTurn !== 'function') {
     throw new Error('Projects turn cancellation is unavailable.')
   }
-  const { hostId, projectSlug } = splitProjectKey(projectKey)
-  return await bridge.stopTurn({
-    projectSlug,
-    target,
-    ...(hostId ? { hostId } : {}),
-  })
+  return await bridge.stopTurn({ ...scope, target })
 }
 
 export async function promoteQueuedProjectMessageV3(
@@ -77,16 +62,14 @@ export async function promoteQueuedProjectMessageV3(
   target: 'channel' | string = 'channel',
   itemId?: string,
 ): Promise<ProjectPromoteQueuedResult> {
-  const bridge = requireProjectsBridge()
+  const { bridge, target: scope } = requireProjectRpc(projectKey)
   if (typeof bridge.promoteQueuedMessage !== 'function') {
     throw new Error('Projects queue controls are unavailable.')
   }
-  const { hostId, projectSlug } = splitProjectKey(projectKey)
   return await bridge.promoteQueuedMessage({
-    projectSlug,
+    ...scope,
     target,
     ...(itemId ? { itemId } : {}),
-    ...(hostId ? { hostId } : {}),
   })
 }
 
@@ -95,16 +78,14 @@ export async function cancelQueuedProjectMessageV3(
   target: 'channel' | string = 'channel',
   itemId?: string,
 ): Promise<ProjectCancelQueuedResult> {
-  const bridge = requireProjectsBridge()
+  const { bridge, target: scope } = requireProjectRpc(projectKey)
   if (typeof bridge.cancelQueuedMessage !== 'function') {
     throw new Error('Projects queue controls are unavailable.')
   }
-  const { hostId, projectSlug } = splitProjectKey(projectKey)
   return await bridge.cancelQueuedMessage({
-    projectSlug,
+    ...scope,
     target,
     ...(itemId ? { itemId } : {}),
-    ...(hostId ? { hostId } : {}),
   })
 }
 
@@ -112,10 +93,10 @@ export async function listProjectRewindPointsV3(
   projectKey: ProjectKey,
   target: 'channel' | string = 'channel',
 ): Promise<ProjectRewindInfo> {
-  const bridge = requireProjectsBridge()
+  const { bridge, projectSlug, target: scope } = requireProjectRpc(projectKey)
   if (typeof bridge.listRewindPoints !== 'function') {
     return {
-      projectSlug: splitProjectKey(projectKey).projectSlug,
+      projectSlug,
       target,
       supported: false,
       reason: 'rewind_unavailable',
@@ -125,12 +106,7 @@ export async function listProjectRewindPointsV3(
       points: [],
     }
   }
-  const { hostId, projectSlug } = splitProjectKey(projectKey)
-  return await bridge.listRewindPoints({
-    projectSlug,
-    target,
-    ...(hostId ? { hostId } : {}),
-  })
+  return await bridge.listRewindPoints({ ...scope, target })
 }
 
 export async function previewProjectRewindV3(
@@ -138,7 +114,7 @@ export async function previewProjectRewindV3(
   target: 'channel' | string,
   messageId: string,
 ): Promise<HerdrRewindPreview> {
-  const bridge = requireProjectsBridge()
+  const { bridge, target: scope } = requireProjectRpc(projectKey)
   if (typeof bridge.previewRewind !== 'function') {
     return {
       available: false,
@@ -149,13 +125,7 @@ export async function previewProjectRewindV3(
       error: 'Rewind preview is unavailable.',
     }
   }
-  const { hostId, projectSlug } = splitProjectKey(projectKey)
-  return await bridge.previewRewind({
-    projectSlug,
-    target,
-    messageId,
-    ...(hostId ? { hostId } : {}),
-  })
+  return await bridge.previewRewind({ ...scope, target, messageId })
 }
 
 export async function rewindProjectMessageV3(
@@ -164,7 +134,7 @@ export async function rewindProjectMessageV3(
   messageId: string,
   mode: HerdrRewindMode = 'conversation',
 ): Promise<ProjectRewindResult> {
-  const bridge = requireProjectsBridge()
+  const { bridge, target: scope } = requireProjectRpc(projectKey)
   if (typeof bridge.rewindMessage !== 'function') {
     return {
       ok: false,
@@ -172,12 +142,5 @@ export async function rewindProjectMessageV3(
       message: 'Rewind is unavailable.',
     }
   }
-  const { hostId, projectSlug } = splitProjectKey(projectKey)
-  return await bridge.rewindMessage({
-    projectSlug,
-    target,
-    messageId,
-    mode,
-    ...(hostId ? { hostId } : {}),
-  })
+  return await bridge.rewindMessage({ ...scope, target, messageId, mode })
 }

@@ -13,6 +13,7 @@ import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { ProjectAttachedOutputs } from './project-attached-outputs.tsx'
 import { useRevealableDisclosure } from './project-forwarded-turn.tsx'
+import { ProjectInlineQuotePreview } from './project-message-controls.tsx'
 import { extractRelaySnippet } from './project-message-helpers.ts'
 import { projectStyles as styles } from './project-styles.ts'
 
@@ -60,6 +61,7 @@ export function ProjectCollapsedRelayRow({
   return (
     <article
       className="min-w-0 flex flex-col"
+      data-reading-id={message.id}
       data-project-message={message.id}
       data-project-message-author={message.author.kind}
       data-project-relay-collapsed={open ? 'false' : 'true'}
@@ -129,15 +131,7 @@ export function ProjectCollapsedRelayRow({
         >
           <div className="mt-1.5 pl-3 border-l-2 border-l-border-strong flex flex-col gap-2">
             {showInlineQuote && message.quotedMessage ? (
-              <div
-                className="px-2.5 py-1.5 rounded-[9px] bg-surface-subtle border-l-2 border-l-border-strong text-[12px] text-muted line-clamp-2"
-                data-project-message-quote={message.quotedMessage.id}
-              >
-                <span className="text-subtle mr-1.5">
-                  {t('projects.v3.messages.quotedReply')}:
-                </span>
-                {message.quotedMessage.content}
-              </div>
+              <ProjectInlineQuotePreview quoted={message.quotedMessage} />
             ) : null}
             {message.content.trim() ? (
               <DisplaySegmentsView

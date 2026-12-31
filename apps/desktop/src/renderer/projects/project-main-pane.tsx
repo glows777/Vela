@@ -1,13 +1,8 @@
 /**
  * Center Main Conversation pane for Vela Projects v3 (`1A`):
- * - Minimal `52px` topbar: project name (`15px/600`), primary repo monospace
- *   subtitle (auto-hidden narrow), restrained `[ Messages | Session ]` switcher
- *   (defaulting to `Messages`), conditional `[ Chat | Terminal ]` in `Session`
- *   mode, `Overview` pill toggle (quiet vermilion dot when collapsed &
- *   `Waiting on you > 0`), `⚙` Settings button, and `⋯` menu.
- * - `Messages` mode (default): renders ONLY the pure `Channel Message Log`
- *   (`ProjectMessageStream`) with clean composer wired to `sendMessage` and
- *   draft presence sync for `Quiet Wake`.
+ * - Minimal `52px` topbar (`ProjectMainTopbar`)
+ * - `Messages` mode (default): pure `Channel Message Log` (`ProjectMessageStream`)
+ *   + clean composer wired to `sendMessage` with draft presence sync for `Quiet Wake`.
  * - `Session` mode: mounts REAL `<HerdrChatView />` directly for live Main
  *   debugging / terminal access.
  */
@@ -26,26 +21,21 @@ import {
   type ProjectKey,
   type RemoteHostSummary,
 } from '../../shared/remote-hosts.ts'
-import {
-  SessionArtifactsContext,
-  type SessionArtifactsContextValue,
-} from '../artifacts/artifact-context.tsx'
+import { SessionArtifactsContext } from '../artifacts/artifact-context.tsx'
 import type { SessionArtifactItem } from '../artifacts/artifact-types.ts'
 import { useHerdrApprovalSlot } from '../herdr/herdr-approval.tsx'
 import { HerdrChatView } from '../herdr/herdr-chat-view.tsx'
 import { formatHerdrCwd, type HerdrViewMode } from '../herdr/view-helpers.ts'
 import { useI18n } from '../i18n.tsx'
 import { P2PApprovalCard } from './p2p-approval-card.tsx'
-import {
-  ProjectArtifactModal,
-  type ProjectArtifactModalPayload,
-} from './project-artifact-modal.tsx'
+import { ProjectArtifactModal } from './project-artifact-modal.tsx'
 import {
   createProjectMessageFeedbackSender,
-  mergeProjectArtifactsWithExtras,
-  resolveProjectActiveArtifactId,
+  resolveDualModeArtifactsStage,
+  useProjectDualArtifactsState,
   useProjectMessageArtifacts,
 } from './project-artifacts-hook.ts'
+import { ProjectErrorAlert } from './project-dialog-footer.tsx'
 import type { ProjectCardCallbacks } from './project-inline-context.tsx'
 import { ProjectMainTopbar } from './project-main-topbar.tsx'
 import {
@@ -107,66 +97,52 @@ function ProjectMainApprovalSlot({
   )
 }
 
-export function ProjectMainPane({
-  project,
-  remoteHost,
-  hostRefreshError,
-  onRetryRemoteRefresh,
-  mainTerminal,
-  herdrSnapshot,
-  proposals,
-  p2pApprovals,
-  projectNameBySlug,
-  sidebarCollapsed,
-  isMac,
-  overviewOpen,
-  waitingCount,
-  hasOtherProjects,
-  shortcutsDisabled,
-  handoffBusy,
-  bannerError,
-  onToggleSidebar,
-  onToggleOverview,
-  onOpenSettings,
-  onOpenRemoteHostsSettings,
-  onHandoffMain,
-  onOpenPreviousMains,
-  onOpenSendP2P,
-  onMainDraftChange,
-  requestedLibraryArtifact = null,
-  onOpenThread,
-  onStartProposalItem,
-  onDismissProposalItem,
-  onStartAllProposal,
-  onResolveP2P,
-}: ProjectCardCallbacks & {
-  project: ProjectRecord
-  remoteHost?: RemoteHostSummary
-  hostRefreshError?: string | null
-  onRetryRemoteRefresh?: () => Promise<unknown>
-  mainTerminal?: HerdrTerminal
-  herdrSnapshot?: HerdrSnapshot
-  proposals: readonly ProjectThreadProposal[]
-  p2pApprovals: readonly P2PApprovalRequest[]
-  projectNameBySlug: ReadonlyMap<string, string>
-  sidebarCollapsed: boolean
-  isMac: boolean
-  overviewOpen: boolean
-  waitingCount: number
-  hasOtherProjects: boolean
-  shortcutsDisabled: boolean
-  handoffBusy: boolean
-  bannerError: string | null
-  onToggleSidebar?: () => void
-  onToggleOverview: () => void
-  onOpenSettings?: (projectKey: ProjectKey) => void
-  onOpenRemoteHostsSettings?: () => void
-  onHandoffMain: () => void
-  onOpenPreviousMains: () => void
-  onOpenSendP2P: () => void
-  onMainDraftChange?: (hasDraft: boolean) => void
-  requestedLibraryArtifact?: { item: SessionArtifactItem; seq: number } | null
-}) {
+export function ProjectMainPane(
+  props: ProjectCardCallbacks & {
+    project: ProjectRecord
+    remoteHost?: RemoteHostSummary
+    hostRefreshError?: string | null
+    onRetryRemoteRefresh?: () => Promise<unknown>
+    mainTerminal?: HerdrTerminal
+    herdrSnapshot?: HerdrSnapshot
+    proposals: readonly ProjectThreadProposal[]
+    p2pApprovals: readonly P2PApprovalRequest[]
+    projectNameBySlug: ReadonlyMap<string, string>
+    sidebarCollapsed: boolean
+    isMac: boolean
+    overviewOpen: boolean
+    waitingCount: number
+    hasOtherProjects: boolean
+    shortcutsDisabled: boolean
+    handoffBusy: boolean
+    bannerError: string | null
+    onToggleSidebar?: () => void
+    onToggleOverview: () => void
+    onOpenSettings?: (projectKey: ProjectKey) => void
+    onOpenRemoteHostsSettings?: () => void
+    onHandoffMain: () => void
+    onOpenPreviousMains: () => void
+    onOpenSendP2P: () => void
+    onMainDraftChange?: (hasDraft: boolean) => void
+    requestedLibraryArtifact?: { item: SessionArtifactItem; seq: number } | null
+  },
+) {
+  const {
+    project,
+    remoteHost,
+    mainTerminal,
+    herdrSnapshot,
+    proposals,
+    p2pApprovals,
+    projectNameBySlug,
+    bannerError,
+    requestedLibraryArtifact = null,
+    onOpenThread,
+    onStartProposalItem,
+    onDismissProposalItem,
+    onStartAllProposal,
+    onResolveP2P,
+  } = props
   const { t } = useI18n()
   const mainRef = useRef<HTMLElement | null>(null)
   const projectKey = projectRecordKey(project)
@@ -178,39 +154,29 @@ export function ProjectMainPane({
     useState<ProjectConversationViewMode>('messages')
   const [sessionInitialView, setSessionInitialView] =
     useState<HerdrViewMode>('chat')
-  const [artifactModalOpen, setArtifactModalOpen] = useState(false)
-  const [modalActiveArtifactId, setModalActiveArtifactId] = useState<
-    string | null
-  >(null)
-  const [extraLibraryArtifact, setExtraLibraryArtifact] =
-    useState<SessionArtifactItem | null>(null)
-  const [sessionArtifactsCtx, setSessionArtifactsCtx] =
-    useState<SessionArtifactsContextValue | null>(null)
+  const modal = useProjectDualArtifactsState()
   const appliedLibrarySeqRef = useRef(0)
   const [trackedKey, setTrackedKey] = useState(projectKey)
   if (trackedKey !== projectKey) {
     setTrackedKey(projectKey)
     setPaneMode('messages')
     setSessionInitialView('chat')
-    setArtifactModalOpen(false)
-    setModalActiveArtifactId(null)
-    setExtraLibraryArtifact(null)
-    setSessionArtifactsCtx(null)
+    modal.reset()
   }
 
   useEffect(() => {
-    if (!requestedLibraryArtifact) return
-    if (requestedLibraryArtifact.seq === appliedLibrarySeqRef.current) return
+    if (
+      !requestedLibraryArtifact ||
+      requestedLibraryArtifact.seq === appliedLibrarySeqRef.current
+    ) {
+      return
+    }
     appliedLibrarySeqRef.current = requestedLibraryArtifact.seq
-    setExtraLibraryArtifact(requestedLibraryArtifact.item)
-    setModalActiveArtifactId(requestedLibraryArtifact.item.id)
-    setArtifactModalOpen(true)
-  }, [requestedLibraryArtifact])
-
-  const handleCloseArtifactModal = useCallback(() => {
-    setArtifactModalOpen(false)
-    setExtraLibraryArtifact(null)
-  }, [])
+    modal.openPanel(
+      requestedLibraryArtifact.item.id,
+      requestedLibraryArtifact.item,
+    )
+  }, [requestedLibraryArtifact, modal])
 
   const handleChangePaneMode = useCallback(
     (next: ProjectConversationViewMode) => {
@@ -219,12 +185,10 @@ export function ProjectMainPane({
     },
     [],
   )
-
   const handleOpenSessionTerminal = useCallback(() => {
     setSessionInitialView('terminal')
     setPaneMode('session')
   }, [])
-
   const handleFocusMainComposer = useCallback(() => {
     mainRef.current
       ?.querySelector<HTMLTextAreaElement>('[data-project-msg-input]')
@@ -251,22 +215,17 @@ export function ProjectMainPane({
     terminal: mainTerminal,
     draftKey: `${projectKey}:channel`,
     disabled: isRemoteOffline,
-    isMac,
+    isMac: props.isMac,
     onFocusComposer: handleFocusMainComposer,
   })
 
   const effectivePaneMode: ProjectConversationViewMode =
     paneMode === 'session' && mainTerminal ? 'session' : 'messages'
-  const previousMainCount = project.previousMainSessions?.length ?? 0
   const mainTranscript = useOptionalHerdrTranscript(
     mainTerminal,
     !isRemoteOffline && effectivePaneMode === 'messages',
   )
 
-  const extraMainArtifacts = useMemo(
-    () => (extraLibraryArtifact ? [extraLibraryArtifact] : undefined),
-    [extraLibraryArtifact],
-  )
   const sendMainFeedback = useMemo(
     () =>
       createProjectMessageFeedbackSender({
@@ -276,10 +235,6 @@ export function ProjectMainPane({
       }),
     [projectKey, isRemoteOffline],
   )
-  const handleOpenMessagesArtifact = useCallback((artifactId: string) => {
-    setModalActiveArtifactId(artifactId || null)
-    setArtifactModalOpen(true)
-  }, [])
   const mainMessagesArtifacts = useProjectMessageArtifacts({
     scope: `project-main:${projectKey}`,
     projectKey,
@@ -292,129 +247,76 @@ export function ProjectMainPane({
     title: project.name,
     attachOpenArtifacts: effectivePaneMode === 'messages',
     ownsScopeLifecycle: true,
-    extraArtifacts: extraMainArtifacts,
-    panelOpen: artifactModalOpen && effectivePaneMode === 'messages',
-    onOpenArtifact: handleOpenMessagesArtifact,
-    onClosePanel: handleCloseArtifactModal,
+    extraArtifacts: modal.extraArtifacts,
+    panelOpen: modal.panelOpen && effectivePaneMode === 'messages',
+    onOpenArtifact: modal.openMessagesArtifact,
+    onClosePanel: modal.closePanel,
     onSendFeedback: sendMainFeedback,
   })
-  const sessionArtifactsCtxRef = useRef(sessionArtifactsCtx)
-  sessionArtifactsCtxRef.current = sessionArtifactsCtx
-  const handleOpenSessionArtifact = useCallback((artifactId: string) => {
-    if (artifactId) sessionArtifactsCtxRef.current?.selectArtifact(artifactId)
-    setModalActiveArtifactId(artifactId || null)
-    setArtifactModalOpen(true)
-  }, [])
 
-  const useSessionModalSource =
-    effectivePaneMode === 'session' && sessionArtifactsCtx !== null
-  const modalArtifacts = useMemo(
+  const modalStage = useMemo(
     () =>
-      useSessionModalSource
-        ? mergeProjectArtifactsWithExtras(
-            sessionArtifactsCtx.artifacts,
-            extraMainArtifacts,
-          )
-        : mainMessagesArtifacts.artifacts,
+      resolveDualModeArtifactsStage({
+        mode: effectivePaneMode,
+        panelOpen: modal.panelOpen,
+        requestedArtifactId: modal.requestedId,
+        extraArtifact: modal.extraArtifact,
+        messagesArtifacts: mainMessagesArtifacts,
+        sessionArtifactsCtx: modal.sessionArtifactsCtx,
+      }),
     [
-      useSessionModalSource,
-      sessionArtifactsCtx,
-      extraMainArtifacts,
-      mainMessagesArtifacts.artifacts,
+      effectivePaneMode,
+      modal.panelOpen,
+      modal.requestedId,
+      modal.extraArtifact,
+      mainMessagesArtifacts,
+      modal.sessionArtifactsCtx,
     ],
   )
-  const resolvedModalArtifactId = useMemo(
-    () =>
-      resolveProjectActiveArtifactId(
-        modalArtifacts,
-        modalActiveArtifactId,
-        extraLibraryArtifact,
-        useSessionModalSource
-          ? sessionArtifactsCtx.activeArtifactId
-          : mainMessagesArtifacts.activeArtifactId,
+
+  const handleSelectModalArtifact = useCallback(
+    (artifactId: string) =>
+      modal.selectArtifact(
+        artifactId,
+        modalStage.useSession,
+        mainMessagesArtifacts.selectArtifact,
       ),
     [
-      modalArtifacts,
-      modalActiveArtifactId,
-      extraLibraryArtifact,
-      useSessionModalSource,
-      sessionArtifactsCtx,
-      mainMessagesArtifacts.activeArtifactId,
+      modal.selectArtifact,
+      modalStage.useSession,
+      mainMessagesArtifacts.selectArtifact,
     ],
   )
-  const activeModalArtifact = useMemo(
-    () =>
-      modalArtifacts.find((item) => item.id === resolvedModalArtifactId) ??
-      null,
-    [modalArtifacts, resolvedModalArtifactId],
-  )
-  const handleSelectModalArtifact = useCallback(
-    (artifactId: string) => {
-      setModalActiveArtifactId(artifactId)
-      if (useSessionModalSource) {
-        sessionArtifactsCtx.selectArtifact(artifactId)
-      } else {
-        mainMessagesArtifacts.selectArtifact(artifactId)
-      }
-    },
-    [useSessionModalSource, sessionArtifactsCtx, mainMessagesArtifacts],
-  )
-  const topbarArtifactCount = useSessionModalSource
-    ? sessionArtifactsCtx.artifacts.length
-    : mainMessagesArtifacts.discoveredCount
   const handleToggleMainArtifacts = useCallback(() => {
-    if (artifactModalOpen) {
-      handleCloseArtifactModal()
-      return
-    }
-    setModalActiveArtifactId(null)
-    setArtifactModalOpen(true)
-  }, [artifactModalOpen, handleCloseArtifactModal])
-
-  const artifactModalPayload = useMemo<ProjectArtifactModalPayload | null>(
-    () =>
-      artifactModalOpen && modalArtifacts.length > 0
-        ? {
-            projectKey,
-            scope:
-              useSessionModalSource &&
-              activeModalArtifact?.source.kind !== 'project-library'
-                ? sessionArtifactsCtx.scope
-                : mainMessagesArtifacts.contextValue.scope,
-            artifacts: modalArtifacts,
-            activeArtifactId: resolvedModalArtifactId,
-            onSendFeedback: useSessionModalSource
-              ? sessionArtifactsCtx.sendFeedbackToChat
-              : mainMessagesArtifacts.contextValue.sendFeedbackToChat,
-          }
-        : null,
-    [
-      artifactModalOpen,
-      modalArtifacts,
-      projectKey,
-      useSessionModalSource,
-      activeModalArtifact?.source.kind,
-      sessionArtifactsCtx,
-      mainMessagesArtifacts.contextValue.scope,
-      mainMessagesArtifacts.contextValue.sendFeedbackToChat,
-      resolvedModalArtifactId,
-    ],
-  )
+    if (modal.panelOpen) modal.closePanel()
+    else modal.openPanel(null)
+  }, [modal])
 
   const artifactModalNode = (
     <ProjectArtifactModal
-      payload={artifactModalPayload}
+      payload={
+        modalStage.effectiveOpen
+          ? {
+              projectKey,
+              scope: modalStage.scope,
+              artifacts: modalStage.artifacts,
+              activeArtifactId: modalStage.activeArtifactId,
+              onSendFeedback: modalStage.onSendFeedback,
+            }
+          : null
+      }
       onSelectArtifact={handleSelectModalArtifact}
-      onClose={handleCloseArtifactModal}
+      onClose={modal.closePanel}
     />
   )
 
   const handleLoadEarlier = useCallback(() => {
     const first = feed.messages[0]
-    if (!first || feed.loadingEarlier) return
-    void loadProjectMessages(projectKey, 'channel', {
-      beforeMessageId: first.id,
-    })
+    if (first && !feed.loadingEarlier) {
+      void loadProjectMessages(projectKey, 'channel', {
+        beforeMessageId: first.id,
+      })
+    }
   }, [feed.messages, feed.loadingEarlier, projectKey])
 
   const inlineCardIds = useMemo(
@@ -488,41 +390,39 @@ export function ProjectMainPane({
     projectKey,
     remoteHost,
     isRemoteOffline,
-    sidebarCollapsed,
-    isMac,
+    sidebarCollapsed: props.sidebarCollapsed,
+    isMac: props.isMac,
     paneMode: effectivePaneMode,
     onChangePaneMode: handleChangePaneMode,
     canInspectSession: Boolean(mainTerminal),
-    artifactCount: topbarArtifactCount,
-    artifactsOpen: artifactModalOpen,
+    artifactCount: modalStage.useSession
+      ? modal.sessionArtifactsCtx!.artifacts.length
+      : mainMessagesArtifacts.discoveredCount,
+    artifactsOpen: modal.panelOpen,
     onOpenArtifacts: handleToggleMainArtifacts,
-    overviewOpen,
-    waitingCount,
-    previousMainCount,
-    hasOtherProjects,
-    handoffBusy,
-    onToggleSidebar,
-    onToggleOverview,
-    onOpenSettings,
-    onHandoffMain,
-    onOpenPreviousMains,
-    onOpenSendP2P,
+    overviewOpen: props.overviewOpen,
+    waitingCount: props.waitingCount,
+    previousMainCount: project.previousMainSessions?.length ?? 0,
+    hasOtherProjects: props.hasOtherProjects,
+    handoffBusy: props.handoffBusy,
+    onToggleSidebar: props.onToggleSidebar,
+    onToggleOverview: props.onToggleOverview,
+    onOpenSettings: props.onOpenSettings,
+    onHandoffMain: props.onHandoffMain,
+    onOpenPreviousMains: props.onOpenPreviousMains,
+    onOpenSendP2P: props.onOpenSendP2P,
   }
 
   const remoteStrip = isRemote ? (
     <RemoteHostStrip
       host={remoteHost}
-      refreshError={hostRefreshError}
-      onRetryRefresh={onRetryRemoteRefresh}
-      onOpenSettings={onOpenRemoteHostsSettings}
+      refreshError={props.hostRefreshError}
+      onRetryRefresh={props.onRetryRemoteRefresh}
+      onOpenSettings={props.onOpenRemoteHostsSettings}
     />
   ) : null
 
   if (effectivePaneMode === 'session' && mainTerminal) {
-    const canOpenInHerdr =
-      isRemote || isBridgeTerminalAddress(mainTerminal.address)
-        ? false
-        : herdrSnapshot?.herdrAppAvailable
     return (
       <>
         <div
@@ -533,29 +433,29 @@ export function ProjectMainPane({
           <HerdrChatView
             terminal={mainTerminal}
             snapshot={herdrSnapshot}
-            herdrAppAvailable={canOpenInHerdr}
-            sidebarCollapsed={sidebarCollapsed}
-            isMac={isMac}
-            onToggleSidebar={onToggleSidebar}
+            herdrAppAvailable={
+              isRemote || isBridgeTerminalAddress(mainTerminal.address)
+                ? false
+                : herdrSnapshot?.herdrAppAvailable
+            }
+            sidebarCollapsed={props.sidebarCollapsed}
+            isMac={props.isMac}
+            onToggleSidebar={props.onToggleSidebar}
             initialViewMode={sessionInitialView}
             disableDrawer
-            onOpenArtifactExternal={handleOpenSessionArtifact}
-            onCloseArtifactExternal={handleCloseArtifactModal}
-            externalArtifactPanelOpen={artifactModalOpen}
-            onSessionArtifactsChange={setSessionArtifactsCtx}
-            shortcutsDisabled={shortcutsDisabled || artifactModalOpen}
+            onOpenArtifactExternal={modal.openSessionArtifact}
+            onCloseArtifactExternal={modal.closePanel}
+            externalArtifactPanelOpen={modal.panelOpen}
+            onSessionArtifactsChange={modal.setSessionArtifactsCtx}
+            shortcutsDisabled={props.shortcutsDisabled || modal.panelOpen}
             bannerSlot={
               remoteStrip || bannerError ? (
                 <div className="flex flex-col gap-2">
                   {remoteStrip}
-                  {bannerError ? (
-                    <div
-                      className="px-3 py-2 rounded-[10px] border border-need-ring bg-need-soft text-accent-ink text-[12px]"
-                      role="alert"
-                    >
-                      {bannerError}
-                    </div>
-                  ) : null}
+                  <ProjectErrorAlert
+                    message={bannerError}
+                    className="rounded-[10px]"
+                  />
                 </div>
               ) : undefined
             }
@@ -577,7 +477,6 @@ export function ProjectMainPane({
     )
   }
 
-  const coordEngine = project.engineDefaults.coordinator.engine
   const hasMainSession = Boolean(
     mainTerminal ||
       project.mainTerminalAddress ||
@@ -617,14 +516,10 @@ export function ProjectMainPane({
         {isFreshEmptyProject ? (
           <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4 flex flex-col">
             <div className="w-full max-w-[720px] mx-auto my-auto flex flex-col gap-5">
-              {bannerError || feed.error ? (
-                <div
-                  className="px-3 py-2 rounded-[10px] border border-need-ring bg-need-soft text-accent-ink text-[12px]"
-                  role="alert"
-                >
-                  {bannerError || feed.error}
-                </div>
-              ) : null}
+              <ProjectErrorAlert
+                message={bannerError || feed.error}
+                className="rounded-[10px]"
+              />
 
               <div className="flex flex-col gap-2">
                 <h2 className="m-0 text-[20px] font-semibold tracking-[-0.02em] text-ink">
@@ -665,6 +560,7 @@ export function ProjectMainPane({
             <ProjectMessageStream
               projectSlug={projectKey}
               target="channel"
+              scrollScope="main"
               messages={feed.messages}
               hasMore={feed.hasMore}
               loading={feed.loading}
@@ -712,7 +608,7 @@ export function ProjectMainPane({
           disabled={isRemoteOffline}
           terminal={mainTerminal}
           boundTranscript={mainTranscript}
-          fallbackEngine={coordEngine}
+          fallbackEngine={project.engineDefaults.coordinator.engine}
           fallbackModel={project.engineDefaults.coordinator.model}
           typeFocusContainerRef={mainRef}
           inputDataAttr={`channel:${projectKey}`}
@@ -727,20 +623,16 @@ export function ProjectMainPane({
               </p>
             ) : undefined
           }
-          queueSlot={interactions.queueDockNode}
-          editBannerSlot={interactions.editBannerNode}
-          onSend={interactions.handleSend}
-          onSteer={interactions.handleSteer}
-          onStop={interactions.handleStop}
-          onQueuePopLast={interactions.handleQueuePopLast}
-          onQueueSteerFirst={interactions.handleQueueSteerFirst}
-          onDraftChange={onMainDraftChange}
+          {...interactions.composerProps}
+          onDraftChange={props.onMainDraftChange}
           onOpenSession={
             mainTerminal ? () => handleChangePaneMode('session') : undefined
           }
           onOpenTerminal={mainTerminal ? handleOpenSessionTerminal : undefined}
           onOpenSettings={
-            onOpenSettings ? () => onOpenSettings(projectKey) : undefined
+            props.onOpenSettings
+              ? () => props.onOpenSettings!(projectKey)
+              : undefined
           }
           hint={!mainTerminal ? t('projects.main.startHint') : undefined}
         />

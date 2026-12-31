@@ -250,23 +250,7 @@ function LibraryRowMenu({
   )
 }
 
-export function LibraryTreeRows({
-  nodes,
-  depth = 0,
-  rootPath,
-  linkedHostById,
-  isRemote = false,
-  threads,
-  expandedPaths,
-  rowMenuPath,
-  rowMenuRef,
-  onToggleFolder,
-  onPreviewFile,
-  onToggleRowMenu,
-  onOpenThread,
-  onRevealNode,
-  onRemoveNode,
-}: {
+export function LibraryTreeRows(props: {
   nodes: readonly LibraryNode[]
   depth?: number
   rootPath?: string
@@ -283,6 +267,23 @@ export function LibraryTreeRows({
   onRevealNode: (node: LibraryNode) => void
   onRemoveNode: (node: LibraryNode) => void
 }) {
+  const {
+    nodes,
+    depth = 0,
+    rootPath,
+    linkedHostById,
+    isRemote = false,
+    threads,
+    expandedPaths,
+    rowMenuPath,
+    rowMenuRef,
+    onToggleFolder,
+    onPreviewFile,
+    onToggleRowMenu,
+    onOpenThread,
+    onRevealNode,
+    onRemoveNode,
+  } = props
   const { locale, t } = useI18n()
   const resolvedLinkedMap =
     linkedHostById ?? (depth === 0 ? buildLinkedHostPathMap(nodes) : undefined)
@@ -425,21 +426,10 @@ export function LibraryTreeRows({
               <Collapsible open={isOpen}>
                 <div className="flex flex-col gap-px">
                   <LibraryTreeRows
+                    {...props}
                     nodes={node.children}
                     depth={depth + 1}
-                    rootPath={rootPath}
                     linkedHostById={resolvedLinkedMap}
-                    isRemote={isRemote}
-                    threads={threads}
-                    expandedPaths={expandedPaths}
-                    rowMenuPath={rowMenuPath}
-                    rowMenuRef={rowMenuRef}
-                    onToggleFolder={onToggleFolder}
-                    onPreviewFile={onPreviewFile}
-                    onToggleRowMenu={onToggleRowMenu}
-                    onOpenThread={onOpenThread}
-                    onRevealNode={onRevealNode}
-                    onRemoveNode={onRemoveNode}
                   />
                 </div>
               </Collapsible>

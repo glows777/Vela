@@ -1,12 +1,13 @@
 /**
  * Shared Projects v3 (`1A`) conversation controls:
  * - Quiet `[ Messages | Session ]` segmented toggle (`MacSegmented`)
- * - Active PR / URL Subscriptions badge strip
- * - Verbatim Quoted Root Message banner
+ * - Shared `Artifacts · N` topbar trigger (`ProjectArtifactsTriggerButton`)
+ * - Active PR / URL Subscriptions badge strip & Quoted Root banner
  * - Clean Message Composer wired to `sendMessage` with draft presence hook
  */
 
 import {
+  AppWindow,
   ChevronDown,
   ChevronUp,
   GitPullRequest,
@@ -76,6 +77,80 @@ import {
 
 export type ProjectConversationViewMode = 'messages' | 'session'
 
+export function ProjectArtifactsTriggerButton({
+  count,
+  active = false,
+  responsiveLabel = false,
+  dataAttr,
+  onClick,
+}: {
+  count: number
+  active?: boolean
+  responsiveLabel?: boolean
+  dataAttr: 'project' | 'fullscreen'
+  onClick: () => void
+}) {
+  const { t } = useI18n()
+  if (count <= 0) return null
+  const label = t('projects.topbar.artifactsCountAria', { count })
+  const attr =
+    dataAttr === 'project'
+      ? { 'data-project-artifacts-btn': 'true' }
+      : { 'data-fullscreen-artifacts-btn': 'true' }
+  return (
+    <button
+      type="button"
+      className={styles.overviewToggle}
+      data-active={active ? 'true' : undefined}
+      aria-pressed={dataAttr === 'project' ? active : undefined}
+      aria-label={label}
+      title={label}
+      data-artifact-count={count}
+      {...attr}
+      onClick={onClick}
+    >
+      <AppWindow size={14} aria-hidden="true" />
+      <span className={responsiveLabel ? 'hidden @[620px]:inline' : undefined}>
+        {t('projects.topbar.artifacts')}
+      </span>
+      <span
+        className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-fill-quiet font-mono text-[11px] font-medium leading-none text-muted tabular-nums"
+        aria-hidden="true"
+      >
+        {count}
+      </span>
+    </button>
+  )
+}
+
+export function ProjectInlineQuotePreview({
+  quoted,
+  showLabel = true,
+  className,
+}: {
+  quoted: NonNullable<ProjectMessage['quotedMessage']>
+  showLabel?: boolean
+  className?: string
+}) {
+  const { t } = useI18n()
+  return (
+    <div
+      className={cn(
+        'px-2.5 py-1.5 rounded-[9px] bg-surface-subtle border-l-2 border-l-border-strong text-[12px] text-muted line-clamp-2',
+        className,
+      )}
+      data-project-message-quote={showLabel ? quoted.id : undefined}
+    >
+      {showLabel ? (
+        <span className="text-subtle mr-1.5">
+          {t('projects.v3.messages.quotedReply')}:
+        </span>
+      ) : null}
+      {quoted.content}
+    </div>
+  )
+}
+
 export function ProjectMessageModeSwitch({
   value,
   onChange,
@@ -100,10 +175,7 @@ export function ProjectMessageModeSwitch({
           compact ? '[&_label]:h-[22px] [&_label]:px-[8px]' : undefined
         }
         options={[
-          {
-            value: 'messages',
-            label: t('projects.v3.mode.messages'),
-          },
+          { value: 'messages', label: t('projects.v3.mode.messages') },
           {
             value: 'session',
             label: t('projects.v3.mode.session'),
@@ -128,11 +200,12 @@ export function ProjectSubscriptionBadges({
   const { t } = useI18n()
   if (subscriptions.length === 0) return null
 
-  const handleOpen = (rawUrl: string) => {
+  const openUrl = (rawUrl: string) => {
     const parsed = parseSafeHttpUrl(rawUrl)
     const bridge = getDesktopBridge()
-    if (!parsed || !bridge?.openMessageLink) return
-    void bridge.openMessageLink(parsed.href).catch(() => {})
+    if (parsed && bridge?.openMessageLink) {
+      void bridge.openMessageLink(parsed.href).catch(() => {})
+    }
   }
 
   return (
@@ -164,7 +237,7 @@ export function ProjectSubscriptionBadges({
                 state: sub.merged ? 'merged' : sub.state,
               })}
               onClick={() => {
-                if (prUrl) handleOpen(prUrl)
+                if (prUrl) openUrl(prUrl)
               }}
             >
               <GitPullRequest size={11} aria-hidden="true" />
@@ -183,7 +256,7 @@ export function ProjectSubscriptionBadges({
             className={styles.subscriptionBadge}
             data-thread-sub-url={sub.id}
             title={t('projects.v3.subscriptions.urlTitle', { url: sub.url })}
-            onClick={() => handleOpen(sub.url)}
+            onClick={() => openUrl(sub.url)}
           >
             <Globe size={11} aria-hidden="true" />
             <span className="truncate max-w-[160px]">
@@ -262,39 +335,7 @@ export function ProjectQuotedRootBanner({
   )
 }
 
-export function ProjectMessageComposer({
-  draftKey,
-  target,
-  messages,
-  turnStatus,
-  herdrSnapshot,
-  placeholder,
-  sendAria,
-  disabled = false,
-  compact = false,
-  running,
-  terminal,
-  boundTranscript,
-  fallbackEngine,
-  fallbackModel,
-  typeFocusContainerRef,
-  inputDataAttr,
-  sendDataAttr,
-  statusSlot,
-  queueSlot,
-  editBannerSlot,
-  toolbarExtraRight,
-  hint,
-  onSend,
-  onSteer,
-  onQueuePopLast,
-  onQueueSteerFirst,
-  onStop,
-  onOpenSession,
-  onOpenTerminal,
-  onOpenSettings,
-  onDraftChange,
-}: {
+export function ProjectMessageComposer(props: {
   draftKey?: string
   target?: 'channel' | string
   messages?: readonly ProjectMessage[]
@@ -333,10 +374,23 @@ export function ProjectMessageComposer({
   onOpenSettings?: () => void
   onDraftChange?: (hasDraft: boolean) => void
 }) {
+  const {
+    draftKey,
+    target,
+    messages,
+    turnStatus,
+    terminal,
+    boundTranscript,
+    onSend,
+    onSteer,
+    onStop,
+  } = props
+  const disabled = props.disabled ?? false
+  const compact = props.compact ?? false
   const { t } = useI18n()
   const effectiveKey = draftKey
     ? projectMessageComposerDraftKey(draftKey)
-    : `project-msg:ephemeral:${inputDataAttr}`
+    : `project-msg:ephemeral:${props.inputDataAttr}`
   useEffect(() => {
     if (draftKey) trackProjectMessageDraftKey(draftKey)
   }, [draftKey])
@@ -348,11 +402,12 @@ export function ProjectMessageComposer({
     null,
   )
   const internalModelRef = useRef<HerdrModelControlHandle>(null)
-  const onDraftChangeRef = useRef(onDraftChange)
-  onDraftChangeRef.current = onDraftChange
+  const onDraftChangeRef = useRef(props.onDraftChange)
+  onDraftChangeRef.current = props.onDraftChange
 
-  const isLiveTerminal = Boolean(terminal && terminal.state === 'live')
-  const isTurnRunning = running ?? isProjectTurnActive(turnStatus, terminal)
+  const isLiveTerminal = terminal?.state === 'live'
+  const isTurnRunning =
+    props.running ?? isProjectTurnActive(turnStatus, terminal)
   const retryableHumanPrompt =
     target !== undefined && messages
       ? findRetryableHumanPrompt(target, messages, turnStatus)
@@ -372,7 +427,6 @@ export function ProjectMessageComposer({
   useEffect(() => {
     onDraftChangeRef.current?.(hasDraft)
   }, [hasDraft])
-
   useEffect(
     () => () => {
       onDraftChangeRef.current?.(false)
@@ -380,11 +434,13 @@ export function ProjectMessageComposer({
     [],
   )
 
-  const isBlocked = Boolean(terminal && terminal.status?.state === 'blocked')
+  const isBlocked = terminal?.status?.state === 'blocked'
   const resolvedEngine =
-    fallbackEngine || terminal?.engine || terminal?.argv[0] || 'claude'
+    props.fallbackEngine || terminal?.engine || terminal?.argv[0] || 'claude'
   const resolvedModelText =
-    boundTranscript?.model || fallbackModel || agentDisplayName(resolvedEngine)
+    boundTranscript?.model ||
+    props.fallbackModel ||
+    agentDisplayName(resolvedEngine)
 
   const handleStop = useCallback(() => {
     if (onStop) {
@@ -392,12 +448,12 @@ export function ProjectMessageComposer({
       return
     }
     if (terminal?.state !== 'live') return
-    void vela.herdr.interrupt(terminal.address).catch((cause) => {
-      setSendError(errorMessage(cause))
-    })
+    void vela.herdr
+      .interrupt(terminal.address)
+      .catch((cause) => setSendError(errorMessage(cause)))
   }, [onStop, terminal])
 
-  const submitComposerPayload = useCallback(
+  const submitPayload = useCallback(
     async (
       handler:
         | ((
@@ -415,12 +471,7 @@ export function ProjectMessageComposer({
         return false
       }
       const queueAttachments = toHerdrQueueAttachments(attachments)
-      if (
-        !text.trim() &&
-        (!queueAttachments || queueAttachments.length === 0)
-      ) {
-        return false
-      }
+      if (!text.trim() && !queueAttachments?.length) return false
       setSendError(null)
       try {
         await handler(text, queueAttachments)
@@ -435,18 +486,17 @@ export function ProjectMessageComposer({
 
   const handleComposerSend = useCallback(
     (text: string, attachments: ComposerAttachment[] | undefined) =>
-      submitComposerPayload(onSend, text, attachments),
-    [onSend, submitComposerPayload],
+      submitPayload(onSend, text, attachments),
+    [onSend, submitPayload],
   )
-
   const handleComposerSteer = useCallback(
     (text: string, attachments: ComposerAttachment[] | undefined) =>
-      submitComposerPayload(onSteer, text, attachments),
-    [onSteer, submitComposerPayload],
+      submitPayload(onSteer, text, attachments),
+    [onSteer, submitPayload],
   )
 
   const staticEngineChip =
-    onOpenSettings && !disabled ? (
+    props.onOpenSettings && !disabled ? (
       <button
         type="button"
         className={cn(
@@ -455,7 +505,7 @@ export function ProjectMessageComposer({
         )}
         title={t('projects.v3.composer.modelSettingsTitle')}
         data-project-composer-model-fallback="true"
-        onClick={onOpenSettings}
+        onClick={props.onOpenSettings}
       >
         <AgentIcon engine={resolvedEngine} size={13} />
         <span className="truncate">{resolvedModelText}</span>
@@ -490,7 +540,7 @@ export function ProjectMessageComposer({
             target={target}
             turnStatus={turnStatus ?? null}
             terminal={terminal}
-            herdrSnapshot={herdrSnapshot}
+            herdrSnapshot={props.herdrSnapshot}
             boundTranscript={boundTranscript}
             lastMessageIsAgent={lastMessageIsAgent}
             compact={compact}
@@ -498,68 +548,66 @@ export function ProjectMessageComposer({
             onRetry={
               !disabled && retryableHumanPrompt
                 ? () =>
-                    void onSend(retryableHumanPrompt).catch((cause) => {
-                      setSendError(errorMessage(cause))
-                    })
+                    void onSend(retryableHumanPrompt).catch((cause) =>
+                      setSendError(errorMessage(cause)),
+                    )
                 : undefined
             }
             onSwitchModel={
               !disabled && isLiveTerminal
-                ? () => {
-                    internalModelRef.current?.openModel()
-                  }
+                ? () => internalModelRef.current?.openModel()
                 : undefined
             }
-            onOpenSession={onOpenSession}
-            onOpenTerminal={onOpenTerminal}
+            onOpenSession={props.onOpenSession}
+            onOpenTerminal={props.onOpenTerminal}
           />
         ) : null}
-        {statusSlot}
+        {props.statusSlot}
         {sendError ? (
           <p className="m-0 px-1 text-[11.5px] text-accent-ink" role="alert">
             {sendError}
           </p>
         ) : null}
         <div ref={setModelErrorSlot} className="empty:hidden" />
-        {queueSlot}
+        {props.queueSlot}
         <Composer
-          label={placeholder}
-          runningPlaceholder={placeholder}
+          label={props.placeholder}
+          runningPlaceholder={props.placeholder}
           draftKey={effectiveKey}
           running={isTurnRunning}
           disabled={disabled}
           allowAttachments={!disabled}
-          inputDataAttr={inputDataAttr}
-          sendDataAttr={sendDataAttr}
+          inputDataAttr={props.inputDataAttr}
+          sendDataAttr={props.sendDataAttr}
           mentionTarget={
             isLiveTerminal && terminal && !disabled
               ? { kind: 'herdr', address: terminal.address }
               : null
           }
-          typeFocusContainerRef={typeFocusContainerRef}
+          typeFocusContainerRef={props.typeFocusContainerRef}
           enableTypeFocus={!compact && !disabled}
-          sendLabel={sendAria}
-          sendTitle={sendAria}
+          sendLabel={props.sendAria}
+          sendTitle={props.sendAria}
           onSend={handleComposerSend}
           onSteer={
             isTurnRunning && !disabled && onSteer
               ? handleComposerSteer
               : undefined
           }
-          onQueuePopLast={disabled ? undefined : onQueuePopLast}
-          onQueueSteerFirst={disabled ? undefined : onQueueSteerFirst}
+          onQueuePopLast={disabled ? undefined : props.onQueuePopLast}
+          onQueueSteerFirst={disabled ? undefined : props.onQueueSteerFirst}
           onStop={
             isTurnRunning && !disabled && (onStop || isLiveTerminal)
               ? handleStop
               : undefined
           }
           stopPatienceMs={HERDR_STOP_PATIENCE_MS}
-          headerSlot={editBannerSlot}
-          hint={hint}
+          headerSlot={props.editBannerSlot}
+          hint={props.hint}
           toolbarEnd={
             <>
               <HerdrContextRing usage={boundTranscript?.contextUsage} />
-              {toolbarExtraRight}
+              {props.toolbarExtraRight}
             </>
           }
           renderToolbar={({ pickFiles }) => (
@@ -584,7 +632,7 @@ export function ProjectMessageComposer({
                   transcriptMode={boundTranscript?.permissionMode}
                   fallbackLabel={resolvedModelText}
                   fallbackClassName={chatStyles.engineBadge}
-                  onOpenTerminal={onOpenTerminal ?? onOpenSession}
+                  onOpenTerminal={props.onOpenTerminal ?? props.onOpenSession}
                   errorContainer={modelErrorSlot}
                   fallback={staticEngineChip}
                 />

@@ -25,11 +25,11 @@ import { AgentIcon } from '../components/agent-icon.tsx'
 import { useLiveMotionScope } from '../components/live-motion-context.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
+import { getClipboardCopyFn } from '../intelligent-ui/intelligent-ui-lifecycle.ts'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { CopyIcon } from '../ui/copy-icon.tsx'
 import { velaFadeSlide } from '../ui/motion.ts'
-import { vela } from '../vela.ts'
 import { projectStyles as styles } from './project-styles.ts'
 
 const SUMMARY_FALLBACK_WIDTH_THRESHOLD = 96
@@ -192,22 +192,13 @@ export function ProposeThreadsCard({
 
   const handleCopyPrompt = async (itemId: string, prompt: string) => {
     setError(null)
-    const copyNative =
-      typeof vela?.copyMessageCode === 'function'
-        ? () => vela.copyMessageCode(prompt)
-        : null
-    const copyWeb =
-      typeof navigator !== 'undefined' &&
-      typeof navigator.clipboard?.writeText === 'function'
-        ? () => navigator.clipboard.writeText(prompt)
-        : null
-    const write = copyNative ?? copyWeb
-    if (!write) {
+    const copy = getClipboardCopyFn()
+    if (!copy) {
       setError(t('projects.proposal.copyUnavailable'))
       return
     }
     try {
-      await write()
+      await copy(prompt)
       setCopiedPromptId(itemId)
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
       copyTimerRef.current = setTimeout(() => {
@@ -240,8 +231,17 @@ export function ProposeThreadsCard({
               </span>
             </span>
             <div className={styles.proposalSettledChips}>
-              {visibleItems.map((item) =>
-                item.threadId ? (
+              {visibleItems.map((item) => {
+                const chipInner = (
+                  <>
+                    <span
+                      className="size-[6px] rounded-full bg-done flex-none"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">{item.title}</span>
+                  </>
+                )
+                return item.threadId ? (
                   <button
                     key={item.id}
                     type="button"
@@ -250,11 +250,7 @@ export function ProposeThreadsCard({
                     data-proposal-open={item.threadId}
                     onClick={() => onOpenThread(item.threadId!)}
                   >
-                    <span
-                      className="size-[6px] rounded-full bg-done flex-none"
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">{item.title}</span>
+                    {chipInner}
                   </button>
                 ) : (
                   <span
@@ -262,14 +258,10 @@ export function ProposeThreadsCard({
                     className={styles.proposalSettledChip}
                     title={item.title}
                   >
-                    <span
-                      className="size-[6px] rounded-full bg-done flex-none"
-                      aria-hidden="true"
-                    />
-                    <span className="truncate">{item.title}</span>
+                    {chipInner}
                   </span>
-                ),
-              )}
+                )
+              })}
             </div>
           </div>
           <button

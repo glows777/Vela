@@ -40,7 +40,7 @@ import { resolveHerdrLiveStatus, StatusMark } from '../ui/status-mark.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
 import { buildFallbackThreadTerminal } from './project-message-helpers.ts'
 
-const INACTIVE_TERMINAL_STUB = buildFallbackThreadTerminal({
+export const INACTIVE_TERMINAL_STUB = buildFallbackThreadTerminal({
   terminalAddress: '',
   machine: null,
   title: '',
@@ -141,20 +141,7 @@ export function isProjectStreamWorking({
   return thread.status === 'working'
 }
 
-export function ProjectTurnStatusBar({
-  target,
-  turnStatus,
-  terminal,
-  herdrSnapshot,
-  boundTranscript,
-  lastMessageIsAgent = false,
-  compact = false,
-  disabled = false,
-  onRetry,
-  onSwitchModel,
-  onOpenSession,
-  onOpenTerminal,
-}: {
+export function ProjectTurnStatusBar(props: {
   target: 'channel' | string
   turnStatus: ProjectTurnStatus | null
   terminal?: HerdrTerminal
@@ -168,17 +155,16 @@ export function ProjectTurnStatusBar({
   onOpenSession?: () => void
   onOpenTerminal?: () => void
 }) {
+  const { target, turnStatus, terminal, herdrSnapshot, onOpenSession } = props
+  const compact = props.compact ?? false
+  const disabled = props.disabled ?? false
   const { t, locale } = useI18n()
   const [now, setNow] = useState(() => Date.now())
-  const [dismissedTurnErrKey, setDismissedTurnErrKey] = useState<string | null>(
-    null,
-  )
-  const [dismissedTermErrSig, setDismissedTermErrSig] = useState<string | null>(
-    null,
-  )
-  const [dismissedUsageSig, setDismissedUsageSig] = useState<string | null>(
-    null,
-  )
+  const [dismissed, setDismissed] = useState<{
+    turnErr?: string
+    termErr?: string
+    usage?: string
+  }>({})
 
   const liveTerminalWorking = isTerminalWorkingAfterTurnStatus(
     turnStatus,
@@ -257,13 +243,12 @@ export function ProjectTurnStatusBar({
       : undefined
   const usageLimit =
     terminal && !snooze
-      ? detectHerdrUsageLimit(terminal, boundTranscript ?? null)
+      ? detectHerdrUsageLimit(terminal, props.boundTranscript ?? null)
       : null
-  const showUsageLimit = Boolean(
-    usageLimit &&
-      dismissedUsageSig !==
-        `${terminal?.address ?? ''}:${usageLimit.signature}`,
-  )
+  const usageKey = usageLimit
+    ? `${terminal?.address ?? ''}:${usageLimit.signature}`
+    : null
+  const showUsageLimit = Boolean(usageKey && dismissed.usage !== usageKey)
 
   const turnErrorKey =
     turnStatus?.phase === 'error'
@@ -273,37 +258,27 @@ export function ProjectTurnStatusBar({
     !isActive &&
       !showUsageLimit &&
       turnErrorKey &&
-      dismissedTurnErrKey !== turnErrorKey,
+      dismissed.turnErr !== turnErrorKey,
   )
 
   const termStatusError =
     terminal && !snooze && !showUsageLimit && !showTurnError
       ? detectHerdrStatusError(terminal)
       : null
+  const termErrKey = termStatusError
+    ? `${terminal?.address ?? ''}:${termStatusError.signature}`
+    : null
   const showTermStatusError = Boolean(
-    termStatusError &&
-      dismissedTermErrSig !==
-        `${terminal?.address ?? ''}:${termStatusError.signature}`,
+    termErrKey && dismissed.termErr !== termErrKey,
   )
 
-  const showHolding =
-    !isActive &&
-    !showTurnError &&
-    !showUsageLimit &&
-    !showTermStatusError &&
-    turnStatus?.phase === 'holding'
-  const showSilent =
-    !isActive &&
-    !showTurnError &&
-    !showUsageLimit &&
-    !showTermStatusError &&
-    turnStatus?.phase === 'silent'
+  const quietReady =
+    !isActive && !showTurnError && !showUsageLimit && !showTermStatusError
+  const showHolding = quietReady && turnStatus?.phase === 'holding'
+  const showSilent = quietReady && turnStatus?.phase === 'silent'
   const showCompletedDivider =
-    !isActive &&
-    !showTurnError &&
-    !showUsageLimit &&
-    !showTermStatusError &&
-    lastMessageIsAgent &&
+    quietReady &&
+    Boolean(props.lastMessageIsAgent) &&
     turnStatus?.phase === 'completed' &&
     turnStatus.durationMs !== undefined &&
     turnStatus.durationMs >= 1_000
@@ -415,28 +390,24 @@ export function ProjectTurnStatusBar({
           terminal={terminal}
           disconnected={disconnected}
           compact={compact}
-          onOpenTerminal={onOpenTerminal ?? onOpenSession}
+          onOpenTerminal={props.onOpenTerminal ?? onOpenSession}
         />
       ) : null}
 
-      {showUsageLimit && usageLimit ? (
+      {showUsageLimit && usageLimit && usageKey ? (
         <HerdrUsageLimitBanner
           detail={usageLimit.detail}
           disabled={disabled || isActive}
           onSwitchAndContinue={() => {
             if (disabled) return
-            if (onSwitchModel) onSwitchModel()
+            if (props.onSwitchModel) props.onSwitchModel()
             else onOpenSession?.()
           }}
-          onDismiss={() =>
-            setDismissedUsageSig(
-              `${terminal?.address ?? ''}:${usageLimit.signature}`,
-            )
-          }
+          onDismiss={() => setDismissed((d) => ({ ...d, usage: usageKey }))}
         />
       ) : null}
 
-      {showTurnError && turnStatus ? (
+      {showTurnError && turnStatus && turnErrorKey ? (
         <div
           role="alert"
           data-project-turn-status="error"
@@ -464,13 +435,13 @@ export function ProjectTurnStatusBar({
             </div>
           </div>
           <div className="flex flex-none items-center gap-1.5">
-            {onRetry &&
+            {props.onRetry &&
             turnStatus.reason !== STARTUP_BLOCKED_RECOVERING_REASON ? (
               <Button
                 size="sm"
                 variant="secondary"
                 data-project-turn-retry="true"
-                onClick={onRetry}
+                onClick={props.onRetry}
               >
                 <RotateCcw size={11.5} aria-hidden="true" />
                 <span>{t('projects.v3.status.retry')}</span>
@@ -491,7 +462,9 @@ export function ProjectTurnStatusBar({
               className="grid size-6 flex-none place-items-center rounded-[var(--vela-radius-sm)] border-0 bg-transparent p-0 text-accent-ink/80 cursor-default hover:bg-paper/60 hover:text-accent-ink"
               aria-label={t('common.action.dismiss')}
               data-project-turn-error-dismiss="true"
-              onClick={() => setDismissedTurnErrKey(turnErrorKey)}
+              onClick={() =>
+                setDismissed((d) => ({ ...d, turnErr: turnErrorKey }))
+              }
             >
               <X size={12} aria-hidden="true" />
             </button>
@@ -499,15 +472,11 @@ export function ProjectTurnStatusBar({
         </div>
       ) : null}
 
-      {showTermStatusError && termStatusError ? (
+      {showTermStatusError && termStatusError && termErrKey ? (
         <HerdrErrorBanner
           detail={termStatusError.detail}
-          onOpenTerminal={onOpenTerminal ?? onOpenSession}
-          onDismiss={() =>
-            setDismissedTermErrSig(
-              `${terminal?.address ?? ''}:${termStatusError.signature}`,
-            )
-          }
+          onOpenTerminal={props.onOpenTerminal ?? onOpenSession}
+          onDismiss={() => setDismissed((d) => ({ ...d, termErr: termErrKey }))}
         />
       ) : null}
 

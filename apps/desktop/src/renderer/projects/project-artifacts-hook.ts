@@ -1,16 +1,15 @@
 /**
  * Cohesive Artifacts & Intelligent UI hooks for Vela Projects v3:
- * - `useProjectMessageArtifacts`: unifies `discoverProjectMessageArtifacts`
- *   (inline fenced artifacts + previewable Library `attachedOutputs` + `2A`
- *   local-only Open Artifacts) with optional extra Library previews, feedback
- *   routing, and `vela.artifacts.revokeScope` cleanup.
+ * - `useProjectMessageArtifacts`: inline fenced artifacts + previewable
+ *   Library `attachedOutputs` + `2A` local Open Artifacts + scope cleanup.
+ * - `resolveDualModeArtifactsStage` & `useProjectDualArtifactsState`: unified
+ *   Messages/Session artifact panel/modal bridge shared by `ProjectMainPane`
+ *   and `ThreadFullscreenDialog`.
  * - `useThreadDrilldownSessionArtifacts` & `useThreadDrilldownIntelligentUi`:
- *   wires `SessionArtifactsContext` (delegating to Thread Split Modal) and
- *   interactive `IntelligentUiContext` (`steerProjectThread` + scope disposal)
- *   for `ThreadDrilldown` `Session` mode.
+ *   drawer `Session` mode Artifact & IUI bindings.
  */
 
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Message } from '../../shared/bridge.ts'
 import type {
   HerdrTerminal,
@@ -28,7 +27,10 @@ import {
   isBridgeTerminalAddress,
   type ProjectKey,
 } from '../../shared/remote-hosts.ts'
-import type { ArtifactFeedbackOutcome } from '../artifacts/artifact-context.tsx'
+import type {
+  ArtifactFeedbackOutcome,
+  SessionArtifactsContextValue,
+} from '../artifacts/artifact-context.tsx'
 import {
   setSelectedArtifactForScope,
   useSelectedArtifactForScope,
@@ -73,9 +75,9 @@ export function mergeProjectArtifactsWithExtras(
   discovered: readonly SessionArtifactItem[],
   extras?: readonly SessionArtifactItem[],
 ): SessionArtifactItem[] {
-  if (!extras || extras.length === 0) return [...discovered]
-  const seenIds = new Set(discovered.map((item) => item.id))
-  const seenGroups = new Set(discovered.map((item) => item.groupKey))
+  if (!extras?.length) return [...discovered]
+  const seenIds = new Set(discovered.map((i) => i.id))
+  const seenGroups = new Set(discovered.map((i) => i.groupKey))
   const merged = [...discovered]
   for (const extra of extras) {
     if (seenIds.has(extra.id) || seenGroups.has(extra.groupKey)) continue
@@ -86,28 +88,24 @@ export function mergeProjectArtifactsWithExtras(
   return merged
 }
 
-/**
- * Resolves the active artifact ID within `artifacts`, preferring an exact ID match,
- * then matching an `extra` item's `groupKey` (latest revision), then falling back
- * to `fallbackId` or the latest artifact.
- */
+/** Resolves the active artifact ID: exact match -> extra groupKey -> fallback -> latest. */
 export function resolveProjectActiveArtifactId(
   artifacts: readonly SessionArtifactItem[],
   requestedId: string | null | undefined,
   extra?: SessionArtifactItem | null,
   fallbackId?: string | null,
 ): string | null {
-  if (artifacts.length === 0) return null
-  if (requestedId && artifacts.some((item) => item.id === requestedId)) {
+  if (!artifacts.length) return null
+  if (requestedId && artifacts.some((i) => i.id === requestedId)) {
     return requestedId
   }
   if (extra) {
     const byGroup = [...artifacts]
       .reverse()
-      .find((item) => item.groupKey === extra.groupKey)
+      .find((i) => i.groupKey === extra.groupKey)
     if (byGroup) return byGroup.id
   }
-  if (fallbackId && artifacts.some((item) => item.id === fallbackId)) {
+  if (fallbackId && artifacts.some((i) => i.id === fallbackId)) {
     return fallbackId
   }
   return artifacts.at(-1)?.id ?? null
@@ -131,33 +129,30 @@ function useLocalProjectOpenArtifactsIdentity(
   isRemote: boolean,
   terminal: HerdrTerminal | undefined,
   binding: HerdrTranscriptBinding | undefined,
-): {
-  canUseLocalOa: boolean
-  oaSessionKey: string | undefined
-  nativeBinding: OpenArtifactsNativeBinding | undefined
-} {
+) {
   const canUseLocalOa = isLocalOpenArtifactsEligible(isRemote, terminal)
   const oaSessionKey =
     canUseLocalOa && terminal
       ? formatHerdrOpenArtifactsSession(terminal.address)
       : undefined
-  const resolvedBinding =
+  const resolved =
     canUseLocalOa && terminal
       ? resolveHerdrNativeOpenArtifactsBinding(
           binding,
           binding?.engine ?? terminal.engine,
         )
       : undefined
-  const bindingHarness = resolvedBinding?.harness
-  const bindingSessionId = resolvedBinding?.sessionId
   const nativeBinding = useMemo<OpenArtifactsNativeBinding | undefined>(
     () =>
-      bindingHarness && bindingSessionId
-        ? { harness: bindingHarness, sessionId: bindingSessionId }
+      resolved?.harness && resolved.sessionId
+        ? { harness: resolved.harness, sessionId: resolved.sessionId }
         : undefined,
-    [bindingHarness, bindingSessionId],
+    [resolved?.harness, resolved?.sessionId],
   )
-  return { canUseLocalOa, oaSessionKey, nativeBinding }
+  const isRunning = Boolean(
+    terminal?.state === 'live' && terminal.status?.state === 'working',
+  )
+  return { canUseLocalOa, oaSessionKey, nativeBinding, isRunning }
 }
 
 /** Sends Artifact feedback directly to a Project Channel or Thread, drafting on offline/failure. */
@@ -187,22 +182,11 @@ export function createProjectMessageFeedbackSender(opts: {
   }
 }
 
-function revokeArtifactScopeSafe(scope: string): void {
-  const revokeScope =
-    (typeof window !== 'undefined'
-      ? window.vela?.artifacts?.revokeScope
-      : undefined) ?? vela?.artifacts?.revokeScope
-  if (typeof revokeScope === 'function') {
-    void revokeScope(scope).catch(() => {})
-  }
-}
-
 export type ProjectMessageArtifactsState = SessionArtifactsState & {
-  /** Count of artifacts discovered from the conversation stream (excluding transient Library extras). */
   discoveredCount: number
 }
 
-export type UseProjectMessageArtifactsOptions = {
+export function useProjectMessageArtifacts(opts: {
   scope: string
   projectKey: ProjectKey
   isRemote: boolean
@@ -223,37 +207,15 @@ export type UseProjectMessageArtifactsOptions = {
     text: string,
     mode?: 'send' | 'draft',
   ) => Promise<ArtifactFeedbackOutcome> | ArtifactFeedbackOutcome
-}
-
-/**
- * Builds a full `SessionArtifactsContextValue` for Project Main (`channel`) or
- * Project Thread (`<threadId>`) `Messages` streams, combining inline fenced
- * artifacts, previewable Library `attachedOutputs`, and `2A` local Open Artifacts.
- */
-export function useProjectMessageArtifacts({
-  scope,
-  projectKey,
-  isRemote,
-  messages,
-  terminal,
-  herdrTerminals,
-  worktreePath,
-  transcript,
-  workspaceCwd,
-  title,
-  attachOpenArtifacts = true,
-  ownsScopeLifecycle = true,
-  extraArtifacts,
-  panelOpen,
-  onOpenArtifact,
-  onClosePanel,
-  onSendFeedback,
-}: UseProjectMessageArtifactsOptions): ProjectMessageArtifactsState {
-  const { canUseLocalOa, oaSessionKey, nativeBinding } =
+}): ProjectMessageArtifactsState {
+  const { scope, projectKey, isRemote, terminal, onOpenArtifact } = opts
+  const attachOa = opts.attachOpenArtifacts ?? true
+  const ownsScope = opts.ownsScopeLifecycle ?? true
+  const { canUseLocalOa, oaSessionKey, nativeBinding, isRunning } =
     useLocalProjectOpenArtifactsIdentity(
       isRemote,
       terminal,
-      transcript?.binding,
+      opts.transcript?.binding,
     )
 
   const openArtifact = useCallback(
@@ -266,12 +228,10 @@ export function useProjectMessageArtifacts({
 
   const openArtifactsRef = useRef<readonly OpenArtifactsArtifactCard[]>([])
   const handleHostOpen = useCallback(
-    (request: OpenArtifactsViewResult) => {
-      const resolvedId = resolveOpenArtifactsHostId(
-        request.url,
-        openArtifactsRef.current,
+    (req: OpenArtifactsViewResult) => {
+      openArtifact(
+        resolveOpenArtifactsHostId(req.url, openArtifactsRef.current) ?? '',
       )
-      openArtifact(resolvedId ?? '')
     },
     [openArtifact],
   )
@@ -279,26 +239,23 @@ export function useProjectMessageArtifacts({
   const openArtifacts = useOpenArtifactsSession({
     oaSessionKey,
     nativeBinding,
-    workspaceCwd,
-    title,
-    running: Boolean(
-      terminal?.state === 'live' && terminal.status?.state === 'working',
-    ),
+    workspaceCwd: opts.workspaceCwd,
+    title: opts.title,
+    running: isRunning,
     attachLifecycle: Boolean(
-      canUseLocalOa && attachOpenArtifacts && terminal?.state === 'live',
+      canUseLocalOa && attachOa && terminal?.state === 'live',
     ),
-    onHostOpen:
-      canUseLocalOa && attachOpenArtifacts ? handleHostOpen : undefined,
+    onHostOpen: canUseLocalOa && attachOa ? handleHostOpen : undefined,
   })
   openArtifactsRef.current = openArtifacts
 
   const projectScope = useProjectsSelector((snap) => {
-    const detail = snap.detailsByKey[projectKey]
+    const d = snap.detailsByKey[projectKey]
     return {
-      repos: detail?.project.repos,
-      threads: detail?.threads,
-      libraryRootPath: detail?.libraryRootPath,
-      linkedFolders: detail?.linkedFolders,
+      repos: d?.project.repos,
+      threads: d?.threads,
+      libraryRootPath: d?.libraryRootPath,
+      linkedFolders: d?.linkedFolders,
     }
   }, shallowEqual)
 
@@ -309,21 +266,11 @@ export function useProjectMessageArtifacts({
         : undefined,
     [terminal],
   )
-  const effectiveTerminalCwd = useMemo(
-    () =>
-      (terminal?.foreground?.cwd || terminal?.cwd || '').trim() || undefined,
-    [terminal?.foreground?.cwd, terminal?.cwd],
-  )
-  const worktreePaths = useMemo(() => {
-    const list: Array<{ path: string; machine?: string | null }> = []
-    for (const thread of projectScope.threads ?? []) {
-      if (thread.worktreePath?.trim()) {
-        list.push({ path: thread.worktreePath, machine: thread.machine })
-      }
-    }
-    return list
-  }, [projectScope.threads])
-  const workspaceScopes = useMemo<ProjectWorkspaceScope[]>(() => {
+  const effectiveTerminalCwd =
+    (terminal?.foreground?.cwd || terminal?.cwd || '').trim() || undefined
+
+  const { worktreePaths, workspaceScopes } = useMemo(() => {
+    const wtList: Array<{ path: string; machine?: string | null }> = []
     const scopes: ProjectWorkspaceScope[] = []
     if (terminal && effectiveTerminalCwd) {
       scopes.push({
@@ -332,21 +279,22 @@ export function useProjectMessageArtifacts({
         machine: terminal.machine,
       })
     }
-    if (projectScope.threads?.length) {
-      const byAddr = new Map<string, HerdrTerminal>()
-      for (const item of herdrTerminals ?? []) {
-        byAddr.set(item.address, item)
+    const byAddr = new Map(
+      (opts.herdrTerminals ?? []).map((item) => [item.address, item]),
+    )
+    for (const thread of projectScope.threads ?? []) {
+      if (thread.worktreePath?.trim()) {
+        wtList.push({ path: thread.worktreePath, machine: thread.machine })
       }
-      for (const thread of projectScope.threads) {
-        const live = byAddr.get(thread.terminalAddress)
-        const root = (
-          live?.foreground?.cwd ||
-          live?.cwd ||
-          thread.worktreePath ||
-          thread.cwd ||
-          ''
-        ).trim()
-        if (!root) continue
+      const live = byAddr.get(thread.terminalAddress)
+      const root = (
+        live?.foreground?.cwd ||
+        live?.cwd ||
+        thread.worktreePath ||
+        thread.cwd ||
+        ''
+      ).trim()
+      if (root) {
         scopes.push({
           rootPath: root,
           target: { kind: 'herdr', address: thread.terminalAddress },
@@ -354,81 +302,87 @@ export function useProjectMessageArtifacts({
         })
       }
     }
-    return scopes
-  }, [terminal, effectiveTerminalCwd, projectScope.threads, herdrTerminals])
+    return { worktreePaths: wtList, workspaceScopes: scopes }
+  }, [
+    terminal,
+    effectiveTerminalCwd,
+    projectScope.threads,
+    opts.herdrTerminals,
+  ])
 
   const discovered = useMemo(
     () =>
-      discoverProjectMessageArtifacts(messages, {
+      discoverProjectMessageArtifacts(opts.messages, {
         projectKey,
         isRemote,
         libraryRootPath: projectScope.libraryRootPath,
         linkedFolders: projectScope.linkedFolders,
         repos: projectScope.repos,
-        worktreePath,
+        worktreePath: opts.worktreePath,
         worktreePaths,
         workspaceTarget: terminalWorkspaceTarget,
-        workspaceCwd: effectiveTerminalCwd ?? workspaceCwd,
+        workspaceCwd: effectiveTerminalCwd ?? opts.workspaceCwd,
         workspaceScopes,
         openArtifacts: canUseLocalOa ? openArtifacts : [],
         openArtifactsSessionKey: oaSessionKey,
         openArtifactsNativeBinding: nativeBinding,
-        sessionMessages: canUseLocalOa ? transcript?.messages : undefined,
+        sessionMessages: canUseLocalOa ? opts.transcript?.messages : undefined,
       }),
     [
-      messages,
+      opts.messages,
       projectKey,
       isRemote,
-      projectScope.libraryRootPath,
-      projectScope.linkedFolders,
-      projectScope.repos,
-      worktreePath,
+      projectScope,
+      opts.worktreePath,
       worktreePaths,
       terminalWorkspaceTarget,
       effectiveTerminalCwd,
-      workspaceCwd,
+      opts.workspaceCwd,
       workspaceScopes,
       canUseLocalOa,
       openArtifacts,
       oaSessionKey,
       nativeBinding,
-      transcript?.messages,
+      opts.transcript?.messages,
     ],
   )
 
   const artifacts = useMemo(
-    () => mergeProjectArtifactsWithExtras(discovered, extraArtifacts),
-    [discovered, extraArtifacts],
+    () => mergeProjectArtifactsWithExtras(discovered, opts.extraArtifacts),
+    [discovered, opts.extraArtifacts],
   )
-
   const storedActiveId = useSelectedArtifactForScope(scope)
   const activeArtifactId = useMemo(
     () =>
       resolveProjectActiveArtifactId(
         artifacts,
         storedActiveId,
-        extraArtifacts?.[0],
+        opts.extraArtifacts?.[0],
       ),
-    [artifacts, storedActiveId, extraArtifacts],
+    [artifacts, storedActiveId, opts.extraArtifacts],
   )
 
   useEffect(() => {
-    if (!ownsScopeLifecycle) return
+    if (!ownsScope) return
     return () => {
-      revokeArtifactScopeSafe(scope)
+      const revoke =
+        (typeof window !== 'undefined'
+          ? window.vela?.artifacts?.revokeScope
+          : undefined) ?? vela?.artifacts?.revokeScope
+      if (typeof revoke === 'function') void revoke(scope).catch(() => {})
     }
-  }, [scope, ownsScopeLifecycle])
+  }, [scope, ownsScope])
 
   const { selectArtifact, contextValue } = useBuildSessionArtifactsContext({
     scope,
     artifacts,
     activeArtifactId,
-    workspaceCwd,
+    workspaceCwd: opts.workspaceCwd,
     isLocalWorkspace: !isRemote,
-    panelOpen,
+    panelOpen: opts.panelOpen,
     openArtifact,
-    onClosePanel,
-    onSendFeedback,
+    onClosePanel: opts.onClosePanel,
+    onSendFeedback: opts.onSendFeedback,
     includeNonInlineMermaidCards: true,
   })
 
@@ -442,23 +396,182 @@ export function useProjectMessageArtifacts({
   }
 }
 
-/**
- * Provides `SessionArtifactsContext` for `ThreadDrilldown` `Session` mode so
- * clicking any Artifact card, Mermaid `Open`, or Open Artifacts card launches
- * the unified Thread Split Modal instead of degrading to raw code or no-ops.
- */
-export function useThreadDrilldownSessionArtifacts({
-  projectSlug,
-  threadId,
-  threadTitle,
-  isRemote,
-  terminal,
-  effectiveTerminal,
-  transcriptState,
-  attachOpenArtifacts,
-  onOpenArtifact,
-  onSendFeedback,
-}: {
+/** Resolves unified Messages/Session artifact panel items, active ID, scope & feedback sender. */
+export function resolveDualModeArtifactsStage(opts: {
+  mode: 'messages' | 'session'
+  panelOpen: boolean
+  requestedArtifactId: string | null
+  extraArtifact: SessionArtifactItem | null
+  messagesArtifacts: {
+    artifacts: readonly SessionArtifactItem[]
+    activeArtifactId: string | null
+    contextValue: SessionArtifactsContextValue
+  }
+  sessionArtifactsCtx: SessionArtifactsContextValue | null
+  includeRequestedFromMessages?: boolean
+}) {
+  const { sessionArtifactsCtx: sessionCtx, messagesArtifacts: msgArt } = opts
+  const useSession = opts.mode === 'session' && sessionCtx !== null
+  const sessionExtras: SessionArtifactItem[] = opts.extraArtifact
+    ? [opts.extraArtifact]
+    : []
+  if (
+    useSession &&
+    opts.includeRequestedFromMessages &&
+    opts.requestedArtifactId
+  ) {
+    const fromMsg = msgArt.artifacts.find(
+      (i) => i.id === opts.requestedArtifactId,
+    )
+    if (fromMsg) sessionExtras.push(fromMsg)
+  }
+  const artifacts = useSession
+    ? mergeProjectArtifactsWithExtras(sessionCtx.artifacts, sessionExtras)
+    : msgArt.artifacts
+  const activeArtifactId = resolveProjectActiveArtifactId(
+    artifacts,
+    opts.requestedArtifactId,
+    opts.extraArtifact,
+    useSession ? sessionCtx.activeArtifactId : msgArt.activeArtifactId,
+  )
+  const activeItem = artifacts.find((i) => i.id === activeArtifactId) ?? null
+  const useSessionScope = Boolean(
+    useSession &&
+      activeArtifactId &&
+      (opts.includeRequestedFromMessages
+        ? sessionCtx.artifacts.some((i) => i.id === activeArtifactId)
+        : activeItem?.source.kind !== 'project-library'),
+  )
+  return {
+    useSession,
+    artifacts,
+    activeArtifactId,
+    effectiveOpen: opts.panelOpen && artifacts.length > 0,
+    scope: useSessionScope ? sessionCtx!.scope : msgArt.contextValue.scope,
+    onSendFeedback: useSession
+      ? sessionCtx.sendFeedbackToChat
+      : msgArt.contextValue.sendFeedbackToChat,
+  }
+}
+
+/** Shared Messages/Session artifact panel state bridge for `ProjectMainPane` and `ThreadFullscreenDialog`. */
+export function useProjectDualArtifactsState(opts?: {
+  initialOpen?: boolean
+  initialArtifactId?: string | null
+  initialExtra?: SessionArtifactItem | null
+  preserveSessionExtra?: boolean
+}) {
+  const preserveExtra = opts?.preserveSessionExtra ?? false
+  const [panel, setPanel] = useState<{
+    open: boolean
+    requestedId: string | null
+    extra: SessionArtifactItem | null
+  }>({
+    open: Boolean(opts?.initialOpen),
+    requestedId: opts?.initialArtifactId ?? null,
+    extra: opts?.initialExtra ?? null,
+  })
+  const [sessionArtifactsCtx, setSessionArtifactsCtx] =
+    useState<SessionArtifactsContextValue | null>(null)
+  const sessionCtxRef = useRef(sessionArtifactsCtx)
+  sessionCtxRef.current = sessionArtifactsCtx
+
+  const extraArtifacts = useMemo(
+    () => (panel.extra ? [panel.extra] : undefined),
+    [panel.extra],
+  )
+  const openPanel = useCallback(
+    (requestedId: string | null = null, extra?: SessionArtifactItem | null) =>
+      setPanel((prev) => ({
+        open: true,
+        requestedId,
+        extra: extra !== undefined ? extra : prev.extra,
+      })),
+    [],
+  )
+  const setExtraArtifact = useCallback(
+    (extra: SessionArtifactItem | null) =>
+      setPanel((prev) => ({ ...prev, extra })),
+    [],
+  )
+  const openMessagesArtifact = useCallback((id: string) => {
+    setPanel((prev) => ({ ...prev, open: true, requestedId: id || null }))
+  }, [])
+  const openSessionArtifact = useCallback(
+    (id: string) => {
+      const ctx = sessionCtxRef.current
+      if (id) ctx?.selectArtifact(id)
+      const matched = preserveExtra
+        ? ((id ? ctx?.artifacts.find((i) => i.id === id) : undefined) ??
+          ctx?.artifacts.find((i) => i.id === ctx.activeArtifactId) ??
+          ctx?.artifacts.at(-1) ??
+          null)
+        : null
+      setPanel((prev) => ({
+        open: true,
+        requestedId: id || matched?.id || null,
+        extra: matched ?? prev.extra,
+      }))
+    },
+    [preserveExtra],
+  )
+  const closePanel = useCallback(
+    () => setPanel({ open: false, requestedId: null, extra: null }),
+    [],
+  )
+  const reset = useCallback(
+    (next?: {
+      open?: boolean
+      artifactId?: string | null
+      extra?: SessionArtifactItem | null
+    }) => {
+      setPanel({
+        open: Boolean(next?.open),
+        requestedId: next?.artifactId ?? null,
+        extra: next?.extra ?? null,
+      })
+      setSessionArtifactsCtx(null)
+    },
+    [],
+  )
+  const selectArtifact = useCallback(
+    (id: string, useSession: boolean, selectMessages: (id: string) => void) => {
+      let nextExtra: SessionArtifactItem | undefined
+      if (useSession && sessionCtxRef.current) {
+        sessionCtxRef.current.selectArtifact(id)
+        if (preserveExtra) {
+          nextExtra = sessionCtxRef.current.artifacts.find((i) => i.id === id)
+        }
+      } else {
+        selectMessages(id)
+      }
+      setPanel((prev) => ({
+        ...prev,
+        requestedId: id,
+        ...(nextExtra ? { extra: nextExtra } : {}),
+      }))
+    },
+    [preserveExtra],
+  )
+
+  return {
+    panelOpen: panel.open,
+    requestedId: panel.requestedId,
+    extraArtifact: panel.extra,
+    extraArtifacts,
+    sessionArtifactsCtx,
+    setSessionArtifactsCtx,
+    openPanel,
+    setExtraArtifact,
+    openMessagesArtifact,
+    openSessionArtifact,
+    closePanel,
+    reset,
+    selectArtifact,
+  }
+}
+
+export function useThreadDrilldownSessionArtifacts(opts: {
   projectSlug: string
   threadId: string
   threadTitle: string
@@ -473,50 +586,51 @@ export function useThreadDrilldownSessionArtifacts({
     mode?: 'send' | 'draft',
   ) => Promise<ArtifactFeedbackOutcome> | ArtifactFeedbackOutcome
 }): SessionArtifactsState {
-  const { canUseLocalOa, oaSessionKey, nativeBinding } =
+  const { canUseLocalOa, oaSessionKey, nativeBinding, isRunning } =
     useLocalProjectOpenArtifactsIdentity(
-      isRemote,
-      terminal,
-      transcriptState.binding,
+      opts.isRemote,
+      opts.terminal,
+      opts.transcriptState.binding,
     )
   const workspaceTarget = useMemo(
-    () => ({ kind: 'herdr' as const, address: effectiveTerminal.address }),
-    [effectiveTerminal.address],
+    () => ({ kind: 'herdr' as const, address: opts.effectiveTerminal.address }),
+    [opts.effectiveTerminal.address],
   )
-
   const artifactsRef = useRef<readonly SessionArtifactItem[]>([])
+  const onOpenArtifact = opts.onOpenArtifact
   const handleOpenPanel = useCallback(
-    (artifactId?: string) => {
-      const targetId = artifactId || artifactsRef.current.at(-1)?.id || ''
-      const matched = targetId
-        ? artifactsRef.current.find((item) => item.id === targetId)
-        : undefined
-      onOpenArtifact(targetId, matched)
+    (id?: string) => {
+      const targetId = id || artifactsRef.current.at(-1)?.id || ''
+      onOpenArtifact(
+        targetId,
+        targetId
+          ? artifactsRef.current.find((i) => i.id === targetId)
+          : undefined,
+      )
     },
     [onOpenArtifact],
   )
   const noopClose = useCallback(() => {}, [])
-
   const state = useSessionArtifacts({
-    scope: `project-thread-session:${projectSlug}:${threadId}`,
-    messages: transcriptState.messages,
+    scope: `project-thread-session:${opts.projectSlug}:${opts.threadId}`,
+    messages: opts.transcriptState.messages,
     workspaceTarget,
-    workspaceCwd: effectiveTerminal.cwd,
+    workspaceCwd: opts.effectiveTerminal.cwd,
     isLocalWorkspace: canUseLocalOa,
     openArtifactsSessionKey: oaSessionKey,
     openArtifactsNativeBinding: nativeBinding,
-    openArtifactsTitle: threadTitle,
-    openArtifactsRunning: Boolean(
-      terminal?.state === 'live' && terminal.status?.state === 'working',
-    ),
+    openArtifactsTitle: opts.threadTitle,
+    openArtifactsRunning: isRunning,
     attachOpenArtifacts: Boolean(
-      canUseLocalOa && attachOpenArtifacts && terminal?.state === 'live',
+      canUseLocalOa &&
+        opts.attachOpenArtifacts &&
+        opts.terminal?.state === 'live',
     ),
     ownsScopeLifecycle: false,
     panelOpen: false,
     onOpenPanel: handleOpenPanel,
     onClosePanel: noopClose,
-    onSendFeedback,
+    onSendFeedback: opts.onSendFeedback,
   })
   artifactsRef.current = state.artifacts
   return state
@@ -528,11 +642,6 @@ async function copyClipboardText(text: string): Promise<void> {
   await copy(text)
 }
 
-/**
- * Interactive `IntelligentUiContext` for `ThreadDrilldown` `Session` mode:
- * routes `sendToAgent` directly to `steerProjectThread` and cleans up its
- * QuickJS sandbox scope on switch or unmount via `useIntelligentUiScopeCleanup`.
- */
 export function useThreadDrilldownIntelligentUi({
   projectSlug,
   threadId,
@@ -550,7 +659,6 @@ export function useThreadDrilldownIntelligentUi({
     [projectSlug, threadId],
   )
   useIntelligentUiScopeCleanup(scope)
-
   const inFlightRef = useRef(false)
   const onAfterSteerRef = useRef(onAfterSteer)
   onAfterSteerRef.current = onAfterSteer
