@@ -184,45 +184,116 @@ test('concurrent stale lark.pid reclamation allows strictly one winner across OS
     import.meta.dir,
     '../../../src/cli/lark-command.ts',
   )
+  const script = `
+    import { createInterface } from 'node:readline';
+    import { acquireLarkPidLock } from ${JSON.stringify(larkCmdPath)};
+    const dir = process.argv[1];
+    const rl = createInterface({ input: process.stdin });
+    const lines = rl[Symbol.asyncIterator]();
+    console.log('READY');
+    await lines.next();
+    try {
+      const release = acquireLarkPidLock(dir);
+      console.log('ACQUIRED:' + process.pid);
+      // Hold lock until parent closes stdin after observing all contenders settle.
+      await lines.next();
+      release();
+    } catch (err) {
+      console.log('REJECTED:' + (err instanceof Error ? err.message : String(err)));
+      process.exit(2);
+    }
+  `
+
+  async function nextLine(
+    reader: { read(): Promise<{ value?: Uint8Array; done: boolean }> },
+    state: { buf: string },
+  ): Promise<string> {
+    const decoder = new TextDecoder()
+    for (;;) {
+      const nl = state.buf.indexOf('\n')
+      if (nl >= 0) {
+        const line = state.buf.slice(0, nl).trim()
+        state.buf = state.buf.slice(nl + 1)
+        return line
+      }
+      const { value, done } = await reader.read()
+      if (value) state.buf += decoder.decode(value, { stream: true })
+      if (done) {
+        const rest = state.buf.trim()
+        state.buf = ''
+        return rest
+      }
+    }
+  }
+
   for (let round = 0; round < 3; round++) {
     const dir = makeDir(`vela-lark-race-${round}-`)
     const lockPath = join(dir, LARK_PID_FILENAME)
     await seedStaleLock(lockPath)
 
-    const startAt = Date.now() + 250
-    const script = `
-      import { acquireLarkPidLock } from ${JSON.stringify(larkCmdPath)};
-      const dir = process.argv[1];
-      const startAt = Number(process.argv[2]);
-      while (Date.now() < startAt) {}
-      try {
-        const release = acquireLarkPidLock(dir);
-        console.log('ACQUIRED:' + process.pid);
-        await new Promise((r) => setTimeout(r, 400));
-        release();
-      } catch (err) {
-        console.log('REJECTED:' + (err instanceof Error ? err.message : String(err)));
-        process.exit(2);
-      }
-    `
     const procs = Array.from({ length: 8 }, () =>
-      Bun.spawn([process.execPath, '-e', script, dir, String(startAt)], {
+      Bun.spawn([process.execPath, '-e', script, dir], {
+        stdin: 'pipe',
         stdout: 'pipe',
         stderr: 'pipe',
       }),
     )
-    const results = await Promise.all(
-      procs.map(async (p) => ({
-        pid: p.pid,
-        code: await p.exited,
-        stdout: (await new Response(p.stdout).text()).trim(),
-        stderr: (await new Response(p.stderr).text()).trim(),
-      })),
-    )
-    const winners = results.filter((r) => r.stdout.startsWith('ACQUIRED:'))
-    const losers = results.filter((r) => r.stdout.startsWith('REJECTED:'))
-    expect(winners, JSON.stringify(results)).toHaveLength(1)
-    expect(losers, JSON.stringify(results)).toHaveLength(7)
-    expect(existsSync(lockPath)).toBe(false)
+    const readers = procs.map((p) => ({
+      proc: p,
+      reader: p.stdout.getReader(),
+      state: { buf: '' },
+      stderr: new Response(p.stderr).text(),
+    }))
+    try {
+      // Wait for all 8 processes to finish module load before releasing the barrier.
+      await Promise.all(
+        readers.map(async (item) => {
+          const line = await nextLine(item.reader, item.state)
+          if (line !== 'READY') {
+            item.proc.kill('SIGKILL')
+            throw new Error(
+              `Expected READY, got ${JSON.stringify(line)}: ${await item.stderr}`,
+            )
+          }
+        }),
+      )
+      for (const item of readers) {
+        item.proc.stdin.write('GO\n')
+        await item.proc.stdin.flush()
+      }
+      const outcomes = await Promise.all(
+        readers.map(async (item) => ({
+          pid: item.proc.pid,
+          line: await nextLine(item.reader, item.state),
+        })),
+      )
+      // Release winner only after all 8 contenders have reported their outcome.
+      for (const item of readers) {
+        item.proc.stdin.end()
+      }
+      await Promise.all(readers.map((item) => item.proc.exited))
+
+      const winners = outcomes.filter((r) => r.line.startsWith('ACQUIRED:'))
+      const losers = outcomes.filter((r) => r.line.startsWith('REJECTED:'))
+      expect(winners, JSON.stringify(outcomes)).toHaveLength(1)
+      expect(losers, JSON.stringify(outcomes)).toHaveLength(7)
+      for (const loser of losers) {
+        expect(loser.line).toContain(`pid ${winners[0]!.pid}`)
+      }
+      expect(existsSync(lockPath)).toBe(false)
+    } finally {
+      for (const item of readers) {
+        try {
+          item.proc.stdin.end()
+        } catch {}
+        try {
+          item.reader.releaseLock()
+        } catch {}
+        if (item.proc.exitCode === null) {
+          item.proc.kill('SIGKILL')
+          await item.proc.exited
+        }
+      }
+    }
   }
 }, 20_000)
