@@ -319,6 +319,30 @@ struct BridgeClientAndStoreTests {
         #expect(BridgeWireParser.extractResponseID(from: Data(#"{"type":"res","id":"r1","ok":"yes"}"#.utf8)) == "r1")
     }
 
+    private static func waitForEvent<T: Sendable>(
+        from stream: AsyncStream<BridgePushEvent>,
+        timeoutSeconds: Double = 5,
+        matching: @escaping @Sendable (BridgePushEvent) -> T?
+    ) async -> T? {
+        await withTaskGroup(of: T?.self) { group in
+            group.addTask {
+                for await event in stream {
+                    if let matched = matching(event) {
+                        return matched
+                    }
+                }
+                return nil
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(timeoutSeconds))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
     @Test("BridgeClient loopback handles large RPC transcript, schema decode error isolation, and malformed response ID failure")
     func bridgeClientLoopbackEndToEnd() async throws {
         let token = "wire-loopback-token"
@@ -343,70 +367,68 @@ struct BridgeClientAndStoreTests {
         }
 
         let client = BridgeClient(rpcTimeoutSeconds: 5, sendWaitSeconds: 2)
-        defer { Task { await client.disconnect() } }
-
-        let stream = await client.events()
-        let creds = BridgeCredentials(
-            baseURL: URL(string: "http://127.0.0.1:\(server.port)")!,
-            token: token,
-            name: "Loopback"
-        )
-        await client.connect(credentials: creds)
-
-        // Wait for live connection + initial snapshot event.
-        var connected = false
-        for await event in stream {
-            if case .snapshot = event {
-                connected = true
-                break
-            }
-        }
-        #expect(connected)
-
-        // 1. Large >1.2 MiB RPC response decodes in a single pass.
-        let transcript: HerdrTranscriptState<ChatMessage> = try await client.sendRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.getTranscript(terminal: "t-big", watch: false),
-            as: HerdrTranscriptState<ChatMessage>.self
-        )
-        #expect(transcript.terminal == "t-big")
-        #expect(transcript.messages.first?.text.count == 1_250_000)
-
-        // 2. Valid envelope with mismatched response schema throws DecodingError without breaking the connection.
-        struct BadSchemaReq: Encodable, Sendable { let method = "badSchema" }
-        await #expect(throws: DecodingError.self) {
-            let _: WorkspacePushResult = try await client.sendRequest(
-                scope: .workspace,
-                payload: BadSchemaReq(),
-                as: WorkspacePushResult.self
+        do {
+            let stream = await client.events()
+            let creds = BridgeCredentials(
+                baseURL: URL(string: "http://127.0.0.1:\(server.port)")!,
+                token: token,
+                name: "Loopback"
             )
-        }
-        #expect(await client.currentStatus().isConnected)
+            await client.connect(credentials: creds)
 
-        // 3. Server-pushed transcript event arrives cleanly via single-pass parser.
-        let pushStream = await client.events()
-        let pushTask = Task<HerdrTranscriptState<ChatMessage>?, Never> {
-            for await ev in pushStream {
-                if case .transcript(let pushed) = ev { return pushed }
+            // Wait with explicit deadline for live connection + initial snapshot event.
+            let initialSnapshot = await Self.waitForEvent(from: stream, timeoutSeconds: 5) { event -> HerdrSnapshot? in
+                if case .snapshot(let snap) = event { return snap }
+                return nil
             }
-            return nil
+            try #require(initialSnapshot != nil, "Timed out waiting for initial loopback snapshot event.")
+
+            // 1. Large >1.2 MiB RPC response decodes in a single pass.
+            let transcript: HerdrTranscriptState<ChatMessage> = try await client.sendRequest(
+                scope: .herdr,
+                payload: HerdrScopeRequest.getTranscript(terminal: "t-big", watch: false),
+                as: HerdrTranscriptState<ChatMessage>.self
+            )
+            #expect(transcript.terminal == "t-big")
+            #expect(transcript.messages.first?.text.count == 1_250_000)
+
+            // 2. Valid envelope with mismatched response schema throws DecodingError without breaking the connection.
+            struct BadSchemaReq: Encodable, Sendable { let method = "badSchema" }
+            await #expect(throws: DecodingError.self) {
+                let _: WorkspacePushResult = try await client.sendRequest(
+                    scope: .workspace,
+                    payload: BadSchemaReq(),
+                    as: WorkspacePushResult.self
+                )
+            }
+            #expect(await client.currentStatus().isConnected)
+
+            // 3. Server-pushed transcript event arrives cleanly via single-pass parser within deadline.
+            let pushStream = await client.events()
+            server.pushEvent([
+                "type": "event",
+                "event": "transcript",
+                "data": [
+                    "terminal": "t-push",
+                    "binding": ["kind": "file", "engine": "codex", "sessionId": "s-push", "source": "pid"],
+                    "messages": [],
+                    "hasEarlier": false,
+                    "totalLines": 0,
+                ],
+            ])
+            let pushed = await Self.waitForEvent(from: pushStream, timeoutSeconds: 5) { event -> HerdrTranscriptState<ChatMessage>? in
+                if case .transcript(let state) = event { return state }
+                return nil
+            }
+            #expect(pushed?.terminal == "t-push")
+        } catch {
+            await client.disconnect()
+            throw error
         }
-        try await Task.sleep(for: .milliseconds(30))
-        server.pushEvent([
-            "type": "event",
-            "event": "transcript",
-            "data": [
-                "terminal": "t-push",
-                "binding": ["kind": "file", "engine": "codex", "sessionId": "s-push", "source": "pid"],
-                "messages": [],
-                "hasEarlier": false,
-                "totalLines": 0,
-            ],
-        ])
-        let pushed = await pushTask.value
-        #expect(pushed?.terminal == "t-push")
+        await client.disconnect()
 
         // 4. Malformed "res" carrying request id fails the pending RPC with invalidEnvelope and broadcasts wireError.
+        struct MalformedReq: Encodable, Sendable { let method = "badSchema" }
         let malformedServer = try MockBridgeLoopbackServer(
             expectedToken: token,
             onRequest: { req, conn in
@@ -415,40 +437,47 @@ struct BridgeClientAndStoreTests {
             }
         )
         defer { malformedServer.stop() }
+
         let malformedClient = BridgeClient(rpcTimeoutSeconds: 3)
-        defer { Task { await malformedClient.disconnect() } }
-        let mStream = await malformedClient.events()
-        await malformedClient.connect(
-            credentials: BridgeCredentials(
-                baseURL: URL(string: "http://127.0.0.1:\(malformedServer.port)")!,
-                token: token,
-                name: "Malformed"
-            )
-        )
-        for await ev in mStream {
-            if case .snapshot = ev { break }
-        }
-        let mWireErrStream = await malformedClient.events()
-        let mWireErrTask = Task<String?, Never> {
-            for await ev in mWireErrStream {
-                if case .wireError(let detail) = ev { return detail }
-            }
-            return nil
-        }
-        try await Task.sleep(for: .milliseconds(25))
         do {
-            let _: WorkspacePushResult = try await malformedClient.sendRequest(
-                scope: .workspace,
-                payload: BadSchemaReq(),
-                as: WorkspacePushResult.self
+            let mStream = await malformedClient.events()
+            await malformedClient.connect(
+                credentials: BridgeCredentials(
+                    baseURL: URL(string: "http://127.0.0.1:\(malformedServer.port)")!,
+                    token: token,
+                    name: "Malformed"
+                )
             )
-            Issue.record("Expected invalidEnvelope error for malformed res frame")
-        } catch let err as BridgeClientError {
-            guard case .invalidEnvelope = err else {
-                Issue.record("Expected .invalidEnvelope, got \(err)")
-                return
+            let mSnapshot = await Self.waitForEvent(from: mStream, timeoutSeconds: 5) { event -> HerdrSnapshot? in
+                if case .snapshot(let snap) = event { return snap }
+                return nil
             }
+            try #require(mSnapshot != nil, "Timed out waiting for malformed-server initial snapshot event.")
+
+            let mWireErrStream = await malformedClient.events()
+            do {
+                let _: WorkspacePushResult = try await malformedClient.sendRequest(
+                    scope: .workspace,
+                    payload: MalformedReq(),
+                    as: WorkspacePushResult.self
+                )
+                Issue.record("Expected invalidEnvelope error for malformed res frame")
+            } catch let err as BridgeClientError {
+                guard case .invalidEnvelope = err else {
+                    Issue.record("Expected .invalidEnvelope, got \(err)")
+                    await malformedClient.disconnect()
+                    return
+                }
+            }
+            let wireError = await Self.waitForEvent(from: mWireErrStream, timeoutSeconds: 5) { event -> String? in
+                if case .wireError(let detail) = event { return detail }
+                return nil
+            }
+            #expect(wireError != nil)
+        } catch {
+            await malformedClient.disconnect()
+            throw error
         }
-        #expect(await mWireErrTask.value != nil)
+        await malformedClient.disconnect()
     }
 }
