@@ -126,14 +126,14 @@ const pyAtomicInstallBlock = (
  except Exception:cached=0`
 
 const WARM_BOOT = `import hashlib,json,os,stat,sys
-e=json.loads(sys.argv[1] if len(sys.argv)>1 else(sys.stdin.read()or"{}"))
+e=json.loads("".join(sys.argv[1:]) if len(sys.argv)>1 else(sys.stdin.read()or"{}"))
 h=e.pop("__h","")
 if len(h)!=16 or not h.isalnum():sys.exit(${MISS_EXIT})
 ${pyVerifyReadBlock('f"r-{h}.py"', 'h', MISS_EXIT)}
 exec(compile(raw.decode("utf-8"),cf,"exec"),{"__name__":"__vela_runner__","__req__":e,"__cached__":1})`
 
 const COLD_BOOT = `import hashlib,json,os,stat,sys
-e=json.loads(sys.argv[1] if len(sys.argv)>1 else(sys.stdin.read()or"{}"))
+e=json.loads("".join(sys.argv[1:]) if len(sys.argv)>1 else(sys.stdin.read()or"{}"))
 h,code,nc=e.pop("__h",""),e.pop("__code",None),e.pop("__no_cache",0)
 if not isinstance(code,str)or len(h)!=16 or not h.isalnum():sys.exit(93)
 raw=code.encode("utf-8")
@@ -284,6 +284,22 @@ function getHostState(key: object, machine: string): HostState {
   return st
 }
 
+const ARGV_CHUNK_CHARS = 32_000
+function splitArgvPayload(payload: string): string[] {
+  if (payload.length <= ARGV_CHUNK_CHARS) return [payload]
+  const out: string[] = []
+  for (let i = 0; i < payload.length; ) {
+    let end = Math.min(payload.length, i + ARGV_CHUNK_CHARS)
+    if (end < payload.length) {
+      const code = payload.charCodeAt(end - 1)
+      if (code >= 0xd800 && code <= 0xdbff) end += 1
+    }
+    out.push(payload.slice(i, end))
+    i = end
+  }
+  return out
+}
+
 /** Executes a typed remote Python op with content-hashed lazy caching & inline fallback. */
 export async function runRemoteOp<TReq, TRes>(options: {
   op: RemotePythonOp<TReq, TRes>
@@ -319,7 +335,7 @@ export async function runRemoteOp<TReq, TRes>(options: {
         transport === 'argv'
           ? {
               on: machine,
-              argv: ['python3', '-c', boot, payload],
+              argv: ['python3', '-c', boot, ...splitArgvPayload(payload)],
               timeout: timeoutSec,
             }
           : {

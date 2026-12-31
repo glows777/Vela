@@ -8,6 +8,7 @@ import { posix } from 'node:path'
 import { requireHerdrEngineAdapter } from './adapters/registry.ts'
 import { defineRemotePythonOp, runRemoteOp } from './remote-probe/runner.ts'
 import {
+  assertValidMachineName,
   execWorktreeCommand,
   type WorktreeExecContext,
 } from './worktree-exec.ts'
@@ -175,22 +176,34 @@ const runOp = (
   ctx: WorktreeExecContext,
   machine: string,
   req: Record<string, unknown>,
-) =>
-  runRemoteOp({
+) => {
+  const validMachine = assertValidMachineName(machine)
+  if (!validMachine) throw new TypeError(`Invalid remote machine: ${machine}`)
+  const useStdin = Boolean(ctx.machineExec && !ctx.execOverride)
+  return runRemoteOp({
     op: REMOTE_TRUST_OP,
-    machine,
+    machine: validMachine,
     req,
-    exec: ({ on, argv, timeout }) =>
-      execWorktreeCommand(ctx, {
-        machine: on,
-        cwd: '',
-        argv,
-        timeoutMs: (timeout ?? TIMEOUT_SEC) * 1000,
-      }),
+    exec: useStdin
+      ? ({ on, argv, input, timeout }) =>
+          ctx.machineExec!({
+            on,
+            argv,
+            ...(input !== undefined ? { input } : {}),
+            timeout: timeout ?? TIMEOUT_SEC,
+          })
+      : ({ on, argv, timeout }) =>
+          execWorktreeCommand(ctx, {
+            machine: on,
+            cwd: '',
+            argv,
+            timeoutMs: (timeout ?? TIMEOUT_SEC) * 1000,
+          }),
     cacheKey: ctx,
-    transport: 'argv',
+    transport: useStdin ? 'stdin' : 'argv',
     timeoutSec: TIMEOUT_SEC,
   })
+}
 const writeCfg = async (
   ctx: WorktreeExecContext,
   machine: string,

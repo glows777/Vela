@@ -57,7 +57,9 @@ def enc_claude(cwd):
   n,digs,out=abs(h-0x100000000 if h>=0x80000000 else h),"0123456789abcdefghijklmnopqrstuvwxyz",[]
   while n: n,r=divmod(n,36); out.append(digs[r])
   return f"{nm[:200]}-{''.join(reversed(out)) or '0'}"
-enc_pi=lambda cwd:f"--{re.sub(r'[/\\\\:]','-',re.sub(r'^[/\\\\]','',re.sub(r'[/\\\\]+$','',cwd) if len(cwd)>1 else cwd))}--"
+def enc_pi(cwd):
+  s=re.sub(r"[/\\\\]+$","",cwd) if len(cwd)>1 else cwd
+  return "--"+re.sub(r"[/\\\\:]","-",re.sub(r"^[/\\\\]","",s))+"--"
 def read_head(rrel,cpath,mx=65536):
   _,rel,rsn=resolve_safe_transcript_rel(rrel,cpath)
   if rsn!="OK" or not rel: return None,None

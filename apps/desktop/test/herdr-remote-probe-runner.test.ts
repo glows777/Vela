@@ -6,6 +6,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   statSync,
@@ -24,6 +25,7 @@ import {
   rethrowDomainRemoteOpError,
   runRemoteOp,
 } from '../src/main/herdr/remote-probe/runner.ts'
+import { prepareRemoteManagedDirectoryTrust } from '../src/main/herdr/worktree-trust-remote.ts'
 
 const cleanups: Array<() => void> = []
 
@@ -34,11 +36,20 @@ function makeTempDir(prefix: string): string {
 }
 
 afterEach(() => {
+  const errors: unknown[] = []
   for (const fn of cleanups.splice(0).reverse()) {
     try {
       fn()
-    } catch {}
+    } catch (err) {
+      errors.push(err)
+    }
   }
+  if (errors.length === 1) throw errors[0]
+  if (errors.length > 1)
+    throw new AggregateError(
+      errors,
+      `${errors.length} fixture cleanup callbacks failed`,
+    )
 })
 
 function makeRealPythonExec(remoteHome: string) {
@@ -436,5 +447,106 @@ describe('Remote Python micro-runner (remote-probe/runner.ts)', () => {
     expect(l5).not.toBeNull()
     expect(calls.at(-2)!.code).toBe(92)
     expect(statSync(cachedPyPath).mode & 0o777).toBe(0o600)
+  })
+
+  test('streams >150 KiB worktree-trust configs over stdin via machineExec and chunks argv fallback under 128 KiB', async () => {
+    const home = makeTempDir('vela-trust-big-')
+    const repo = join(home, 'repo')
+    const wt = join(home, '.vela', 'herdr-worktrees', 'wt-big')
+    mkdirSync(repo, { recursive: true })
+    mkdirSync(wt, { recursive: true })
+    const bigPad = 'x'.repeat(160_000)
+    const claudeCfg = join(home, '.claude.json')
+    writeFileSync(
+      claudeCfg,
+      JSON.stringify({
+        padding: bigPad,
+        projects: { [repo]: { hasTrustDialogAccepted: true } },
+      }),
+      'utf8',
+    )
+
+    const { exec, calls } = makeRealPythonExec(home)
+    const resStdin = await prepareRemoteManagedDirectoryTrust(
+      {
+        machineExec: async (opts) => {
+          const r = await exec({
+            on: opts.on ?? 'big-box',
+            argv: opts.argv ?? [],
+            input:
+              typeof opts.input === 'string'
+                ? opts.input
+                : opts.input
+                  ? Buffer.from(opts.input).toString('utf8')
+                  : undefined,
+            timeout: opts.timeout,
+          })
+          return {
+            ...r,
+            stdoutBytes: Buffer.from(r.stdout),
+            stderrBytes: Buffer.from(r.stderr),
+            stdoutBase64: '',
+            stderrBase64: '',
+            signal: null,
+            ms: 1,
+          }
+        },
+      } as never,
+      {
+        engine: 'claude',
+        machine: 'big-box',
+        targetPath: wt,
+        policy: { kind: 'inherit', parentRepoPath: repo },
+      },
+    )
+    expect(resStdin.trusted).toBe(true)
+    expect(
+      JSON.parse(readFileSync(claudeCfg, 'utf8')).projects[wt]
+        ?.hasTrustDialogAccepted,
+    ).toBe(true)
+    const writeCall = calls.at(-1)!
+    expect(writeCall.input?.length ?? 0).toBeGreaterThan(160_000)
+    expect(
+      Math.max(...writeCall.argv.map((a) => Buffer.byteLength(a))),
+    ).toBeLessThan(4096)
+
+    // Verify chunked argv fallback keeps every single argv element strictly < 128 KiB.
+    const wt2 = join(home, '.vela', 'herdr-worktrees', 'wt-big-2')
+    mkdirSync(wt2, { recursive: true })
+    const argvCalls: string[][] = []
+    const resArgv = await prepareRemoteManagedDirectoryTrust(
+      {
+        execOverride: async ({ argv, machine, timeoutMs }) => {
+          argvCalls.push([...argv])
+          const r = await exec({
+            on: machine ?? 'big-box',
+            argv: [...argv],
+            timeout: timeoutMs ? Math.ceil(timeoutMs / 1000) : 10,
+          })
+          return {
+            stdout: r.stdout,
+            stderr: r.stderr,
+            code: r.code,
+            timedOut: false,
+          }
+        },
+      } as never,
+      {
+        engine: 'claude',
+        machine: 'big-box',
+        targetPath: wt2,
+        policy: { kind: 'inherit', parentRepoPath: repo },
+      },
+    )
+    expect(resArgv.trusted).toBe(true)
+    expect(
+      JSON.parse(readFileSync(claudeCfg, 'utf8')).projects[wt2]
+        ?.hasTrustDialogAccepted,
+    ).toBe(true)
+    const lastArgv = argvCalls.at(-1)!
+    expect(lastArgv.length).toBeGreaterThan(4)
+    expect(Math.max(...lastArgv.map((a) => Buffer.byteLength(a)))).toBeLessThan(
+      128 * 1024,
+    )
   })
 })
