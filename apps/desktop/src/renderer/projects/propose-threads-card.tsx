@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   formatProposalItemSummary,
   type ProjectThreadProposal,
@@ -32,7 +32,38 @@ import { velaFadeSlide } from '../ui/motion.ts'
 import { vela } from '../vela.ts'
 import { projectStyles as styles } from './project-styles.ts'
 
-const SUMMARY_CLAMP_THRESHOLD = 96
+const SUMMARY_FALLBACK_WIDTH_THRESHOLD = 96
+const useIsomorphicLayoutEffect =
+  typeof window === 'undefined' ? useEffect : useLayoutEffect
+
+function isWideCodePoint(codePoint: number): boolean {
+  return (
+    codePoint >= 0x1100 &&
+    (codePoint <= 0x115f ||
+      codePoint === 0x2329 ||
+      codePoint === 0x232a ||
+      (codePoint >= 0x2e80 && codePoint <= 0xa4cf && codePoint !== 0x303f) ||
+      (codePoint >= 0xac00 && codePoint <= 0xd7a3) ||
+      (codePoint >= 0xf900 && codePoint <= 0xfaff) ||
+      (codePoint >= 0xfe10 && codePoint <= 0xfe19) ||
+      (codePoint >= 0xfe30 && codePoint <= 0xfe6f) ||
+      (codePoint >= 0xff00 && codePoint <= 0xff60) ||
+      (codePoint >= 0xffe0 && codePoint <= 0xffe6) ||
+      (codePoint >= 0x1f300 && codePoint <= 0x1f9ff) ||
+      (codePoint >= 0x20000 && codePoint <= 0x3fffd))
+  )
+}
+
+function estimateSummaryOverflow(text: string): boolean {
+  if (!text) return false
+  if (text.includes('\n')) return true
+  let width = 0
+  for (const ch of text) {
+    width += isWideCodePoint(ch.codePointAt(0) ?? 0) ? 2 : 1
+    if (width > SUMMARY_FALLBACK_WIDTH_THRESHOLD) return true
+  }
+  return false
+}
 
 export function ProposeThreadsCard({
   proposal,
@@ -63,19 +94,11 @@ export function ProposeThreadsCard({
   const [summaryExpanded, setSummaryExpanded] = useState(false)
   const [detailsExpanded, setDetailsExpanded] = useState(false)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  useEffect(
-    () => () => {
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
-    },
-    [],
-  )
+  const summaryRef = useRef<HTMLParagraphElement | null>(null)
 
   const visibleItems = proposal.items.filter(
     (item) => item.status !== 'dismissed',
   )
-  if (visibleItems.length === 0) return null
-
   const pendingItems = visibleItems.filter((item) => item.status === 'pending')
   const actionableItems = visibleItems.filter(
     (item) => item.status === 'pending' || item.status === 'failed',
@@ -85,11 +108,55 @@ export function ProposeThreadsCard({
   ).length
   const allStarted =
     visibleItems.length > 0 && startedCount === visibleItems.length
-
   const trimmedSummary = proposal.summary?.trim() ?? ''
-  const hasLongSummary =
-    trimmedSummary.length > SUMMARY_CLAMP_THRESHOLD ||
-    trimmedSummary.includes('\n')
+
+  const [summaryOverflows, setSummaryOverflows] = useState(() =>
+    estimateSummaryOverflow(trimmedSummary),
+  )
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    },
+    [],
+  )
+
+  useIsomorphicLayoutEffect(() => {
+    if (!trimmedSummary) {
+      setSummaryOverflows(false)
+      return
+    }
+    if (summaryExpanded) return
+    const el = summaryRef.current
+    if (!el) return
+
+    const measure = () => {
+      if (el.clientHeight > 0 || el.clientWidth > 0) {
+        setSummaryOverflows(
+          el.scrollHeight > el.clientHeight + 1 ||
+            el.scrollWidth > el.clientWidth + 1,
+        )
+      } else {
+        setSummaryOverflows(estimateSummaryOverflow(trimmedSummary))
+      }
+    }
+
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [
+    trimmedSummary,
+    summaryExpanded,
+    allStarted,
+    detailsExpanded,
+    visibleItems.length,
+  ])
+
+  if (visibleItems.length === 0) return null
+
+  const showSummaryToggle = summaryExpanded || summaryOverflows
 
   const runAction = async (key: string, fn: () => Promise<void>) => {
     setBusyKey(key)
@@ -254,6 +321,7 @@ export function ProposeThreadsCard({
         {trimmedSummary ? (
           <div className={styles.proposalSummaryWrap}>
             <p
+              ref={summaryRef}
               className={cn(
                 styles.proposalSummary,
                 !summaryExpanded && 'line-clamp-1',
@@ -263,7 +331,7 @@ export function ProposeThreadsCard({
             >
               {trimmedSummary}
             </p>
-            {hasLongSummary ? (
+            {showSummaryToggle ? (
               <button
                 type="button"
                 className={styles.proposalSummaryToggle}

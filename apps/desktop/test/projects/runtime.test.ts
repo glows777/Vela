@@ -864,4 +864,103 @@ describe('ProjectRuntime lifecycle, reconnect reconciliation, and Todo projectio
     await rt2.dispose()
     expect(existsSync(rt2.root.agentDir)).toBe(true)
   }, 25_000)
+
+  test('emits thread_launched once per thread and strictly before proposal_updated across startAllProposedThreads, startProposedThread, and launchWorkerThread', async () => {
+    const agentDir = makeTempDir('vela-rt-order-agent-')
+    const fakeHome = makeTempDir('vela-rt-order-home-')
+    const repo = initGitRepo('rt-order')
+    const controllable = createControllableHerdrHost(fakeHome)
+    cleanupCallbacks.push(() => controllable.dispose())
+
+    const runtime = new ProjectRuntime({
+      herdr: controllable.host,
+      paths: { agentDir, env: {} },
+      controllerOwner: 'desktop',
+      launchOptions: { home: fakeHome, env: {} },
+      v3Options: { mcpServer: { enabled: false } },
+    })
+    cleanupCallbacks.push(() => runtime.dispose())
+    await runtime.start()
+
+    const proj = await runtime.createProject({
+      name: 'Event Order',
+      repos: [{ id: 'r1', path: repo, machine: null, defaultBranch: 'main' }],
+    })
+    const events: string[] = []
+    runtime.subscribe((ev) => {
+      if (ev.type === 'thread_launched') {
+        events.push(`thread_launched:${ev.result.thread.title}`)
+      } else if (ev.type === 'proposal_updated') {
+        events.push(`proposal_updated:${ev.proposal.status}`)
+      }
+    })
+
+    const prop = await runtime.proposeThreads(proj.slug, [
+      { id: 'rt-1', title: 'Open Me', repoId: 'r1' },
+      { id: 'rt-2', title: 'Immediate Alpha', repoId: 'r1' },
+    ])
+    const batch = await runtime.startAllProposedThreads(proj.slug, prop.id, {
+      runSetupScript: false,
+    })
+    for (const launched of batch.started) {
+      cleanupCallbacks.push(() =>
+        controllable.host.worktreeService
+          .removeWorktree({
+            machine: null,
+            worktreePath: launched.worktree.worktreePath,
+            deleteBranch: true,
+            force: true,
+          })
+          .catch(() => {}),
+      )
+    }
+    expect(events).toEqual([
+      'thread_launched:Open Me',
+      'thread_launched:Immediate Alpha',
+      'proposal_updated:resolved',
+    ])
+
+    events.length = 0
+    const prop2 = await runtime.proposeThreads(proj.slug, [
+      { id: 'rt-single', title: 'Single Row', repoId: 'r1' },
+    ])
+    const single = await runtime.startProposedThread(
+      proj.slug,
+      prop2.id,
+      'rt-single',
+      { runSetupScript: false },
+    )
+    cleanupCallbacks.push(() =>
+      controllable.host.worktreeService
+        .removeWorktree({
+          machine: null,
+          worktreePath: single.launched.worktree.worktreePath,
+          deleteBranch: true,
+          force: true,
+        })
+        .catch(() => {}),
+    )
+    expect(events).toEqual([
+      'thread_launched:Single Row',
+      'proposal_updated:resolved',
+    ])
+
+    events.length = 0
+    const spawned = await runtime.launchWorkerThread(proj.slug, {
+      title: 'Direct Worker',
+      repoId: 'r1',
+      runSetupScript: false,
+    })
+    cleanupCallbacks.push(() =>
+      controllable.host.worktreeService
+        .removeWorktree({
+          machine: null,
+          worktreePath: spawned.worktree.worktreePath,
+          deleteBranch: true,
+          force: true,
+        })
+        .catch(() => {}),
+    )
+    expect(events).toEqual(['thread_launched:Direct Worker'])
+  })
 })

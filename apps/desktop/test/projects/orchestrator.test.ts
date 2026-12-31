@@ -12,6 +12,7 @@ import { ProjectLibraryService } from '../../src/main/projects/library-service.t
 import {
   type ProjectApprovalAdapter,
   ProjectOrchestrator,
+  type ProjectOrchestratorEvent,
 } from '../../src/main/projects/orchestrator.ts'
 import { physicalPath } from '../../src/main/projects/paths.ts'
 import { ProjectStore } from '../../src/main/projects/store.ts'
@@ -52,6 +53,7 @@ function createOrchestratorHarness(opts?: {
   onProposedThreadStarted?: ConstructorParameters<
     typeof ProjectOrchestrator
   >[0]['onProposedThreadStarted']
+  onEvent?: (event: ProjectOrchestratorEvent) => void
 }) {
   const agentDir = makeTempDir('vela-orch-agent-')
   const fakeHome = makeTempDir('vela-orch-home-')
@@ -196,6 +198,7 @@ function createOrchestratorHarness(opts?: {
     },
     approval: approvalAdapter,
     onProposedThreadStarted: opts?.onProposedThreadStarted,
+    onEvent: opts?.onEvent,
     onError: (err) => {
       errors.push(err)
     },
@@ -531,5 +534,121 @@ describe('ProjectOrchestrator dual-mode propose/spawn and coalesced all-state wa
     expect(dismissedBatch.status).toBe('dismissed')
     expect(dismissedBatch.items[0]?.status).toBe('dismissed')
     expect(dismissedBatch.items[0]?.error).toBeUndefined()
+  })
+
+  test('emits thread_launched strictly before proposal_updated and before onProposedThreadStarted resolves', async () => {
+    const timeline: string[] = []
+    let releaseBatchRelay!: () => void
+    let markBatchRelayEntered!: () => void
+    const batchRelayEntered = new Promise<void>((resolve) => {
+      markBatchRelayEntered = resolve
+    })
+    const batchRelayGate = new Promise<void>((resolve) => {
+      releaseBatchRelay = resolve
+    })
+    let holdRelay = true
+    const h = createOrchestratorHarness({
+      onEvent: (event) => {
+        if (event.type === 'thread_launched') {
+          timeline.push(`thread_launched:${event.result.thread.title}`)
+        } else if (event.type === 'proposal_updated') {
+          timeline.push(`proposal_updated:${event.proposal.status}`)
+        }
+      },
+      onProposedThreadStarted: async (info) => {
+        timeline.push(`relay_start:${info.launched.thread.title}`)
+        if (holdRelay) {
+          markBatchRelayEntered()
+          await batchRelayGate
+        }
+        timeline.push(`relay_done:${info.launched.thread.title}`)
+      },
+    })
+    const proj = await h.store.createProject({
+      name: 'Causal Order',
+      repos: [{ id: 'r1', path: h.repo, machine: null, defaultBranch: 'main' }],
+    })
+    const prop = await h.orchestrator.proposeThreads(proj.slug, [
+      { id: 'c1', title: 'Open Me', repoId: 'r1' },
+      { id: 'c2', title: 'Immediate Alpha', repoId: 'r1' },
+    ])
+
+    const batchPromise = h.orchestrator.startAllProposedThreads(
+      proj.slug,
+      prop.id,
+      { runSetupScript: false },
+    )
+    await batchRelayEntered
+
+    // Before onProposedThreadStarted finishes awaiting relay delivery, both
+    // thread_launched events MUST already have fired BEFORE proposal_updated!
+    expect(timeline.slice(0, 4)).toEqual([
+      'thread_launched:Open Me',
+      'thread_launched:Immediate Alpha',
+      'proposal_updated:resolved',
+      'relay_start:Open Me',
+    ])
+
+    holdRelay = false
+    releaseBatchRelay()
+    const batch = await batchPromise
+    for (const launched of batch.started) {
+      cleanupCallbacks.push(() =>
+        h.worktreeService
+          .removeWorktree({
+            machine: null,
+            worktreePath: launched.worktree.worktreePath,
+            deleteBranch: true,
+            force: true,
+          })
+          .catch(() => {}),
+      )
+    }
+
+    // Single startProposedThread and immediate spawnThread follow the same causal contract.
+    timeline.length = 0
+    const prop2 = await h.orchestrator.proposeThreads(proj.slug, [
+      { id: 's1', title: 'Single Launch', repoId: 'r1' },
+    ])
+    const single = await h.orchestrator.startProposedThread(
+      proj.slug,
+      prop2.id,
+      's1',
+      { runSetupScript: false },
+    )
+    cleanupCallbacks.push(() =>
+      h.worktreeService
+        .removeWorktree({
+          machine: null,
+          worktreePath: single.launched.worktree.worktreePath,
+          deleteBranch: true,
+          force: true,
+        })
+        .catch(() => {}),
+    )
+    expect(timeline).toEqual([
+      'thread_launched:Single Launch',
+      'proposal_updated:resolved',
+      'relay_start:Single Launch',
+      'relay_done:Single Launch',
+    ])
+
+    timeline.length = 0
+    const direct = await h.orchestrator.spawnThread(proj.slug, {
+      title: 'Direct Spawn',
+      repoId: 'r1',
+      runSetupScript: false,
+    })
+    cleanupCallbacks.push(() =>
+      h.worktreeService
+        .removeWorktree({
+          machine: null,
+          worktreePath: direct.worktree.worktreePath,
+          deleteBranch: true,
+          force: true,
+        })
+        .catch(() => {}),
+    )
+    expect(timeline).toEqual(['thread_launched:Direct Spawn'])
   })
 })

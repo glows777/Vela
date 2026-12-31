@@ -200,7 +200,6 @@ export type ProjectRuntimeEvent =
   | { type: 'project_deleted'; slug: string }
   | { type: 'main_launched'; result: LaunchMainResult }
   | { type: 'main_handed_off'; result: HandoffMainResult }
-  | { type: 'thread_launched'; result: LaunchWorkerThreadResult }
   | { type: 'thread_adopted'; result: AdoptTerminalResult }
   | { type: 'reconciled'; result: ReconcileResult }
   | { type: 'reconcile_error'; error: Error }

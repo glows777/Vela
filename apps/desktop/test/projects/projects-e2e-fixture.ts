@@ -531,7 +531,7 @@ export function installProjectsE2EBridge({
     }),
     startProposedThread: async (p: ProposalItemArg) => {
       const res = startProposalItems(p.projectSlug, p.proposalId, p.itemId)
-      return { proposal: res.proposal, thread: res.threads[0]! }
+      return { proposal: res.proposal, launched: { thread: res.threads[0]! } }
     },
     dismissProposedThread: async (p: ProposalItemArg) => {
       const prop = (proposalsBySlug.get(p.projectSlug) ?? []).find(
@@ -544,8 +544,14 @@ export function installProjectsE2EBridge({
       })
       return { proposal: structuredClone(prop) }
     },
-    startAllProposedThreads: async (p: SlugArg & { proposalId: string }) =>
-      startProposalItems(p.projectSlug, p.proposalId),
+    startAllProposedThreads: async (p: SlugArg & { proposalId: string }) => {
+      const res = startProposalItems(p.projectSlug, p.proposalId)
+      return {
+        proposal: res.proposal,
+        started: res.threads.map((thread) => ({ thread })),
+        failed: [],
+      }
+    },
     adoptTerminal: async (p: SlugArg & { terminalAddress: string }) => {
       adopted.push(p)
       const th = spawnThreadInternal(

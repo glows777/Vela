@@ -86,6 +86,7 @@ export type StartAllProposedThreadsResult = {
 }
 
 export type ProjectOrchestratorEvent =
+  | { type: 'thread_launched'; result: LaunchWorkerThreadResult }
   | { type: 'proposal_created'; proposal: ProjectThreadProposal }
   | { type: 'proposal_updated'; proposal: ProjectThreadProposal }
   | { type: 'thread_resolved'; projectSlug: string; thread: ProjectThreadRef }
@@ -344,6 +345,7 @@ export class ProjectOrchestrator {
         throw cause
       }
 
+      this.onEvent?.({ type: 'thread_launched', result: launched })
       const updatedProposal = await this.updateProposalItems(slug, proposalId, [
         { itemId, status: 'started', threadId: launched.thread.id },
       ])
@@ -510,6 +512,7 @@ export class ProjectOrchestrator {
         const outcome = outcomes[i]!
         if (outcome.status === 'fulfilled') {
           started.push(outcome.value)
+          this.onEvent?.({ type: 'thread_launched', result: outcome.value })
           patches.push({
             itemId: item.id,
             status: 'started',
@@ -550,7 +553,9 @@ export class ProjectOrchestrator {
   }
 
   async spawnThread(slug: string, input: LaunchWorkerThreadInput) {
-    return await this.launcher.launchWorkerThread(slug, input)
+    const result = await this.launcher.launchWorkerThread(slug, input)
+    this.onEvent?.({ type: 'thread_launched', result })
+    return result
   }
 
   async resolveThread(
