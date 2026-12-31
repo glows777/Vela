@@ -8,7 +8,6 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type {
   HerdrPtyHeadroom,
-  HerdrRunInput,
   HerdrSleepState,
   HerdrSleepTerminalResult,
   HerdrSnapshot,
@@ -39,6 +38,7 @@ import {
   type HerdrSleepClient,
   isTerminalAutoSleepBlocked,
   loadPersistedSleepRecords,
+  type ManagedTerminalSpawnFn,
   type ManagedTerminalWakeOptions,
   PeriodicSweepController,
   reclaimSleepingTabsWithHeadroom,
@@ -57,6 +57,7 @@ import {
   selectOldestIdleCandidates,
   toPublicSleepState,
 } from './terminal-lifecycle/index.ts'
+import type { ManagedTrustPolicy } from './worktree-trust.ts'
 
 export type { StoredSleepRecord }
 
@@ -75,10 +76,11 @@ const SLEEP_FILE_NAME = 'herdr-sleeping.json'
 
 export type HerdrSleepServiceOptions = {
   client: HerdrSleepClient
-  launchTerminal: (input: HerdrRunInput) => Promise<HerdrTerminal>
+  launchTerminal: ManagedTerminalSpawnFn
   prepareShellWakeArgv?: (
     rec: StoredSleepRecord,
     resumeArgv: readonly string[],
+    managedTrustPolicy?: ManagedTrustPolicy,
   ) => Promise<string[]>
   resolveActiveBinding?: (
     address: string,
@@ -563,6 +565,7 @@ export class HerdrSleepService {
       injectHostContext: this.opts.getInjectHostContext?.(),
       env: options?.env,
       labels: options?.labels,
+      managedTrustPolicy: options?.managedTrustPolicy,
       transformResumeArgv: options?.transformResumeArgv,
       sleep: this.sleepFn,
       client: this.opts.client,

@@ -361,11 +361,13 @@ export const CONFIG_WRITE_TRUST_BASE = {
 }
 
 export function resolveTrustPolicyAccess(policy: ManagedTrustPolicy): {
-  directVelaDir: boolean
+  directManaged: boolean
   parentRepo: string | null
 } {
   return {
-    directVelaDir: policy.kind === 'vela_owned_project_dir',
+    directManaged:
+      policy.kind === 'vela_owned_project_dir' ||
+      policy.kind === 'vela_project_worktree',
     parentRepo: policy.kind === 'inherit' ? policy.parentRepoPath : null,
   }
 }
@@ -393,13 +395,18 @@ export function resolveTrustHome(ctx: EngineLocalTrustContext): string {
   return ctx.home?.trim() || resolveTrustEnv(ctx).HOME?.trim() || homedir()
 }
 
+// Use OS `realpath(3)` (`realpathSync.native`) so macOS APFS canonicalizes
+// on-disk directory casing under Electron/Node.js (where JS `realpathSync`
+// preserves caller input casing).
+const nativeRealpathSync = realpathSync.native ?? realpathSync
+
 export function resolveLocalPathStrict(rawPath: string): string | null {
   const resolved = path.resolve(rawPath)
   const missing: string[] = []
   let cur = resolved
   for (;;) {
     try {
-      const real = realpathSync(cur)
+      const real = nativeRealpathSync(cur)
       return missing.length > 0 ? path.join(real, ...missing.reverse()) : real
     } catch {
       const st = lstatSync(cur, { throwIfNoEntry: false })

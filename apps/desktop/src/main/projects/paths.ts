@@ -144,8 +144,12 @@ export function hasLinuxDeletedSegment(
     .some((seg) => seg.endsWith(' (deleted)') && !origSegments.has(seg))
 }
 
+// Use OS `realpath(3)` (`realpathSync.native`) so macOS APFS canonicalizes
+// on-disk casing under Electron/Node.js.
+const nativeRealpathSync = realpathSync.native ?? realpathSync
+
 /**
- * Resolves `targetPath` by canonicalizing its deepest existing ancestor via `realpathSync`,
+ * Resolves `targetPath` by canonicalizing its deepest existing ancestor via `realpathSync.native`,
  * preserving non-existent trailing segments. Rejects dangling symlinks cleanly.
  */
 export function physicalPath(targetPath: string): string {
@@ -156,7 +160,7 @@ export function physicalPath(targetPath: string): string {
     if (stat.isSymbolicLink()) {
       // Throw a clear error if a symlink is dangling instead of returning an uncanonicalized path.
       try {
-        const resolvedLink = realpathSync(full)
+        const resolvedLink = nativeRealpathSync(full)
         if (hasLinuxDeletedSegment(full, resolvedLink)) {
           throw new Error(`Cannot resolve symbolic link at ${full} (deleted).`)
         }
@@ -176,7 +180,7 @@ export function physicalPath(targetPath: string): string {
     }
     if (!stat.isSocket()) {
       try {
-        const resolved = realpathSync(full)
+        const resolved = nativeRealpathSync(full)
         if (!hasLinuxDeletedSegment(full, resolved)) {
           return resolved
         }
@@ -298,7 +302,7 @@ export function assertContainedPath(
         realCur = join(physicalPath(dirname(cur)), basename(cur))
       } else {
         try {
-          realCur = realpathSync(cur)
+          realCur = nativeRealpathSync(cur)
         } catch (error) {
           const code = (error as NodeJS.ErrnoException)?.code
           if (code === 'ENOENT' || code === 'ENOTDIR') {

@@ -4,9 +4,12 @@
  * by the 5-engine capability driver registry (`adapters/engine-driver.ts`).
  *
  * Security invariants:
- * - Managed worktrees ONLY inherit trust when their parent `repoRoot` is already trusted.
- * - Vela-owned Project Main directories (`~/.vela/projects/<slug>/workspace`) are pre-trusted
- *   directly after verifying strict containment inside `projectsRoot` without symlink escape.
+ * - Standalone managed worktrees ONLY inherit trust when their parent `repoRoot` is already trusted.
+ * - Managed worktrees for repositories explicitly configured in a Vela Project (`project.repos`)
+ *   and Vela-owned Project Main directories (`~/.vela/projects/<slug>/workspace`) are pre-trusted
+ *   directly after verifying strict containment inside their managed root without symlink escape.
+ * - Untrusted GitHub PR checkouts (`<gitDir>/vela-untrusted-pr`) are NEVER auto-trusted under
+ *   any policy.
  * - Local config writes serialize per file path, reject symlinks (`O_NOFOLLOW`),
  *   and atomically rename `0600` temp files.
  */
@@ -36,7 +39,10 @@ import {
   type WorktreeExecContext,
 } from './worktree-exec.ts'
 import type { WorktreeGitExecResult } from './worktree-landed.ts'
-import { hasUntrustedPrWorktreeSentinel } from './worktree-pr.ts'
+import {
+  hasUntrustedPrWorktreeSentinel,
+  UNTRUSTED_PR_WORKTREE_SENTINEL,
+} from './worktree-pr.ts'
 import {
   prepareRemoteManagedDirectoryTrust,
   revokeRemoteManagedWorktreeTrust,
@@ -96,6 +102,14 @@ function resolveVelaAgentDir(
     : path.join(resolveTrustHome(ctx), '.vela')
 }
 
+function resolveManagedWorktreesRoot(
+  ctx: Pick<WorktreeExecContext, 'home' | 'env'>,
+): string | null {
+  return resolveLocalPathStrict(
+    path.join(resolveTrustHome(ctx), '.vela', 'herdr-worktrees'),
+  )
+}
+
 function assertLocalTargetAllowed(
   ctx: Pick<WorktreeExecContext, 'home' | 'env'>,
   canonicalTarget: string,
@@ -116,10 +130,60 @@ function assertLocalTargetAllowed(
       )
     })
   }
-  const wtRoot = resolveLocalPathStrict(
-    path.join(home, '.vela', 'herdr-worktrees'),
-  )
+  const wtRoot = resolveManagedWorktreesRoot(ctx)
   return wtRoot !== null && isStrictlyInsideDir(canonicalTarget, wtRoot, null)
+}
+
+/**
+ * Walks every ancestor from `canonicalTarget` up to (strictly inside) `wtRoot`
+ * so subdirectories or nested submodules inside an untrusted PR checkout cannot
+ * bypass `<gitDir>/vela-untrusted-pr`. Fails closed on symlinked `.git` entries.
+ */
+function hasLocalUntrustedPrSentinel(
+  canonicalTarget: string,
+  wtRoot: string,
+): boolean {
+  let cur = canonicalTarget
+  while (isStrictlyInsideDir(cur, wtRoot, null)) {
+    const dotGit = path.join(cur, '.git')
+    const st = lstatSync(dotGit, { throwIfNoEntry: false })
+    if (st) {
+      if (st.isSymbolicLink()) return true
+      if (st.isFile()) {
+        const raw = readRegularUtf8(dotGit)
+        const match = raw ? /^gitdir:\s*(.+)$/m.exec(raw) : null
+        if (match?.[1]) {
+          const rawGitDir = match[1].trim()
+          const joinedGitDir = path.isAbsolute(rawGitDir)
+            ? rawGitDir
+            : path.join(cur, rawGitDir)
+          const canonicalGitDir = resolveLocalPathStrict(joinedGitDir)
+          const hasSentinel =
+            Boolean(
+              lstatSync(
+                path.join(
+                  path.resolve(cur, rawGitDir),
+                  UNTRUSTED_PR_WORKTREE_SENTINEL,
+                ),
+                { throwIfNoEntry: false },
+              ),
+            ) ||
+            (canonicalGitDir !== null &&
+              Boolean(
+                lstatSync(
+                  path.join(canonicalGitDir, UNTRUSTED_PR_WORKTREE_SENTINEL),
+                  { throwIfNoEntry: false },
+                ),
+              ))
+          if (hasSentinel) return true
+        }
+      }
+    }
+    const parent = path.dirname(cur)
+    if (parent === cur) break
+    cur = parent
+  }
+  return false
 }
 
 async function prepareLocalManagedDirectoryTrust(
@@ -132,6 +196,15 @@ async function prepareLocalManagedDirectoryTrust(
     !assertLocalTargetAllowed(ctx, canonicalTarget, input.policy)
   ) {
     return untrustedResult('outside_managed_root')
+  }
+  if (input.policy.kind !== 'vela_owned_project_dir') {
+    const wtRoot = resolveManagedWorktreesRoot(ctx)
+    if (
+      wtRoot === null ||
+      hasLocalUntrustedPrSentinel(canonicalTarget, wtRoot)
+    ) {
+      return untrustedResult('untrusted_pr_worktree')
+    }
   }
   return requireEngineCapabilityDriver(input.engine).trust.prepareLocal(ctx, {
     canonicalTarget,
@@ -197,7 +270,8 @@ export async function prepareManagedDirectoryTrust(
       result.reason &&
       result.reason !== 'parent_not_trusted' &&
       result.reason !== 'config_missing' &&
-      result.reason !== 'outside_managed_root'
+      result.reason !== 'outside_managed_root' &&
+      result.reason !== 'untrusted_pr_worktree'
     ) {
       const detail = result.error ? `: ${result.error}` : ''
       console.warn(

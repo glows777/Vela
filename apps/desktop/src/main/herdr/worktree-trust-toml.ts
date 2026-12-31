@@ -12,6 +12,7 @@ export type ManagedTrustEngine = 'claude' | 'codex' | 'agy' | 'pi' | 'vela'
 export type ManagedTrustPolicy =
   | { kind: 'inherit'; parentRepoPath: string }
   | { kind: 'vela_owned_project_dir'; projectsRoot?: string }
+  | { kind: 'vela_project_worktree' }
 
 export type PrepareManagedTrustInput = {
   engine: ManagedTrustEngine
@@ -446,15 +447,30 @@ function parseCodexSections(content: string): {
   return { eol, lines, sections, hasUnparseableProjectHeader }
 }
 
+function matchesCandidatePath(
+  projectPath: string,
+  candidatePaths: ReadonlySet<string>,
+  normalizePath?: (rawPath: string) => string | null,
+): boolean {
+  if (candidatePaths.has(projectPath)) return true
+  if (!normalizePath || !path.isAbsolute(projectPath)) return false
+  const canonical = normalizePath(projectPath)
+  return canonical !== null && candidatePaths.has(canonical)
+}
+
 /** Returns true if any `[projects."<path>"]` entry matching `candidatePaths` has `trust_level = "trusted"`. */
 export function isCodexProjectTrustedInToml(
   content: string,
   candidatePaths: ReadonlySet<string>,
+  normalizePath?: (rawPath: string) => string | null,
 ): boolean {
   const { sections } = parseCodexSections(content)
   let trusted = false
   for (const sec of sections) {
-    if (sec.projectPath === null || !candidatePaths.has(sec.projectPath)) {
+    if (
+      sec.projectPath === null ||
+      !matchesCandidatePath(sec.projectPath, candidatePaths, normalizePath)
+    ) {
       continue
     }
     trusted = sec.trustLevel === 'trusted'
@@ -511,10 +527,13 @@ export function upsertCodexProjectTrustInToml(
 export function removeCodexProjectTrustInToml(
   content: string,
   candidatePaths: ReadonlySet<string>,
+  normalizePath?: (rawPath: string) => string | null,
 ): { next: string; changed: boolean } {
   const { eol, lines, sections } = parseCodexSections(content)
   const toRemove = sections.filter(
-    (s) => s.projectPath !== null && candidatePaths.has(s.projectPath),
+    (s) =>
+      s.projectPath !== null &&
+      matchesCandidatePath(s.projectPath, candidatePaths, normalizePath),
   )
   if (toRemove.length === 0) {
     return { next: content, changed: false }

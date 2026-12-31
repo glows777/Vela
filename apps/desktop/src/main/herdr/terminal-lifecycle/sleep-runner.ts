@@ -6,7 +6,6 @@
 
 import type {
   HerdrKeysResult,
-  HerdrRunInput,
   HerdrSnapshot,
   HerdrTerminal,
   HerdrWakeTerminalResult,
@@ -20,11 +19,13 @@ import {
   wakeRestingShell,
 } from '../shell-rest.ts'
 import { buildNonResizingAttachOptions } from '../submit-guard.ts'
+import type { ManagedTrustPolicy } from '../worktree-trust.ts'
 import {
   buildRelaunchLabels,
   type StoredSleepRecord,
   validateSafeLocalPiPath,
 } from './sleep-records.ts'
+import type { ManagedTerminalSpawnFn } from './types.ts'
 
 export const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms))
@@ -519,6 +520,7 @@ export async function executeSleepingRecordWake(params: {
   injectHostContext?: boolean
   env?: Record<string, string>
   labels?: Record<string, string>
+  managedTrustPolicy?: ManagedTrustPolicy
   transformResumeArgv?: (
     argv: readonly string[],
     agent: StoredSleepRecord['agent'],
@@ -528,10 +530,11 @@ export async function executeSleepingRecordWake(params: {
     getSnapshot(): HerdrSnapshot
     rm(address: string): Promise<void>
   }
-  launchTerminal: (input: HerdrRunInput) => Promise<HerdrTerminal>
+  launchTerminal: ManagedTerminalSpawnFn
   prepareShellWakeArgv?: (
     rec: StoredSleepRecord,
     resumeArgv: readonly string[],
+    managedTrustPolicy?: ManagedTrustPolicy,
   ) => Promise<string[]>
   markTerminalClosed?: (address: string) => void
 }): Promise<
@@ -558,7 +561,7 @@ export async function executeSleepingRecordWake(params: {
   if (rec.mode === 'shell-in-place' && current?.state === 'live') {
     const effectiveResumeArgv = params.prepareShellWakeArgv
       ? await params
-          .prepareShellWakeArgv(rec, resumeArgv)
+          .prepareShellWakeArgv(rec, resumeArgv, params.managedTrustPolicy)
           .catch(() => resumeArgv)
       : resumeArgv
     const outcome = await wakeShellInPlace({
@@ -577,17 +580,22 @@ export async function executeSleepingRecordWake(params: {
     ...buildRelaunchLabels(rec, safePiPath),
     ...params.labels,
   }
-  const spawned = await params.launchTerminal({
-    argv: resumeArgv,
-    keep: true,
-    labels,
-    ...(rec.cwd ? { cwd: rec.cwd } : {}),
-    ...(rec.spaceId ? { spaceId: rec.spaceId } : {}),
-    ...(params.env ? { env: params.env } : {}),
-    ...(params.injectHostContext !== undefined
-      ? { injectHostContext: params.injectHostContext }
-      : {}),
-  })
+  const spawned = await params.launchTerminal(
+    {
+      argv: resumeArgv,
+      keep: true,
+      labels,
+      ...(rec.cwd ? { cwd: rec.cwd } : {}),
+      ...(rec.spaceId ? { spaceId: rec.spaceId } : {}),
+      ...(params.env ? { env: params.env } : {}),
+      ...(params.injectHostContext !== undefined
+        ? { injectHostContext: params.injectHostContext }
+        : {}),
+    },
+    params.managedTrustPolicy
+      ? { managedTrustPolicy: params.managedTrustPolicy }
+      : undefined,
+  )
   if (spawned.address !== address && current && current.state !== 'live') {
     params.markTerminalClosed?.(address)
     await params.client.rm(address).catch(() => {})

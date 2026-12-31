@@ -401,7 +401,7 @@ describe('projects paths and isolation', () => {
       }),
     ).toBeUndefined()
 
-    // Worktree inherits trust from parent repo
+    // Configured project repo worktree receives direct managed worktree trust
     expect(
       resolveProjectThreadWakeTrustPolicy({
         worktreePath: '/tmp/wt/demo',
@@ -411,7 +411,7 @@ describe('projects paths and isolation', () => {
         workspaceDir: layout.workspaceDir,
         projectsRoot: layout.projectsRoot,
       }),
-    ).toEqual({ kind: 'inherit', parentRepoPath: '/Users/dev/repo' })
+    ).toEqual({ kind: 'vela_project_worktree' })
 
     // memoryDir and unrelated paths never receive vela_owned_project_dir trust
     expect(

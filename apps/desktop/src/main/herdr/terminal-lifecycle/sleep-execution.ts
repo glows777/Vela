@@ -375,6 +375,7 @@ export async function wakeSleepingTerminalWithEnv<TBundle>(params: {
   backend: UniformSleepBackend
   rollback: () => void
   labels?: Record<string, string>
+  managedTrustPolicy?: ManagedTerminalWakeOptions['managedTrustPolicy']
   prepareEnv: () => Promise<{
     env: Record<string, string>
     bundle: TBundle | null
@@ -394,6 +395,9 @@ export async function wakeSleepingTerminalWithEnv<TBundle>(params: {
       const wakeOpts: ManagedTerminalWakeOptions = {
         env,
         ...(params.labels ? { labels: params.labels } : {}),
+        ...(params.managedTrustPolicy
+          ? { managedTrustPolicy: params.managedTrustPolicy }
+          : {}),
         ...(bundle && params.attachBundleToArgv
           ? {
               transformResumeArgv: (

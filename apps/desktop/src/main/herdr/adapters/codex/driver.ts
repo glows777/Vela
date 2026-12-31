@@ -55,6 +55,7 @@ import {
   MAX_COMPACT_FIELD_CHARS,
   parseJsonObjectLines,
   readRegularUtf8,
+  resolveLocalPathStrict,
   resolveTrustEnv,
   resolveTrustHome,
   resolveTrustPolicyAccess,
@@ -624,19 +625,23 @@ export const codexCapabilityDriver: EngineCapabilityDriver = {
     ...CONFIG_WRITE_TRUST_BASE,
     async prepareLocal(ctx, { canonicalTarget, policy }) {
       const codexFile = resolveCodexConfigPath(ctx)
-      const { directVelaDir, parentRepo } = resolveTrustPolicyAccess(policy)
+      const { directManaged, parentRepo } = resolveTrustPolicyAccess(policy)
       return withConfigFileLock(codexFile, () => {
         const raw = readRegularUtf8(codexFile)
         if (raw === null) {
-          if (!directVelaDir) return untrustedResult('config_missing')
+          if (!directManaged) return untrustedResult('config_missing')
           const { next } = upsertCodexProjectTrustInToml('', canonicalTarget)
           atomicWritePrivateUtf8(codexFile, next)
           return { trusted: true, mode: 'config_write', extraArgv: [] }
         }
         const allowed =
-          directVelaDir ||
+          directManaged ||
           (parentRepo !== null &&
-            isCodexProjectTrustedInToml(raw, localPathCandidates(parentRepo)))
+            isCodexProjectTrustedInToml(
+              raw,
+              localPathCandidates(parentRepo),
+              resolveLocalPathStrict,
+            ))
         if (!allowed) return untrustedResult('parent_not_trusted')
         const { next, changed, blocked } = upsertCodexProjectTrustInToml(
           raw,
@@ -659,7 +664,11 @@ export const codexCapabilityDriver: EngineCapabilityDriver = {
       await withConfigFileLock(codexFile, () => {
         const raw = readRegularUtf8(codexFile)
         if (!raw) return
-        const { next, changed } = removeCodexProjectTrustInToml(raw, candidates)
+        const { next, changed } = removeCodexProjectTrustInToml(
+          raw,
+          candidates,
+          resolveLocalPathStrict,
+        )
         if (changed) {
           atomicWritePrivateUtf8(codexFile, next)
         }

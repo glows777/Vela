@@ -68,6 +68,8 @@ export type ManagedTerminalWakeOptions = {
   env?: Record<string, string>
   /** Additional labels merged atomically onto relaunched terminals at spawn time. */
   labels?: Record<string, string>
+  /** Explicit managed directory trust policy applied when waking or relaunching. */
+  managedTrustPolicy?: ManagedTrustPolicy
   transformResumeArgv?: (
     argv: readonly string[],
     agent: ResumableEngineId,
