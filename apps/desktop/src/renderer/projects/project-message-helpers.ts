@@ -1,9 +1,6 @@
 /**
- * Pure helpers for Vela Projects v3 Message Log rendering:
- * - Host-canonical display segment projection (`Markdown` + Intelligent UI MDX
- *   + clickable `[[thread:<id>]]` pills + inline Proposals / P2P cards)
- * - Safe `attached_outputs` resolution (`artifact`, `file`, `url`)
- * - Subscription URL formatting
+ * Pure helpers for Vela Projects v3 Message Log rendering, safe
+ * `attached_outputs` resolution, fallback terminal construction, and URL checks.
  */
 
 import type { DesktopBridge } from '../../shared/bridge.ts'
@@ -36,42 +33,15 @@ export function getDesktopBridge(): DesktopBridge | undefined {
   return vela
 }
 
+const IMAGE_EXT_RE = /^(?:png|jpe?g|gif|webp|svg|avif)$/
+const CODE_EXT_RE = /^(?:tsx?|jsx?|py|rs|go|swift|sh|css|html|sql|ya?ml|toml)$/
+
 function inferFileCategory(name: string): LibraryFileCategory {
   const ext = name.split('.').pop()?.toLowerCase() ?? ''
   if (ext === 'md' || ext === 'markdown') return 'markdown'
   if (ext === 'json') return 'json'
-  if (
-    ext === 'png' ||
-    ext === 'jpg' ||
-    ext === 'jpeg' ||
-    ext === 'gif' ||
-    ext === 'webp' ||
-    ext === 'svg' ||
-    ext === 'avif'
-  ) {
-    return 'image'
-  }
-  if (
-    [
-      'ts',
-      'tsx',
-      'js',
-      'jsx',
-      'py',
-      'rs',
-      'go',
-      'swift',
-      'sh',
-      'css',
-      'html',
-      'sql',
-      'yaml',
-      'yml',
-      'toml',
-    ].includes(ext)
-  ) {
-    return 'code'
-  }
+  if (IMAGE_EXT_RE.test(ext)) return 'image'
+  if (CODE_EXT_RE.test(ext)) return 'code'
   return 'other'
 }
 
@@ -169,11 +139,8 @@ export function parseSafeHttpUrl(
   if (!trimmed) return null
   try {
     const parsed = new URL(trimmed)
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-      return null
-    }
-    const path = parsed.pathname === '/' ? '' : parsed.pathname
-    const combined = `${parsed.host}${path}`
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    const combined = `${parsed.host}${parsed.pathname === '/' ? '' : parsed.pathname}`
     const display =
       combined.length > 48 ? `${combined.slice(0, 45)}…` : combined
     return { href: parsed.href, display }
@@ -183,8 +150,7 @@ export function parseSafeHttpUrl(
 }
 
 function isLocalHostFilePath(raw: string): boolean {
-  const trimmed = raw.trim()
-  return /^(?:\/|~\/|[A-Za-z]:[\\/])/.test(trimmed)
+  return /^(?:\/|~\/|[A-Za-z]:[\\/])/.test(raw.trim())
 }
 
 export function formatSubscriptionUrlLabel(url: string): string {
@@ -215,15 +181,20 @@ export function projectMessageDisplaySegments(
 export function collectProjectMessagesInlineCardIds(
   messages: readonly ProjectMessage[],
 ): InlineCardIdSets {
-  const turns = messages
-    .filter((m) => m.author.kind !== 'human')
-    .map((m) => ({ displaySegments: projectMessageDisplaySegments(m) }))
-  return collectInlineCardIds(turns)
+  return collectInlineCardIds(
+    messages
+      .filter((m) => m.author.kind !== 'human')
+      .map((m) => ({ displaySegments: projectMessageDisplaySegments(m) })),
+  )
 }
 
-function hasUnsafeFilePathSegments(raw: string): boolean {
-  if (!raw || raw.includes('\0')) return true
-  return /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(raw)
+async function revealLocalPath(target: string): Promise<string | null> {
+  try {
+    await getDesktopBridge()?.revealPath?.(target)
+    return null
+  } catch (cause) {
+    return errorMessage(cause)
+  }
 }
 
 export async function openAttachedOutput(
@@ -251,16 +222,12 @@ export async function openAttachedOutput(
       options.onOpenArtifact(output, options.sourceThreadId)
       return null
     }
-    if (!options.isRemote && isLocalHostFilePath(output.pathOrUrl)) {
-      const bridge = getDesktopBridge()
-      if (bridge?.revealPath) {
-        try {
-          await bridge.revealPath(output.pathOrUrl.trim())
-          return null
-        } catch (cause) {
-          return errorMessage(cause)
-        }
-      }
+    if (
+      !options.isRemote &&
+      isLocalHostFilePath(output.pathOrUrl) &&
+      getDesktopBridge()?.revealPath
+    ) {
+      return revealLocalPath(output.pathOrUrl.trim())
     }
     return options.isRemote
       ? (options.remoteFileUnavailableMessage ?? badPath)
@@ -271,10 +238,7 @@ export async function openAttachedOutput(
     const parsed = parseSafeHttpUrl(output.pathOrUrl)
     if (!parsed) return options.invalidUrlMessage
     try {
-      const bridge = getDesktopBridge()
-      if (bridge?.openMessageLink) {
-        await bridge.openMessageLink(parsed.href)
-      }
+      await getDesktopBridge()?.openMessageLink?.(parsed.href)
       return null
     } catch (cause) {
       return errorMessage(cause)
@@ -282,7 +246,13 @@ export async function openAttachedOutput(
   }
 
   const target = output.pathOrUrl.trim()
-  if (!target || hasUnsafeFilePathSegments(target)) return badPath
+  if (
+    !target ||
+    target.includes('\0') ||
+    /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(target)
+  ) {
+    return badPath
+  }
   if (!isLocalHostFilePath(target) && options.onOpenArtifact) {
     if (!buildLibraryNodeForAttachedArtifact(output, options.sourceThreadId)) {
       return badPath
@@ -306,24 +276,13 @@ export async function openAttachedOutput(
       return null
     }
   }
-  if (options.isRemote) {
-    return options.remoteFileUnavailableMessage ?? badPath
-  }
-  try {
-    const bridge = getDesktopBridge()
-    if (bridge?.revealPath) {
-      await bridge.revealPath(target)
-    }
-    return null
-  } catch (cause) {
-    return errorMessage(cause)
-  }
+  if (options.isRemote) return options.remoteFileUnavailableMessage ?? badPath
+  return revealLocalPath(target)
 }
 
 /** Extracts a calm single-line plain preview from a collapsed inter-agent relay message. */
 export function extractRelaySnippet(content: string): string {
-  const lines = content.split(/\r?\n/)
-  for (const raw of lines) {
+  for (const raw of content.split(/\r?\n/)) {
     const cleaned = raw
       .replace(/^\s*#{1,6}\s+/, '')
       .replace(/^\s*[-*+]\s+/, '')

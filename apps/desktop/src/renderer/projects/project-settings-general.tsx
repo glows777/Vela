@@ -1,11 +1,6 @@
 /**
  * Borderless `General` tab for `Project Settings`:
- * - `Name` (`248px`), `Goal` (multiline + `char / 8,000`)
- * - Hairline divider -> `Models & Engines` (`Coordinator` + `Default thread`)
- * - Hairline divider -> `Project-to-Project Messaging` (toggle + bilateral grants ONLY when count > 0)
- * - Hairline divider -> `Archive project` & `Delete project` (vermilion outline button)
- *
- * ANTI-REGRESSION #4: ZERO nested gray card boxes!
+ * Name, Goal, Models & Engines, Project-to-Project Messaging, Archive & Delete.
  */
 
 import { X } from 'lucide-react'
@@ -21,9 +16,13 @@ import {
   isLocalProjectHostId,
   type ProjectKey,
 } from '../../shared/remote-hosts.ts'
-import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { Switch } from '../ui/switch.tsx'
+import {
+  ProjectErrorAlert,
+  ProjectSettingsRow,
+  useProjectDialogAsync,
+} from './project-dialog-footer.tsx'
 import { ProjectEngineModelPicker } from './project-engine-picker.tsx'
 import { projectStyles } from './project-styles.ts'
 import { archiveProject, updateProject } from './projects-actions.ts'
@@ -51,101 +50,49 @@ export function ProjectSettingsGeneralTab({
   const isRemote = !isLocalProjectHostId(project.hostId)
   const [name, setName] = useState(project.name)
   const [goal, setGoal] = useState(project.goal)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const action = useProjectDialogAsync()
 
   useEffect(() => {
     setName(project.name)
     setGoal(project.goal)
-    setError(null)
-  }, [project.name, project.goal])
+    action.setError('')
+  }, [project.name, project.goal, action.setError])
 
-  const runUpdate = async (
+  const runUpdate = (
     patch: Parameters<typeof updateProject>[1],
     reloadAfter = false,
-  ) => {
-    setError(null)
-    setBusy(true)
-    try {
+  ) =>
+    void action.run(async () => {
       await updateProject(projectKey, patch)
       if (reloadAfter) await loadProjectDetail(projectKey)
-    } catch (cause) {
-      setError(errorMessage(cause))
-    } finally {
-      setBusy(false)
-    }
-  }
+    })
 
   const commitName = () => {
     const clean = name.trim()
-    if (!clean) {
-      setName(project.name)
-      return
-    }
-    if (clean !== project.name) void runUpdate({ name: clean })
+    if (!clean) setName(project.name)
+    else if (clean !== project.name) runUpdate({ name: clean })
   }
 
   const commitGoal = () => {
     const bounded = goal.slice(0, PROJECT_GOAL_MAX_CHARS)
-    if (bounded !== project.goal) void runUpdate({ goal: bounded })
-  }
-
-  const handleToggleP2P = (enabled: boolean) => {
-    void runUpdate({ p2pEnabled: enabled }, true)
-  }
-
-  const handleRevokeGrant = async (grant: P2PGrant) => {
-    setError(null)
-    setBusy(true)
-    try {
-      await revokeProjectP2PGrant(
-        formatProjectKey(project.hostId, grant.projects[0]),
-        formatProjectKey(project.hostId, grant.projects[1]),
-      )
-    } catch (cause) {
-      setError(errorMessage(cause))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const handleArchive = async () => {
-    if (busy) return
-    setBusy(true)
-    setError(null)
-    try {
-      await archiveProject(projectKey)
-      onArchived(projectKey)
-    } catch (cause) {
-      setError(errorMessage(cause))
-      setBusy(false)
-    }
+    if (bounded !== project.goal) runUpdate({ goal: bounded })
   }
 
   return (
     <div data-settings-tab-panel="general">
-      {error ? (
-        <div
-          className="mb-3 px-3 py-2 rounded-[9px] border border-need-ring bg-need-soft text-accent-ink text-[12px]"
-          role="alert"
-        >
-          {error}
-        </div>
-      ) : null}
+      <ProjectErrorAlert message={action.error} className="mb-3" />
 
       <section className={styles.setSection}>
-        <div className={styles.setRow}>
-          <div className={styles.setRowInfo}>
-            <label htmlFor="settings-name" className={styles.setRowTitle}>
-              {t('projects.settings.nameTitle')}
-            </label>
-          </div>
+        <ProjectSettingsRow
+          title={t('projects.settings.nameTitle')}
+          htmlFor="settings-name"
+        >
           <input
             id="settings-name"
             type="text"
             className={styles.setInput}
             value={name}
-            disabled={busy}
+            disabled={action.pending}
             data-settings-name-input="true"
             onChange={(e) => setName(e.target.value)}
             onBlur={commitName}
@@ -156,7 +103,7 @@ export function ProjectSettingsGeneralTab({
               }
             }}
           />
-        </div>
+        </ProjectSettingsRow>
 
         <div className={styles.setFieldBlock}>
           <div>
@@ -172,7 +119,7 @@ export function ProjectSettingsGeneralTab({
             className={styles.setTextarea}
             value={goal}
             maxLength={PROJECT_GOAL_MAX_CHARS}
-            disabled={busy}
+            disabled={action.pending}
             placeholder={t('projects.settings.goalPlaceholder')}
             data-settings-goal-input="true"
             onChange={(e) => setGoal(e.target.value)}
@@ -192,68 +139,53 @@ export function ProjectSettingsGeneralTab({
           {t('projects.settings.modelsTitle')}
         </div>
 
-        <div className={styles.setRow}>
-          <div className={styles.setRowInfo}>
-            <div className={styles.setRowTitle}>
-              {t('projects.settings.coordinatorTitle')}
-            </div>
-            <div className={styles.setRowDesc}>
-              {t('projects.settings.coordinatorDesc')}
-            </div>
-          </div>
+        <ProjectSettingsRow
+          title={t('projects.settings.coordinatorTitle')}
+          desc={t('projects.settings.coordinatorDesc')}
+        >
           <ProjectEngineModelPicker
             roleId="coordinator"
             value={project.engineDefaults.coordinator}
             herdrSnapshot={herdrSnapshot}
-            disabled={busy}
+            disabled={action.pending}
             onChange={(coordinator) =>
-              void runUpdate({ engineDefaults: { coordinator } })
+              runUpdate({ engineDefaults: { coordinator } })
             }
           />
-        </div>
+        </ProjectSettingsRow>
 
-        <div className={styles.setRow}>
-          <div className={styles.setRowInfo}>
-            <div className={styles.setRowTitle}>
-              {t('projects.settings.defaultThreadTitle')}
-            </div>
-            <div className={styles.setRowDesc}>
-              {t('projects.settings.defaultThreadDesc')}
-            </div>
-          </div>
+        <ProjectSettingsRow
+          title={t('projects.settings.defaultThreadTitle')}
+          desc={t('projects.settings.defaultThreadDesc')}
+        >
           <ProjectEngineModelPicker
             roleId="defaultThread"
             value={project.engineDefaults.defaultThread}
             herdrSnapshot={herdrSnapshot}
-            disabled={busy}
+            disabled={action.pending}
             onChange={(defaultThread) =>
-              void runUpdate({ engineDefaults: { defaultThread } })
+              runUpdate({ engineDefaults: { defaultThread } })
             }
           />
-        </div>
+        </ProjectSettingsRow>
       </section>
 
       <section className={styles.setSection}>
         <div className={styles.setSectionTitle}>
           {t('projects.settings.p2pTitle')}
         </div>
-        <div className={styles.setRow}>
-          <div className={styles.setRowInfo}>
-            <div className={styles.setRowTitle}>
-              {t('projects.settings.p2pToggleTitle')}
-            </div>
-            <div className={styles.setRowDesc}>
-              {t('projects.settings.p2pDesc')}
-            </div>
-          </div>
+        <ProjectSettingsRow
+          title={t('projects.settings.p2pToggleTitle')}
+          desc={t('projects.settings.p2pDesc')}
+        >
           <Switch
             checked={project.p2pEnabled}
-            disabled={busy}
+            disabled={action.pending}
             aria-label={t('projects.settings.p2pToggleTitle')}
             data-settings-p2p-toggle="true"
-            onCheckedChange={handleToggleP2P}
+            onCheckedChange={(p2pEnabled) => runUpdate({ p2pEnabled }, true)}
           />
-        </div>
+        </ProjectSettingsRow>
 
         {p2pGrants.length > 0 ? (
           <div
@@ -282,8 +214,15 @@ export function ProjectSettingsGeneralTab({
                       project: peerName,
                     })}
                     data-settings-p2p-revoke={peerSlug}
-                    disabled={busy}
-                    onClick={() => void handleRevokeGrant(grant)}
+                    disabled={action.pending}
+                    onClick={() =>
+                      void action.run(() =>
+                        revokeProjectP2PGrant(
+                          formatProjectKey(project.hostId, grant.projects[0]),
+                          formatProjectKey(project.hostId, grant.projects[1]),
+                        ),
+                      )
+                    }
                   >
                     <X size={11} aria-hidden="true" />
                   </button>
@@ -295,46 +234,41 @@ export function ProjectSettingsGeneralTab({
       </section>
 
       <section className={styles.setSection}>
-        <div className={styles.setRow}>
-          <div className={styles.setRowInfo}>
-            <div className={styles.setRowTitle}>
-              {t('projects.settings.archiveTitle')}
-            </div>
-            <div className={styles.setRowDesc}>
-              {t('projects.settings.archiveDesc')}
-            </div>
-          </div>
+        <ProjectSettingsRow
+          title={t('projects.settings.archiveTitle')}
+          desc={t('projects.settings.archiveDesc')}
+        >
           <button
             type="button"
             className={`${projectStyles.btnOutline} h-[32px] px-[13px]`}
-            disabled={busy}
+            disabled={action.pending}
             data-settings-archive-btn="true"
-            onClick={() => void handleArchive()}
+            onClick={() =>
+              void action.run(async () => {
+                await archiveProject(projectKey)
+                onArchived(projectKey)
+              })
+            }
           >
             {t('projects.settings.archiveButton')}
           </button>
-        </div>
+        </ProjectSettingsRow>
 
         {!isRemote ? (
-          <div className={styles.setRow}>
-            <div className={styles.setRowInfo}>
-              <div className={styles.setRowTitle}>
-                {t('projects.settings.deleteTitle')}
-              </div>
-              <div className={styles.setRowDesc}>
-                {t('projects.settings.deleteDesc')}
-              </div>
-            </div>
+          <ProjectSettingsRow
+            title={t('projects.settings.deleteTitle')}
+            desc={t('projects.settings.deleteDesc')}
+          >
             <button
               type="button"
               className={styles.btnDangerOutline}
-              disabled={busy}
+              disabled={action.pending}
               data-settings-delete-btn="true"
               onClick={onRequestDelete}
             >
               {t('projects.settings.deleteButton')}
             </button>
-          </div>
+          </ProjectSettingsRow>
         ) : null}
       </section>
     </div>

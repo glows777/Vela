@@ -60,6 +60,7 @@ import {
   NewLibraryFolderDialog,
   resolveLibraryRevealPath,
 } from './library-tree-view.tsx'
+import { ProjectErrorAlert } from './project-dialog-footer.tsx'
 import { projectStyles } from './project-styles.ts'
 import { projectsE3Styles as styles } from './projects-e3-styles.ts'
 import {
@@ -71,15 +72,17 @@ import {
 } from './projects-resources-actions.ts'
 import { projectRecordKey } from './projects-store.ts'
 
-const TYPE_OPTIONS: readonly LibraryFileTypeFilter[] = [
-  'all',
-  'folders',
-  'markdown',
-  'json',
-  'code',
-  'image',
-  'other',
-]
+const TYPE_FILTER_KEYS = {
+  all: 'projects.library.filterAll',
+  folders: 'projects.library.filterFolders',
+  markdown: 'projects.library.filterMarkdown',
+  json: 'projects.library.filterJson',
+  code: 'projects.library.filterCode',
+  image: 'projects.library.filterImages',
+  other: 'projects.library.filterOther',
+} as const satisfies Record<LibraryFileTypeFilter, string>
+
+const TYPE_OPTIONS = Object.keys(TYPE_FILTER_KEYS) as LibraryFileTypeFilter[]
 
 function arrayBufferToBase64(buffer: ArrayBuffer): string {
   const bytes = new Uint8Array(buffer)
@@ -170,22 +173,15 @@ export function OverviewLibraryTab({
     }
   }, [rowMenuPath])
 
-  const filterLabel = (filter: LibraryFileTypeFilter): string => {
-    switch (filter) {
-      case 'all':
-        return t('projects.library.filterAll')
-      case 'folders':
-        return t('projects.library.filterFolders')
-      case 'markdown':
-        return t('projects.library.filterMarkdown')
-      case 'json':
-        return t('projects.library.filterJson')
-      case 'code':
-        return t('projects.library.filterCode')
-      case 'image':
-        return t('projects.library.filterImages')
-      case 'other':
-        return t('projects.library.filterOther')
+  const filterLabel = (filter: LibraryFileTypeFilter): string =>
+    t(TYPE_FILTER_KEYS[filter])
+
+  const runLibTask = async (task: () => Promise<void>) => {
+    setError(null)
+    try {
+      await task()
+    } catch (cause) {
+      setError(errorMessage(cause))
     }
   }
 
@@ -219,8 +215,7 @@ export function OverviewLibraryTab({
 
   const uploadBrowserFilesInline = async (files: readonly File[]) => {
     if (files.length === 0) return
-    setError(null)
-    try {
+    await runLibTask(async () => {
       for (const file of files) {
         if (file.size > LIBRARY_MAX_FILE_BYTES) {
           throw new Error(
@@ -230,18 +225,15 @@ export function OverviewLibraryTab({
             }),
           )
         }
-        const buffer = await file.arrayBuffer()
         await uploadProjectLibraryFile(projectKey, {
           relativePath: file.name,
-          content: arrayBufferToBase64(buffer),
+          content: arrayBufferToBase64(await file.arrayBuffer()),
           encoding: 'base64',
           overwrite: true,
         })
       }
       await loadTree()
-    } catch (cause) {
-      setError(errorMessage(cause))
-    }
+    })
   }
 
   const handleRemoteFileInputChange = (
@@ -255,15 +247,12 @@ export function OverviewLibraryTab({
   const handleUploadFromDevice = async () => {
     addMenu.setOpen(false)
     if (isRemote) {
-      // Remote Bridge ACL rejects `sourcePath` uploads; read file bytes client-side
-      // via standard file input and upload inline base64 content.
       remoteFileInputRef.current?.click()
       return
     }
-    setError(null)
-    try {
+    await runLibTask(async () => {
       const files = await vela.chooseFiles()
-      if (!files || files.length === 0) return
+      if (!files?.length) return
       for (const file of files) {
         if (file.path) {
           await uploadProjectLibraryFile(projectKey, {
@@ -280,36 +269,28 @@ export function OverviewLibraryTab({
         }
       }
       await loadTree()
-    } catch (cause) {
-      setError(errorMessage(cause))
-    }
+    })
   }
 
   const handleLinkLocalFolder = async () => {
     addMenu.setOpen(false)
     if (isRemote) return
-    setError(null)
-    try {
+    await runLibTask(async () => {
       const picked = await vela.chooseFolder()
       if (!picked) return
       const linked = await linkProjectLibraryFolder(projectKey, picked)
       setExpandedPaths((prev) => ({ ...prev, [`@linked/${linked.id}`]: true }))
       await loadTree()
-    } catch (cause) {
-      setError(errorMessage(cause))
-    }
+    })
   }
 
   const handleRemoveNode = async (node: LibraryNode) => {
     setRowMenuPath(null)
-    setError(null)
-    try {
+    await runLibTask(async () => {
       await removeProjectLibraryEntry(projectKey, node.path)
       if (previewNode?.path === node.path) setPreviewNode(null)
       await loadTree()
-    } catch (cause) {
-      setError(errorMessage(cause))
-    }
+    })
   }
 
   const handleRevealNode = async (node: LibraryNode) => {
@@ -320,12 +301,7 @@ export function OverviewLibraryTab({
       node,
       linkedHostById,
     )
-    if (!target) return
-    try {
-      await vela.revealPath(target)
-    } catch (cause) {
-      setError(errorMessage(cause))
-    }
+    if (target) await runLibTask(() => vela.revealPath(target))
   }
 
   const handleDragEnter = (event: ReactDragEvent) => {
@@ -582,14 +558,7 @@ export function OverviewLibraryTab({
         </div>
       </div>
 
-      {error ? (
-        <div
-          className="mx-3 mb-2 px-3 py-2 rounded-[9px] border border-need-ring bg-need-soft text-accent-ink text-[12px]"
-          role="alert"
-        >
-          {error}
-        </div>
-      ) : null}
+      <ProjectErrorAlert message={error} className="mx-3 mb-2" />
 
       {loading && !tree ? (
         <div className="flex flex-1 items-center justify-center p-6 text-[12.5px] text-subtle">

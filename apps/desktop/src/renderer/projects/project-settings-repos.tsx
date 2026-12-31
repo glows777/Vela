@@ -1,10 +1,6 @@
 /**
  * Borderless `Repositories` tab for `Project Settings`:
- * - `Connected Repositories`: flat hairline rows (folder icon + monospace path +
- *   default branch + `local` / `ssh · <host>` pill + remove, `+ Add repo`
- *   supporting local folder picker & remote SSH)
- * - Hairline divider -> `Worktree & Runtime` (`Worktree setup script`
- *   `.vela/worktree-setup.sh` + `Auto-sleep idle threads` toggle)
+ * Connected Repositories + Worktree & Runtime settings.
  */
 
 import { Folder, Plus, Trash2 } from 'lucide-react'
@@ -24,6 +20,11 @@ import { Collapsible } from '../ui/collapsible.tsx'
 import { Select } from '../ui/select.tsx'
 import { Switch } from '../ui/switch.tsx'
 import { vela } from '../vela.ts'
+import {
+  ProjectErrorAlert,
+  ProjectSettingsRow,
+  useProjectDialogAsync,
+} from './project-dialog-footer.tsx'
 import { projectStyles } from './project-styles.ts'
 import { updateProject } from './projects-actions.ts'
 import { projectsE3Styles as styles } from './projects-e3-styles.ts'
@@ -50,36 +51,24 @@ export function ProjectSettingsReposTab({
   const [newMachine, setNewMachine] = useState('__local__')
   const [newBranch, setNewBranch] = useState('main')
   const [setupScript, setSetupScript] = useState(project.worktreeSetupScript)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const action = useProjectDialogAsync()
 
   useEffect(() => {
     setSetupScript(project.worktreeSetupScript)
   }, [project.worktreeSetupScript])
 
-  const remoteMachines = isRemote
-    ? []
-    : machines.filter((m) => Boolean(m.name.trim()))
   const hostOptions = [
     { value: '__local__', label: t('projects.newProject.hostLocal') },
-    ...remoteMachines.map((m) => ({ value: m.name, label: `ssh · ${m.name}` })),
+    ...(isRemote ? [] : machines)
+      .filter((m) => Boolean(m.name.trim()))
+      .map((m) => ({ value: m.name, label: `ssh · ${m.name}` })),
   ]
 
-  const savePatch = async (
-    patch: Parameters<typeof updateProject>[1],
-  ): Promise<boolean> => {
-    setError(null)
-    setBusy(true)
-    try {
+  const savePatch = (patch: Parameters<typeof updateProject>[1]) =>
+    action.run(async () => {
       await updateProject(projectKey, patch)
       return true
-    } catch (cause) {
-      setError(errorMessage(cause))
-      return false
-    } finally {
-      setBusy(false)
-    }
-  }
+    })
 
   const handleChooseFolder = async () => {
     if (isRemote) return
@@ -90,30 +79,24 @@ export function ProjectSettingsReposTab({
         setNewMachine('__local__')
       }
     } catch (cause) {
-      setError(errorMessage(cause))
+      action.setError(errorMessage(cause))
     }
   }
 
   const handleAddRepo = async () => {
     const cleanPath = newPath.trim()
-    if (!cleanPath || busy) return
+    if (!cleanPath || action.pending) return
     const nextRepo: ProjectRepo = {
       id: `repo-${Date.now()}`,
       path: cleanPath,
       machine: isRemote || newMachine === '__local__' ? null : newMachine,
       defaultBranch: newBranch.trim() || 'main',
     }
-    const ok = await savePatch({ repos: [...project.repos, nextRepo] })
-    if (!ok) return
+    if (!(await savePatch({ repos: [...project.repos, nextRepo] }))) return
     setNewPath('')
     setNewMachine('__local__')
     setNewBranch('main')
     setAdding(false)
-  }
-
-  const handleRemoveRepo = (repoId: string) => {
-    const nextRepos = project.repos.filter((item) => item.id !== repoId)
-    void savePatch({ repos: nextRepos })
   }
 
   const commitSetupScript = () => {
@@ -125,14 +108,7 @@ export function ProjectSettingsReposTab({
 
   return (
     <div data-settings-tab-panel="repositories">
-      {error ? (
-        <div
-          className="mb-3 px-3 py-2 rounded-[9px] border border-need-ring bg-need-soft text-accent-ink text-[12px]"
-          role="alert"
-        >
-          {error}
-        </div>
-      ) : null}
+      <ProjectErrorAlert message={action.error} className="mb-3" />
 
       <section className={styles.setSection}>
         <div className={styles.setSectionHead}>
@@ -147,7 +123,7 @@ export function ProjectSettingsReposTab({
           <button
             type="button"
             className={`${projectStyles.btnOutline} h-[30px] px-[11px] flex-none`}
-            disabled={busy}
+            disabled={action.pending}
             data-settings-add-repo-btn="true"
             onClick={() => setAdding((prev) => !prev)}
           >
@@ -222,7 +198,7 @@ export function ProjectSettingsReposTab({
                   type="button"
                   variant="primary"
                   size="sm"
-                  disabled={!newPath.trim() || busy}
+                  disabled={!newPath.trim() || action.pending}
                   data-settings-add-repo-submit="true"
                   onClick={() => void handleAddRepo()}
                 >
@@ -265,7 +241,6 @@ export function ProjectSettingsReposTab({
                     </div>
                   </div>
                 </div>
-
                 <div className="flex items-center gap-1.5 flex-none">
                   <span className={styles.hostPill}>
                     {repo.machine
@@ -277,12 +252,16 @@ export function ProjectSettingsReposTab({
                   <button
                     type="button"
                     className={projectStyles.iconBtn}
-                    disabled={busy}
+                    disabled={action.pending}
                     aria-label={t('projects.settings.repoRemoveAria', {
                       path: repo.path,
                     })}
                     data-settings-repo-remove={repo.id}
-                    onClick={() => handleRemoveRepo(repo.id)}
+                    onClick={() =>
+                      void savePatch({
+                        repos: project.repos.filter((i) => i.id !== repo.id),
+                      })
+                    }
                   >
                     <Trash2 size={13} aria-hidden="true" />
                   </button>
@@ -298,25 +277,18 @@ export function ProjectSettingsReposTab({
           {t('projects.settings.worktreeRuntimeTitle')}
         </div>
 
-        <div className={styles.setRow}>
-          <div className={styles.setRowInfo}>
-            <label
-              htmlFor="settings-setup-script"
-              className={styles.setRowTitle}
-            >
-              {t('projects.settings.setupScriptTitle')}
-            </label>
-            <div className={styles.setRowDesc}>
-              {t('projects.settings.setupScriptDesc')}
-            </div>
-          </div>
+        <ProjectSettingsRow
+          title={t('projects.settings.setupScriptTitle')}
+          desc={t('projects.settings.setupScriptDesc')}
+          htmlFor="settings-setup-script"
+        >
           <input
             id="settings-setup-script"
             type="text"
             className={`${styles.setInput} font-mono text-[12px]`}
             value={setupScript}
             placeholder={DEFAULT_WORKTREE_SETUP_SCRIPT}
-            disabled={busy}
+            disabled={action.pending}
             spellCheck={false}
             data-settings-setup-script="true"
             onChange={(e) => setSetupScript(e.target.value)}
@@ -328,27 +300,22 @@ export function ProjectSettingsReposTab({
               }
             }}
           />
-        </div>
+        </ProjectSettingsRow>
 
-        <div className={styles.setRow}>
-          <div className={styles.setRowInfo}>
-            <div className={styles.setRowTitle}>
-              {t('projects.settings.autoSleepTitle')}
-            </div>
-            <div className={styles.setRowDesc}>
-              {t('projects.settings.autoSleepDesc')}
-            </div>
-          </div>
+        <ProjectSettingsRow
+          title={t('projects.settings.autoSleepTitle')}
+          desc={t('projects.settings.autoSleepDesc')}
+        >
           <Switch
             checked={project.autoSleepIdleThreads}
-            disabled={busy}
+            disabled={action.pending}
             aria-label={t('projects.settings.autoSleepTitle')}
             data-settings-autosleep-toggle="true"
-            onCheckedChange={(checked) =>
-              void savePatch({ autoSleepIdleThreads: checked })
+            onCheckedChange={(autoSleepIdleThreads) =>
+              void savePatch({ autoSleepIdleThreads })
             }
           />
-        </div>
+        </ProjectSettingsRow>
       </section>
     </div>
   )

@@ -326,10 +326,9 @@ export function DeleteProjectDialog({
 }) {
   const { t } = useI18n()
   const [checking, setChecking] = useState(false)
-  const [deleting, setDeleting] = useState(false)
   const [cleanupWorktrees, setCleanupWorktrees] = useState(true)
-  const [error, setError] = useState('')
   const [results, setResults] = useState<ProjectWorktreeDeleteCheck[]>([])
+  const deleteAction = useProjectDialogAsync()
   const threadsRef = useRef(threads)
   threadsRef.current = threads
 
@@ -337,35 +336,30 @@ export function DeleteProjectDialog({
   const targetsKey = useMemo(() => {
     if (!projectSlug) return ''
     const seen = new Set<string>()
-    const keys: string[] = []
     for (const thread of threads) {
       const wt = thread.worktreePath?.trim()
       if (!wt || thread.worktreeCleanedAt) continue
-      const key = `${thread.machine ?? 'local'}\0${wt.replace(/[\\/]+$/, '')}`
-      if (seen.has(key)) continue
-      seen.add(key)
-      keys.push(key)
+      seen.add(`${thread.machine ?? 'local'}\0${wt.replace(/[\\/]+$/, '')}`)
     }
-    return keys.join('\n')
+    return [...seen].join('\n')
   }, [projectSlug, threads])
 
   // Reset user's cleanup checkbox ONLY when opening/switching projects, never on background thread updates.
   useEffect(() => {
     setCleanupWorktrees(true)
-    setDeleting(false)
-    setError('')
+    deleteAction.reset()
     if (!projectSlug) {
       setResults([])
       setChecking(false)
     }
-  }, [projectSlug])
+  }, [projectSlug, deleteAction.reset])
 
   useEffect(() => {
     void targetsKey
     if (!projectSlug) return
     let cancelled = false
     setChecking(true)
-    setError('')
+    deleteAction.setError('')
     void inspectProjectWorktreesForDelete(threadsRef.current)
       .then((inspected) => {
         if (!cancelled) setResults(inspected)
@@ -376,7 +370,7 @@ export function DeleteProjectDialog({
     return () => {
       cancelled = true
     }
-  }, [projectSlug, targetsKey])
+  }, [projectSlug, targetsKey, deleteAction.setError])
 
   // Keep `risky` and `cleanLanded` strictly disjoint and aligned with backend `worktree-gc.ts`
   // (`safeToRemove === isWorktree && !dirty && landed`).
@@ -393,18 +387,14 @@ export function DeleteProjectDialog({
   )
 
   const confirmDelete = async () => {
-    if (!project || deleting) return
-    setDeleting(true)
-    setError('')
-    try {
+    if (!project) return
+    const ok = await deleteAction.run(async () => {
       await deleteProject(project.slug, {
         cleanupWorktrees: cleanLanded.length > 0 && cleanupWorktrees,
       })
-      onDeleted(project.slug)
-    } catch (cause) {
-      setError(errorMessage(cause))
-      setDeleting(false)
-    }
+      return true
+    })
+    if (ok) onDeleted(project.slug)
   }
 
   return (
@@ -489,15 +479,15 @@ export function DeleteProjectDialog({
                   : t('projects.delete.cleanupCheckboxDescAll')
               }
               checked={cleanupWorktrees}
-              disabled={deleting}
+              disabled={deleteAction.pending}
               onChange={setCleanupWorktrees}
             />
           </div>
         ) : null}
 
-        {error ? (
+        {deleteAction.error ? (
           <p className="m-0 text-[12px] text-accent-ink" role="alert">
-            {error}
+            {deleteAction.error}
           </p>
         ) : null}
 
@@ -510,8 +500,8 @@ export function DeleteProjectDialog({
           <Button
             type="button"
             variant="danger"
-            disabled={checking || deleting}
-            loading={deleting}
+            disabled={checking || deleteAction.pending}
+            loading={deleteAction.pending}
             data-confirm-delete-project="true"
             onClick={() => void confirmDelete()}
           >

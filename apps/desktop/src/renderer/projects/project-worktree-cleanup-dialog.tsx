@@ -1,11 +1,6 @@
 /**
- * Manual worktree cleanup preview dialog for `Done` Projects threads.
- *
- * Reuses `WorktreeInspectionSummaryCard` and `WorktreeCleanupRemovalOptions`
- * from Herdr's `WorktreeCleanupDialog` so Projects and Herdr share one calm
- * Mono preview and destructive `--force` confirmation bar, while executing
- * through `projects.cleanupWorktree` (keeping `threads.json` and transcript
- * history intact for transparent same-path Reopen).
+ * Manual worktree cleanup preview dialog for `Done` Projects threads,
+ * reusing Herdr's `WorktreeInspectionSummaryCard` and `WorktreeCleanupRemovalOptions`.
  */
 
 import { useEffect, useRef, useState } from 'react'
@@ -26,28 +21,31 @@ import { cleanupProjectThreadWorktree } from './projects-actions.ts'
 
 const MISSING_WORKTREE_RE = /^Worktree path does not exist:/i
 
-function formatCleanupSkipReason(
-  reason: string,
-  detail: string | undefined,
-  t: ReturnType<typeof useI18n>['t'],
-): string {
-  if (reason === 'in_use') {
-    return t('projects.worktreeCleanup.errorInUse')
-  }
-  if (reason === 'unmanaged_worktree') {
-    return t('projects.worktreeCleanup.errorUnmanaged')
-  }
-  if (reason === 'dirty') {
-    return t('projects.worktreeCleanup.errorDirty')
-  }
-  if (reason === 'unmerged') {
-    return t('projects.worktreeCleanup.errorUnmerged')
-  }
-  if (reason === 'thread_not_done') {
-    return t('projects.worktreeCleanup.errorNotDone')
-  }
-  return detail || t('projects.worktreeCleanup.errorGeneric', { reason })
+type InspectState = {
+  threadId: string | null
+  loading: boolean
+  inspection: HerdrWorktreeInspection | null
+  inspectError: string | null
+  inspectUnavailable: boolean
 }
+
+const EMPTY_INSPECT: InspectState = {
+  threadId: null,
+  loading: false,
+  inspection: null,
+  inspectError: null,
+  inspectUnavailable: false,
+}
+
+const SKIP_REASON_KEYS = {
+  in_use: 'projects.worktreeCleanup.errorInUse',
+  unmanaged_worktree: 'projects.worktreeCleanup.errorUnmanaged',
+  dirty: 'projects.worktreeCleanup.errorDirty',
+  unmerged: 'projects.worktreeCleanup.errorUnmerged',
+  thread_not_done: 'projects.worktreeCleanup.errorNotDone',
+} as const
+
+type SkipReasonKey = keyof typeof SKIP_REASON_KEYS
 
 export function ProjectThreadWorktreeCleanupDialog({
   projectSlug,
@@ -64,26 +62,12 @@ export function ProjectThreadWorktreeCleanupDialog({
 }) {
   const { t } = useI18n()
   const cancelBtnRef = useRef<HTMLButtonElement>(null)
-  const [inspectState, setInspectState] = useState<{
-    threadId: string | null
-    loading: boolean
-    inspection: HerdrWorktreeInspection | null
-    inspectError: string | null
-    inspectUnavailable: boolean
-  }>({
-    threadId: null,
-    loading: false,
-    inspection: null,
-    inspectError: null,
-    inspectUnavailable: false,
-  })
+  const [inspectState, setInspectState] = useState<InspectState>(EMPTY_INSPECT)
   const [deleteBranch, setDeleteBranch] = useState(true)
   const [confirmForce, setConfirmForce] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
 
-  // Strictly outlive `<DialogContent>`'s internal `125ms` presence timer so the
-  // settled card never swaps to an unmanaged-error alert while fading out.
   const {
     open,
     present,
@@ -95,72 +79,40 @@ export function ProjectThreadWorktreeCleanupDialog({
   const machine = thread?.machine ?? null
 
   useEffect(() => {
-    if (open && threadStatus !== 'done') {
-      setConfirmForce(false)
-    }
+    if (open && threadStatus !== 'done') setConfirmForce(false)
   }, [open, threadStatus])
 
   useEffect(() => {
     if (!threadId) return
-    if (!worktreePath) {
-      setInspectState({
-        threadId,
-        loading: false,
-        inspection: null,
-        inspectError: null,
-        inspectUnavailable: false,
-      })
-      setDeleteBranch(true)
-      setConfirmForce(false)
-      setSubmitting(false)
-      setSubmitError(null)
-      return
-    }
-    let cancelled = false
-    setInspectState({
-      threadId,
-      loading: true,
-      inspection: null,
-      inspectError: null,
-      inspectUnavailable: false,
-    })
     setDeleteBranch(true)
     setConfirmForce(false)
     setSubmitting(false)
     setSubmitError(null)
-
-    const inspect = getHerdrBridge()?.inspectWorktree
-    if (!inspect) {
-      setInspectState({
-        threadId,
-        loading: false,
-        inspection: null,
-        inspectError: null,
-        inspectUnavailable: true,
-      })
+    if (!worktreePath) {
+      setInspectState({ ...EMPTY_INSPECT, threadId })
       return
     }
+    const inspect = getHerdrBridge()?.inspectWorktree
+    if (!inspect) {
+      setInspectState({ ...EMPTY_INSPECT, threadId, inspectUnavailable: true })
+      return
+    }
+    let cancelled = false
+    setInspectState({ ...EMPTY_INSPECT, threadId, loading: true })
     void inspect({ machine, worktreePath })
-      .then((res) => {
+      .then((inspection) => {
         if (cancelled) return
-        setInspectState({
-          threadId,
-          loading: false,
-          inspection: res,
-          inspectError: null,
-          inspectUnavailable: false,
-        })
-        setDeleteBranch(Boolean(res.safeToRemove))
+        setInspectState({ ...EMPTY_INSPECT, threadId, inspection })
+        setDeleteBranch(Boolean(inspection.safeToRemove))
       })
       .catch((cause) => {
-        if (cancelled) return
-        setInspectState({
-          threadId,
-          loading: false,
-          inspection: null,
-          inspectError: errorMessage(cause),
-          inspectUnavailable: false,
-        })
+        if (!cancelled) {
+          setInspectState({
+            ...EMPTY_INSPECT,
+            threadId,
+            inspectError: errorMessage(cause),
+          })
+        }
       })
     return () => {
       cancelled = true
@@ -169,13 +121,7 @@ export function ProjectThreadWorktreeCleanupDialog({
 
   useEffect(() => {
     if (open || present) return
-    setInspectState({
-      threadId: null,
-      loading: false,
-      inspection: null,
-      inspectError: null,
-      inspectUnavailable: false,
-    })
+    setInspectState(EMPTY_INSPECT)
     setDeleteBranch(true)
     setConfirmForce(false)
     setSubmitting(false)
@@ -205,13 +151,14 @@ export function ProjectThreadWorktreeCleanupDialog({
   const needsForce = Boolean(
     isWorktree && inspection && !inspection.safeToRemove,
   )
-  const canConfirm =
-    isThreadDone && (isAlreadyMissing || Boolean(isWorktree && inspection))
   const confirmDisabled =
     !activeThread ||
     submitting ||
     loading ||
-    !canConfirm ||
+    !(
+      isThreadDone &&
+      (isAlreadyMissing || Boolean(isWorktree && inspection))
+    ) ||
     (needsForce && !confirmForce)
 
   const handleConfirm = async () => {
@@ -230,16 +177,25 @@ export function ProjectThreadWorktreeCleanupDialog({
       if (!res.cleaned) {
         if (res.inspection) {
           setInspectState({
+            ...EMPTY_INSPECT,
             threadId: activeThread.id,
-            loading: false,
             inspection: res.inspection,
-            inspectError: null,
-            inspectUnavailable: false,
           })
           setConfirmForce(false)
           setDeleteBranch(Boolean(res.inspection.safeToRemove))
         }
-        setSubmitError(formatCleanupSkipReason(res.reason, res.error, t))
+        const key =
+          res.reason in SKIP_REASON_KEYS
+            ? SKIP_REASON_KEYS[res.reason as SkipReasonKey]
+            : undefined
+        setSubmitError(
+          key
+            ? t(key)
+            : res.error ||
+                t('projects.worktreeCleanup.errorGeneric', {
+                  reason: res.reason,
+                }),
+        )
         setSubmitting(false)
         return
       }
@@ -313,7 +269,6 @@ export function ProjectThreadWorktreeCleanupDialog({
                 inspection={inspection}
                 homeDir={homeDir}
               />
-
               <div className="flex flex-col gap-2">
                 <WorktreeCleanupRemovalOptions
                   branchName={inspection.branchName}

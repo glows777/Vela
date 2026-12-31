@@ -1,10 +1,9 @@
 /**
  * Main Projects workspace page composing:
  * - Center Main Coordinator (`ProjectMainPane`)
- * - Right floating `Overview` card (`OverviewCard`: `Threads` 4-state rail,
- *   in-place pure-conversation drill-down, `Library` & `Routines` slots for E3)
- * - Fullscreen Thread Session Dialog (`ThreadFullscreenDialog` mounting REAL `<HerdrChatView />`)
- * - `ProjectInlineContext` provider for H1 host-projected `CanonicalDisplaySegment` pills/cards.
+ * - Right floating `Overview` card (`OverviewCard`)
+ * - Fullscreen Thread Session Dialog (`ThreadFullscreenDialog`)
+ * - `ProjectInlineContext` provider for H1 host-projected inline segments.
  */
 
 import {
@@ -15,14 +14,12 @@ import {
   useRef,
   useState,
 } from 'react'
-import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
+import type { HerdrSnapshot } from '../../shared/herdr.ts'
 import type {
   LibraryNode,
   P2PApprovalDecision,
-  P2PApprovalRequest,
   ProjectAttachedOutput,
   ProjectPresenceView,
-  ProjectThreadProposal,
   ProjectThreadRef,
   ProjectThreadStatus,
 } from '../../shared/projects.ts'
@@ -33,13 +30,13 @@ import {
 } from '../../shared/remote-hosts.ts'
 import type { SessionArtifactItem } from '../artifacts/artifact-types.ts'
 import { buildProjectLibraryArtifactItem } from '../artifacts/project-message-artifacts.ts'
-import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { LibraryPreviewDialog } from './library-preview-dialog.tsx'
 import { OverviewCard, type OverviewTabId } from './overview-card.tsx'
 import { OverviewLibraryTab } from './overview-library.tsx'
 import { OverviewRoutinesTab } from './overview-routines.tsx'
+import { useProjectDialogAsync } from './project-dialog-footer.tsx'
 import {
   ProjectInlineContext,
   type ProjectInlineContextValue,
@@ -87,19 +84,28 @@ import { RemoteHostStrip } from './remote-host-strip.tsx'
 import { useRemoteHostsSelector } from './remote-hosts-store.ts'
 import { ThreadFullscreenDialog } from './thread-fullscreen-dialog.tsx'
 
-export function ProjectWorkspacePage({
-  slug,
-  initialThreadId = null,
-  initialThreadRequest = null,
-  herdrSnapshot,
-  sidebarCollapsed,
-  isMac,
-  librarySlot,
-  routinesSlot,
-  onToggleSidebar,
-  onOpenProjectSettings,
-  onOpenRemoteHostsSettings,
-}: {
+function mergeUniqueByCreatedAt<T extends { id: string; createdAt: number }>(
+  pending: readonly T[] | undefined,
+  resolved: Readonly<Record<string, T>> | undefined,
+): T[] {
+  const map = new Map<string, T>()
+  for (const item of pending ?? []) map.set(item.id, item)
+  for (const item of Object.values(resolved ?? {})) {
+    if (!map.has(item.id)) map.set(item.id, item)
+  }
+  return [...map.values()].sort((a, b) => a.createdAt - b.createdAt)
+}
+
+type ThreadModalState = {
+  threadId: string
+  initialViewMode: ProjectConversationViewMode
+  initialArtifactId: string | null
+  extraArtifact: SessionArtifactItem | null
+  openedForArtifact: boolean
+  requestSeq: number
+}
+
+export function ProjectWorkspacePage(props: {
   slug: ProjectKey
   initialThreadId?: string | null
   initialThreadRequest?: { threadId: string | null; seq: number } | null
@@ -112,6 +118,12 @@ export function ProjectWorkspacePage({
   onOpenProjectSettings?: (projectKey: ProjectKey) => void
   onOpenRemoteHostsSettings?: () => void
 }) {
+  const {
+    slug,
+    initialThreadId = null,
+    initialThreadRequest = null,
+    herdrSnapshot,
+  } = props
   const { t } = useI18n()
   const parsedKey = splitProjectKey(slug)
   const projectKey = parsedKey.key
@@ -153,21 +165,13 @@ export function ProjectWorkspacePage({
   const shellRef = useRef<HTMLDivElement>(null)
   const threadModalSeqRef = useRef(0)
   const mainLibraryArtifactSeqRef = useRef(0)
-  const [threadModal, setThreadModal] = useState<{
-    threadId: string
-    initialViewMode: ProjectConversationViewMode
-    initialArtifactId: string | null
-    extraArtifact: SessionArtifactItem | null
-    openedForArtifact: boolean
-    requestSeq: number
-  } | null>(null)
+  const [threadModal, setThreadModal] = useState<ThreadModalState | null>(null)
   const [requestedMainLibraryArtifact, setRequestedMainLibraryArtifact] =
     useState<{ item: SessionArtifactItem; seq: number } | null>(null)
-  const [newThreadOpen, setNewThreadOpen] = useState(false)
-  const [prevMainsOpen, setPrevMainsOpen] = useState(false)
-  const [sendP2POpen, setSendP2POpen] = useState(false)
-  const [handoffBusy, setHandoffBusy] = useState(false)
-  const [bannerError, setBannerError] = useState<string | null>(null)
+  const [auxDialog, setAuxDialog] = useState<
+    'new-thread' | 'prev-mains' | 'send-p2p' | null
+  >(null)
+  const handoffAction = useProjectDialogAsync()
   const [hasMainDraft, setHasMainDraft] = useState(false)
   const [windowFocused, setWindowFocused] = useState(() =>
     typeof document === 'undefined'
@@ -185,31 +189,24 @@ export function ProjectWorkspacePage({
     appliedJumpSeqRef.current = initialThreadRequest?.seq ?? 0
     setThreadModal(null)
     setRequestedMainLibraryArtifact(null)
-    setNewThreadOpen(false)
-    setPrevMainsOpen(false)
-    setSendP2POpen(false)
-    setBannerError(null)
+    setAuxDialog(null)
+    handoffAction.setError('')
     setHasMainDraft(false)
     setPreviewArtifactNode(null)
   }
   const fullscreenThreadId = threadModal?.threadId ?? null
 
   useEffect(() => {
+    let targetId = initialThreadId
     if (initialThreadRequest) {
       if (initialThreadRequest.seq === appliedJumpSeqRef.current) return
       appliedJumpSeqRef.current = initialThreadRequest.seq
-      if (initialThreadRequest.threadId) {
-        setActiveThreadId(initialThreadRequest.threadId)
-        setOverviewTab('threads')
-        setProjectOverviewOpen(projectKey, true)
-      }
-      return
+      targetId = initialThreadRequest.threadId
     }
-    if (initialThreadId) {
-      setActiveThreadId(initialThreadId)
-      setOverviewTab('threads')
-      setProjectOverviewOpen(projectKey, true)
-    }
+    if (!targetId) return
+    setActiveThreadId(targetId)
+    setOverviewTab('threads')
+    setProjectOverviewOpen(projectKey, true)
   }, [projectKey, initialThreadId, initialThreadRequest])
 
   const remoteHostState = remoteHost?.status.state
@@ -242,22 +239,17 @@ export function ProjectWorkspacePage({
     : 'channel'
   const effectiveMainDraft =
     windowFocused && !fullscreenThreadId && hasMainDraft
-
-  // Sync Main Messages-mode composer draft with `HerdrClientPresence` (`setDraftTerminals`).
   const mainTerminalAddress = project?.mainTerminalAddress ?? null
+
   useEffect(() => {
     setProjectMainMessagesDraft(
       projectKey,
       mainTerminalAddress,
       effectiveMainDraft,
     )
-    return () => {
-      setProjectMainMessagesDraft(projectKey, null, false)
-    }
+    return () => setProjectMainMessagesDraft(projectKey, null, false)
   }, [projectKey, mainTerminalAddress, effectiveMainDraft])
 
-  // Report live presence view on project entry, thread drill-in/out, draft
-  // changes, focus transitions, and remote host connect/reconnect.
   useEffect(() => {
     const prevRemoteState = prevRemoteHostStateRef.current
     prevRemoteHostStateRef.current = remoteHostState
@@ -336,45 +328,38 @@ export function ProjectWorkspacePage({
     [projectKey],
   )
 
-  const terminalsByAddress = useMemo(() => {
-    const map = new Map<string, HerdrTerminal>()
-    for (const term of herdrSnapshot?.terminals ?? []) {
-      map.set(term.address, term)
-    }
-    return map
-  }, [herdrSnapshot?.terminals])
-
+  const terminalsByAddress = useMemo(
+    () =>
+      new Map(
+        (herdrSnapshot?.terminals ?? []).map((term) => [term.address, term]),
+      ),
+    [herdrSnapshot?.terminals],
+  )
   const worktreeMetaById = useProjectThreadsWorktreeMeta(
     threads,
     herdrSnapshot,
     isRemote,
   )
-
   const mainTerminal = project?.mainTerminalAddress
     ? terminalsByAddress.get(project.mainTerminalAddress)
     : undefined
 
-  const allProposals = useMemo<ProjectThreadProposal[]>(() => {
-    const map = new Map<string, ProjectThreadProposal>()
-    for (const p of storeSlice.detail?.pendingProposals ?? []) {
-      map.set(p.id, p)
-    }
-    for (const p of Object.values(storeSlice.resolvedProposals ?? {})) {
-      if (!map.has(p.id)) map.set(p.id, p)
-    }
-    return [...map.values()].sort((a, b) => a.createdAt - b.createdAt)
-  }, [storeSlice.detail?.pendingProposals, storeSlice.resolvedProposals])
-
-  const allP2PApprovals = useMemo<P2PApprovalRequest[]>(() => {
-    const map = new Map<string, P2PApprovalRequest>()
-    for (const req of storeSlice.detail?.pendingP2PApprovals ?? []) {
-      map.set(req.id, req)
-    }
-    for (const req of Object.values(storeSlice.resolvedP2P ?? {})) {
-      if (!map.has(req.id)) map.set(req.id, req)
-    }
-    return [...map.values()].sort((a, b) => a.createdAt - b.createdAt)
-  }, [storeSlice.detail?.pendingP2PApprovals, storeSlice.resolvedP2P])
+  const allProposals = useMemo(
+    () =>
+      mergeUniqueByCreatedAt(
+        storeSlice.detail?.pendingProposals,
+        storeSlice.resolvedProposals,
+      ),
+    [storeSlice.detail?.pendingProposals, storeSlice.resolvedProposals],
+  )
+  const allP2PApprovals = useMemo(
+    () =>
+      mergeUniqueByCreatedAt(
+        storeSlice.detail?.pendingP2PApprovals,
+        storeSlice.resolvedP2P,
+      ),
+    [storeSlice.detail?.pendingP2PApprovals, storeSlice.resolvedP2P],
+  )
 
   const currentHostId = parsedKey.hostId ?? LOCAL_PROJECT_HOST_ID
   const projectNameBySlug = useMemo(() => {
@@ -401,62 +386,32 @@ export function ProjectWorkspacePage({
     [projectKey, isRemoteOffline],
   )
 
-  const handleStartProposalItem = useCallback(
-    async (proposalId: string, itemId: string) => {
-      await startProposedThread(projectKey, proposalId, itemId)
-    },
+  const cardActions = useMemo(
+    () => ({
+      onStartProposalItem: (proposalId: string, itemId: string) =>
+        startProposedThread(projectKey, proposalId, itemId).then(() => {}),
+      onDismissProposalItem: (proposalId: string, itemId: string) =>
+        dismissProposedThread(projectKey, proposalId, itemId).then(() => {}),
+      onStartAllProposal: (proposalId: string) =>
+        startAllProposedThreads(projectKey, proposalId).then(() => {}),
+      onResolveP2P: (approvalId: string, decision: P2PApprovalDecision) =>
+        resolveP2PApproval(approvalId, decision, projectKey).then(() => {}),
+    }),
     [projectKey],
   )
 
-  const handleDismissProposalItem = useCallback(
-    async (proposalId: string, itemId: string) => {
-      await dismissProposedThread(projectKey, proposalId, itemId)
-    },
-    [projectKey],
-  )
-
-  const handleStartAllProposal = useCallback(
-    async (proposalId: string) => {
-      await startAllProposedThreads(projectKey, proposalId)
-    },
-    [projectKey],
-  )
-
-  const handleResolveP2P = useCallback(
-    async (approvalId: string, decision: P2PApprovalDecision) => {
-      await resolveP2PApproval(approvalId, decision, projectKey)
-    },
-    [projectKey],
-  )
-
-  const handleOpenFullscreenThread = useCallback((threadId: string) => {
-    threadModalSeqRef.current += 1
-    setThreadModal({
-      threadId,
-      initialViewMode: 'messages',
-      initialArtifactId: null,
-      extraArtifact: null,
-      openedForArtifact: false,
-      requestSeq: threadModalSeqRef.current,
-    })
-  }, [])
-
-  const handleOpenThreadArtifact = useCallback(
+  const openThreadModal = useCallback(
     (
       threadId: string,
-      opts: {
-        artifactId: string
-        viewMode: ProjectConversationViewMode
-        item?: SessionArtifactItem
-      },
+      opts: Partial<Omit<ThreadModalState, 'threadId' | 'requestSeq'>> = {},
     ) => {
       threadModalSeqRef.current += 1
       setThreadModal({
         threadId,
-        initialViewMode: opts.viewMode,
-        initialArtifactId: opts.artifactId || opts.item?.id || null,
-        extraArtifact: opts.item ?? null,
-        openedForArtifact: true,
+        initialViewMode: opts.initialViewMode ?? 'messages',
+        initialArtifactId: opts.initialArtifactId ?? null,
+        extraArtifact: opts.extraArtifact ?? null,
+        openedForArtifact: opts.openedForArtifact ?? false,
         requestSeq: threadModalSeqRef.current,
       })
     },
@@ -475,14 +430,10 @@ export function ProjectWorkspacePage({
         node.sourceThreadId &&
         threads.some((item) => item.id === node.sourceThreadId)
       ) {
-        threadModalSeqRef.current += 1
-        setThreadModal({
-          threadId: node.sourceThreadId,
-          initialViewMode: 'messages',
+        openThreadModal(node.sourceThreadId, {
           initialArtifactId: artifactItem.id,
           extraArtifact: artifactItem,
           openedForArtifact: true,
-          requestSeq: threadModalSeqRef.current,
         })
         return true
       }
@@ -493,31 +444,17 @@ export function ProjectWorkspacePage({
       })
       return true
     },
-    [projectKey, threads],
+    [projectKey, threads, openThreadModal],
   )
 
   const handleOpenArtifact = useCallback(
     (output: ProjectAttachedOutput, sourceThreadId?: string) => {
       const node = buildLibraryNodeForAttachedArtifact(output, sourceThreadId)
       if (!node) return
-      if (handleOpenLibraryNode(node)) return
-      setPreviewArtifactNode(node)
+      if (!handleOpenLibraryNode(node)) setPreviewArtifactNode(node)
     },
     [handleOpenLibraryNode],
   )
-
-  const handleHandoffMain = useCallback(async () => {
-    if (handoffBusy) return
-    setHandoffBusy(true)
-    setBannerError(null)
-    try {
-      await handoffProjectMain(projectKey)
-    } catch (cause) {
-      setBannerError(errorMessage(cause))
-    } finally {
-      setHandoffBusy(false)
-    }
-  }, [handoffBusy, projectKey])
 
   const inlineContextValue = useMemo<ProjectInlineContextValue>(() => {
     const threadsById = new Map<string, ProjectThreadRef>()
@@ -535,8 +472,6 @@ export function ProjectWorkspacePage({
         resolveThreadStatusMark(thread, terminal, herdrSnapshot),
       )
     }
-    const proposalsById = new Map(allProposals.map((p) => [p.id, p]))
-    const p2pById = new Map(allP2PApprovals.map((r) => [r.id, r]))
     return {
       projectSlug: parsedKey.projectSlug,
       projectName: project?.name ?? parsedKey.projectSlug,
@@ -548,15 +483,12 @@ export function ProjectWorkspacePage({
       threadsById,
       effectiveStatusById,
       statusMarkById,
-      proposalsById,
-      p2pById,
+      proposalsById: new Map(allProposals.map((p) => [p.id, p])),
+      p2pById: new Map(allP2PApprovals.map((r) => [r.id, r])),
       libraryRootPath: storeSlice.detail?.libraryRootPath,
       linkedFolders: storeSlice.detail?.linkedFolders,
       onOpenThread: openThread,
-      onStartProposalItem: handleStartProposalItem,
-      onDismissProposalItem: handleDismissProposalItem,
-      onStartAllProposal: handleStartAllProposal,
-      onResolveP2P: handleResolveP2P,
+      ...cardActions,
       onOpenArtifact: handleOpenArtifact,
     }
   }, [
@@ -574,10 +506,7 @@ export function ProjectWorkspacePage({
     overviewOpen,
     activeThreadId,
     openThread,
-    handleStartProposalItem,
-    handleDismissProposalItem,
-    handleStartAllProposal,
-    handleResolveP2P,
+    cardActions,
     handleOpenArtifact,
   ])
 
@@ -602,7 +531,7 @@ export function ProjectWorkspacePage({
               host={remoteHost}
               refreshError={storeSlice.hostRefreshError}
               onRetryRefresh={retryRemoteRefresh}
-              onOpenSettings={onOpenRemoteHostsSettings}
+              onOpenSettings={props.onOpenRemoteHostsSettings}
             />
           ) : null}
           <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-muted text-[13px]">
@@ -653,7 +582,6 @@ export function ProjectWorkspacePage({
   const fullscreenThread = fullscreenThreadId
     ? (threads.find((item) => item.id === fullscreenThreadId) ?? null)
     : null
-  const isRemoteProject = !isLocalProjectHostId(project.hostId)
 
   return (
     <ProjectInlineContext.Provider value={inlineContextValue}>
@@ -672,30 +600,29 @@ export function ProjectWorkspacePage({
           proposals={allProposals}
           p2pApprovals={allP2PApprovals}
           projectNameBySlug={projectNameBySlug}
-          sidebarCollapsed={sidebarCollapsed}
-          isMac={isMac}
+          sidebarCollapsed={props.sidebarCollapsed}
+          isMac={props.isMac}
           overviewOpen={overviewOpen}
           waitingCount={counts.waiting}
           hasOtherProjects={otherProjects.length > 0}
           shortcutsDisabled={fullscreenThread !== null}
-          handoffBusy={handoffBusy}
-          bannerError={bannerError || loadError}
-          onToggleSidebar={onToggleSidebar}
+          handoffBusy={handoffAction.pending}
+          bannerError={handoffAction.error || loadError}
+          onToggleSidebar={props.onToggleSidebar}
           onToggleOverview={() =>
             setProjectOverviewOpen(projectKey, !overviewOpen)
           }
-          onOpenSettings={onOpenProjectSettings}
-          onOpenRemoteHostsSettings={onOpenRemoteHostsSettings}
-          onHandoffMain={() => void handleHandoffMain()}
-          onOpenPreviousMains={() => setPrevMainsOpen(true)}
-          onOpenSendP2P={() => setSendP2POpen(true)}
+          onOpenSettings={props.onOpenProjectSettings}
+          onOpenRemoteHostsSettings={props.onOpenRemoteHostsSettings}
+          onHandoffMain={() =>
+            void handoffAction.run(() => handoffProjectMain(projectKey))
+          }
+          onOpenPreviousMains={() => setAuxDialog('prev-mains')}
+          onOpenSendP2P={() => setAuxDialog('send-p2p')}
           onMainDraftChange={setHasMainDraft}
           requestedLibraryArtifact={requestedMainLibraryArtifact}
           onOpenThread={openThread}
-          onStartProposalItem={handleStartProposalItem}
-          onDismissProposalItem={handleDismissProposalItem}
-          onStartAllProposal={handleStartAllProposal}
-          onResolveP2P={handleResolveP2P}
+          {...cardActions}
         />
 
         <OverviewCard
@@ -718,7 +645,7 @@ export function ProjectWorkspacePage({
           projectNameBySlug={projectNameBySlug}
           shellRef={shellRef}
           librarySlot={
-            librarySlot ?? (
+            props.librarySlot ?? (
               <OverviewLibraryTab
                 project={project}
                 threads={threads}
@@ -728,18 +655,22 @@ export function ProjectWorkspacePage({
             )
           }
           routinesSlot={
-            routinesSlot ?? <OverviewRoutinesTab project={project} />
+            props.routinesSlot ?? <OverviewRoutinesTab project={project} />
           }
           onSelectThread={openThread}
           onBackToThreads={() => setActiveThreadId(null)}
-          onOpenNewThread={() => setNewThreadOpen(true)}
-          onOpenFullscreen={handleOpenFullscreenThread}
-          onOpenThreadArtifact={handleOpenThreadArtifact}
+          onOpenNewThread={() => setAuxDialog('new-thread')}
+          onOpenFullscreen={(id) => openThreadModal(id)}
+          onOpenThreadArtifact={(id, opts) =>
+            openThreadModal(id, {
+              initialViewMode: opts.viewMode,
+              initialArtifactId: opts.artifactId || opts.item?.id || null,
+              extraArtifact: opts.item ?? null,
+              openedForArtifact: true,
+            })
+          }
           onClose={() => setProjectOverviewOpen(projectKey, false)}
-          onStartProposalItem={handleStartProposalItem}
-          onDismissProposalItem={handleDismissProposalItem}
-          onStartAllProposal={handleStartAllProposal}
-          onResolveP2P={handleResolveP2P}
+          {...cardActions}
         />
 
         <LibraryPreviewDialog
@@ -752,7 +683,7 @@ export function ProjectWorkspacePage({
 
         <ThreadFullscreenDialog
           projectSlug={projectKey}
-          isRemoteProject={isRemoteProject}
+          isRemoteProject={!isLocalProjectHostId(project.hostId)}
           isRemoteOffline={isRemoteOffline}
           thread={fullscreenThread}
           terminal={
@@ -761,7 +692,7 @@ export function ProjectWorkspacePage({
               : undefined
           }
           herdrSnapshot={herdrSnapshot}
-          isMac={isMac}
+          isMac={props.isMac}
           initialViewMode={threadModal?.initialViewMode}
           initialArtifactId={threadModal?.initialArtifactId}
           extraArtifact={threadModal?.extraArtifact}
@@ -771,23 +702,21 @@ export function ProjectWorkspacePage({
         />
 
         <NewThreadDialog
-          open={newThreadOpen}
+          open={auxDialog === 'new-thread'}
           project={project}
-          onOpenChange={setNewThreadOpen}
+          onOpenChange={(open) => setAuxDialog(open ? 'new-thread' : null)}
           onCreated={(created) => openThread(created.id)}
         />
-
         <PreviousMainSessionsDialog
-          open={prevMainsOpen}
+          open={auxDialog === 'prev-mains'}
           sessions={project.previousMainSessions ?? []}
-          onOpenChange={setPrevMainsOpen}
+          onOpenChange={(open) => setAuxDialog(open ? 'prev-mains' : null)}
         />
-
         <SendP2PMessageDialog
-          open={sendP2POpen}
+          open={auxDialog === 'send-p2p'}
           fromProject={project}
           otherProjects={otherProjects}
-          onOpenChange={setSendP2POpen}
+          onOpenChange={(open) => setAuxDialog(open ? 'send-p2p' : null)}
         />
       </div>
     </ProjectInlineContext.Provider>

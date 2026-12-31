@@ -24,6 +24,10 @@ import { cn } from '../ui/cn.ts'
 import { velaFadeSlide } from '../ui/motion.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { Switch } from '../ui/switch.tsx'
+import {
+  ProjectErrorAlert,
+  ProjectSettingsRow,
+} from './project-dialog-footer.tsx'
 import { projectStyles } from './project-styles.ts'
 import { updateProject } from './projects-actions.ts'
 import { projectsE3Styles as styles } from './projects-e3-styles.ts'
@@ -75,15 +79,24 @@ export function ProjectSettingsMemoryTab({
   const [addingNote, setAddingNote] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const loadInstructions = useCallback(async () => {
+  const runTask = useCallback(async (task: () => Promise<unknown>) => {
+    setError(null)
     try {
-      const content = await readProjectInstructions(projectKey)
-      setSavedInst(content)
-      setInstDraft(content)
+      await task()
     } catch (cause) {
       setError(errorMessage(cause))
     }
-  }, [projectKey])
+  }, [])
+
+  const loadInstructions = useCallback(
+    () =>
+      runTask(async () => {
+        const content = await readProjectInstructions(projectKey)
+        setSavedInst(content)
+        setInstDraft(content)
+      }),
+    [projectKey, runTask],
+  )
 
   const loadFiles = useCallback(async () => {
     try {
@@ -175,32 +188,21 @@ export function ProjectSettingsMemoryTab({
     if (!instDirty || savingInst) return
     const submitted = instDraft
     setSavingInst(true)
-    setError(null)
-    try {
+    await runTask(async () => {
       await writeProjectInstructions(projectKey, submitted)
       setSavedInst(submitted)
-    } catch (cause) {
-      setError(errorMessage(cause))
-    } finally {
-      setSavingInst(false)
-    }
+    })
+    setSavingInst(false)
   }
 
-  const handleToggleAccountMemory = async (enabled: boolean) => {
-    setError(null)
-    try {
-      await updateProject(projectKey, { useAccountMemory: enabled })
-    } catch (cause) {
-      setError(errorMessage(cause))
-    }
-  }
+  const handleToggleAccountMemory = (useAccountMemory: boolean) =>
+    void runTask(() => updateProject(projectKey, { useAccountMemory }))
 
   const handleQuickAdd = async () => {
     const clean = quickNote.trim()
     if (!clean || addingNote) return
     setAddingNote(true)
-    setError(null)
-    try {
+    await runTask(async () => {
       await quickAddProjectMemoryNote({
         layer: 'project',
         projectSlug: projectKey,
@@ -211,34 +213,43 @@ export function ProjectSettingsMemoryTab({
       if (activeFile === PROJECT_MEMORY_INDEX_FILE) {
         await loadActiveFileDetail()
       }
-    } catch (cause) {
-      setError(errorMessage(cause))
-    } finally {
-      setAddingNote(false)
-    }
+    })
+    setAddingNote(false)
   }
 
-  const handleDeleteEntry = async (
-    filename: string,
-    returnToOverview = false,
-  ) => {
-    setError(null)
-    try {
+  const handleDeleteEntry = (filename: string, returnToOverview = false) =>
+    void runTask(async () => {
       await deleteProjectMemoryEntry({
         layer: 'project',
         projectSlug: projectKey,
         filename,
       })
       await loadFiles()
-      if (returnToOverview) {
-        onActiveFileChange(null)
-      } else {
-        await loadActiveFileDetail()
-      }
-    } catch (cause) {
-      setError(errorMessage(cause))
-    }
-  }
+      if (returnToOverview) onActiveFileChange(null)
+      else await loadActiveFileDetail()
+    })
+
+  const renderMemoryFileRow = (
+    filename: string,
+    desc: string,
+    updatedAt: number | undefined,
+  ) => (
+    <button
+      key={filename}
+      type="button"
+      className={cn(styles.setFlatRow, styles.setFlatRowClickable)}
+      data-settings-open-memory-file={filename}
+      onClick={() => onActiveFileChange(filename)}
+    >
+      <span className={styles.memFileLink}>{filename}</span>
+      <span className="flex-1 px-4 text-[12.5px] text-muted truncate">
+        {desc}
+      </span>
+      <span className="text-[12px] text-subtle flex-none tabular-nums">
+        {formatShortTimestamp(updatedAt, locale)}
+      </span>
+    </button>
+  )
 
   return (
     <div
@@ -246,14 +257,7 @@ export function ProjectSettingsMemoryTab({
       data-settings-tab-panel="memory"
     >
       <div className={styles.settingsContent}>
-        {error ? (
-          <div
-            className="mb-3 px-3 py-2 rounded-[9px] border border-need-ring bg-need-soft text-accent-ink text-[12px]"
-            role="alert"
-          >
-            {error}
-          </div>
-        ) : null}
+        <ProjectErrorAlert message={error} className="mb-3" />
 
         <motion.div
           key={activeFile ?? '__overview__'}
@@ -460,15 +464,10 @@ export function ProjectSettingsMemoryTab({
                   </div>
                 </div>
 
-                <div className={styles.setRow}>
-                  <div className={styles.setRowInfo}>
-                    <div className={styles.setRowTitle}>
-                      {t('projects.settings.useAccountMemoryTitle')}
-                    </div>
-                    <div className={styles.setRowDesc}>
-                      {t('projects.settings.useAccountMemoryDesc')}
-                    </div>
-                  </div>
+                <ProjectSettingsRow
+                  title={t('projects.settings.useAccountMemoryTitle')}
+                  desc={t('projects.settings.useAccountMemoryDesc')}
+                >
                   <Switch
                     checked={project.useAccountMemory}
                     aria-label={t('projects.settings.useAccountMemoryTitle')}
@@ -477,35 +476,19 @@ export function ProjectSettingsMemoryTab({
                       void handleToggleAccountMemory(checked)
                     }
                   />
-                </div>
+                </ProjectSettingsRow>
 
                 <div className={styles.memSubLabel}>
                   {t('projects.settings.memoryReadEveryThread')}
                 </div>
                 <div className={styles.setFlatList}>
-                  <button
-                    type="button"
-                    className={cn(
-                      styles.setFlatRow,
-                      styles.setFlatRowClickable,
-                    )}
-                    data-settings-open-memory-file={PROJECT_MEMORY_INDEX_FILE}
-                    onClick={() =>
-                      onActiveFileChange(PROJECT_MEMORY_INDEX_FILE)
-                    }
-                  >
-                    <span className={styles.memFileLink}>
-                      {PROJECT_MEMORY_INDEX_FILE}
-                    </span>
-                    <span className="flex-1 px-4 text-[12.5px] text-muted truncate">
-                      {t('projects.memory.indexMeta', {
-                        count: indexSummary?.entryCount ?? topicFiles.length,
-                      })}
-                    </span>
-                    <span className="text-[12px] text-subtle flex-none tabular-nums">
-                      {formatShortTimestamp(indexSummary?.updatedAt, locale)}
-                    </span>
-                  </button>
+                  {renderMemoryFileRow(
+                    PROJECT_MEMORY_INDEX_FILE,
+                    t('projects.memory.indexMeta', {
+                      count: indexSummary?.entryCount ?? topicFiles.length,
+                    }),
+                    indexSummary?.updatedAt,
+                  )}
                 </div>
 
                 <div className={styles.memSubLabel}>
@@ -521,28 +504,13 @@ export function ProjectSettingsMemoryTab({
                       {t('projects.settings.memoryEmptyFiles')}
                     </div>
                   ) : (
-                    topicFiles.map((file) => (
-                      <button
-                        key={file.filename}
-                        type="button"
-                        className={cn(
-                          styles.setFlatRow,
-                          styles.setFlatRowClickable,
-                        )}
-                        data-settings-open-memory-file={file.filename}
-                        onClick={() => onActiveFileChange(file.filename)}
-                      >
-                        <span className={styles.memFileLink}>
-                          {file.filename}
-                        </span>
-                        <span className="flex-1 px-4 text-[12.5px] text-muted truncate">
-                          {file.description || file.name}
-                        </span>
-                        <span className="text-[12px] text-subtle flex-none tabular-nums">
-                          {formatShortTimestamp(file.updatedAt, locale)}
-                        </span>
-                      </button>
-                    ))
+                    topicFiles.map((file) =>
+                      renderMemoryFileRow(
+                        file.filename,
+                        file.description || file.name,
+                        file.updatedAt,
+                      ),
+                    )
                   )}
                 </div>
               </section>

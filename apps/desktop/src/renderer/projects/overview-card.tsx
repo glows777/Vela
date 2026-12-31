@@ -39,11 +39,11 @@ import {
   ResizableRightDrawer,
   useResizableRightDrawer,
 } from '../components/resizable-right-drawer.tsx'
-import { errorMessage } from '../errors.ts'
 import { getLocaleState, useI18n } from '../i18n.tsx'
 import { velaFadeSlide, velaMotion } from '../ui/motion.ts'
 import type { OverviewDecisionProps } from './overview-pending-decisions.tsx'
 import { OverviewThreadsTab } from './overview-threads.tsx'
+import { createBoundedWidthStorage } from './project-dialog-footer.tsx'
 import type { ProjectConversationViewMode } from './project-message-controls.tsx'
 import { projectStyles as styles } from './project-styles.ts'
 import { ProjectThreadWorktreeCleanupDialog } from './project-worktree-cleanup-dialog.tsx'
@@ -57,157 +57,95 @@ export const PROJECT_OVERVIEW_MAX_WIDTH = 760
 export const PROJECT_OVERVIEW_MAIN_MIN_WIDTH = 360
 export const PROJECT_OVERVIEW_OVERLAY_BREAKPOINT = 980
 export const PROJECT_OVERVIEW_WIDTH_STORAGE_KEY = 'vela.projects.overviewWidth'
-const STRICT_INT_RE = /^\d+$/
 
-export function maxProjectOverviewWidth(containerWidth?: number): number {
-  if (
-    typeof containerWidth !== 'number' ||
-    !Number.isFinite(containerWidth) ||
-    containerWidth <= 0
-  ) {
-    return PROJECT_OVERVIEW_MAX_WIDTH
-  }
-  const roomForOverview = Math.round(
-    containerWidth - PROJECT_OVERVIEW_MAIN_MIN_WIDTH,
-  )
-  const bounded = Math.min(PROJECT_OVERVIEW_MAX_WIDTH, roomForOverview)
-  return bounded > 0 ? bounded : PROJECT_OVERVIEW_MIN_WIDTH
-}
+const OVERVIEW_WIDTH = createBoundedWidthStorage({
+  storageKey: PROJECT_OVERVIEW_WIDTH_STORAGE_KEY,
+  defaultWidth: PROJECT_OVERVIEW_DEFAULT_WIDTH,
+  minWidth: PROJECT_OVERVIEW_MIN_WIDTH,
+  maxWidth: PROJECT_OVERVIEW_MAX_WIDTH,
+  siblingMinWidth: PROJECT_OVERVIEW_MAIN_MIN_WIDTH,
+})
 
-export function clampProjectOverviewWidth(
-  width: number,
-  containerWidth?: number,
-): number {
-  const finite = Number.isFinite(width)
-    ? Math.round(width)
-    : PROJECT_OVERVIEW_DEFAULT_WIDTH
-  const max = maxProjectOverviewWidth(containerWidth)
-  const min = Math.min(PROJECT_OVERVIEW_MIN_WIDTH, max)
-  return Math.max(min, Math.min(finite, max))
-}
+export const maxProjectOverviewWidth = OVERVIEW_WIDTH.maxForContainer
+export const clampProjectOverviewWidth = OVERVIEW_WIDTH.clamp
 
 export function loadProjectOverviewWidth(
   t: TranslateFn = createTranslator(getLocaleState().locale),
 ): { width: number | null; error: string | null } {
-  if (typeof localStorage === 'undefined') return { width: null, error: null }
-  try {
-    const raw = localStorage.getItem(PROJECT_OVERVIEW_WIDTH_STORAGE_KEY)
-    if (!raw) return { width: null, error: null }
-    const trimmed = raw.trim()
-    if (!STRICT_INT_RE.test(trimmed)) {
-      localStorage.removeItem(PROJECT_OVERVIEW_WIDTH_STORAGE_KEY)
-      return { width: null, error: null }
-    }
-    const parsed = Number.parseInt(trimmed, 10)
-    if (
-      !Number.isFinite(parsed) ||
-      parsed < PROJECT_OVERVIEW_MIN_WIDTH ||
-      parsed > PROJECT_OVERVIEW_MAX_WIDTH
-    ) {
-      localStorage.removeItem(PROJECT_OVERVIEW_WIDTH_STORAGE_KEY)
-      return { width: null, error: null }
-    }
-    return { width: parsed, error: null }
-  } catch (cause) {
-    return {
-      width: null,
-      error: t('projects.overview.widthLoadFailed', {
-        detail: errorMessage(cause),
-      }),
-    }
-  }
+  return OVERVIEW_WIDTH.load((detail) =>
+    t('projects.overview.widthLoadFailed', { detail }),
+  )
 }
 
 export function saveProjectOverviewWidth(
   width: number | null,
   t: TranslateFn = createTranslator(getLocaleState().locale),
 ): string | null {
-  if (typeof localStorage === 'undefined') return null
-  try {
-    if (width === null) {
-      localStorage.removeItem(PROJECT_OVERVIEW_WIDTH_STORAGE_KEY)
-    } else if (Number.isFinite(width)) {
-      localStorage.setItem(
-        PROJECT_OVERVIEW_WIDTH_STORAGE_KEY,
-        String(
-          Math.max(
-            PROJECT_OVERVIEW_MIN_WIDTH,
-            Math.min(PROJECT_OVERVIEW_MAX_WIDTH, Math.round(width)),
-          ),
-        ),
-      )
-    }
-    return null
-  } catch (cause) {
-    return t('projects.overview.widthSaveFailed', {
-      detail: errorMessage(cause),
-    })
-  }
+  return OVERVIEW_WIDTH.save(width, (detail) =>
+    t('projects.overview.widthSaveFailed', { detail }),
+  )
 }
 
 export type OverviewTabId = 'threads' | 'library' | 'routines'
 
-export function OverviewCard({
-  project,
-  isRemoteOffline = false,
-  open,
-  activeTab,
-  onTabChange,
-  threads,
-  activeThreadId,
-  fullscreenThreadId,
-  terminalsByAddress,
-  herdrSnapshot,
-  sleepingByAddress,
-  todosByThreadId,
-  worktreeMetaById,
-  pendingProposals = [],
-  pendingP2PApprovals = [],
-  projectNameBySlug,
-  librarySlot,
-  routinesSlot,
-  shellRef,
-  onSelectThread,
-  onBackToThreads,
-  onOpenNewThread,
-  onOpenFullscreen,
-  onOpenThreadArtifact,
-  onClose,
-  onStartProposalItem,
-  onDismissProposalItem,
-  onStartAllProposal,
-  onResolveP2P,
-}: OverviewDecisionProps & {
-  project: ProjectRecord
-  isRemoteOffline?: boolean
-  open: boolean
-  activeTab: OverviewTabId
-  onTabChange: (tab: OverviewTabId) => void
-  threads: readonly ProjectThreadRef[]
-  activeThreadId: string | null
-  fullscreenThreadId: string | null
-  terminalsByAddress: ReadonlyMap<string, HerdrTerminal>
-  herdrSnapshot?: HerdrSnapshot
-  sleepingByAddress?: Readonly<Record<string, HerdrSleepState>>
-  todosByThreadId: Readonly<Record<string, ProjectThreadTodoSummary | null>>
-  worktreeMetaById: ReadonlyMap<string, ProjectThreadWorktreeMeta>
-  librarySlot?: ReactNode
-  routinesSlot?: ReactNode
-  shellRef?: RefObject<HTMLDivElement | null>
-  onSelectThread: (threadId: string) => void
-  onBackToThreads: () => void
-  onOpenNewThread: () => void
-  onOpenFullscreen: (threadId: string) => void
-  onOpenThreadArtifact?: (
-    threadId: string,
-    opts: {
-      artifactId: string
-      viewMode: ProjectConversationViewMode
-      item?: SessionArtifactItem
-    },
-  ) => void
-  onClose: () => void
-}) {
+export function OverviewCard(
+  props: OverviewDecisionProps & {
+    project: ProjectRecord
+    isRemoteOffline?: boolean
+    open: boolean
+    activeTab: OverviewTabId
+    onTabChange: (tab: OverviewTabId) => void
+    threads: readonly ProjectThreadRef[]
+    activeThreadId: string | null
+    fullscreenThreadId: string | null
+    terminalsByAddress: ReadonlyMap<string, HerdrTerminal>
+    herdrSnapshot?: HerdrSnapshot
+    sleepingByAddress?: Readonly<Record<string, HerdrSleepState>>
+    todosByThreadId: Readonly<Record<string, ProjectThreadTodoSummary | null>>
+    worktreeMetaById: ReadonlyMap<string, ProjectThreadWorktreeMeta>
+    librarySlot?: ReactNode
+    routinesSlot?: ReactNode
+    shellRef?: RefObject<HTMLDivElement | null>
+    onSelectThread: (threadId: string) => void
+    onBackToThreads: () => void
+    onOpenNewThread: () => void
+    onOpenFullscreen: (threadId: string) => void
+    onOpenThreadArtifact?: (
+      threadId: string,
+      opts: {
+        artifactId: string
+        viewMode: ProjectConversationViewMode
+        item?: SessionArtifactItem
+      },
+    ) => void
+    onClose: () => void
+  },
+) {
+  const {
+    project,
+    isRemoteOffline = false,
+    open,
+    activeTab,
+    onTabChange,
+    threads,
+    activeThreadId,
+    fullscreenThreadId,
+    terminalsByAddress,
+    herdrSnapshot,
+    sleepingByAddress,
+    todosByThreadId,
+    worktreeMetaById,
+    librarySlot,
+    routinesSlot,
+    shellRef,
+    onSelectThread,
+    onBackToThreads,
+    onOpenNewThread,
+    onOpenFullscreen,
+    onOpenThreadArtifact,
+    onClose,
+    ...decisionProps
+  } = props
   const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
   const projectKey = projectRecordKey(project)
@@ -217,12 +155,7 @@ export function OverviewCard({
   const [cleanupTargetThreadId, setCleanupTargetThreadId] = useState<
     string | null
   >(null)
-  const prevStateRef = useRef<{
-    slug: string
-    open: boolean
-    tab: OverviewTabId
-    threadId: string | null
-  }>({
+  const prevStateRef = useRef({
     slug: projectKey,
     open,
     tab: activeTab,
@@ -230,16 +163,10 @@ export function OverviewCard({
   })
 
   useEffect(() => {
-    void projectKey
-    if (!open || activeThreadId) {
+    if (prevStateRef.current.slug !== projectKey || !open || activeThreadId) {
       setCleanupTargetThreadId(null)
     }
   }, [projectKey, open, activeThreadId])
-
-  useEffect(() => {
-    void projectKey
-    setCleanupTargetThreadId(null)
-  }, [projectKey])
 
   const drawerResize = useResizableRightDrawer({
     containerRef: shellRef,
@@ -249,13 +176,10 @@ export function OverviewCard({
     saveOnlyOnMove: true,
     loadWidth: () => loadProjectOverviewWidth(t),
     saveWidth: (width) => saveProjectOverviewWidth(width, t),
-    resolveWidth: (saved, containerWidth) =>
-      clampProjectOverviewWidth(
-        saved ?? PROJECT_OVERVIEW_DEFAULT_WIDTH,
-        containerWidth,
-      ),
-    maxWidth: (containerWidth) => maxProjectOverviewWidth(containerWidth),
-    minWidth: (maxWidth) => Math.min(PROJECT_OVERVIEW_MIN_WIDTH, maxWidth),
+    resolveWidth: (saved, cw) =>
+      clampProjectOverviewWidth(saved ?? PROJECT_OVERVIEW_DEFAULT_WIDTH, cw),
+    maxWidth: maxProjectOverviewWidth,
+    minWidth: (max) => Math.min(PROJECT_OVERVIEW_MIN_WIDTH, max),
   })
 
   const activeThread = activeThreadId
@@ -292,6 +216,15 @@ export function OverviewCard({
       threadId: activeThread?.id ?? null,
     }
   }, [projectKey, open, activeTab, activeThread?.id])
+
+  const emptySlot = (slot: 'library' | 'routines', text: string) => (
+    <div
+      className="flex flex-1 flex-col items-center justify-center p-6 text-center text-[12.5px] text-subtle"
+      data-overview-slot={slot}
+    >
+      <p className="m-0">{text}</p>
+    </div>
+  )
 
   return (
     <>
@@ -438,12 +371,12 @@ export function OverviewCard({
                               )}
                               title={t('projects.threads.searchToggleAria')}
                               data-overview-search-toggle="true"
-                              onClick={() => {
+                              onClick={() =>
                                 setSearchOpen((prev) => {
                                   if (prev) setSearchQuery('')
                                   return !prev
                                 })
-                              }}
+                              }
                             >
                               <Search size={14} aria-hidden="true" />
                             </button>
@@ -488,14 +421,12 @@ export function OverviewCard({
                           data-overview-body="threads"
                         >
                           <OverviewThreadsTab
+                            {...decisionProps}
                             threads={threads}
                             terminalsByAddress={terminalsByAddress}
                             herdrContext={herdrSnapshot}
                             todosByThreadId={todosByThreadId}
                             worktreeMetaById={worktreeMetaById}
-                            pendingProposals={pendingProposals}
-                            pendingP2PApprovals={pendingP2PApprovals}
-                            projectNameBySlug={projectNameBySlug}
                             searchOpen={searchOpen}
                             searchQuery={searchQuery}
                             onSearchQueryChange={setSearchQuery}
@@ -506,35 +437,21 @@ export function OverviewCard({
                                 : (thread) =>
                                     setCleanupTargetThreadId(thread.id)
                             }
-                            onStartProposalItem={onStartProposalItem}
-                            onDismissProposalItem={onDismissProposalItem}
-                            onStartAllProposal={onStartAllProposal}
-                            onResolveP2P={onResolveP2P}
                           />
                         </div>
                       ) : activeTab === 'library' ? (
-                        (librarySlot ?? (
-                          <div
-                            className="flex flex-1 flex-col items-center justify-center p-6 text-center text-[12.5px] text-subtle"
-                            data-overview-slot="library"
-                          >
-                            <p className="m-0">
-                              {t('projects.overview.librarySlotEmpty', {
-                                slug: project.slug,
-                              })}
-                            </p>
-                          </div>
+                        (librarySlot ??
+                        emptySlot(
+                          'library',
+                          t('projects.overview.librarySlotEmpty', {
+                            slug: project.slug,
+                          }),
                         ))
                       ) : (
-                        (routinesSlot ?? (
-                          <div
-                            className="flex flex-1 flex-col items-center justify-center p-6 text-center text-[12.5px] text-subtle"
-                            data-overview-slot="routines"
-                          >
-                            <p className="m-0">
-                              {t('projects.overview.routinesSlotEmpty')}
-                            </p>
-                          </div>
+                        (routinesSlot ??
+                        emptySlot(
+                          'routines',
+                          t('projects.overview.routinesSlotEmpty'),
                         ))
                       )}
                     </motion.div>

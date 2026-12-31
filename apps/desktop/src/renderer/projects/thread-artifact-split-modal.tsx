@@ -2,15 +2,10 @@
  * Unified Thread Artifact Split layout shell (`Left: <ArtifactsPanel /> main
  * stage | Right: This Thread`) hosted inside `ThreadFullscreenDialog` so
  * Thread Fullscreen and Thread Artifact Preview NEVER stack two modals.
- *
- * Keeps the right Thread slot in a stable sibling position so expanding or
- * collapsing the left `<ArtifactsPanel />` preserves Thread scroll position,
- * composer drafts, and live `<HerdrChatView />` / `@xterm/xterm` state.
  */
 
-import { AppWindow, RotateCcw } from 'lucide-react'
+import { RotateCcw } from 'lucide-react'
 import { type ReactNode, useRef } from 'react'
-import type { HerdrTerminal } from '../../shared/herdr.ts'
 import type { ProjectThreadRef } from '../../shared/projects.ts'
 import type {
   ArtifactFeedbackOutcome,
@@ -20,140 +15,27 @@ import type { SessionArtifactItem } from '../artifacts/artifact-types.ts'
 import { ArtifactsPanel } from '../artifacts/artifacts-panel.tsx'
 import { AgentIcon } from '../components/agent-icon.tsx'
 import { useResizableRightDrawer } from '../components/resizable-right-drawer.tsx'
-import { errorMessage } from '../errors.ts'
 import { HerdrViewModeSwitch } from '../herdr/herdr-topbar.tsx'
 import type { HerdrViewMode } from '../herdr/view-helpers.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
-import {
-  mergeProjectArtifactsWithExtras,
-  resolveProjectActiveArtifactId,
-} from './project-artifacts-hook.ts'
+import { resolveDualModeArtifactsStage } from './project-artifacts-hook.ts'
+import { createBoundedWidthStorage } from './project-dialog-footer.tsx'
 import type { ProjectConversationViewMode } from './project-message-controls.tsx'
-import { projectStyles as styles } from './project-styles.ts'
-import { wakeProjectThread } from './projects-actions.ts'
-
-/**
- * Determines whether opening a Project thread (in-place drill-down or Fullscreen `⤢`)
- * should automatically invoke `wakeThread`. Cleaned `done` threads open history read-only
- * until explicitly reopened or steered; intact closed/sleeping threads auto-resume.
- */
-export function shouldAutoWakeProjectThread({
-  thread,
-  terminal,
-  sleeping,
-}: {
-  thread: Pick<ProjectThreadRef, 'id' | 'status' | 'worktreeCleanedAt'> | null
-  terminal?: Pick<HerdrTerminal, 'state'>
-  sleeping?: boolean
-}): boolean {
-  if (!thread) return false
-  if (thread.status === 'done' && thread.worktreeCleanedAt) {
-    return false
-  }
-  if (sleeping) return true
-  if (!terminal) return true
-  return terminal.state !== 'live'
-}
-
-export function runThreadAutoWake(opts: {
-  projectSlug: string
-  threadId: string
-  attemptKey: string
-  isCurrent: () => boolean
-  setWaking: (waking: boolean) => void
-  setError: (error: string | null) => void
-}): void {
-  opts.setWaking(true)
-  opts.setError(null)
-  void wakeProjectThread(opts.projectSlug, opts.threadId)
-    .catch((cause) => {
-      if (opts.isCurrent()) opts.setError(errorMessage(cause))
-    })
-    .finally(() => {
-      if (opts.isCurrent()) opts.setWaking(false)
-    })
-}
 
 const THREAD_SPLIT_DEFAULT_WIDTH = 420
 const THREAD_SPLIT_MIN_WIDTH = 340
-const THREAD_SPLIT_MAX_WIDTH = 580
-const THREAD_SPLIT_LEFT_MIN_WIDTH = 400
-const THREAD_SPLIT_WIDTH_STORAGE_KEY = 'vela.projects.threadSplitWidth'
-const STRICT_INT_RE = /^\d+$/
+const THREAD_SPLIT_WIDTH = createBoundedWidthStorage({
+  storageKey: 'vela.projects.threadSplitWidth',
+  defaultWidth: THREAD_SPLIT_DEFAULT_WIDTH,
+  minWidth: THREAD_SPLIT_MIN_WIDTH,
+  maxWidth: 580,
+  siblingMinWidth: 400,
+})
 
-function maxThreadSplitWidth(containerWidth?: number): number {
-  if (
-    typeof containerWidth !== 'number' ||
-    !Number.isFinite(containerWidth) ||
-    containerWidth <= 0
-  ) {
-    return THREAD_SPLIT_MAX_WIDTH
-  }
-  const available = Math.round(containerWidth - THREAD_SPLIT_LEFT_MIN_WIDTH)
-  const bounded = Math.min(THREAD_SPLIT_MAX_WIDTH, available)
-  return bounded > 0 ? bounded : THREAD_SPLIT_MIN_WIDTH
-}
-
-export function clampThreadSplitWidth(
-  width: number,
-  containerWidth?: number,
-): number {
-  const finite = Number.isFinite(width)
-    ? Math.round(width)
-    : THREAD_SPLIT_DEFAULT_WIDTH
-  const max = maxThreadSplitWidth(containerWidth)
-  const min = Math.min(THREAD_SPLIT_MIN_WIDTH, max)
-  return Math.max(min, Math.min(finite, max))
-}
-
-function loadThreadSplitWidth(): number | null {
-  if (typeof localStorage === 'undefined') return null
-  try {
-    const raw = localStorage.getItem(THREAD_SPLIT_WIDTH_STORAGE_KEY)
-    if (!raw) return null
-    const trimmed = raw.trim()
-    if (!STRICT_INT_RE.test(trimmed)) {
-      localStorage.removeItem(THREAD_SPLIT_WIDTH_STORAGE_KEY)
-      return null
-    }
-    const parsed = Number.parseInt(trimmed, 10)
-    if (
-      !Number.isFinite(parsed) ||
-      parsed < THREAD_SPLIT_MIN_WIDTH ||
-      parsed > THREAD_SPLIT_MAX_WIDTH
-    ) {
-      localStorage.removeItem(THREAD_SPLIT_WIDTH_STORAGE_KEY)
-      return null
-    }
-    return parsed
-  } catch {
-    return null
-  }
-}
-
-function saveThreadSplitWidth(width: number | null): void {
-  if (typeof localStorage === 'undefined') return
-  try {
-    if (width === null) {
-      localStorage.removeItem(THREAD_SPLIT_WIDTH_STORAGE_KEY)
-    } else if (Number.isFinite(width)) {
-      localStorage.setItem(
-        THREAD_SPLIT_WIDTH_STORAGE_KEY,
-        String(
-          Math.max(
-            THREAD_SPLIT_MIN_WIDTH,
-            Math.min(THREAD_SPLIT_MAX_WIDTH, Math.round(width)),
-          ),
-        ),
-      )
-    }
-  } catch {
-    // Best-effort UI preference persistence.
-  }
-}
+export const clampThreadSplitWidth = THREAD_SPLIT_WIDTH.clamp
 
 export function ThreadArtifactSplitShell({
   splitOpen,
@@ -184,18 +66,12 @@ export function ThreadArtifactSplitShell({
     active: splitOpen,
     keyStep: 20,
     saveOnlyOnMove: true,
-    loadWidth: () => ({ width: loadThreadSplitWidth(), error: null }),
-    saveWidth: (width) => {
-      saveThreadSplitWidth(width)
-      return null
-    },
-    resolveWidth: (saved, containerWidth) =>
-      clampThreadSplitWidth(
-        saved ?? THREAD_SPLIT_DEFAULT_WIDTH,
-        containerWidth,
-      ),
-    maxWidth: (containerWidth) => maxThreadSplitWidth(containerWidth),
-    minWidth: (maxWidth) => Math.min(THREAD_SPLIT_MIN_WIDTH, maxWidth),
+    loadWidth: () => THREAD_SPLIT_WIDTH.load(),
+    saveWidth: (width) => THREAD_SPLIT_WIDTH.save(width),
+    resolveWidth: (saved, cw) =>
+      clampThreadSplitWidth(saved ?? THREAD_SPLIT_DEFAULT_WIDTH, cw),
+    maxWidth: (cw) => THREAD_SPLIT_WIDTH.maxForContainer(cw),
+    minWidth: (max) => Math.min(THREAD_SPLIT_MIN_WIDTH, max),
   })
 
   return (
@@ -263,96 +139,22 @@ export function resolveThreadSplitStage(opts: {
   }
   sessionArtifactsCtx: SessionArtifactsContextValue | null
 }) {
-  const {
-    viewMode,
-    splitOpen,
-    splitArtifactId,
-    localExtraArtifact,
-    messagesArtifacts,
-    sessionArtifactsCtx,
-  } = opts
-  const artifacts = (() => {
-    if (viewMode !== 'session' || !sessionArtifactsCtx) {
-      return messagesArtifacts.artifacts
-    }
-    const extras: SessionArtifactItem[] = []
-    if (localExtraArtifact) extras.push(localExtraArtifact)
-    if (splitArtifactId) {
-      const fromMessages = messagesArtifacts.artifacts.find(
-        (item) => item.id === splitArtifactId,
-      )
-      if (fromMessages) extras.push(fromMessages)
-    }
-    return mergeProjectArtifactsWithExtras(
-      sessionArtifactsCtx.artifacts,
-      extras,
-    )
-  })()
-
-  const activeArtifactId = resolveProjectActiveArtifactId(
-    artifacts,
-    splitArtifactId,
-    localExtraArtifact,
-    viewMode === 'session'
-      ? sessionArtifactsCtx?.activeArtifactId
-      : messagesArtifacts.activeArtifactId,
-  )
-  const effectiveSplitOpen = splitOpen && artifacts.length > 0
-  const activeInSessionList = Boolean(
-    viewMode === 'session' &&
-      sessionArtifactsCtx &&
-      activeArtifactId &&
-      sessionArtifactsCtx.artifacts.some(
-        (item) => item.id === activeArtifactId,
-      ),
-  )
-  const scope =
-    activeInSessionList && sessionArtifactsCtx
-      ? sessionArtifactsCtx.scope
-      : messagesArtifacts.contextValue.scope
-  const onSendFeedback =
-    viewMode === 'session' && sessionArtifactsCtx
-      ? sessionArtifactsCtx.sendFeedbackToChat
-      : messagesArtifacts.contextValue.sendFeedbackToChat
-
+  const stage = resolveDualModeArtifactsStage({
+    mode: opts.viewMode,
+    panelOpen: opts.splitOpen,
+    requestedArtifactId: opts.splitArtifactId,
+    extraArtifact: opts.localExtraArtifact,
+    messagesArtifacts: opts.messagesArtifacts,
+    sessionArtifactsCtx: opts.sessionArtifactsCtx,
+    includeRequestedFromMessages: true,
+  })
   return {
-    artifacts,
-    activeArtifactId,
-    effectiveSplitOpen,
-    scope,
-    onSendFeedback,
+    artifacts: stage.artifacts,
+    activeArtifactId: stage.activeArtifactId,
+    effectiveSplitOpen: stage.effectiveOpen,
+    scope: stage.scope,
+    onSendFeedback: stage.onSendFeedback,
   }
-}
-
-export function ThreadFullscreenArtifactsButton({
-  count,
-  onOpen,
-}: {
-  count: number
-  onOpen: () => void
-}) {
-  const { t } = useI18n()
-  if (count <= 0) return null
-  return (
-    <button
-      type="button"
-      className={styles.overviewToggle}
-      aria-label={t('projects.topbar.artifactsCountAria', { count })}
-      title={t('projects.topbar.artifactsCountAria', { count })}
-      data-fullscreen-artifacts-btn="true"
-      data-artifact-count={count}
-      onClick={onOpen}
-    >
-      <AppWindow size={14} aria-hidden="true" />
-      <span>{t('projects.topbar.artifacts')}</span>
-      <span
-        className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-fill-quiet font-mono text-[11px] font-medium leading-none text-muted tabular-nums"
-        aria-hidden="true"
-      >
-        {count}
-      </span>
-    </button>
-  )
 }
 
 export function ThreadSplitSessionHeader({

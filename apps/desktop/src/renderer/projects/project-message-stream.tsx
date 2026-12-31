@@ -1,5 +1,6 @@
 /**
- * Pure `Channel / Thread Message Log` stream for Vela Projects v3 (`1A` + `2A` + `3A`):
+ * Pure `Channel / Thread Message Log` stream for Vela Projects v3 (`1A` + `2A` + `3A`),
+ * built on the shared `<Conversation>` scroll-anchoring & Jump-to-Bottom primitive:
  * - Renders ONLY canonical `ProjectMessage[]`: human messages (tightly grouped
  *   bubble + clickable `176px` `<ImagePreview>` Lightbox thumbnails + hover
  *   `MessageActionBar`) and Coordinator/Thread `post_message` (`26px` turn gap,
@@ -10,15 +11,7 @@
  *   `no_reply_needed` bubbles.
  */
 
-import { ArrowDown } from 'lucide-react'
-import {
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react'
+import { type ReactNode, useCallback, useMemo, useRef } from 'react'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
 import type { CanonicalDisplaySegment } from '../../shared/display-projection/types.ts'
 import {
@@ -30,13 +23,13 @@ import {
   composerDraft,
   type ReplyQuote,
 } from '../components/composer-drafts.ts'
+import { Conversation } from '../components/conversation.tsx'
 import { DisplaySegmentsView } from '../components/display-segments-view.tsx'
 import { readyFile } from '../components/draft-files.ts'
 import {
   ImageAnnotateContext,
   type ImageAnnotateContextValue,
 } from '../components/image-annotate-context.ts'
-import { ImageViewerScope } from '../components/image-preview.tsx'
 import {
   MessageActionBar,
   type MessageActionHandlers,
@@ -53,11 +46,15 @@ import { boundIntelligentUiId } from '../intelligent-ui/intelligent-ui-lifecycle
 import { cn } from '../ui/cn.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { ProjectAttachedOutputs } from './project-attached-outputs.tsx'
+import { ProjectErrorAlert } from './project-dialog-footer.tsx'
 import {
   type ProjectInlineContextValue,
   useProjectInlineContext,
 } from './project-inline-context.tsx'
-import { ProjectQuotedRootBanner } from './project-message-controls.tsx'
+import {
+  ProjectInlineQuotePreview,
+  ProjectQuotedRootBanner,
+} from './project-message-controls.tsx'
 import { projectMessageDisplaySegments } from './project-message-helpers.ts'
 import { ProjectCollapsedRelayRow } from './project-message-relay-row.tsx'
 import {
@@ -83,23 +80,13 @@ function isHiddenProposalOnlyMessage(
       return false
     }
     const live = inlineCtx?.proposalsById.get(seg.inline.proposalId)
-    const items = live ? live.items : seg.inline.items
-    return items.every((item) => item.status === 'dismissed')
+    return (live ? live.items : seg.inline.items).every(
+      (item) => item.status === 'dismissed',
+    )
   })
 }
 
-function ProjectMessageRow({
-  projectSlug,
-  target,
-  message,
-  segments,
-  compact,
-  consecutiveAgent,
-  suppressQuoteId,
-  terminalAddress,
-  onQuote,
-  getHumanMessageActions,
-}: {
+function ProjectMessageRow(props: {
   projectSlug: string
   target: string
   message: ProjectMessage
@@ -113,13 +100,14 @@ function ProjectMessageRow({
     message: ProjectMessage,
   ) => Partial<MessageActionHandlers> | undefined
 }) {
+  const { message, target, compact, consecutiveAgent, terminalAddress } = props
   const { t, locale } = useI18n()
   const inlineCtx = useProjectInlineContext()
   const iso = new Date(message.timestamp).toISOString()
   const clock = formatClock(iso, locale)
   const fullTime = formatFullTime(iso, locale)
   const showInlineQuote = Boolean(
-    message.quotedMessage && message.quotedMessage.id !== suppressQuoteId,
+    message.quotedMessage && message.quotedMessage.id !== props.suppressQuoteId,
   )
   const sourceThreadId =
     message.author.kind === 'thread'
@@ -127,67 +115,78 @@ function ProjectMessageRow({
       : target !== 'channel'
         ? target
         : undefined
-  const trimmedContent = message.content.trim()
-  const copyText = trimmedContent
+  const copyText = message.content.trim()
     ? message.content.replace(/\n$/, '')
     : undefined
+
+  const buildCopyReply = (authorLabel: string) =>
+    copyText
+      ? {
+          copyMarkdown: copyText,
+          ...(props.onQuote
+            ? {
+                onReply: () =>
+                  props.onQuote!({
+                    messageId: message.id,
+                    authorLabel,
+                    timestamp: clock || undefined,
+                    text: copyText,
+                  }),
+              }
+            : {}),
+        }
+      : undefined
+
+  const timeBadge = clock ? (
+    <span
+      className={styles.msgTimestamp}
+      title={fullTime}
+      data-project-message-time={
+        message.author.kind === 'system' ? undefined : message.id
+      }
+    >
+      {clock}
+    </span>
+  ) : null
 
   if (message.author.kind === 'system') {
     return (
       <div
         className={styles.systemMessageRow}
+        data-reading-id={message.id}
         data-project-message={message.id}
         data-project-message-author="system"
       >
         <span>{message.content}</span>
-        {clock ? (
-          <span className={styles.msgTimestamp} title={fullTime}>
-            {clock}
-          </span>
-        ) : null}
+        {timeBadge}
       </div>
     )
   }
 
   if (message.author.kind === 'human') {
-    const humanQuoteLabel = t('projects.v3.author.you')
-    const extraHumanActions = getHumanMessageActions?.(message)
+    const baseActions = buildCopyReply(t('projects.v3.author.you'))
+    const extraHumanActions = props.getHumanMessageActions?.(message)
     const humanActions: MessageActionHandlers | undefined =
-      copyText || extraHumanActions
-        ? {
-            ...(copyText
-              ? {
-                  copyMarkdown: copyText,
-                  ...(onQuote
-                    ? {
-                        onReply: () =>
-                          onQuote({
-                            messageId: message.id,
-                            authorLabel: humanQuoteLabel,
-                            timestamp: clock || undefined,
-                            text: copyText,
-                          }),
-                      }
-                    : {}),
-                }
-              : {}),
-            ...extraHumanActions,
-          }
+      baseActions || extraHumanActions
+        ? { ...baseActions, ...extraHumanActions }
         : undefined
 
     return (
       <article
         className="group/human flex flex-col items-end gap-1.5 hover:[&_.vela-action-row]:opacity-100 focus-within:[&_.vela-action-row]:opacity-100"
+        data-reading-id={message.id}
         data-project-message={message.id}
         data-project-message-author="human"
       >
         {showInlineQuote && message.quotedMessage ? (
-          <div className="max-w-[78%] px-2.5 py-1.5 rounded-[9px] bg-surface-subtle border-l-2 border-l-border-strong text-[12px] text-muted line-clamp-2">
-            {message.quotedMessage.content}
-          </div>
+          <ProjectInlineQuotePreview
+            quoted={message.quotedMessage}
+            showLabel={false}
+            className="max-w-[78%]"
+          />
         ) : null}
         <div className="max-w-[78%] flex flex-col items-end gap-1.5">
-          {trimmedContent ? (
+          {copyText ? (
             <div className={cn(msgStyles.bubble, 'max-w-full')}>
               {message.content}
             </div>
@@ -210,15 +209,7 @@ function ProjectMessageRow({
               actions={humanActions}
             />
           ) : null}
-          {clock ? (
-            <span
-              className={styles.msgTimestamp}
-              title={fullTime}
-              data-project-message-time={message.id}
-            >
-              {clock}
-            </span>
-          ) : null}
+          {timeBadge}
         </div>
       </article>
     )
@@ -243,7 +234,7 @@ function ProjectMessageRow({
         : terminalAddress
     return (
       <ProjectCollapsedRelayRow
-        projectSlug={projectSlug}
+        projectSlug={props.projectSlug}
         target={target}
         message={message}
         senderLabel={senderLabel}
@@ -253,27 +244,12 @@ function ProjectMessageRow({
         showInlineQuote={showInlineQuote}
         sourceThreadId={sourceThreadId}
         terminalAddress={relayTerminalAddress}
-        segments={segments}
+        segments={props.segments}
       />
     )
   }
 
-  const assistantActions = copyText
-    ? {
-        copyMarkdown: copyText,
-        ...(onQuote
-          ? {
-              onReply: () =>
-                onQuote({
-                  messageId: message.id,
-                  authorLabel,
-                  timestamp: clock || undefined,
-                  text: copyText,
-                }),
-            }
-          : {}),
-      }
-    : undefined
+  const assistantActions = buildCopyReply(authorLabel)
 
   return (
     <article
@@ -284,6 +260,7 @@ function ProjectMessageRow({
             ? 'border-t border-t-hairline pt-4 -mt-1'
             : 'border-t border-t-hairline pt-5 -mt-1.5'),
       )}
+      data-reading-id={message.id}
       data-project-message={message.id}
       data-project-message-author={message.author.kind}
       data-consecutive-agent={consecutiveAgent ? 'true' : undefined}
@@ -298,30 +275,14 @@ function ProjectMessageRow({
             {t('projects.v3.messages.silentBadge')}
           </span>
         ) : null}
-        {clock ? (
-          <span
-            className={styles.msgTimestamp}
-            title={fullTime}
-            data-project-message-time={message.id}
-          >
-            {clock}
-          </span>
-        ) : null}
+        {timeBadge}
       </header>
       {showInlineQuote && message.quotedMessage ? (
-        <div
-          className="px-2.5 py-1.5 rounded-[9px] bg-surface-subtle border-l-2 border-l-border-strong text-[12px] text-muted line-clamp-2"
-          data-project-message-quote={message.quotedMessage.id}
-        >
-          <span className="text-subtle mr-1.5">
-            {t('projects.v3.messages.quotedReply')}:
-          </span>
-          {message.quotedMessage.content}
-        </div>
+        <ProjectInlineQuotePreview quoted={message.quotedMessage} />
       ) : null}
       <DisplaySegmentsView
-        segments={segments}
-        sessionId={`project:${projectSlug}:${target}`}
+        segments={props.segments}
+        sessionId={`project:${props.projectSlug}:${target}`}
         messageId={message.id}
       />
       <MessageArtifactCards messageId={message.id} />
@@ -344,29 +305,10 @@ function ProjectMessageRow({
   )
 }
 
-export function ProjectMessageStream({
-  projectSlug,
-  target,
-  messages,
-  hasMore,
-  loading,
-  loadingEarlier,
-  loaded,
-  error,
-  compact = false,
-  quotedRoot = null,
-  terminalAddress,
-  composerDraftKey,
-  leadSlot,
-  footerSlot,
-  isWorking = false,
-  onLoadEarlier,
-  onSendFollowUp,
-  onQuoteMessage,
-  getHumanMessageActions,
-}: {
+export function ProjectMessageStream(props: {
   projectSlug: string
   target: 'channel' | string
+  scrollScope?: 'main' | 'drawer' | 'fullscreen'
   messages: readonly ProjectMessage[]
   hasMore: boolean
   loading: boolean
@@ -387,25 +329,28 @@ export function ProjectMessageStream({
     message: ProjectMessage,
   ) => Partial<MessageActionHandlers> | undefined
 }) {
+  const {
+    projectSlug,
+    target,
+    messages,
+    composerDraftKey,
+    onSendFollowUp,
+    onQuoteMessage,
+  } = props
+  const compact = props.compact ?? false
+  const isWorking = props.isWorking ?? false
+  const scrollScope = props.scrollScope ?? 'main'
+  const quotedRoot = props.quotedRoot ?? null
   const { t } = useI18n()
   const inlineCtx = useProjectInlineContext()
-  const scrollRef = useRef<HTMLDivElement>(null)
-  const contentRef = useRef<HTMLDivElement>(null)
-  const followingRef = useRef(true)
-  const loadingEarlierRef = useRef(loadingEarlier)
-  loadingEarlierRef.current = loadingEarlier
-  const [showJump, setShowJump] = useState(false)
-  const lastMsgId = messages[messages.length - 1]?.id ?? null
-
-  const focusTranscript = useCallback(() => {
-    scrollRef.current?.focus({ preventScroll: true })
-  }, [])
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const conversationRef = useRef<Conversation>(null)
 
   const focusComposerInput = useCallback(() => {
-    const root = scrollRef.current?.closest(
-      '[data-project-main-pane], [data-project-thread-drilldown], [role="dialog"]',
-    )
-    root
+    wrapRef.current
+      ?.closest(
+        '[data-project-main-pane], [data-project-thread-drilldown], [role="dialog"]',
+      )
       ?.querySelector<HTMLTextAreaElement>('[data-project-msg-input]')
       ?.focus()
   }, [])
@@ -452,41 +397,6 @@ export function ProjectMessageStream({
     return rows
   }, [inlineCtx, messages, target])
 
-  const scrollToBottom = useCallback(() => {
-    const el = scrollRef.current
-    if (!el) return
-    el.scrollTop = el.scrollHeight
-    followingRef.current = true
-    setShowJump(false)
-  }, [])
-
-  useEffect(() => {
-    if (lastMsgId && followingRef.current && !loadingEarlierRef.current) {
-      scrollToBottom()
-    }
-  }, [lastMsgId, scrollToBottom])
-
-  useEffect(() => {
-    const contentEl = contentRef.current
-    if (!contentEl || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(() => {
-      if (followingRef.current && !loadingEarlierRef.current) {
-        scrollToBottom()
-      }
-    })
-    observer.observe(contentEl)
-    return () => observer.disconnect()
-  }, [scrollToBottom])
-
-  const handleScroll = useCallback(() => {
-    const el = scrollRef.current
-    if (!el) return
-    const dist = el.scrollHeight - el.scrollTop - el.clientHeight
-    const nearBottom = dist <= 48
-    followingRef.current = nearBottom
-    setShowJump(!nearBottom && messages.length > 0)
-  }, [messages.length])
-
   const iuiScope = useMemo(
     () => boundIntelligentUiId(`project:${projectSlug}:${target}`),
     [projectSlug, target],
@@ -529,109 +439,96 @@ export function ProjectMessageStream({
   return (
     <IntelligentUiContext.Provider value={iuiValue}>
       <ImageAnnotateContext.Provider value={imageAnnotateValue}>
-        <ImageViewerScope focusTranscript={focusTranscript}>
-          <div className="relative flex flex-1 flex-col min-h-0">
+        <div
+          ref={wrapRef}
+          className="flex flex-1 flex-col min-h-0"
+          data-project-message-stream={`${projectSlug}:${target}`}
+        >
+          <Conversation
+            ref={conversationRef}
+            label={t('projects.v3.mode.messages')}
+            place={`project-messages:${scrollScope}:${projectSlug}:${target}`}
+            compact={compact}
+            working={isWorking}
+            suppressUnseen={props.loading || props.loadingEarlier}
+          >
             <div
-              ref={scrollRef}
               className={cn(
-                'flex-1 min-h-0 overflow-y-auto flex flex-col',
-                compact ? 'px-3.5 py-3' : 'px-6 py-4',
+                'w-full mx-auto flex flex-col',
+                compact ? 'gap-5' : 'max-w-[720px] px-6 py-2 gap-[26px]',
               )}
-              data-project-message-stream={`${projectSlug}:${target}`}
-              onScroll={handleScroll}
             >
-              <div
-                ref={contentRef}
-                className={cn(
-                  'w-full mx-auto flex flex-col',
-                  compact ? 'gap-5' : 'max-w-[720px] gap-[26px]',
-                )}
-              >
-                {quotedRoot ? (
-                  <ProjectQuotedRootBanner
-                    key={quotedRoot.id}
-                    quoted={quotedRoot}
-                  />
-                ) : null}
-                {leadSlot}
+              {quotedRoot ? (
+                <ProjectQuotedRootBanner
+                  key={quotedRoot.id}
+                  quoted={quotedRoot}
+                />
+              ) : null}
+              {props.leadSlot}
 
-                {error ? (
-                  <div
-                    className="px-3 py-2 rounded-[10px] border border-need-ring bg-need-soft text-accent-ink text-[12px]"
-                    role="alert"
-                    data-project-message-stream-error="true"
+              <ProjectErrorAlert
+                message={props.error}
+                className="rounded-[10px]"
+                dataAttrs={{ 'data-project-message-stream-error': 'true' }}
+              />
+
+              {props.hasMore && props.onLoadEarlier ? (
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    className={styles.btnOutline}
+                    disabled={props.loadingEarlier}
+                    data-project-load-earlier="true"
+                    onClick={() => {
+                      conversationRef.current?.breakFollowForEarlier()
+                      props.onLoadEarlier!()
+                    }}
                   >
-                    {error}
-                  </div>
-                ) : null}
+                    {props.loadingEarlier ? (
+                      <StatusMark state="loading" size={12} />
+                    ) : null}
+                    <span>{t('projects.v3.messages.loadEarlier')}</span>
+                  </button>
+                </div>
+              ) : null}
 
-                {hasMore && onLoadEarlier ? (
-                  <div className="flex justify-center">
-                    <button
-                      type="button"
-                      className={styles.btnOutline}
-                      disabled={loadingEarlier}
-                      data-project-load-earlier="true"
-                      onClick={onLoadEarlier}
-                    >
-                      {loadingEarlier ? (
-                        <StatusMark state="loading" size={12} />
-                      ) : null}
-                      <span>{t('projects.v3.messages.loadEarlier')}</span>
-                    </button>
-                  </div>
-                ) : null}
+              {props.loading && !props.loaded && messages.length === 0 ? (
+                <div className="flex items-center justify-center gap-2 py-8 text-[12.5px] text-subtle">
+                  <StatusMark state="loading" size={13} />
+                  <span>{t('projects.v3.messages.loading')}</span>
+                </div>
+              ) : messages.length === 0 ? (
+                isWorking ? null : (
+                  <p
+                    className="m-0 py-8 text-center text-[12.5px] text-subtle"
+                    data-project-message-empty="true"
+                  >
+                    {emptyLabel}
+                  </p>
+                )
+              ) : (
+                preparedRows.map((row, idx) => (
+                  <ProjectMessageRow
+                    key={row.message.id}
+                    projectSlug={projectSlug}
+                    target={target}
+                    message={row.message}
+                    segments={row.segments}
+                    compact={compact}
+                    consecutiveAgent={row.consecutiveAgent}
+                    suppressQuoteId={idx === 0 ? quotedRoot?.id : undefined}
+                    terminalAddress={props.terminalAddress}
+                    onQuote={handleQuote}
+                    getHumanMessageActions={props.getHumanMessageActions}
+                  />
+                ))
+              )}
 
-                {loading && !loaded && messages.length === 0 ? (
-                  <div className="flex items-center justify-center gap-2 py-8 text-[12.5px] text-subtle">
-                    <StatusMark state="loading" size={13} />
-                    <span>{t('projects.v3.messages.loading')}</span>
-                  </div>
-                ) : messages.length === 0 ? (
-                  isWorking ? null : (
-                    <p
-                      className="m-0 py-8 text-center text-[12.5px] text-subtle"
-                      data-project-message-empty="true"
-                    >
-                      {emptyLabel}
-                    </p>
-                  )
-                ) : (
-                  preparedRows.map((row, idx) => (
-                    <ProjectMessageRow
-                      key={row.message.id}
-                      projectSlug={projectSlug}
-                      target={target}
-                      message={row.message}
-                      segments={row.segments}
-                      compact={compact}
-                      consecutiveAgent={row.consecutiveAgent}
-                      suppressQuoteId={idx === 0 ? quotedRoot?.id : undefined}
-                      terminalAddress={terminalAddress}
-                      onQuote={handleQuote}
-                      getHumanMessageActions={getHumanMessageActions}
-                    />
-                  ))
-                )}
-
-                <MessageArtifactCards messageId="project:open-artifacts" />
-                {footerSlot}
-              </div>
+              <MessageArtifactCards messageId="project:open-artifacts" />
+              {props.footerSlot}
             </div>
-
-            {showJump ? (
-              <button
-                type="button"
-                className="vela-tactile absolute bottom-3 left-1/2 -translate-x-1/2 z-10 inline-flex items-center gap-1.5 h-[28px] px-3 rounded-full border border-paper-edge bg-paper text-ink text-[12px] font-medium shadow-popover cursor-default hover:bg-surface-subtle"
-                data-project-jump-latest="true"
-                onClick={scrollToBottom}
-              >
-                <ArrowDown size={12} aria-hidden="true" />
-                <span>{t('projects.v3.messages.jumpToBottom')}</span>
-              </button>
-            ) : null}
-          </div>
-        </ImageViewerScope>
+          </Conversation>
+        </div>
       </ImageAnnotateContext.Provider>
     </IntelligentUiContext.Provider>
   )

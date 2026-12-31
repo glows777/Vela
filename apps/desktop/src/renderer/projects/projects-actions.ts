@@ -36,6 +36,7 @@ import {
   loadProjectDetail,
   normalizeProjectHost,
   projectRecordKey,
+  requireProjectRpc,
   setProjectOverviewOpen,
   sortProjects,
   splitProjectKey,
@@ -51,10 +52,39 @@ export type ProjectThreadApprovalView = {
   snapshot: HerdrApprovalSnapshot
 }
 
-function requireProjectsBridge(): ProjectsBridge {
-  const bridge = getProjectsBridge()
-  if (!bridge) throw new Error('Projects runtime is unavailable.')
-  return bridge
+function applyThreadLaunchedEvent(
+  projectSlug: string,
+  thread: ProjectThreadRef | undefined,
+  hostId?: string,
+): void {
+  if (!thread) return
+  applyProjectsBridgeEvent({
+    type: 'thread_launched',
+    projectSlug,
+    thread,
+    ...(hostId ? { hostId } : {}),
+  })
+}
+
+async function finalizeStartedProposalThreads(
+  key: ProjectKey,
+  projectSlug: string,
+  hostId: string | undefined,
+  threads: readonly (ProjectThreadRef | undefined)[],
+  proposal: ProjectThreadProposal | undefined,
+): Promise<void> {
+  for (const thread of threads) {
+    applyThreadLaunchedEvent(projectSlug, thread, hostId)
+  }
+  if (proposal) {
+    applyProjectsBridgeEvent({
+      type: 'proposal_updated',
+      proposal,
+      ...(hostId ? { hostId } : {}),
+    })
+  }
+  setProjectOverviewOpen(key, true)
+  await loadProjectDetail(key, { force: true })
 }
 
 export async function createProject(input: {
@@ -63,14 +93,15 @@ export async function createProject(input: {
   goal?: string
   hostId?: string
 }): Promise<ProjectRecord> {
-  const bridge = requireProjectsBridge()
+  const bridge = getProjectsBridge()
+  if (!bridge) throw new Error('Projects runtime is unavailable.')
   const remoteHostId = isLocalProjectHostId(input.hostId)
     ? undefined
     : input.hostId
   const rawCreated = await bridge.createProject({
     name: input.name,
     ...(remoteHostId ? { hostId: remoteHostId } : {}),
-    ...(input.repos && input.repos.length > 0 ? { repos: input.repos } : {}),
+    ...(input.repos?.length ? { repos: input.repos } : {}),
     ...(input.goal ? { goal: input.goal } : {}),
   })
   const created = normalizeProjectHost(rawCreated, remoteHostId)
@@ -91,14 +122,11 @@ export async function updateProject(
   projectKey: ProjectKey,
   patch: Parameters<ProjectsBridge['updateProject']>[0]['patch'],
 ): Promise<ProjectRecord> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug, key } = splitProjectKey(projectKey)
-  const rawUpdated = await bridge.updateProject({
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
-    patch,
-  })
-  const updated = normalizeProjectHost(rawUpdated, hostId)
+  const { bridge, hostId, key, target } = requireProjectRpc(projectKey)
+  const updated = normalizeProjectHost(
+    await bridge.updateProject({ ...target, patch }),
+    hostId,
+  )
   updateProjectsStoreState((prev) => ({
     ...prev,
     projects: sortProjects([
@@ -108,10 +136,7 @@ export async function updateProject(
     detailsByKey: prev.detailsByKey[key]
       ? {
           ...prev.detailsByKey,
-          [key]: {
-            ...prev.detailsByKey[key]!,
-            project: updated,
-          },
+          [key]: { ...prev.detailsByKey[key]!, project: updated },
         }
       : prev.detailsByKey,
   }))
@@ -119,12 +144,8 @@ export async function updateProject(
 }
 
 export async function archiveProject(projectKey: ProjectKey): Promise<void> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug, key } = splitProjectKey(projectKey)
-  await bridge.archiveProject({
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
-  })
+  const { bridge, key, target } = requireProjectRpc(projectKey)
+  await bridge.archiveProject(target)
   updateProjectsStoreState((prev) => ({
     ...prev,
     projects: prev.projects.filter((p) => projectRecordKey(p) !== key),
@@ -135,8 +156,7 @@ export async function deleteProject(
   projectKey: ProjectKey,
   options?: { cleanupWorktrees?: boolean },
 ): Promise<boolean> {
-  const bridge = requireProjectsBridge()
-  const { projectSlug, key, isRemote } = splitProjectKey(projectKey)
+  const { bridge, projectSlug, key, isRemote } = requireProjectRpc(projectKey)
   if (isRemote) {
     throw new Error('Deleting projects is only available on the local host.')
   }
@@ -167,11 +187,9 @@ export async function launchProjectMain(
     engineOverride?: Partial<ProjectEngineTarget>
   },
 ): Promise<{ terminalAddress: string; threadId: string }> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug, key } = splitProjectKey(projectKey)
+  const { bridge, key, target } = requireProjectRpc(projectKey)
   const res = (await bridge.launchMain({
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
+    ...target,
     ...(options?.initialPrompt ? { initialPrompt: options.initialPrompt } : {}),
     ...(options?.engineOverride
       ? { engineOverride: options.engineOverride }
@@ -188,29 +206,13 @@ export async function handoffProjectMain(
   projectKey: ProjectKey,
   options?: { engine?: ProjectEngineId; reason?: string },
 ): Promise<void> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug, key } = splitProjectKey(projectKey)
+  const { bridge, key, target } = requireProjectRpc(projectKey)
   await bridge.handoff({
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
+    ...target,
     ...(options?.engine ? { engine: options.engine } : {}),
     ...(options?.reason ? { reason: options.reason } : {}),
   })
   await loadProjectDetail(key)
-}
-
-function applyThreadLaunchedEvent(
-  projectSlug: string,
-  thread: ProjectThreadRef | undefined,
-  hostId?: string,
-): void {
-  if (!thread) return
-  applyProjectsBridgeEvent({
-    type: 'thread_launched',
-    projectSlug,
-    thread,
-    ...(hostId ? { hostId } : {}),
-  })
 }
 
 export async function spawnProjectThread(
@@ -222,11 +224,10 @@ export async function spawnProjectThread(
     engineOverride?: Partial<ProjectEngineTarget>
   },
 ): Promise<ProjectThreadRef | null> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug, key } = splitProjectKey(projectKey)
+  const { bridge, hostId, projectSlug, key, target } =
+    requireProjectRpc(projectKey)
   const res = (await bridge.spawn({
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
+    ...target,
     title: input.title,
     ...(input.initialPrompt ? { initialPrompt: input.initialPrompt } : {}),
     ...(input.repoId ? { repoId: input.repoId } : {}),
@@ -238,37 +239,15 @@ export async function spawnProjectThread(
   return res?.thread ?? null
 }
 
-async function finalizeStartedProposalThreads(
-  key: ProjectKey,
-  projectSlug: string,
-  hostId: string | undefined,
-  threads: readonly (ProjectThreadRef | undefined)[],
-  proposal: ProjectThreadProposal | undefined,
-): Promise<void> {
-  for (const thread of threads) {
-    applyThreadLaunchedEvent(projectSlug, thread, hostId)
-  }
-  if (proposal) {
-    applyProjectsBridgeEvent({
-      type: 'proposal_updated',
-      proposal,
-      ...(hostId ? { hostId } : {}),
-    })
-  }
-  setProjectOverviewOpen(key, true)
-  await loadProjectDetail(key, { force: true })
-}
-
 export async function startProposedThread(
   projectKey: ProjectKey,
   proposalId: string,
   itemId: string,
 ): Promise<ProjectThreadRef | null> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug, key } = splitProjectKey(projectKey)
+  const { bridge, hostId, projectSlug, key, target } =
+    requireProjectRpc(projectKey)
   const res = (await bridge.startProposedThread({
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
+    ...target,
     proposalId,
     itemId,
   })) as {
@@ -290,11 +269,10 @@ export async function startAllProposedThreads(
   projectKey: ProjectKey,
   proposalId: string,
 ): Promise<{ startedCount: number; failedCount: number }> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug, key } = splitProjectKey(projectKey)
+  const { bridge, hostId, projectSlug, key, target } =
+    requireProjectRpc(projectKey)
   const res = (await bridge.startAllProposedThreads({
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
+    ...target,
     proposalId,
   })) as {
     proposal?: ProjectThreadProposal
@@ -319,11 +297,9 @@ export async function dismissProposedThread(
   proposalId: string,
   itemId?: string,
 ): Promise<void> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug } = splitProjectKey(projectKey)
+  const { bridge, hostId, target } = requireProjectRpc(projectKey)
   const updated = (await bridge.dismissProposedThread({
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
+    ...target,
     proposalId,
     ...(itemId ? { itemId } : {}),
   })) as ProjectThreadProposal | undefined
@@ -340,13 +316,10 @@ export async function resolveProjectThread(
   projectKey: ProjectKey,
   threadId: string,
 ): Promise<ProjectThreadRef | null> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug } = splitProjectKey(projectKey)
-  const resolved = (await bridge.resolve({
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
-    threadId,
-  })) as ProjectThreadRef | undefined
+  const { bridge, hostId, projectSlug, target } = requireProjectRpc(projectKey)
+  const resolved = (await bridge.resolve({ ...target, threadId })) as
+    | ProjectThreadRef
+    | undefined
   if (resolved) {
     applyProjectsBridgeEvent({
       type: 'thread_resolved',
@@ -362,13 +335,11 @@ export async function reopenProjectThread(
   projectKey: ProjectKey,
   threadId: string,
 ): Promise<ProjectThreadRef | null> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug, key } = splitProjectKey(projectKey)
-  const reopened = (await bridge.reopen({
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
-    threadId,
-  })) as ProjectThreadRef | undefined
+  const { bridge, hostId, projectSlug, key, target } =
+    requireProjectRpc(projectKey)
+  const reopened = (await bridge.reopen({ ...target, threadId })) as
+    | ProjectThreadRef
+    | undefined
   if (reopened) {
     applyProjectsBridgeEvent({
       type: 'thread_reopened',
@@ -386,11 +357,9 @@ export async function cleanupProjectThreadWorktree(
   threadId: string,
   options?: { deleteBranch?: boolean; force?: boolean },
 ): Promise<ProjectCleanupWorktreeResult> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug } = splitProjectKey(projectKey)
+  const { bridge, hostId, projectSlug, target } = requireProjectRpc(projectKey)
   const res = await bridge.cleanupWorktree({
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
+    ...target,
     threadId,
     ...(options?.deleteBranch !== undefined
       ? { deleteBranch: options.deleteBranch }
@@ -413,10 +382,7 @@ export async function togglePinProjectThread(
   thread: ProjectThreadRef,
 ): Promise<void> {
   const nextPinned = !thread.pinned
-  const herdr = getHerdrBridge()
-  if (herdr?.setPinned) {
-    await herdr.setPinned(thread.terminalAddress, nextPinned)
-  }
+  await getHerdrBridge()?.setPinned?.(thread.terminalAddress, nextPinned)
   const { key } = splitProjectKey(projectKey)
   updateProjectsStoreState((prev) => {
     const cur = prev.detailsByKey[key]
@@ -441,31 +407,24 @@ export async function steerProjectThread(
   threadId: string,
   text: string,
 ): Promise<void> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug, key } = splitProjectKey(projectKey)
+  const { bridge, key, target } = requireProjectRpc(projectKey)
   const res = await bridge.steer({
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
+    ...target,
     threadId,
     text,
     wakeIfSleeping: true,
   })
-  if (res?.wokeThread) {
-    await loadProjectDetail(key)
-  }
+  if (res?.wokeThread) await loadProjectDetail(key)
 }
 
 export async function wakeProjectThread(
   projectKey: ProjectKey,
   threadId: string,
 ): Promise<void> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug, key } = splitProjectKey(projectKey)
-  const res = (await bridge.wakeThread({
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
-    threadId,
-  })) as { woken?: boolean; reason?: string } | undefined
+  const { bridge, key, target } = requireProjectRpc(projectKey)
+  const res = (await bridge.wakeThread({ ...target, threadId })) as
+    | { woken?: boolean; reason?: string }
+    | undefined
   if (res?.woken === false) {
     throw new Error(
       res.reason
@@ -484,13 +443,14 @@ export async function getProjectThreadApproval(
   const bridge = getProjectsBridge()
   if (!bridge) return null
   const { hostId, projectSlug } = splitProjectKey(projectKey)
-  const result = (await bridge.getApproval({
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
-    threadId,
-    probeUnreported,
-  })) as ProjectThreadApprovalView | null
-  return result ?? null
+  return (
+    ((await bridge.getApproval({
+      projectSlug,
+      ...(hostId ? { hostId } : {}),
+      threadId,
+      probeUnreported,
+    })) as ProjectThreadApprovalView | null) ?? null
+  )
 }
 
 export async function resolveProjectThreadApproval(input: {
@@ -504,13 +464,8 @@ export async function resolveProjectThreadApproval(input: {
   action: HerdrApprovalAction
   allowUnreported?: boolean
 }): Promise<void> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug } = splitProjectKey(input.projectSlug)
-  await bridge.resolveApproval({
-    ...input,
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
-  })
+  const { bridge, target } = requireProjectRpc(input.projectSlug)
+  await bridge.resolveApproval({ ...input, ...target })
 }
 
 export async function adoptTerminalIntoProject(input: {
@@ -518,8 +473,7 @@ export async function adoptTerminalIntoProject(input: {
   terminalAddress: string
   title?: string
 }): Promise<ProjectThreadRef | null> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug, key } = splitProjectKey(input.projectSlug)
+  const { bridge, hostId, key, target } = requireProjectRpc(input.projectSlug)
   const terminalHostId = parseBridgeTerminalAddress(
     input.terminalAddress,
   )?.hostId
@@ -528,11 +482,7 @@ export async function adoptTerminalIntoProject(input: {
       'Cross-host terminal adoption is not supported: terminal and project must belong to the same host.',
     )
   }
-  const res = (await bridge.adoptTerminal({
-    ...input,
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
-  })) as {
+  const res = (await bridge.adoptTerminal({ ...input, ...target })) as {
     thread?: ProjectThreadRef
   }
   setProjectOverviewOpen(key, true)
@@ -546,29 +496,30 @@ export async function sendP2PMessage(input: {
   mode: 'notify' | 'ask'
   body: string
 }): Promise<P2PDeliveryReceipt> {
-  const bridge = requireProjectsBridge()
-  const from = splitProjectKey(input.fromProjectSlug)
+  const { bridge, hostId, projectSlug, key } = requireProjectRpc(
+    input.fromProjectSlug,
+  )
   const to = splitProjectKey(input.toProjectSlug)
-  if ((from.hostId ?? undefined) !== (to.hostId ?? undefined)) {
+  if ((hostId ?? undefined) !== (to.hostId ?? undefined)) {
     throw new Error(
       'Cross-host P2P messaging is not supported: both projects must belong to the same host.',
     )
   }
   const receipt = (await bridge.message({
     action: input.mode,
-    fromProjectSlug: from.projectSlug,
+    fromProjectSlug: projectSlug,
     toProjectSlug: to.projectSlug,
     body: input.body,
-    ...(from.hostId ? { hostId: from.hostId } : {}),
+    ...(hostId ? { hostId } : {}),
   })) as P2PDeliveryReceipt
   if (receipt.approvalRequest) {
     applyProjectsBridgeEvent({
       type: 'p2p_approval_requested',
       request: receipt.approvalRequest,
-      ...(from.hostId ? { hostId: from.hostId } : {}),
+      ...(hostId ? { hostId } : {}),
     })
   }
-  await loadProjectDetail(from.key)
+  await loadProjectDetail(key)
   return receipt
 }
 
@@ -577,7 +528,8 @@ export async function resolveP2PApproval(
   decision: P2PApprovalDecision,
   projectKey?: ProjectKey,
 ): Promise<P2PApprovalRequest | null> {
-  const bridge = requireProjectsBridge()
+  const bridge = getProjectsBridge()
+  if (!bridge) throw new Error('Projects runtime is unavailable.')
   const parsed = projectKey ? splitProjectKey(projectKey) : null
   const hostId = parsed?.hostId
   const res = (await bridge.message({

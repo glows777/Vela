@@ -1,10 +1,6 @@
 /**
  * Single-core multi-host Projects Command Palette (`⌘K`) items:
- * - Jump to any local or remote Project (with quiet host subtitle & search keywords)
- * - Jump to active local or remote Project Threads
- * - Contextual commands when inside a Project (`Project Settings`,
- *   `Project Memory & Instructions`, `Project Repositories`, `Handoff Main`,
- *   `Toggle Overview`)
+ * jump to local/remote Projects, jump to active Threads, and contextual commands.
  */
 
 import type { HerdrTerminal } from '../../shared/herdr.ts'
@@ -33,7 +29,6 @@ import {
 export type ProjectsPaletteContext = {
   enabled: boolean
   projects: readonly ProjectRecord[]
-  /** Active composite `ProjectKey` (`<slug>` local, `@<hostId>/<slug>` remote). */
   activeSlug?: ProjectKey
   openProject: (projectKey: ProjectKey, threadId?: string) => void
   openProjectSettings: (
@@ -53,9 +48,11 @@ function threadPaletteTone(
   terminal?: HerdrTerminal,
 ): 'waiting' | 'running' | 'idle' {
   const status = resolveEffectiveThreadStatus(thread, terminal)
-  if (status === 'waiting_human') return 'waiting'
-  if (status === 'working') return 'running'
-  return 'idle'
+  return status === 'waiting_human'
+    ? 'waiting'
+    : status === 'working'
+      ? 'running'
+      : 'idle'
 }
 
 export function buildProjectsPaletteItems({
@@ -82,7 +79,9 @@ export function buildProjectsPaletteItems({
     (herdrTerminals ?? []).map((term) => [term.address, term]),
   )
 
-  const projectItems: CommandPaletteItem[] = ctx.projects.map((project) => {
+  const projectItems: CommandPaletteItem[] = []
+  const threadItems: CommandPaletteItem[] = []
+  for (const project of ctx.projects) {
     const projectKey = projectRecordKey(project)
     const hostLabel = remoteHostDisplayLabel(
       project.hostId,
@@ -92,12 +91,11 @@ export function buildProjectsPaletteItems({
     const pathText = project.repos[0]
       ? formatHerdrCwd(project.repos[0].path)
       : project.slug
-    const detail = hostLabel ? `${hostLabel} · ${pathText}` : pathText
-    return {
+    projectItems.push({
       id: `project:${projectKey}`,
       group: 'Projects',
       label: project.name,
-      detail,
+      detail: hostLabel ? `${hostLabel} · ${pathText}` : pathText,
       iconKind: 'local',
       keywords: [
         project.slug,
@@ -111,19 +109,8 @@ export function buildProjectsPaletteItems({
         .filter(Boolean)
         .join(' '),
       onSelect: () => ctx.openProject(projectKey),
-    }
-  })
-
-  const threadItems: CommandPaletteItem[] = []
-  for (const project of ctx.projects) {
-    const projectKey = projectRecordKey(project)
-    const hostLabel = remoteHostDisplayLabel(
-      project.hostId,
-      project.hostName,
-      remoteHosts,
-    )
-    const detail = storeSnap.detailsByKey[projectKey]
-    for (const thread of detail?.threads ?? []) {
+    })
+    for (const thread of storeSnap.detailsByKey[projectKey]?.threads ?? []) {
       if (thread.status === 'done') continue
       threadItems.push({
         id: `project-thread:${projectKey}:${thread.id}`,
@@ -154,96 +141,65 @@ export function buildProjectsPaletteItems({
     : undefined
   const activeKey = activeProject ? projectRecordKey(activeProject) : undefined
 
-  const contextualCommands: CommandPaletteItem[] =
+  const contextualSpecs =
     activeProject && activeKey
-      ? [
-          {
-            id: 'cmd:project-settings',
-            group: 'Commands',
-            label: t('nav.palette.cmd.projectSettings', {
-              project: activeProject.name,
-            }),
-            iconKind: 'settings',
-            keywords: bi(
-              tEn('nav.palette.cmd.projectSettings', {
-                project: activeProject.name,
-              }),
-              tEn('nav.palette.cmd.projectSettingsKeywords'),
-              t('nav.palette.cmd.projectSettingsKeywords'),
-            ),
-            onSelect: () => ctx.openProjectSettings(activeKey, 'general'),
-          },
-          {
-            id: 'cmd:project-memory',
-            group: 'Commands',
-            label: t('nav.palette.cmd.projectMemory', {
-              project: activeProject.name,
-            }),
-            iconKind: 'memory',
-            keywords: bi(
-              tEn('nav.palette.cmd.projectMemory', {
-                project: activeProject.name,
-              }),
-              tEn('nav.palette.cmd.projectMemoryKeywords'),
-              t('nav.palette.cmd.projectMemoryKeywords'),
-            ),
-            onSelect: () => ctx.openProjectSettings(activeKey, 'memory'),
-          },
-          {
-            id: 'cmd:project-repos',
-            group: 'Commands',
-            label: t('nav.palette.cmd.projectRepositories', {
-              project: activeProject.name,
-            }),
-            iconKind: 'local',
-            keywords: bi(
-              tEn('nav.palette.cmd.projectRepositories', {
-                project: activeProject.name,
-              }),
-              tEn('nav.palette.cmd.projectRepositoriesKeywords'),
-              t('nav.palette.cmd.projectRepositoriesKeywords'),
-            ),
-            onSelect: () => ctx.openProjectSettings(activeKey, 'repositories'),
-          },
-          {
-            id: 'cmd:project-handoff-main',
-            group: 'Commands',
-            label: t('nav.palette.cmd.handoffMain', {
-              project: activeProject.name,
-            }),
-            iconKind: 'new',
-            keywords: bi(
-              tEn('nav.palette.cmd.handoffMain', {
-                project: activeProject.name,
-              }),
-              tEn('nav.palette.cmd.handoffMainKeywords'),
-              t('nav.palette.cmd.handoffMainKeywords'),
-            ),
-            onSelect: () => ctx.handoffProjectMain(activeKey),
-          },
-          {
-            id: 'cmd:project-toggle-overview',
-            group: 'Commands',
-            label: t('nav.palette.cmd.toggleProjectOverview', {
-              project: activeProject.name,
-            }),
-            iconKind: 'panel',
-            keywords: bi(
-              tEn('nav.palette.cmd.toggleProjectOverview', {
-                project: activeProject.name,
-              }),
-              tEn('nav.palette.cmd.toggleProjectOverviewKeywords'),
-              t('nav.palette.cmd.toggleProjectOverviewKeywords'),
-            ),
-            onSelect: () => {
-              const cur = Boolean(
-                getProjectsStoreSnapshot().overviewOpenByKey[activeKey],
-              )
-              setProjectOverviewOpen(activeKey, !cur)
-            },
-          },
-        ]
+      ? ([
+          [
+            'cmd:project-settings',
+            'nav.palette.cmd.projectSettings',
+            'nav.palette.cmd.projectSettingsKeywords',
+            'settings',
+            () => ctx.openProjectSettings(activeKey, 'general'),
+          ],
+          [
+            'cmd:project-memory',
+            'nav.palette.cmd.projectMemory',
+            'nav.palette.cmd.projectMemoryKeywords',
+            'memory',
+            () => ctx.openProjectSettings(activeKey, 'memory'),
+          ],
+          [
+            'cmd:project-repos',
+            'nav.palette.cmd.projectRepositories',
+            'nav.palette.cmd.projectRepositoriesKeywords',
+            'local',
+            () => ctx.openProjectSettings(activeKey, 'repositories'),
+          ],
+          [
+            'cmd:project-handoff-main',
+            'nav.palette.cmd.handoffMain',
+            'nav.palette.cmd.handoffMainKeywords',
+            'new',
+            () => ctx.handoffProjectMain(activeKey),
+          ],
+          [
+            'cmd:project-toggle-overview',
+            'nav.palette.cmd.toggleProjectOverview',
+            'nav.palette.cmd.toggleProjectOverviewKeywords',
+            'panel',
+            () =>
+              setProjectOverviewOpen(
+                activeKey,
+                !getProjectsStoreSnapshot().overviewOpenByKey[activeKey],
+              ),
+          ],
+        ] as const)
       : []
+
+  const contextualCommands: CommandPaletteItem[] = contextualSpecs.map(
+    ([id, labelKey, kwKey, iconKind, onSelect]) => ({
+      id,
+      group: 'Commands',
+      label: t(labelKey, { project: activeProject!.name }),
+      iconKind,
+      keywords: bi(
+        tEn(labelKey, { project: activeProject!.name }),
+        tEn(kwKey),
+        t(kwKey),
+      ),
+      onSelect,
+    }),
+  )
 
   return { projectItems, threadItems, contextualCommands }
 }

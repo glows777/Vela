@@ -527,33 +527,40 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
     await decisions.locator('[data-decision-p2p="p2p-v3-1"]').waitFor()
     await decisions.locator('[data-decision-waiting-thread="th-1"]').waitFor()
 
-    // Verify default 1280x800 viewport geometry, ResizeObserver auto-pinning (unclipped footer + zero spurious Jump button), and zero horizontal overflow
+    // Verify default 1280x800 viewport geometry, shared <Conversation> auto-pinning (unclipped footer + zero spurious Jump button), and zero horizontal overflow
     await waitUntil(
       () =>
         page.evaluate(() => {
           const stream = document.querySelector<HTMLElement>(
             '[data-project-message-stream="vela-core:channel"]',
           )
+          const scroller = stream?.querySelector<HTMLElement>(
+            '[data-conversation-scroll="true"]',
+          )
           const btn = document.querySelector<HTMLElement>(
             '[data-proposal-start-all="prop-v3-1"]',
           )
-          const jump = document.querySelector(
-            '[data-project-jump-latest="true"]',
+          const jump = stream?.querySelector(
+            '[data-project-jump-latest="true"], button[aria-label*="bottom"], button[aria-label*="latest"], button[aria-label*="底部"]',
           )
-          if (!stream || !btn) return false
-          const streamRect = stream.getBoundingClientRect()
+          if (!stream || !scroller || !btn) return false
+          const streamRect = scroller.getBoundingClientRect()
           const btnRect = btn.getBoundingClientRect()
           return (
-            stream.scrollHeight - stream.scrollTop - stream.clientHeight <= 2 &&
+            stream.querySelector('[data-following="true"]') !== null &&
+            scroller.scrollHeight -
+              scroller.scrollTop -
+              scroller.clientHeight <=
+              2 &&
             btnRect.bottom <= streamRect.bottom + 2 &&
             jump === null
           )
         }),
-      'ProjectMessageStream ResizeObserver pinned to bottom with unclipped Proposal footer and zero Jump overlap',
+      'ProjectMessageStream <Conversation> pinned to bottom with unclipped Proposal footer and zero Jump overlap',
     )
     const overflowCheck = await page.evaluate(() => {
       const main = document.querySelector<HTMLElement>(
-        '[data-project-message-stream="vela-core:channel"]',
+        '[data-project-message-stream="vela-core:channel"] [data-conversation-scroll="true"]',
       )
       const overviewEl = document.querySelector<HTMLElement>(
         '[data-project-overview="true"]',
@@ -1079,26 +1086,29 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
       await drillIdle.locator('[data-project-legacy-history-hint]').count(),
     ).toBe(0)
     await clickModeSwitch('thread:th-idle', 'Session')
-    await page
-      .locator(
-        '[data-project-thread-drilldown="th-idle"][data-thread-drilldown-mode="session"]',
-      )
-      .waitFor()
+    const drillIdleSession = page.locator(
+      '[data-project-thread-drilldown="th-idle"][data-thread-drilldown-mode="session"]',
+    )
+    await drillIdleSession.waitFor()
+    const steerInput = drillIdleSession.locator(
+      '[data-thread-steer-input="th-idle"]',
+    )
+    await steerInput.fill('Preserve session steer draft')
+    await clickModeSwitch('thread:th-idle', 'Messages')
+    await drillIdle.waitFor()
+    await clickModeSwitch('thread:th-idle', 'Session')
+    await drillIdleSession.waitFor()
+    expect(await steerInput.inputValue()).toBe('Preserve session steer draft')
     await clickModeSwitch('thread:th-idle', 'Messages')
     await drillIdle.waitFor()
     await drillIdle.locator('[data-thread-drilldown-back="true"]').click()
     await page.locator('[data-thread-row="th-1"]').click()
     await drill.waitFor()
-    expect(
-      await drill
-        .locator('[data-project-msg-input="thread:th-1"]')
-        .inputValue(),
-    ).toBe('Draft scoped to th-1')
+    const drillInput = drill.locator('[data-project-msg-input="thread:th-1"]')
+    expect(await drillInput.inputValue()).toBe('Draft scoped to th-1')
 
     // Send a thread message in Messages mode
-    await drill
-      .locator('[data-project-msg-input="thread:th-1"]')
-      .fill('Proceed with strict rotation')
+    await drillInput.fill('Proceed with strict rotation')
     await drill.locator('[data-project-msg-send="thread:th-1"]').click()
     await waitUntil(
       async () =>
@@ -1107,9 +1117,7 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
     )
 
     // 9. Open Fullscreen Thread Dialog -> shares reactive draft with mounted Drilldown -> sending clears both -> Session switch
-    await drill
-      .locator('[data-project-msg-input="thread:th-1"]')
-      .fill('Shared draft from drilldown')
+    await drillInput.fill('Shared draft from drilldown')
     await drill.locator('[data-thread-fullscreen-btn="th-1"]').click()
     const fullscreen = page.locator(
       '[data-thread-fullscreen-dialog="th-1"][data-fullscreen-mode="messages"]',
@@ -1152,11 +1160,7 @@ test('Projects v3 Slice 4a Electron E2E: pure Message Log, attached_outputs, [Me
           .count()) === 0,
       'fullscreen closed cleanly',
     )
-    expect(
-      await drill
-        .locator('[data-project-msg-input="thread:th-1"]')
-        .inputValue(),
-    ).toBe('')
+    expect(await drillInput.inputValue()).toBe('')
 
     // 10. Window focus return re-emits setPresenceView for Catch-up Wake
     const beforeFocusCount = await page.evaluate(

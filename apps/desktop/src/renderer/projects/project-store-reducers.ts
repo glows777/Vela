@@ -134,39 +134,30 @@ function upsertThread(
   return next
 }
 
-function upsertProposal(
-  list: readonly ProjectThreadProposal[],
-  proposal: ProjectThreadProposal,
-): ProjectThreadProposal[] {
-  const idx = list.findIndex((item) => item.id === proposal.id)
-  if (proposal.status !== 'pending') {
-    return idx < 0
-      ? list.slice()
-      : list.filter((item) => item.id !== proposal.id)
+function upsertPendingItem<T extends { id: string; status: string }>(
+  list: readonly T[],
+  item: T,
+): T[] {
+  const idx = list.findIndex((entry) => entry.id === item.id)
+  if (item.status !== 'pending') {
+    return idx < 0 ? list.slice() : list.filter((entry) => entry.id !== item.id)
   }
-  if (idx < 0) return [...list, proposal]
+  if (idx < 0) return [...list, item]
   const next = list.slice()
-  next[idx] = proposal
+  next[idx] = item
   return next
 }
 
-function upsertP2PApproval(
-  list: readonly P2PApprovalRequest[],
-  request: P2PApprovalRequest,
-): P2PApprovalRequest[] {
-  const idx = list.findIndex((item) => item.id === request.id)
-  if (request.status !== 'pending') {
-    return idx < 0
-      ? list.slice()
-      : list.filter((item) => item.id !== request.id)
-  }
-  if (idx < 0) return [...list, request]
-  const next = list.slice()
-  next[idx] = request
-  return next
+function patchDetailInMap(
+  detailsByKey: Record<ProjectKey, ProjectDetailState>,
+  key: ProjectKey,
+  updater: (detail: ProjectDetailState) => ProjectDetailState,
+): Record<ProjectKey, ProjectDetailState> {
+  const cur = detailsByKey[key]
+  return cur ? { ...detailsByKey, [key]: updater(cur) } : detailsByKey
 }
 
-function omitKeysMatching<T>(
+export function omitKeysMatching<T>(
   record: Record<string, T>,
   predicate: (key: string) => boolean,
 ): Record<string, T> {
@@ -183,35 +174,39 @@ export function pruneKeysFromState(
   prev: ProjectsStoreState,
   predicate: (key: ProjectKey) => boolean,
 ): ProjectsStoreState {
-  const nextProjects = prev.projects.filter(
-    (p) => !predicate(projectRecordKey(p)),
+  const projects = prev.projects.filter((p) => !predicate(projectRecordKey(p)))
+  const detailsByKey = omitKeysMatching(prev.detailsByKey, predicate)
+  const detailErrorsByKey = omitKeysMatching(prev.detailErrorsByKey, predicate)
+  const overviewOpenByKey = omitKeysMatching(prev.overviewOpenByKey, predicate)
+  const overviewTouchedByKey = omitKeysMatching(
+    prev.overviewTouchedByKey,
+    predicate,
   )
-  const nextDetails = omitKeysMatching(prev.detailsByKey, predicate)
-  const nextDetailErrors = omitKeysMatching(prev.detailErrorsByKey, predicate)
-  const nextOverview = omitKeysMatching(prev.overviewOpenByKey, predicate)
-  const nextTouched = omitKeysMatching(prev.overviewTouchedByKey, predicate)
-  const nextProposals = omitKeysMatching(prev.resolvedProposalsByKey, predicate)
-  const nextP2P = omitKeysMatching(prev.resolvedP2PByKey, predicate)
+  const resolvedProposalsByKey = omitKeysMatching(
+    prev.resolvedProposalsByKey,
+    predicate,
+  )
+  const resolvedP2PByKey = omitKeysMatching(prev.resolvedP2PByKey, predicate)
   if (
-    nextProjects.length === prev.projects.length &&
-    nextDetails === prev.detailsByKey &&
-    nextDetailErrors === prev.detailErrorsByKey &&
-    nextOverview === prev.overviewOpenByKey &&
-    nextTouched === prev.overviewTouchedByKey &&
-    nextProposals === prev.resolvedProposalsByKey &&
-    nextP2P === prev.resolvedP2PByKey
+    projects.length === prev.projects.length &&
+    detailsByKey === prev.detailsByKey &&
+    detailErrorsByKey === prev.detailErrorsByKey &&
+    overviewOpenByKey === prev.overviewOpenByKey &&
+    overviewTouchedByKey === prev.overviewTouchedByKey &&
+    resolvedProposalsByKey === prev.resolvedProposalsByKey &&
+    resolvedP2PByKey === prev.resolvedP2PByKey
   ) {
     return prev
   }
   return {
     ...prev,
-    projects: nextProjects,
-    detailsByKey: nextDetails,
-    detailErrorsByKey: nextDetailErrors,
-    overviewOpenByKey: nextOverview,
-    overviewTouchedByKey: nextTouched,
-    resolvedProposalsByKey: nextProposals,
-    resolvedP2PByKey: nextP2P,
+    projects,
+    detailsByKey,
+    detailErrorsByKey,
+    overviewOpenByKey,
+    overviewTouchedByKey,
+    resolvedProposalsByKey,
+    resolvedP2PByKey,
   }
 }
 
@@ -245,16 +240,14 @@ export function reduceProjectsBridgeEvent(
       const updated = normalizeProjectHost(event.project, hostId)
       const key = projectRecordKey(updated)
       return {
-        update: (prev) => {
-          const cur = prev.detailsByKey[key]
-          return {
-            ...prev,
-            projects: upsertProjectRecord(prev.projects, updated),
-            detailsByKey: cur
-              ? { ...prev.detailsByKey, [key]: { ...cur, project: updated } }
-              : prev.detailsByKey,
-          }
-        },
+        update: (prev) => ({
+          ...prev,
+          projects: upsertProjectRecord(prev.projects, updated),
+          detailsByKey: patchDetailInMap(prev.detailsByKey, key, (cur) => ({
+            ...cur,
+            project: updated,
+          })),
+        }),
       }
     }
     case 'project_deleted': {
@@ -270,29 +263,21 @@ export function reduceProjectsBridgeEvent(
       const key = formatProjectKey(hostId, event.projectSlug)
       return {
         forwardMessageEvent: true,
-        update: (prev) => {
-          const cur = prev.detailsByKey[key]
-          return {
-            ...prev,
-            projects: prev.projects.map((p) =>
-              projectRecordKey(p) === key
-                ? { ...p, mainTerminalAddress: event.terminalAddress }
-                : p,
-            ),
-            detailsByKey: cur
-              ? {
-                  ...prev.detailsByKey,
-                  [key]: {
-                    ...cur,
-                    project: {
-                      ...cur.project,
-                      mainTerminalAddress: event.terminalAddress,
-                    },
-                  },
-                }
-              : prev.detailsByKey,
-          }
-        },
+        update: (prev) => ({
+          ...prev,
+          projects: prev.projects.map((p) =>
+            projectRecordKey(p) === key
+              ? { ...p, mainTerminalAddress: event.terminalAddress }
+              : p,
+          ),
+          detailsByKey: patchDetailInMap(prev.detailsByKey, key, (cur) => ({
+            ...cur,
+            project: {
+              ...cur.project,
+              mainTerminalAddress: event.terminalAddress,
+            },
+          })),
+        }),
         reloadKeys: [key],
       }
     }
@@ -300,25 +285,17 @@ export function reduceProjectsBridgeEvent(
     case 'thread_adopted': {
       const key = formatProjectKey(hostId, event.projectSlug)
       return {
-        update: (prev) => {
-          const cur = prev.detailsByKey[key]
-          return {
-            ...prev,
-            overviewOpenByKey:
-              prev.overviewOpenByKey[key] === true
-                ? prev.overviewOpenByKey
-                : { ...prev.overviewOpenByKey, [key]: true },
-            detailsByKey: cur
-              ? {
-                  ...prev.detailsByKey,
-                  [key]: {
-                    ...cur,
-                    threads: upsertThread(cur.threads, event.thread),
-                  },
-                }
-              : prev.detailsByKey,
-          }
-        },
+        update: (prev) => ({
+          ...prev,
+          overviewOpenByKey:
+            prev.overviewOpenByKey[key] === true
+              ? prev.overviewOpenByKey
+              : { ...prev.overviewOpenByKey, [key]: true },
+          detailsByKey: patchDetailInMap(prev.detailsByKey, key, (cur) => ({
+            ...cur,
+            threads: upsertThread(cur.threads, event.thread),
+          })),
+        }),
       }
     }
     case 'thread_resolved':
@@ -330,18 +307,17 @@ export function reduceProjectsBridgeEvent(
           ? { forwardMessageEvent: true }
           : {}),
         update: (prev) => {
-          const cur = prev.detailsByKey[key]
-          if (!cur) return prev
-          return {
-            ...prev,
-            detailsByKey: {
-              ...prev.detailsByKey,
-              [key]: {
-                ...cur,
-                threads: upsertThread(cur.threads, event.thread),
-              },
-            },
-          }
+          const detailsByKey = patchDetailInMap(
+            prev.detailsByKey,
+            key,
+            (cur) => ({
+              ...cur,
+              threads: upsertThread(cur.threads, event.thread),
+            }),
+          )
+          return detailsByKey === prev.detailsByKey
+            ? prev
+            : { ...prev, detailsByKey }
         },
       }
     }
@@ -350,9 +326,9 @@ export function reduceProjectsBridgeEvent(
       const proposal = event.proposal
       const key = formatProjectKey(hostId, proposal.projectSlug)
       return {
-        update: (prev) => {
-          const cur = prev.detailsByKey[key]
-          const nextResolved =
+        update: (prev) => ({
+          ...prev,
+          resolvedProposalsByKey:
             proposal.status === 'pending'
               ? prev.resolvedProposalsByKey
               : {
@@ -361,30 +337,17 @@ export function reduceProjectsBridgeEvent(
                     ...(prev.resolvedProposalsByKey[key] ?? {}),
                     [proposal.id]: proposal,
                   },
-                }
-          const shouldAutoOpen =
+                },
+          overviewOpenByKey:
             proposal.items.some((item) => item.status === 'started') &&
             !prev.overviewOpenByKey[key]
-          return {
-            ...prev,
-            resolvedProposalsByKey: nextResolved,
-            overviewOpenByKey: shouldAutoOpen
               ? { ...prev.overviewOpenByKey, [key]: true }
               : prev.overviewOpenByKey,
-            detailsByKey: cur
-              ? {
-                  ...prev.detailsByKey,
-                  [key]: {
-                    ...cur,
-                    pendingProposals: upsertProposal(
-                      cur.pendingProposals,
-                      proposal,
-                    ),
-                  },
-                }
-              : prev.detailsByKey,
-          }
-        },
+          detailsByKey: patchDetailInMap(prev.detailsByKey, key, (cur) => ({
+            ...cur,
+            pendingProposals: upsertPendingItem(cur.pendingProposals, proposal),
+          })),
+        }),
       }
     }
     case 'p2p_approval_requested':
@@ -394,74 +357,67 @@ export function reduceProjectsBridgeEvent(
       const toKey = formatProjectKey(hostId, req.toProjectSlug)
       const grant =
         event.type === 'p2p_approval_resolved' ? event.grant : undefined
+      const upsertGrant = (grants: P2PGrant[], nextGrant: P2PGrant) => [
+        ...grants.filter((g) => g.key !== nextGrant.key),
+        nextGrant,
+      ]
       return {
         update: (prev) => {
-          const nextResolved =
-            req.status === 'pending'
-              ? prev.resolvedP2PByKey
-              : {
-                  ...prev.resolvedP2PByKey,
-                  [fromKey]: {
-                    ...(prev.resolvedP2PByKey[fromKey] ?? {}),
-                    [req.id]: req,
-                  },
-                }
-          let nextDetails = prev.detailsByKey
-          const upsertGrant = (grants: P2PGrant[], nextGrant: P2PGrant) => [
-            ...grants.filter((g) => g.key !== nextGrant.key),
-            nextGrant,
-          ]
-          const fromCur = nextDetails[fromKey]
-          if (fromCur) {
-            nextDetails = {
-              ...nextDetails,
-              [fromKey]: {
-                ...fromCur,
-                pendingP2PApprovals: upsertP2PApproval(
-                  fromCur.pendingP2PApprovals,
-                  req,
-                ),
-                ...(grant
-                  ? { p2pGrants: upsertGrant(fromCur.p2pGrants, grant) }
-                  : {}),
-              },
-            }
-          }
-          if (grant && toKey !== fromKey && nextDetails[toKey]) {
-            const toCur = nextDetails[toKey]!
-            nextDetails = {
-              ...nextDetails,
-              [toKey]: {
-                ...toCur,
-                p2pGrants: upsertGrant(toCur.p2pGrants, grant),
-              },
-            }
+          let detailsByKey = patchDetailInMap(
+            prev.detailsByKey,
+            fromKey,
+            (cur) => ({
+              ...cur,
+              pendingP2PApprovals: upsertPendingItem(
+                cur.pendingP2PApprovals,
+                req,
+              ),
+              ...(grant
+                ? { p2pGrants: upsertGrant(cur.p2pGrants, grant) }
+                : {}),
+            }),
+          )
+          if (grant && toKey !== fromKey) {
+            detailsByKey = patchDetailInMap(detailsByKey, toKey, (cur) => ({
+              ...cur,
+              p2pGrants: upsertGrant(cur.p2pGrants, grant),
+            }))
           }
           return {
             ...prev,
-            resolvedP2PByKey: nextResolved,
-            detailsByKey: nextDetails,
+            resolvedP2PByKey:
+              req.status === 'pending'
+                ? prev.resolvedP2PByKey
+                : {
+                    ...prev.resolvedP2PByKey,
+                    [fromKey]: {
+                      ...(prev.resolvedP2PByKey[fromKey] ?? {}),
+                      [req.id]: req,
+                    },
+                  },
+            detailsByKey,
           }
         },
       }
     }
     case 'thread_todo_updated': {
       const key = formatProjectKey(hostId, event.projectSlug)
-      const { threadId, todo } = event
       return {
         update: (prev) => {
-          const cur = prev.detailsByKey[key]
-          if (!cur) return prev
-          return {
-            ...prev,
-            detailsByKey: {
-              ...prev.detailsByKey,
-              [key]: {
-                ...cur,
-                todosByThreadId: { ...cur.todosByThreadId, [threadId]: todo },
+          const detailsByKey = patchDetailInMap(
+            prev.detailsByKey,
+            key,
+            (cur) => ({
+              ...cur,
+              todosByThreadId: {
+                ...cur.todosByThreadId,
+                [event.threadId]: event.todo,
               },
-            },
-          }
+            }),
+          )
+          return detailsByKey === prev.detailsByKey
+            ? prev
+            : { ...prev, detailsByKey }
         },
       }
     }
@@ -495,21 +451,35 @@ export function resolveEffectiveThreadStatus(
   thread: ProjectThreadRef,
   liveTerminal?: HerdrTerminal,
 ): ProjectThreadStatus {
-  if (thread.status === 'done') return 'done'
-  if (!liveTerminal) return thread.status
-  if (liveTerminal.state === 'live') {
-    const s = liveTerminal.status?.state
-    if (s === 'blocked' || s === 'error') return 'waiting_human'
-    if (s === 'working') return 'working'
-    if (s === 'done' || s === 'idle') {
-      return thread.status === 'waiting_human'
-        ? 'ready_for_review'
-        : thread.status === 'working' && liveTerminal.turn > 0
-          ? 'ready_for_review'
-          : thread.status
-    }
+  if (thread.status === 'done' || liveTerminal?.state !== 'live') {
+    return thread.status
+  }
+  const s = liveTerminal.status?.state
+  if (s === 'blocked' || s === 'error') return 'waiting_human'
+  if (s === 'working') return 'working'
+  if (s === 'done' || s === 'idle') {
+    return thread.status === 'waiting_human' ||
+      (thread.status === 'working' && liveTerminal.turn > 0)
+      ? 'ready_for_review'
+      : thread.status
   }
   return thread.status
+}
+
+function resolveUnlistedLiveMain(
+  threads: readonly ProjectThreadRef[],
+  byAddr: ReadonlyMap<string, HerdrTerminal> | null,
+  mainTerminalAddress?: string | null,
+): HerdrTerminal | null {
+  if (
+    !mainTerminalAddress ||
+    !byAddr ||
+    threads.some((t) => t.terminalAddress === mainTerminalAddress)
+  ) {
+    return null
+  }
+  const term = byAddr.get(mainTerminalAddress)
+  return term?.state === 'live' ? term : null
 }
 
 export function computeProjectThreadCounts(
@@ -535,18 +505,10 @@ export function computeProjectThreadCounts(
     else if (status === 'ready_for_review') ready += 1
     else done += 1
   }
-  if (
-    mainTerminalAddress &&
-    byAddr &&
-    !threads.some((t) => t.terminalAddress === mainTerminalAddress)
-  ) {
-    const mainTerm = byAddr.get(mainTerminalAddress)
-    if (mainTerm?.state === 'live') {
-      const s = mainTerm.status?.state
-      if (s === 'blocked' || s === 'error') waiting += 1
-      else if (s === 'working') working += 1
-    }
-  }
+  const mainTerm = resolveUnlistedLiveMain(threads, byAddr, mainTerminalAddress)
+  const mainState = mainTerm?.status?.state
+  if (mainState === 'blocked' || mainState === 'error') waiting += 1
+  else if (mainState === 'working') working += 1
   return { waiting, working, ready, done }
 }
 
@@ -562,11 +524,7 @@ export type ProjectHerdrStatusContext = Pick<
 
 const PROJECT_STATUS_MARK_RANK: Readonly<
   Record<ProjectSidebarStatusMark, number>
-> = {
-  thinking: 1,
-  working: 2,
-  blocked: 3,
-}
+> = { thinking: 1, working: 2, blocked: 3 }
 
 export function mergeProjectStatusMark(
   a: ProjectSidebarStatusMark | null,
@@ -577,12 +535,6 @@ export function mergeProjectStatusMark(
   return PROJECT_STATUS_MARK_RANK[b] > PROJECT_STATUS_MARK_RANK[a] ? b : a
 }
 
-/**
- * Resolves a single Project thread's Pack A status mark using the shared
- * `statusMarkOf` classifier from `terminal-classify.ts`. Intentionally omits
- * `'done'` because Projects `Messages` mode does not bump `herdr.seen` and
- * silent background wakes increment `terminal.turn`.
- */
 export function resolveThreadStatusMark(
   thread: ProjectThreadRef,
   liveTerminal?: HerdrTerminal,
@@ -594,9 +546,7 @@ export function resolveThreadStatusMark(
       liveTerminal,
       terminalProjectionContext(liveTerminal, herdrContext),
     )
-    if (raw === 'blocked' || raw === 'working' || raw === 'thinking') {
-      return raw
-    }
+    if (raw === 'blocked' || raw === 'working' || raw === 'thinking') return raw
     const effective = resolveEffectiveThreadStatus(thread, liveTerminal)
     if (effective === 'waiting_human') return 'blocked'
     if (effective === 'working') return 'thinking'
@@ -607,11 +557,6 @@ export function resolveThreadStatusMark(
   return null
 }
 
-/**
- * Aggregates a Project's sidebar Pack A status mark across its Main Coordinator,
- * active Threads, and pending cross-project P2P approvals using strict priority:
- * `blocked > working > thinking > null` (idle).
- */
 export function resolveProjectSidebarStatusMark(
   threads: readonly ProjectThreadRef[],
   herdrTerminals?: readonly HerdrTerminal[],
@@ -625,28 +570,24 @@ export function resolveProjectSidebarStatusMark(
     : null
   let best: ProjectSidebarStatusMark | null = null
   for (const thread of threads) {
-    const mark = resolveThreadStatusMark(
-      thread,
-      byAddr?.get(thread.terminalAddress),
-      herdrContext,
+    best = mergeProjectStatusMark(
+      best,
+      resolveThreadStatusMark(
+        thread,
+        byAddr?.get(thread.terminalAddress),
+        herdrContext,
+      ),
     )
-    best = mergeProjectStatusMark(best, mark)
     if (best === 'blocked') return 'blocked'
   }
-  if (
-    mainTerminalAddress &&
-    byAddr &&
-    !threads.some((t) => t.terminalAddress === mainTerminalAddress)
-  ) {
-    const mainTerm = byAddr.get(mainTerminalAddress)
-    if (mainTerm?.state === 'live') {
-      const raw = statusMarkOf(
-        mainTerm,
-        terminalProjectionContext(mainTerm, herdrContext),
-      )
-      if (raw === 'blocked' || raw === 'working' || raw === 'thinking') {
-        best = mergeProjectStatusMark(best, raw)
-      }
+  const mainTerm = resolveUnlistedLiveMain(threads, byAddr, mainTerminalAddress)
+  if (mainTerm) {
+    const raw = statusMarkOf(
+      mainTerm,
+      terminalProjectionContext(mainTerm, herdrContext),
+    )
+    if (raw === 'blocked' || raw === 'working' || raw === 'thinking') {
+      best = mergeProjectStatusMark(best, raw)
     }
   }
   return best

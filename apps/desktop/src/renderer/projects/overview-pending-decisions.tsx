@@ -22,6 +22,7 @@ import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { StatusMark } from '../ui/status-mark.tsx'
+import { ProjectErrorAlert } from './project-dialog-footer.tsx'
 import { projectStyles as styles } from './project-styles.ts'
 
 export type WaitingThreadDecisionItem = {
@@ -112,14 +113,10 @@ export function OverviewPendingDecisions({
 
       <Collapsible open={!collapsed}>
         <div className="flex flex-col gap-2 pt-1">
-          {actionError ? (
-            <p
-              className="m-0 px-2.5 py-1.5 rounded-[8px] border border-need-ring bg-need-soft text-[11.5px] text-accent-ink"
-              role="alert"
-            >
-              {actionError}
-            </p>
-          ) : null}
+          <ProjectErrorAlert
+            message={actionError}
+            className="px-2.5 py-1.5 rounded-[8px] text-[11.5px]"
+          />
 
           {activeProposals.map((proposal) => {
             const visibleItems = proposal.items.filter(
@@ -273,45 +270,40 @@ export function OverviewPendingDecisions({
                 </p>
                 {onResolveP2P ? (
                   <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
-                    <button
-                      type="button"
-                      className={styles.decisionSmallBtn}
-                      disabled={busyKey !== null}
-                      data-decision-p2p-action="allow_once"
-                      onClick={() =>
-                        void runAction(`p2p:${req.id}:once`, () =>
-                          onResolveP2P(req.id, 'allow_once'),
-                        )
-                      }
-                    >
-                      {t('projects.p2p.allowOnce')}
-                    </button>
-                    <button
-                      type="button"
-                      className={styles.decisionSmallPrimary}
-                      disabled={busyKey !== null}
-                      data-decision-p2p-action="always_allow"
-                      onClick={() =>
-                        void runAction(`p2p:${req.id}:always`, () =>
-                          onResolveP2P(req.id, 'always_allow'),
-                        )
-                      }
-                    >
-                      {t('projects.p2p.alwaysAllow')}
-                    </button>
-                    <button
-                      type="button"
-                      className={styles.decisionSmallDanger}
-                      disabled={busyKey !== null}
-                      data-decision-p2p-action="deny"
-                      onClick={() =>
-                        void runAction(`p2p:${req.id}:deny`, () =>
-                          onResolveP2P(req.id, 'deny'),
-                        )
-                      }
-                    >
-                      {t('projects.p2p.deny')}
-                    </button>
+                    {(
+                      [
+                        [
+                          'allow_once',
+                          styles.decisionSmallBtn,
+                          'projects.p2p.allowOnce',
+                        ],
+                        [
+                          'always_allow',
+                          styles.decisionSmallPrimary,
+                          'projects.p2p.alwaysAllow',
+                        ],
+                        [
+                          'deny',
+                          styles.decisionSmallDanger,
+                          'projects.p2p.deny',
+                        ],
+                      ] as const
+                    ).map(([decision, cls, labelKey]) => (
+                      <button
+                        key={decision}
+                        type="button"
+                        className={cls}
+                        disabled={busyKey !== null}
+                        data-decision-p2p-action={decision}
+                        onClick={() =>
+                          void runAction(`p2p:${req.id}:${decision}`, () =>
+                            onResolveP2P(req.id, decision),
+                          )
+                        }
+                      >
+                        {t(labelKey)}
+                      </button>
+                    ))}
                   </div>
                 ) : null}
               </div>

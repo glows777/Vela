@@ -1,9 +1,6 @@
 /**
  * Typed host-aware RPC wrappers for Projects resources:
- * Library (`listTree`, `upload`, `createFolder`, `linkFolder`, `readFile`,
- * `removeEntry`), Routines (`list`, `upsert`, `delete`, `runNow`),
- * Instructions (`read`, `write`), Memory (`list`, `read`, `save`, `quickAdd`,
- * `delete`, `lint`), and P2P grant revocation.
+ * Library, Routines, Instructions, Memory, and P2P grant revocation.
  */
 
 import type {
@@ -26,20 +23,14 @@ import type {
   ProjectRoutineTarget,
   ProjectRoutineTrigger,
 } from '../../shared/projects.ts'
-import type { ProjectsBridge } from '../../shared/projects-bridge.ts'
 import type { ProjectKey } from '../../shared/remote-hosts.ts'
 import {
   getProjectsBridge,
   loadProjectDetail,
+  requireProjectRpc,
   splitProjectKey,
   syncProjectLibraryScope,
 } from './projects-store.ts'
-
-function requireProjectsBridge(): ProjectsBridge {
-  const bridge = getProjectsBridge()
-  if (!bridge) throw new Error('Projects runtime is unavailable.')
-  return bridge
-}
 
 export function formatLibraryBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return '—'
@@ -71,10 +62,32 @@ export function formatRoutineTriggerSummary(
       ? `${trigger.expression} (${trigger.timezone})`
       : trigger.expression
   }
-  const bits = [`Webhook`, trigger.event]
+  const bits = ['Webhook', trigger.event]
   if (trigger.repo) bits.push(trigger.repo)
   if (trigger.filter) bits.push(trigger.filter)
   return bits.join(' · ')
+}
+
+function callMemory(
+  action: 'list' | 'read' | 'save' | 'quickAdd' | 'delete' | 'lint',
+  layer: ProjectMemoryLayer,
+  projectKey: ProjectKey | undefined,
+  extra: Record<string, unknown> = {},
+) {
+  const bridge = getProjectsBridge()
+  if (!bridge) throw new Error('Projects runtime is unavailable.')
+  const parsed = projectKey ? splitProjectKey(projectKey) : null
+  return bridge.memory({
+    action,
+    layer,
+    ...(parsed
+      ? {
+          projectSlug: parsed.projectSlug,
+          ...(parsed.hostId ? { hostId: parsed.hostId } : {}),
+        }
+      : {}),
+    ...extra,
+  } as Parameters<typeof bridge.memory>[0])
 }
 
 // ---------------------------------------------------------------------------
@@ -89,16 +102,12 @@ export async function listProjectLibraryTree(
     sortDir?: LibrarySortDirection
   },
 ): Promise<LibraryTreeResult> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug } = splitProjectKey(projectKey)
+  const { bridge, target } = requireProjectRpc(projectKey)
   const tree = (await bridge.library({
     action: 'listTree',
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
+    ...target,
     ...options,
   })) as LibraryTreeResult
-  // Filtered trees prune linked folders with no matching children; only sync
-  // authoritative linked-folder scope from unfiltered trees.
   if (!options?.type || options.type === 'all') {
     syncProjectLibraryScope(projectKey, tree)
   }
@@ -121,8 +130,7 @@ export async function uploadProjectLibraryFile(
         overwrite?: boolean
       },
 ): Promise<LibraryNode> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug, isRemote } = splitProjectKey(projectKey)
+  const { bridge, isRemote, target } = requireProjectRpc(projectKey)
   if (isRemote && 'sourcePath' in input) {
     throw new Error(
       'Uploading by local filesystem path is not allowed for remote host projects; use inline content upload.',
@@ -130,8 +138,7 @@ export async function uploadProjectLibraryFile(
   }
   return (await bridge.library({
     action: 'upload',
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
+    ...target,
     ...input,
   })) as LibraryNode
 }
@@ -140,12 +147,10 @@ export async function createProjectLibraryFolder(
   projectKey: ProjectKey,
   relativePath: string,
 ): Promise<LibraryNode> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug } = splitProjectKey(projectKey)
+  const { bridge, target } = requireProjectRpc(projectKey)
   return (await bridge.library({
     action: 'createFolder',
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
+    ...target,
     relativePath,
   })) as LibraryNode
 }
@@ -155,8 +160,7 @@ export async function linkProjectLibraryFolder(
   hostPath: string,
   name?: string,
 ): Promise<LibraryLinkedFolder> {
-  const bridge = requireProjectsBridge()
-  const { projectSlug, isRemote } = splitProjectKey(projectKey)
+  const { bridge, projectSlug, isRemote } = requireProjectRpc(projectKey)
   if (isRemote) {
     throw new Error(
       'Linking local folders is only available for local projects.',
@@ -177,12 +181,10 @@ export async function readProjectLibraryFile(
   targetPath: string,
   options?: { offset?: number; maxBytes?: number; linkedFolderId?: string },
 ): Promise<LibraryReadFileResult> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug } = splitProjectKey(projectKey)
+  const { bridge, target } = requireProjectRpc(projectKey)
   return (await bridge.library({
     action: 'readFile',
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
+    ...target,
     targetPath,
     ...options,
   })) as LibraryReadFileResult
@@ -192,12 +194,10 @@ export async function removeProjectLibraryEntry(
   projectKey: ProjectKey,
   targetPath: string,
 ): Promise<boolean> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug } = splitProjectKey(projectKey)
+  const { bridge, target } = requireProjectRpc(projectKey)
   const res = (await bridge.library({
     action: 'removeEntry',
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
+    ...target,
     targetPath,
   })) as { removed?: boolean } | undefined
   if (
@@ -217,12 +217,10 @@ export async function listProjectRoutines(projectKey: ProjectKey): Promise<{
   routines: ProjectRoutine[]
   recentRuns: ProjectRoutineRunRecord[]
 }> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug } = splitProjectKey(projectKey)
+  const { bridge, target } = requireProjectRpc(projectKey)
   const raw = await bridge.routines({
     action: 'list',
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
+    ...target,
     includeRecentRuns: true,
   })
   if (Array.isArray(raw)) {
@@ -250,12 +248,10 @@ export async function upsertProjectRoutine(
     target?: ProjectRoutineTarget
   },
 ): Promise<ProjectRoutine> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug } = splitProjectKey(projectKey)
+  const { bridge, target } = requireProjectRpc(projectKey)
   return (await bridge.routines({
     action: 'upsert',
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
+    ...target,
     routine,
   })) as ProjectRoutine
 }
@@ -280,12 +276,10 @@ export async function deleteProjectRoutine(
   projectKey: ProjectKey,
   routineId: string,
 ): Promise<boolean> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug } = splitProjectKey(projectKey)
+  const { bridge, target } = requireProjectRpc(projectKey)
   const res = (await bridge.routines({
     action: 'delete',
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
+    ...target,
     routineId,
   })) as { deleted?: boolean } | undefined
   return res?.deleted === true
@@ -295,12 +289,10 @@ export async function runProjectRoutineNow(
   projectKey: ProjectKey,
   routineId: string,
 ): Promise<ProjectRoutineRunRecord> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug } = splitProjectKey(projectKey)
+  const { bridge, target } = requireProjectRpc(projectKey)
   return (await bridge.routines({
     action: 'runNow',
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
+    ...target,
     routineId,
   })) as ProjectRoutineRunRecord
 }
@@ -312,13 +304,10 @@ export async function runProjectRoutineNow(
 export async function readProjectInstructions(
   projectKey: ProjectKey,
 ): Promise<string> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug } = splitProjectKey(projectKey)
-  const res = (await bridge.instructions({
-    action: 'read',
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
-  })) as { content?: string } | undefined
+  const { bridge, target } = requireProjectRpc(projectKey)
+  const res = (await bridge.instructions({ action: 'read', ...target })) as
+    | { content?: string }
+    | undefined
   return typeof res?.content === 'string' ? res.content : ''
 }
 
@@ -326,24 +315,9 @@ export async function writeProjectInstructions(
   projectKey: ProjectKey,
   content: string,
 ): Promise<void> {
-  const bridge = requireProjectsBridge()
-  const { hostId, projectSlug, key } = splitProjectKey(projectKey)
-  await bridge.instructions({
-    action: 'write',
-    projectSlug,
-    ...(hostId ? { hostId } : {}),
-    content,
-  })
+  const { bridge, key, target } = requireProjectRpc(projectKey)
+  await bridge.instructions({ action: 'write', ...target, content })
   await loadProjectDetail(key)
-}
-
-function resolveMemoryTarget(projectKey?: ProjectKey): {
-  hostId?: string
-  projectSlug?: string
-} {
-  if (!projectKey) return {}
-  const { hostId, projectSlug } = splitProjectKey(projectKey)
-  return { projectSlug, ...(hostId ? { hostId } : {}) }
 }
 
 export async function listProjectMemoryFiles(options: {
@@ -351,16 +325,14 @@ export async function listProjectMemoryFiles(options: {
   projectSlug?: ProjectKey
   includeAccount?: boolean
 }): Promise<ProjectMemoryFileSummary[]> {
-  const bridge = requireProjectsBridge()
-  const target = resolveMemoryTarget(options.projectSlug)
-  const res = await bridge.memory({
-    action: 'list',
-    layer: options.layer,
-    ...target,
-    ...(options.includeAccount !== undefined
+  const res = await callMemory(
+    'list',
+    options.layer,
+    options.projectSlug,
+    options.includeAccount !== undefined
       ? { includeAccount: options.includeAccount }
-      : {}),
-  })
+      : {},
+  )
   return Array.isArray(res) ? (res as ProjectMemoryFileSummary[]) : []
 }
 
@@ -369,12 +341,7 @@ export async function readProjectMemoryFile(options: {
   projectSlug?: ProjectKey
   filename: string
 }): Promise<ProjectMemoryFileDetail | null> {
-  const bridge = requireProjectsBridge()
-  const target = resolveMemoryTarget(options.projectSlug)
-  const res = await bridge.memory({
-    action: 'read',
-    layer: options.layer,
-    ...target,
+  const res = await callMemory('read', options.layer, options.projectSlug, {
     filename: options.filename,
   })
   return (res as ProjectMemoryFileDetail | null) ?? null
@@ -389,18 +356,13 @@ export async function saveProjectMemoryEntry(options: {
   content: string
   filename?: string
 }): Promise<ProjectMemoryEntry> {
-  const bridge = requireProjectsBridge()
-  const target = resolveMemoryTarget(options.projectSlug)
-  return (await bridge.memory({
-    action: 'save',
-    layer: options.layer,
-    ...target,
+  return (await callMemory('save', options.layer, options.projectSlug, {
     name: options.name,
+    type: options.type,
+    content: options.content,
     ...(options.description !== undefined
       ? { description: options.description }
       : {}),
-    type: options.type,
-    content: options.content,
     ...(options.filename ? { filename: options.filename } : {}),
   })) as ProjectMemoryEntry
 }
@@ -411,12 +373,7 @@ export async function quickAddProjectMemoryNote(options: {
   text: string
   type?: ProjectMemoryType
 }): Promise<ProjectMemoryEntry> {
-  const bridge = requireProjectsBridge()
-  const target = resolveMemoryTarget(options.projectSlug)
-  return (await bridge.memory({
-    action: 'quickAdd',
-    layer: options.layer,
-    ...target,
+  return (await callMemory('quickAdd', options.layer, options.projectSlug, {
     text: options.text,
     ...(options.type ? { type: options.type } : {}),
   })) as ProjectMemoryEntry
@@ -427,12 +384,7 @@ export async function deleteProjectMemoryEntry(options: {
   projectSlug?: ProjectKey
   filename: string
 }): Promise<boolean> {
-  const bridge = requireProjectsBridge()
-  const target = resolveMemoryTarget(options.projectSlug)
-  const res = (await bridge.memory({
-    action: 'delete',
-    layer: options.layer,
-    ...target,
+  const res = (await callMemory('delete', options.layer, options.projectSlug, {
     filename: options.filename,
   })) as { deleted?: boolean } | undefined
   return res?.deleted === true
@@ -443,16 +395,14 @@ export async function lintProjectMemory(options: {
   projectSlug?: ProjectKey
   includeAccount?: boolean
 }): Promise<ProjectMemoryLintReport[]> {
-  const bridge = requireProjectsBridge()
-  const target = resolveMemoryTarget(options.projectSlug)
-  const res = await bridge.memory({
-    action: 'lint',
-    layer: options.layer,
-    ...target,
-    ...(options.includeAccount !== undefined
+  const res = await callMemory(
+    'lint',
+    options.layer,
+    options.projectSlug,
+    options.includeAccount !== undefined
       ? { includeAccount: options.includeAccount }
-      : {}),
-  })
+      : {},
+  )
   return Array.isArray(res) ? (res as ProjectMemoryLintReport[]) : []
 }
 
@@ -460,15 +410,14 @@ export async function revokeProjectP2PGrant(
   projectKeyA: ProjectKey,
   projectKeyB: ProjectKey,
 ): Promise<boolean> {
-  const bridge = requireProjectsBridge()
-  const a = splitProjectKey(projectKeyA)
+  const a = requireProjectRpc(projectKeyA)
   const b = splitProjectKey(projectKeyB)
   if ((a.hostId ?? undefined) !== (b.hostId ?? undefined)) {
     throw new Error(
       'Cross-host P2P grant revocation is not supported: both projects must belong to the same host.',
     )
   }
-  const res = (await bridge.message({
+  const res = (await a.bridge.message({
     action: 'revokeGrant',
     projectSlugA: a.projectSlug,
     projectSlugB: b.projectSlug,

@@ -1,21 +1,19 @@
 /**
  * Cross-project 3-button P2P approval card (`Allow once` / `Always allow` / `Deny`)
- * rendered inside Main Coordinator conversations from H1 `p2p_approval_card`
- * segments or live `p2p_approval_requested` store events.
+ * rendered inside Main Coordinator conversations.
  */
 
 import { CheckCircle2 } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
-import { useState } from 'react'
 import type {
   P2PApprovalDecision,
   P2PApprovalRequest,
 } from '../../shared/projects.ts'
 import { useLiveMotionScope } from '../components/live-motion-context.ts'
-import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { velaFadeSlide } from '../ui/motion.ts'
+import { useProjectDialogAsync } from './project-dialog-footer.tsx'
 import { projectStyles as styles } from './project-styles.ts'
 
 export function P2PApprovalCard({
@@ -39,25 +37,10 @@ export function P2PApprovalCard({
   const liveMotion = useLiveMotionScope()
   const animateEnter =
     !reduced && liveMotion.claimToolEnter(`p2p:${request.id}`)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
+  const action = useProjectDialogAsync()
   const settled = request.status !== 'pending'
   const sourceLabel = fromName || request.fromProjectSlug
   const targetLabel = toName || request.toProjectSlug
-
-  const decide = async (decision: P2PApprovalDecision) => {
-    if (busy || settled) return
-    setBusy(true)
-    setError(null)
-    try {
-      await onResolve(request.id, decision)
-    } catch (cause) {
-      setError(errorMessage(cause))
-    } finally {
-      setBusy(false)
-    }
-  }
 
   return (
     <motion.section
@@ -91,58 +74,49 @@ export function P2PApprovalCard({
 
       <div className={styles.p2pPreview}>{request.body}</div>
 
-      {error ? (
+      {action.error ? (
         <p className="m-0 text-[12px] text-accent-ink" role="alert">
-          {error}
+          {action.error}
         </p>
       ) : null}
 
       {!settled ? (
         <div className={styles.p2pActions}>
-          <button
-            type="button"
-            className={styles.btnOutline}
-            disabled={busy}
-            data-p2p-decision="allow_once"
-            onClick={() => void decide('allow_once')}
-          >
-            {t('projects.p2p.allowOnce')}
-          </button>
-          <button
-            type="button"
-            className={styles.btnPrimary}
-            disabled={busy}
-            data-p2p-decision="always_allow"
-            onClick={() => void decide('always_allow')}
-          >
-            {t('projects.p2p.alwaysAllow')}
-          </button>
-          <button
-            type="button"
-            className={styles.btnGhostDanger}
-            disabled={busy}
-            data-p2p-decision="deny"
-            onClick={() => void decide('deny')}
-          >
-            {t('projects.p2p.deny')}
-          </button>
+          {(
+            [
+              ['allow_once', styles.btnOutline, 'projects.p2p.allowOnce'],
+              ['always_allow', styles.btnPrimary, 'projects.p2p.alwaysAllow'],
+              ['deny', styles.btnGhostDanger, 'projects.p2p.deny'],
+            ] as const
+          ).map(([decision, cls, labelKey]) => (
+            <button
+              key={decision}
+              type="button"
+              className={cls}
+              disabled={action.pending}
+              data-p2p-decision={decision}
+              onClick={() =>
+                void action.run(() => onResolve(request.id, decision))
+              }
+            >
+              {t(labelKey)}
+            </button>
+          ))}
           <span className={styles.p2pHint}>
             {t('projects.p2p.alwaysAllowHint')}
           </span>
         </div>
-      ) : request.status === 'allowed_once' ? (
-        <div className={styles.proposalDoneNote}>
-          <CheckCircle2 size={14} aria-hidden="true" />
-          <span>{t('projects.p2p.settledOnce', { target: targetLabel })}</span>
-        </div>
-      ) : request.status === 'always_allowed' ? (
+      ) : request.status === 'allowed_once' ||
+        request.status === 'always_allowed' ? (
         <div className={styles.proposalDoneNote}>
           <CheckCircle2 size={14} aria-hidden="true" />
           <span>
-            {t('projects.p2p.settledAlways', {
-              from: sourceLabel,
-              to: targetLabel,
-            })}
+            {request.status === 'allowed_once'
+              ? t('projects.p2p.settledOnce', { target: targetLabel })
+              : t('projects.p2p.settledAlways', {
+                  from: sourceLabel,
+                  to: targetLabel,
+                })}
           </span>
         </div>
       ) : (
