@@ -39,6 +39,8 @@ export type WorkspaceGitStatus = {
   truncated?: boolean
   /** Total dirty entries discovered before capping `files` (lower bound when Git status stdout truncated). */
   totalFiles?: number
+  /** Repository-wide staged file count (or lower bound >= 1 when status stdout truncated with staged changes). */
+  stagedCount?: number
   error?: string
 }
 

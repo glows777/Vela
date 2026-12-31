@@ -5,6 +5,7 @@
  */
 
 import type {
+  WorkspaceChangedFile,
   WorkspaceCommitDetail,
   WorkspaceCommitFile,
   WorkspaceCommitLog,
@@ -149,9 +150,39 @@ export async function readWorkspaceGitStatus(
     Math.trunc(options?.maxFiles ?? MAX_STATUS_FILES),
   )
   const totalFiles = parsed.files.length
+  const parsedStagedFiles = parsed.files.filter((file) => file.staged)
+  let stagedCount: number | undefined = parsedStagedFiles.length
+  if (statusRes.truncated) {
+    if (stagedStats.size > 0) {
+      stagedCount = Math.max(stagedCount, stagedStats.size)
+    } else if (stagedCount === 0) {
+      // Status stdout hit the cap before reaching staged entries; probe the index read-only (0 stdout bytes).
+      const cachedCheck = await execGit(
+        resolved,
+        [...GIT_READ_PREFIX, 'diff', '--cached', '--quiet'],
+        { cwd: repoRoot },
+      )
+      if (cachedCheck.code === 1) {
+        stagedCount = 1
+      } else if (cachedCheck.code !== 0) {
+        stagedCount = undefined
+      }
+    }
+  }
   const wasTruncated = statusRes.truncated || totalFiles > maxFiles
-  const files =
-    totalFiles > maxFiles ? parsed.files.slice(0, maxFiles) : parsed.files
+  let files: WorkspaceChangedFile[]
+  if (totalFiles > maxFiles) {
+    // Keep staged entries ahead of unstaged overflow so users retain visibility of staged work.
+    const stagedPrefix = parsedStagedFiles.slice(0, maxFiles)
+    const remaining = maxFiles - stagedPrefix.length
+    const unstagedPrefix =
+      remaining > 0
+        ? parsed.files.filter((file) => !file.staged).slice(0, remaining)
+        : []
+    files = [...stagedPrefix, ...unstagedPrefix]
+  } else {
+    files = parsed.files
+  }
 
   const untrackedFiles = files.filter((file) => file.status === '?')
   const maxUntracked = resolved.isRemote
@@ -188,6 +219,7 @@ export async function readWorkspaceGitStatus(
     files,
     totalAdditions,
     totalDeletions,
+    ...(stagedCount !== undefined ? { stagedCount } : {}),
     ...(wasTruncated ? { truncated: true, totalFiles } : {}),
   }
 }
