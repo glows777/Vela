@@ -49,7 +49,6 @@ export const FILE_WEIGHTS: Readonly<Record<string, number>> = {
   'test/e2e/lark-approval-restart.test.ts': 7_500,
   'apps/desktop/test/artifacts-pan-zoom-ui.test.ts': 7_500,
   'test/e2e/tools.test.ts': 7_000,
-  'packages/vela/test/unit/s5b-lark-acceptance-fixes.test.ts': 7_000,
   'apps/desktop/test/intelligent-ui-e2e.test.ts': 6_500,
   'apps/desktop/test/herdr-queue-ui.test.ts': 6_500,
   'test/e2e/hook-note-restart.test.ts': 6_000,
