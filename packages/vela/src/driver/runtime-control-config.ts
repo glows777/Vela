@@ -64,9 +64,6 @@ export function createConfigControl(deps: ConfigControlDeps) {
         ...('enabledModels' in next
           ? { enabledModels: next.enabledModels }
           : {}),
-        ...('githubRepositories' in next
-          ? { githubRepositories: next.githubRepositories }
-          : {}),
         ...('dreamEnabled' in next ? { dreamEnabled: next.dreamEnabled } : {}),
         ...('autoCompaction' in next
           ? { autoCompaction: next.autoCompaction }

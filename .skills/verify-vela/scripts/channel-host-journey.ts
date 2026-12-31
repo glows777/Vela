@@ -83,13 +83,14 @@ try {
   )
   const allSessions = await runtime.sessions.list()
   const topicSession = allSessions.find((s) => s.kind === 'topic')!
-  const receipt = await runtime.channels.submit('lark', {
-    chatId: 'oc_group',
-    sessionId: topicSession.id,
-    author: { id: 'ou_alice', name: 'Alice' },
-    text: 'Continue the topic',
-  })
-  assert.equal(receipt.sessionId, topicSession.id)
+  network.deliver(
+    larkEvent({
+      message_id: 'owned-followup',
+      root_id: 'owned-root',
+      thread_id: 'thread_owned-root',
+      content: JSON.stringify({ text: '@_user_1 Continue the topic' }),
+    }),
+  )
   await until(
     () =>
       network.sent.some((m) => m.text.includes('Which color?')) ||

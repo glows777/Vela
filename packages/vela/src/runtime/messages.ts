@@ -1,10 +1,11 @@
 import { activeBranch } from '../db/active-branch.ts'
 import type { VelaDatabase } from '../db/index.ts'
 import {
+  extractContentText,
   legacyWorktreeDisplay,
+  type ModelMessage,
   publicTurnDetails,
-} from '../shared/managed-worktree-message.ts'
-import { extractContentText, type ModelMessage } from '../shared/messages.ts'
+} from '../shared/messages.ts'
 
 /** Receipt for the outbound delivery an assistant message became on its channel. */
 export interface RuntimeMessageDelivery {

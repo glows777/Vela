@@ -240,38 +240,6 @@ test('R2 #5,#6,#7,#11,#12,#13,#14,#16,#17: passive/topic steer, retries, late to
     process.env.TZ = prevTz
   }
 
-  // #17: Host post author persists across adapter unregister & fresh adapter registration
-  const posted = await rt.channels.submit('lark', {
-    chatId: 'oc_chat_a',
-    sessionId: proj.hubSessionId!,
-    author: { id: 'liam', name: 'Liam' },
-    text: 'Check staging deploy',
-  })
-  expect(posted.outcome).toBe('posted')
-  fake.searchResults.push({
-    message_id: posted.messageId!,
-    create_time: String(Date.now()),
-    msg_type: 'text',
-    body: { content: JSON.stringify({ text: 'Liam: Check staging deploy' }) },
-    sender: { id: 'ou_bot', sender_type: 'app' },
-  })
-  await rt.unregisterChannel('lark')
-  const adapter2 = createLarkChannelAdapter({
-    appId: 'ou_bot',
-    owners: ['ou_alice'],
-    chats: ['oc_chat_a'],
-    transport: fake.transport,
-    logger: silentLogger,
-  })
-  await rt.registerChannel(adapter2)
-  const histPage = await rt.sessions.messages({ sessionId: proj.hubSessionId! })
-  expect(histPage.messages[0]).toMatchObject({
-    id: posted.messageId,
-    role: 'user',
-    senderName: 'Liam',
-    text: 'Check staging deploy',
-  })
-
   // #14: Passive batch marks the NEWEST passive message with DONE
   const pmTransport = createControlledTransport()
   const pmEvents: Array<(e: unknown) => void> = []

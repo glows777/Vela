@@ -350,49 +350,15 @@ test('autoCompaction config reloads via reloadConfig and registerChannel + chann
   })
   try {
     await runtime.ready()
-    let registeredIngest:
-      | ((msg: {
-          channel: string
-          dedupeKey: string
-          externalChatId: string
-          kind: 'group'
-          senderId: string
-          senderName: string
-          text: string
-          timestamp: string
-        }) => Promise<void>)
-      | undefined
     await runtime.registerChannel({
       name: 'echo',
-      async start(ctx) {
-        registeredIngest = (m) => ctx.ingest(m)
-      },
+      async start() {},
       async stop() {},
       async deliver() {
         return { externalMessageId: 'ext-1' }
       },
-      async submitFromHost(input) {
-        await registeredIngest?.({
-          channel: 'echo',
-          dedupeKey: `host:${input.chatId}:${Date.now()}`,
-          externalChatId: input.chatId,
-          kind: 'group',
-          senderId: input.author.id,
-          senderName: input.author.name,
-          text: input.text,
-          timestamp: new Date().toISOString(),
-        })
-        return { outcome: 'posted', messageId: 'ext-host-1' }
-      },
     })
     await runtime.recover()
-
-    const submitRes = await runtime.channels.submit('echo', {
-      chatId: 'room-1',
-      text: 'Hello channel',
-      author: { id: 'u1', name: 'Alice' },
-    })
-    expect(submitRes.outcome).toBe('posted')
 
     const compactions: string[] = []
     runtime.events.subscribe((evt) => {

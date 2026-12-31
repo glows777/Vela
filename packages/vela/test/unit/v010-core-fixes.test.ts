@@ -1,24 +1,11 @@
 import { afterEach, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openDatabase } from '../../src/db/index.ts'
-import {
-  type ChannelAdapter,
-  connectRuntime,
-  createLarkChannelAdapter,
-  createRuntime,
-  type LarkTransport,
-  startDaemonServer,
-} from '../../src/index.ts'
+import type { ChannelAdapter, LarkTransport } from '../../src/index.ts'
 import { ingestChannelMessageInRuntime } from '../../src/runtime/channel-ingress.ts'
 import { VelaRuntimeEngine } from '../../src/runtime/index.ts'
-import { silentLogger } from '../../src/shared/logger.ts'
-import {
-  createFauxModel,
-  fauxText,
-  fauxToolCall,
-} from '../../src/testing/core/index.ts'
 
 const cleanups: Array<() => Promise<void> | void> = []
 
@@ -34,7 +21,7 @@ function tempDir(prefix: string): string {
   return dir
 }
 
-async function waitFor(
+async function _waitFor(
   check: () => boolean | Promise<boolean>,
   label: string,
   timeoutMs = 5000,
@@ -47,7 +34,7 @@ async function waitFor(
   throw new Error(`Timed out waiting for: ${label}`)
 }
 
-function makeLarkTransport(
+function _makeLarkTransport(
   sentFiles: Array<{ name: string; replyToId?: string }>,
 ): {
   transport: LarkTransport
@@ -137,83 +124,6 @@ function makeLarkTransport(
     },
   }
 }
-
-test('daemon IPC channels.submit accepts clientMessageId and attachments and persists clientMessageIds', async () => {
-  const dir = tempDir('vela-v010-ipc-submit-')
-  const socketPath = join(dir, 'daemon.sock')
-  writeFileSync(
-    join(dir, 'config.json'),
-    JSON.stringify({
-      lark: {
-        appId: 'cli_ipc',
-        appSecret: 'sec_ipc',
-        owners: ['ou_alice'],
-        chats: ['oc_ipc'],
-      },
-    }),
-  )
-  const sentFiles: Array<{ name: string; replyToId?: string }> = []
-  const fake = makeLarkTransport(sentFiles)
-  const model = createFauxModel({
-    responses: [() => fauxText('IPC attachment processed')],
-  })
-  const server = await startDaemonServer({
-    agentDir: dir,
-    socketPath,
-    hostEnv: {},
-    enableWebhooks: false,
-    defaultModel: model,
-    larkTransport: fake.transport,
-    logger: silentLogger,
-  })
-  const client = await connectRuntime({
-    agentDir: dir,
-    socketPath,
-    autoStart: false,
-  })
-  cleanups.push(async () => {
-    await client.dispose()
-    await server.close('test-cleanup')
-  })
-  await client.ready()
-
-  const projects = await client.projects.list()
-  const larkProj = projects.find((p) => p.name === 'oc_ipc') ?? projects[0]!
-  const sessionId = larkProj.hubSessionId!
-  const blob = await client.blobs.storeInbound({
-    sessionId,
-    filename: 'spec.txt',
-    mimeType: 'text/plain',
-    bytes: Buffer.from('ipc payload\n'),
-  })
-
-  const submitted = await client.channels.submit('lark', {
-    chatId: 'oc_ipc',
-    sessionId,
-    author: { id: 'liam', name: 'Liam' },
-    text: 'Check IPC attachment',
-    clientMessageId: 'ipc-msg-1',
-    attachments: [
-      { blobId: blob.id, name: 'spec.txt', mimeType: 'text/plain' },
-    ],
-  })
-  expect(submitted.outcome).toBe('posted')
-  expect(sentFiles).toEqual([
-    { name: 'spec.txt', replyToId: submitted.messageId },
-  ])
-  await client.waitForIdle(sessionId)
-
-  fake.searchResults.push({
-    message_id: submitted.messageId!,
-    create_time: String(Date.now()),
-    msg_type: 'text',
-    body: { content: JSON.stringify({ text: 'Liam: Check IPC attachment' }) },
-    sender: { id: 'ou_bot', sender_type: 'app' },
-  })
-  const page = await client.sessions.messages({ sessionId })
-  const msg = page.messages.find((m) => m.id === submitted.messageId)
-  expect(msg?.clientMessageIds).toEqual(['ipc-msg-1'])
-})
 
 test('ingestChannelMessageInRuntime preserves caller-owned blobs on validation error and duplicate dedupeKey', async () => {
   const dir = tempDir('vela-v010-blob-preserve-')
@@ -369,106 +279,6 @@ test('ingestChannelMessageInRuntime preserves caller-owned blobs on validation e
   expect(engine.blobs.get(ownedBlob.id)).toBeDefined()
   expect(engine.blobs.get(unboundBlob.id)).toBeDefined()
   expect(engine.blobs.get(unboundBlob.id)?.sessionId).toBeNull()
-})
-
-test('auto-steered Lark topic host message preserves clientMessageIds and externalMessageIds', async () => {
-  const dir = tempDir('vela-v010-steer-ids-')
-  const wsDir = join(dir, 'ws')
-  mkdirSync(wsDir, { recursive: true })
-  const holdFile = join(dir, 'hold.flag')
-  let firstCallStarted = false
-  const model = createFauxModel({
-    responses: [
-      () => {
-        firstCallStarted = true
-        return fauxToolCall('bash', {
-          command: `while [ ! -f ${JSON.stringify(holdFile)} ]; do sleep 0.02; done; echo ok`,
-        })
-      },
-      () => fauxText('Handled initial and steered turns'),
-    ],
-  })
-  const runtime = createRuntime({
-    agentDir: dir,
-    defaultModel: model,
-    logger: silentLogger,
-  })
-  cleanups.push(() => runtime.dispose())
-
-  const sentFiles: Array<{ name: string; replyToId?: string }> = []
-  const fake = makeLarkTransport(sentFiles)
-  const project = await runtime.projects.create({
-    name: 'oc_steer',
-    cwd: wsDir,
-    hubSessionId: true,
-    defaultLocation: { environment: 'local', cwd: wsDir },
-  })
-  await runtime.bindings.upsert({
-    channel: 'lark',
-    externalId: 'oc_steer',
-    threadId: null,
-    kind: 'group',
-    projectId: project.id,
-    enabled: true,
-  })
-  const adapter = createLarkChannelAdapter({
-    appId: 'ou_bot',
-    owners: ['ou_alice'],
-    chats: ['oc_steer'],
-    transport: fake.transport,
-    logger: silentLogger,
-  })
-  await runtime.registerChannel(adapter)
-
-  const initial = await runtime.channels.submit('lark', {
-    chatId: 'oc_steer',
-    newTopic: { title: 'Steer ID persistence' },
-    author: { id: 'liam', name: 'Liam' },
-    text: 'Start long tool call',
-    clientMessageId: 'topic-start-1',
-  })
-  expect(initial.outcome).toBe('posted')
-  const topicSessionId = initial.sessionId!
-  await waitFor(() => firstCallStarted, 'first topic run started')
-
-  const steered = await runtime.channels.submit('lark', {
-    chatId: 'oc_steer',
-    sessionId: topicSessionId,
-    author: { id: 'liam', name: 'Liam' },
-    text: 'Follow up while running',
-    clientMessageId: 'topic-steer-2',
-  })
-  expect(steered.outcome).toBe('posted')
-  expect(steered.error).toBeUndefined()
-  expect(steered.sessionId).toBe(topicSessionId)
-
-  // Allow tool call to finish so steered message commits atomically with the next step.
-  await Bun.sleep(60)
-  writeFileSync(holdFile, 'go')
-  await runtime.waitForIdle(topicSessionId)
-
-  fake.topicItems.push(
-    {
-      message_id: initial.messageId!,
-      create_time: String(Date.now() - 1000),
-      msg_type: 'text',
-      body: { content: JSON.stringify({ text: 'Liam: Start long tool call' }) },
-      sender: { id: 'ou_bot', sender_type: 'app' },
-    },
-    {
-      message_id: steered.messageId!,
-      create_time: String(Date.now()),
-      msg_type: 'text',
-      body: {
-        content: JSON.stringify({ text: 'Liam: Follow up while running' }),
-      },
-      sender: { id: 'ou_bot', sender_type: 'app' },
-    },
-  )
-  const page = await runtime.sessions.messages({ sessionId: topicSessionId })
-  const steeredMsg = page.messages.find((m) => m.id === steered.messageId)
-  expect(steeredMsg).toBeDefined()
-  expect(steeredMsg?.clientMessageIds).toEqual(['topic-steer-2'])
 })
 
 test('ingestChannelMessageInRuntime uses rawText for wait_for_input decision_reason', async () => {

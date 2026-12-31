@@ -59,10 +59,7 @@ import {
 } from './server-teardown.ts'
 import { resolveSettingsOwnerHooks } from './settings-discovery.ts'
 import { updateGate } from './update-gate.ts'
-import {
-  DaemonWebhooksHost,
-  startDaemonConfigWatcher,
-} from './webhooks-host.ts'
+import { startDaemonConfigWatcher } from './webhooks-host.ts'
 
 declare const __VELA_APP_VERSION__: string | undefined
 
@@ -80,7 +77,6 @@ export interface StartDaemonServerOptions {
   appVersion?: string
   protocolVersion?: number
   registerSignalHandlers?: boolean
-  enableWebhooks?: boolean
   enableLark?: boolean
   defaultModel?: ModelInput
   docs?: DocsPaths | false
@@ -143,7 +139,6 @@ export async function startDaemonServer(
   assertSocketOrMissing(paths.socketPath)
   if (activeDaemonOwner(paths))
     throw new DaemonAlreadyRunningError(paths.socketPath)
-  const isolated = entryEnvironment && entryEnvironment.name !== 'Vela'
   const instanceId = randomUUID()
   const ownerLockPath = daemonOwnerLockPath(paths.agentDir)
   const releaseOwner = acquireOwnerLock(
@@ -154,7 +149,6 @@ export async function startDaemonServer(
 
   let register: ReturnType<typeof prepareRegistration>
   let runtime: LocalVelaRuntime
-  let webhooksHost: DaemonWebhooksHost | undefined
   let larkHost: DaemonLarkHost | undefined
   let initialConfigSig = 'missing'
   try {
@@ -175,13 +169,6 @@ export async function startDaemonServer(
     }
 
     recordEnvironment()
-    if (!isolated && options.enableWebhooks !== false) {
-      webhooksHost = new DaemonWebhooksHost(
-        (event, defaultTarget) =>
-          runtime.ingestWebhookEvent(event, defaultTarget),
-        logger,
-      )
-    }
 
     initialConfigSig = readConfigStatSig(paths.agentDir)
     runtime = createRuntime({
@@ -191,9 +178,6 @@ export async function startDaemonServer(
       ...(options.defaultModel ? { defaultModel: options.defaultModel } : {}),
       ...(options.docs !== undefined ? { docs: options.docs } : {}),
       logger,
-      onConfigReloaded: webhooksHost
-        ? (cfg) => webhooksHost!.sync(cfg, true)
-        : undefined,
       onLarkConfigReloaded:
         options.enableLark !== false
           ? (cfg) => larkHost?.sync(cfg, false)
@@ -225,7 +209,6 @@ export async function startDaemonServer(
     }
   } catch (error) {
     await larkHost?.stop().catch(() => {})
-    await webhooksHost?.stop().catch(() => {})
     releaseOwner()
     throw error
   }
@@ -351,13 +334,11 @@ export async function startDaemonServer(
       configWatcher?.stop()
       unsubEvents()
       unsubDeltas()
-      unsubLiveState()
       unsubChannels()
       await closeIpcServer(server, clients, sessionOverrideOwners)
       const stopServices = (async () => {
         try {
           await larkHost?.stop().catch(() => {})
-          await webhooksHost?.stop().catch(() => {})
           if (reason !== 'update') await stopDaemonJobs(runtime)
           await runtime.dispose()
         } finally {
@@ -398,11 +379,6 @@ export async function startDaemonServer(
       if (c.subDeltas) safeWrite(c.socket, { type: 'delta', delta })
     }
   })
-  const unsubLiveState = runtime.sessions.subscribeLiveState((patchEvent) => {
-    for (const c of clients) {
-      if (c.subLiveTurns) safeWrite(c.socket, patchEvent)
-    }
-  })
   const unsubChannels = runtime.channels.subscribe((event) => {
     for (const c of clients) {
       if (c.subChannels) safeWrite(c.socket, { type: 'channel_event', event })
@@ -414,7 +390,6 @@ export async function startDaemonServer(
     hello,
     logger,
     larkHost,
-    webhooksHost,
     changing: () => isClosing || sessionConfigureQueues.size > 0,
     close: () => close('update'),
   })
@@ -423,7 +398,6 @@ export async function startDaemonServer(
       runtime,
       hello,
       startedAtMs,
-      webhooksHost,
       getConfigWatcher: () => configWatcher,
       requestClose: (reason) => void close(reason),
       nextPromptId: () => nextPromptId++,
@@ -442,7 +416,6 @@ export async function startDaemonServer(
       disconnected: false,
       subEvents: false,
       subDeltas: false,
-      subLiveTurns: false,
       subChannels: false,
       configuredSessions: new Set(),
       activeLogins: new Map(),
@@ -590,15 +563,11 @@ export async function startDaemonServer(
         try {
           unsubEvents()
           unsubDeltas()
-          unsubLiveState()
           unsubChannels()
           await stopQuietly(() =>
             closeIpcServer(server, clients, sessionOverrideOwners),
           )
-          await Promise.all([
-            stopQuietly(() => larkHost?.stop()),
-            stopQuietly(() => webhooksHost?.stop()),
-          ])
+          await stopQuietly(() => larkHost?.stop())
           await stopQuietly(() => runtime.dispose())
         } finally {
           // Match close(): keep ownership until runtime.dispose() finishes so a surviving
@@ -706,9 +675,6 @@ export async function startDaemonServer(
     }
     if (!isClosing) {
       await runtime.recover()
-      if (webhooksHost && !isClosing) {
-        await webhooksHost.sync(runtime.getWebhookConfig(), false)
-      }
       if (!isClosing) register(hello)
     }
   } catch (error) {

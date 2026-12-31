@@ -2,7 +2,7 @@ import { afterEach, expect, test } from 'bun:test'
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { connectRuntime, type RuntimeEvent } from '@glows777/vela'
+import { connectRuntime } from '@glows777/vela'
 import { createFauxModel, fauxText, fauxToolCall } from '@glows777/vela/testing'
 import { createCliSession } from '../../packages/vela/src/cli/runtime-client.ts'
 import { startDaemonServer } from '../../packages/vela/src/daemon/index.ts'
@@ -24,7 +24,6 @@ async function daemon(agentDir: string, model = createFauxModel()) {
     registerSignalHandlers: false,
     hostEnv: {},
     enableLark: false,
-    enableWebhooks: false,
   })
   cleanup.push(() => server.close())
   return server
@@ -164,7 +163,7 @@ test('read-only discovery preserves legacy rows and concurrent opens recover one
   expect(standalone.projectId).toBeNull()
 })
 
-test('hub subscribers receive durable lifecycle events and a resolved child reopens only on accepted wake', async () => {
+test('a resolved child reopens only on accepted wake and preserves summaries across archive/navigation/delete', async () => {
   const agentDir = directory()
   const cwd = directory()
   const longReply = 'Visible reply '.repeat(18).trim()
@@ -173,15 +172,8 @@ test('hub subscribers receive durable lifecycle events and a resolved child reop
   })
   await daemon(agentDir, model)
   const writer = await client(agentDir)
-  const viewer = await client(agentDir)
   const project = await writer.projects.create({ name: 'Local', cwd })
   const hub = project.hubSessionId!
-  const seen: RuntimeEvent[] = []
-  const off = viewer.events.subscribe((event) => {
-    if (event.sessionId === hub) seen.push(event)
-  })
-  // A request on this socket orders the subscription before the writer starts.
-  await viewer.ready()
   const child = await writer.sessions.create({
     id: 'worker',
     projectId: project.id,
@@ -205,28 +197,6 @@ test('hub subscribers receive durable lifecycle events and a resolved child reop
   )
   await writer.sessions.setArchived(child.id, true)
   await writer.sessions.setArchived(child.id, true)
-  const initial = await viewer.events.list({ sessionId: hub })
-  expect(seen).toEqual(initial)
-  expect(
-    initial.filter((e) => e.type === 'thread_updated').map((e) => e.reason),
-  ).toEqual([
-    'created',
-    'renamed',
-    'state_changed',
-    'state_changed',
-    'archived',
-  ])
-  expect(
-    initial.every(
-      (e) =>
-        e.type === 'thread_updated' &&
-        e.threadSessionId === child.id &&
-        e.projectId === project.id,
-    ),
-  ).toBe(true)
-  const cursor = initial.at(-1)!.seq
-  off()
-  await viewer.dispose()
   expect(
     await writer.sessions.listSummaries({ projectId: project.id }),
   ).toEqual([])
@@ -265,24 +235,6 @@ test('hub subscribers receive durable lifecycle events and a resolved child reop
   await writer.sessions.setArchived(child.id, false)
   await writer.sessions.setArchived(child.id, false)
   expect(await writer.sessions.delete(child.id)).toBe(true)
-  const reconnected = await client(agentDir)
-  const catchup = await reconnected.events.list({
-    sessionId: hub,
-    afterSeq: cursor,
-  })
-  expect(catchup).toEqual(
-    await reconnected.events.list({ projectId: project.id, afterSeq: cursor }),
-  )
-  expect(
-    catchup.filter((e) => e.type === 'thread_updated').map((e) => e.reason),
-  ).toEqual([
-    'reopened',
-    'state_changed',
-    'state_changed',
-    'archived',
-    'reopened',
-    'deleted',
-  ])
   expect(model.calls).toHaveLength(2)
 })
 

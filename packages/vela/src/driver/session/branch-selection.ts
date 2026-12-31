@@ -1,4 +1,4 @@
-import { legacyWorktreeDisplay } from '../../shared/managed-worktree-message.ts'
+import { legacyWorktreeDisplay } from '../../shared/messages.ts'
 import type { SessionTreeEvent, TreePreparation } from '../extensions/events.ts'
 import type { BranchSummaryEntry, SessionEntry } from './entries.ts'
 import { messageText } from './entries.ts'

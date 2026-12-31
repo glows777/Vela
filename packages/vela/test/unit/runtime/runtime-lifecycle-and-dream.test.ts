@@ -51,7 +51,6 @@ import {
   MemoryRegistry,
   MemoryStore,
 } from '../../../src/runtime/memory/index.ts'
-import { SubscriptionManager } from '../../../src/runtime/subscriptions.ts'
 import { TimerScheduler } from '../../../src/runtime/timers.ts'
 import {
   createFauxModel,
@@ -319,30 +318,6 @@ test('DB & runtime regressions: FKs, subscriptions, approvals, channel ingress, 
     )
     expect(() => runtime.projects.remove(proj.id)).toThrow(/actively executing/)
     db.run(`DELETE FROM runs WHERE id = 'r-live-lock'`)
-
-    // 2. Subscriptions: unique index deduplicates & wildcard final preserved
-    const subs = new SubscriptionManager(db)
-    const wild = subs.create({
-      sessionId: sess.id,
-      source: 'github',
-      eventKey: '*',
-    })
-    const dup = subs.create({
-      sessionId: sess.id,
-      source: 'github',
-      eventKey: '*',
-    })
-    expect(dup.id).toBe(wild.id)
-    expect(subs.list({ sessionId: sess.id })).toHaveLength(1)
-    subs.dispatchEvent({
-      source: 'github',
-      eventKey: 'push:main',
-      dedupeKey: 'deliv-1',
-      summary: 'Pushed',
-      final: true,
-    })
-    expect(subs.list({ sessionId: sess.id })).toHaveLength(1)
-    db.run(`DELETE FROM inbox_events WHERE source = 'webhook'`)
 
     // 3. Approvals: wait_for_input cancelled -> run stopped without waking
     const rId = 'r-wfi'

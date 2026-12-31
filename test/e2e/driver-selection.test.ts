@@ -93,9 +93,7 @@ test('retired headless external drivers fail loudly while legacy vela.db rows re
   const rt = createRuntime({ agentDir: dir })
   try {
     for (const retired of ['claude-code', 'codex', 'pi']) {
-      const pattern = new RegExp(
-        `Headless external driver "${retired}" was retired`,
-      )
+      const pattern = new RegExp(`Driver "${retired}" cannot run turns`)
       await expect(rt.sessions.create({ driver: retired })).rejects.toThrow(
         pattern,
       )
@@ -108,18 +106,15 @@ test('retired headless external drivers fail loudly while legacy vela.db rows re
       ).rejects.toThrow(pattern)
     }
     await expect(rt.sessions.create()).rejects.toThrow(
-      /Headless external driver "codex" was retired/,
+      /Driver "codex" cannot run turns/,
     )
 
-    // Explicit `vela` sessions still create and run even when config.json has a retired defaultDriver.
+    // Explicit `vela` sessions still create and run even when config.json has an unregistered defaultDriver.
     const velaSession = await rt.sessions.create({
       driver: 'vela',
       name: 'native',
     })
     expect(velaSession.driver).toBe('vela')
-    await expect(rt.sessions.setDriver(velaSession.id, 'pi')).rejects.toThrow(
-      /Headless external driver "pi" was retired/,
-    )
 
     // Legacy rows in existing vela.db open cleanly for read/list/branchInfo, and fail loudly on turn execution.
     const db = openDatabase({ path: join(dir, 'vela.db') })
@@ -161,7 +156,7 @@ test('retired headless external drivers fail loudly while legacy vela.db rows re
     ).toMatchObject({ archived: true })
     await expect(
       rt.projects.update('legacy-proj', { config: { threadDriver: 'pi' } }),
-    ).rejects.toThrow(/Headless external driver "pi" was retired/)
+    ).rejects.toThrow(/Driver "pi" cannot run turns/)
     expect(
       await rt.projects.update('legacy-proj', {
         config: { threadDriver: 'vela' },
@@ -187,7 +182,7 @@ test('retired headless external drivers fail loudly while legacy vela.db rows re
     const failed = events.find((e) => e.type === 'run_finished')
     expect(failed?.type === 'run_finished' && failed.status).toBe('failed')
     expect(failed?.type === 'run_finished' && failed.error).toContain(
-      'Headless external driver "codex" was retired',
+      'No AgentDriver registered for "codex"',
     )
   } finally {
     await rt.dispose()

@@ -57,7 +57,6 @@ for (const remote of [false, true])
           ...options,
           registerSignalHandlers: false,
           enableLark: false,
-          enableWebhooks: false,
         })
       : undefined
     const rt = daemon

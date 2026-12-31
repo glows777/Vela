@@ -440,7 +440,6 @@ test('daemon abortActiveDiscovery awaits teardown before saveLark completes and 
   const handle = await startDaemonServer({
     agentDir,
     hostEnv: {},
-    enableWebhooks: false,
     enableLark: true,
     registerSignalHandlers: false,
     onCreateLarkDiscoveryTransport: async () => makeMockLarkTransport(),

@@ -1,7 +1,9 @@
 import { join } from 'node:path'
+import type { CreateSessionInput } from '../runtime/domain.ts'
 import type { ThinkingLevel } from '../shared/provider-types.ts'
 import type { ContextManager } from './context/manager.ts'
 import { resolveRequestSnapshot } from './context/request.ts'
+import type { ExecutionEnv, ExecutionLocation } from './execution/types.ts'
 import {
   buildPreparedSystemPrompt,
   createPreparedExtensionView,
@@ -26,8 +28,23 @@ import { SessionStore } from './session/index.ts'
 import type { ForkOptions, NavigateTreeOptions } from './session/options.ts'
 import { newSessionId } from './session/session-id.ts'
 
+export interface ForkSessionHost {
+  run<T>(
+    sourceId: string,
+    childId: string,
+    body: (destination: {
+      sourceEnv: (location: ExecutionLocation) => Promise<ExecutionEnv>
+      revalidate: () => Promise<void>
+      onFailure: (clean: () => Promise<void>) => void
+      publish: (
+        input: Omit<CreateSessionInput, 'id' | 'parentSessionId'>,
+      ) => void
+    }) => Promise<T>,
+  ): Promise<T>
+}
+
 export interface TreeControlDeps {
-  workspaces?: import('../runtime/worktrees/fork.ts').ForkWorkspaces
+  forkHost?: ForkSessionHost
   state: DriverSharedState
   withSessionLock: <T>(sessionId: string, task: () => Promise<T>) => Promise<T>
   assertIdle: (sessionId: string, action: string) => void
@@ -117,14 +134,13 @@ export function createTreeControl(deps: TreeControlDeps) {
           saved?.thinkingLevel ??
           null
         const targetId = options.sessionId ?? newSessionId()
-        if (!deps.workspaces)
+        if (!deps.forkHost)
           throw Error('Branch allocation requires a runtime owner')
-        return await deps.workspaces.run(
+        return await deps.forkHost.run(
           sessionId,
           targetId,
-          options.expectedCheckout,
           async (destination) => {
-            const location = destination.location ?? prepared.location
+            const location = prepared.location
             const targetStore = new SessionStore(targetId, state.db, {
               blobsDir: () => state.options.blobs.rootDir,
               location,
@@ -138,9 +154,7 @@ export function createTreeControl(deps: TreeControlDeps) {
             await targetStore.seedFrom(
               branch,
               { id: sessionId, store, location: prepared.location },
-              destination.location
-                ? destination.resolveEnv
-                : prepared.resolveEnv,
+              prepared.resolveEnv,
               {
                 parentSpillDir: join(spillBase, sessionId, 'tool-results'),
                 spillDir: join(spillBase, targetId, 'tool-results'),

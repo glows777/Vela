@@ -10,7 +10,6 @@ export type RunTrigger =
   | 'user'
   | 'channel'
   | 'timer'
-  | 'webhook'
   | 'approval'
   | 'job'
   | 'handoff'
@@ -160,7 +159,6 @@ export interface AgentDriver {
       ref: string,
     ): Promise<ModelSpec & { provider: string; ref: string }>
     setThinkingLevel?(id: string, level: ThinkingLevel): Promise<ThinkingLevel>
-    setMode?(id: string, mode: string): Promise<string>
     fork?(
       id: string,
       entryId: string,
@@ -170,8 +168,6 @@ export interface AgentDriver {
       id: string,
       options?: Omit<import('../shared/branching.ts').ForkOptions, 'position'>,
     ): Promise<DriverBranchResult>
-    hasWorktreeWriter?(id: string): boolean
-    stopWorktreeWriters?(id: string): Promise<void>
     closeSession?(id: string): Promise<void>
     invalidateSessionResources?(id: string): void
   }

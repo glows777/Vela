@@ -63,10 +63,10 @@ const SWIFT_DUPLICATION_IGNORE = [
  * Stops dodging the 800-line file limit via copy-pasted twin files; ceilings only come down.
  */
 const DUPLICATION_CEILINGS: Readonly<Record<string, number>> = {
-  'packages/vela/src': 36,
+  'packages/vela/src': 31,
   'apps/desktop/src': 32,
-  'packages/vela/test': 103,
-  'apps/desktop/test': 922,
+  'packages/vela/test': 94,
+  'apps/desktop/test': 920,
 }
 
 /**
@@ -74,14 +74,14 @@ const DUPLICATION_CEILINGS: Readonly<Record<string, number>> = {
  * Ratcheted from the 2026-12-31 baseline; ceilings only come down.
  */
 const SWIFT_DUPLICATION_CEILINGS: Readonly<Record<string, number>> = {
-  'apps/mobile/Packages/VelaMobile/Sources': 52,
+  'apps/mobile/Packages/VelaMobile/Sources': 50,
 }
 
 /**
  * Upper ceiling on cross-package TS/TSX jscpd token clones bridging `packages/vela/src` and
  * `apps/desktop/src` (lowered from 15 after deduplicating the 5 copied workspace primitives in #1416).
  */
-const CROSS_PACKAGE_TS_CEILING = 1
+const CROSS_PACKAGE_TS_CEILING = 0
 
 interface CheckResult {
   ok: boolean

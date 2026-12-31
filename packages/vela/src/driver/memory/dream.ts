@@ -7,7 +7,7 @@ import {
   type MemoryEntry,
   type MemoryStore,
 } from '../../runtime/memory/index.ts'
-import { legacyWorktreeDisplay } from '../../shared/managed-worktree-message.ts'
+import { legacyWorktreeDisplay } from '../../shared/messages.ts'
 import type { ModelPricing } from '../../shared/pricing.ts'
 import type { ModelInput, ProviderUsage } from '../../shared/provider-types.ts'
 import type { ModelMessage } from '../messages.ts'

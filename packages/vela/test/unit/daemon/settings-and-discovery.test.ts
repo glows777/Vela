@@ -53,7 +53,6 @@ test('daemon settings toggle Lark via vela.db without writing runInApp to config
     agentDir: dir,
     socketPath,
     hostEnv: {},
-    enableWebhooks: false,
     defaultModel: createFauxModel(),
     larkTransport: makeMockLarkTransport({
       async start() {
@@ -172,7 +171,6 @@ await new Promise((resolve) => {
     agentDir: ${JSON.stringify(dir)},
     socketPath: ${JSON.stringify(socketPath)},
     hostEnv: {},
-    enableWebhooks: false,
     enableLark: false,
     registerSignalHandlers: true,
     onClosed: () => resolve(undefined),
@@ -205,7 +203,6 @@ test('CLI sessions persist the canonical workspace path across directory aliases
     agentDir: dir,
     socketPath,
     hostEnv: {},
-    enableWebhooks: false,
     enableLark: false,
     defaultModel: createFauxModel(),
   })
@@ -324,7 +321,6 @@ test('Lark discovery enforces single owner, client-scoped cancel awaiting restor
     agentDir: dir,
     socketPath,
     hostEnv: {},
-    enableWebhooks: false,
     defaultModel: createFauxModel(),
     larkTransport: makeMockLarkTransport({
       async start() {
@@ -429,7 +425,7 @@ test('Lark discovery enforces single owner, client-scoped cancel awaiting restor
   )
 })
 
-test('removeChat rejects while pending outbox exists and disabled Lark rejects unified messages()', async () => {
+test('removeChat rejects while pending outbox exists and disabled Lark falls back to persisted messages()', async () => {
   const dir = tempDir('vela-s4c1-removechat-')
   const socketPath = join(dir, 'daemon.sock')
   writeFileSync(
@@ -450,32 +446,16 @@ test('removeChat rejects while pending outbox exists and disabled Lark rejects u
 
   const model = createFauxModel()
   model.push({ text: 'Done!' })
-  let topicReads = 0
   const server = await startDaemonServer({
     agentDir: dir,
     socketPath,
     hostEnv: {},
-    enableWebhooks: false,
     defaultModel: model,
     larkTransport: makeMockLarkTransport({
-      async reply() {
+      async send() {
         blockSend()
         await sendGate
         return { messageId: 'm2', createTime: '1' }
-      },
-      async listTopicMessages() {
-        topicReads += 1
-        return {
-          items: [
-            {
-              message_id: 'om_1',
-              msg_type: 'text',
-              sender: { sender_type: 'user' },
-              create_time: '1700000000000',
-              body: { content: JSON.stringify({ text: 'Remote message' }) },
-            },
-          ],
-        }
       },
     }),
   })
@@ -491,33 +471,29 @@ test('removeChat rejects while pending outbox exists and disabled Lark rejects u
   })
   await client.ready()
 
-  const submitted = await client.channels.submit('lark', {
-    chatId: 'oc_busy',
-    newTopic: { title: 'Busy topic' },
-    text: 'Check busy delivery',
-    author: { id: 'ou_tester', name: 'Tester' },
-  })
+  const binding = (await client.bindings.list({ channel: 'lark' })).find(
+    (b) => b.externalId === 'oc_busy',
+  )!
+  const project = (await client.projects.ensureHub(binding.projectId!))!
+  const hubSessionId = project.hubSessionId!
+  await client.prompt(hubSessionId, { text: 'Check busy delivery' })
   await sendBlocked
   await expect(
     client.settings.saveLark({ removeChat: 'oc_busy' }),
   ).rejects.toThrow(/waiting to send|running/i)
 
   resolveSendGate()
-  await client.waitForIdle(submitted.sessionId)
-  const enabledReadsBefore = topicReads
-  await client.sessions.messages({ sessionId: submitted.sessionId! })
-  expect(topicReads).toBeGreaterThan(enabledReadsBefore)
+  await client.waitForIdle(hubSessionId)
 
   await client.settings.saveLark({ enabled: false })
-  const readsWhenDisabled = topicReads
   await expect(
     client.sessions.messages({
-      sessionId: submitted.sessionId!,
+      sessionId: hubSessionId,
       cursor: 'ch:lark:b:c',
     }),
   ).rejects.toThrow(/channel source changed/)
-  await client.sessions.messages({ sessionId: submitted.sessionId! })
-  expect(topicReads).toBe(readsWhenDisabled)
+  const page = await client.sessions.messages({ sessionId: hubSessionId })
+  expect(page.messages.length).toBeGreaterThan(0)
 })
 
 test('ensureDaemonRunning rejects invalid daemonCommand and cold start respects legacy runInApp: false', async () => {
@@ -670,7 +646,6 @@ test('AbortSignal discovery cancellation awaits daemon resume before resolving r
     agentDir: dirAbort,
     socketPath: join(dirAbort, 'abort.sock'),
     hostEnv: {},
-    enableWebhooks: false,
     defaultModel: createFauxModel(),
     larkTransport: makeMockLarkTransport({
       async start() {

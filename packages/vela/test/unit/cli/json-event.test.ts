@@ -360,7 +360,6 @@ test('CLI --mode json stops active daemon run on stdout EPIPE so immediate sessi
     agentDir,
     socketPath,
     hostEnv: {},
-    enableWebhooks: false,
     enableLark: false,
     defaultModel: createFauxModel({
       responses: [fauxText(longText)],
@@ -399,7 +398,6 @@ test('CLI --mode json stops an active bash tool loop on stdout EPIPE without lea
     agentDir,
     socketPath,
     hostEnv: {},
-    enableWebhooks: false,
     enableLark: false,
     defaultModel: createFauxModel({
       responses: [

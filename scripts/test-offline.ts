@@ -21,7 +21,6 @@ export const FILE_WEIGHTS: Readonly<Record<string, number>> = {
   'test/e2e/docker-environment.test.ts': 17_500,
   'apps/desktop/test/artifacts-enhancements-ui.test.ts': 17_500,
   'test/e2e/tui-program-status.test.ts': 15_500,
-  'test/e2e/github-setup.test.ts': 15_000,
   'apps/desktop/test/herdr-ops-sleep.test.ts': 14_000,
   'apps/desktop/test/inspector-state-preservation.test.ts': 13_000,
   'test/e2e/tui.test.ts': 13_000,

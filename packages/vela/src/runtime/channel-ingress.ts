@@ -20,7 +20,6 @@ import { enqueueInboxEvent } from './inbox.ts'
 import { type ControlShortcut, parseControlShortcut } from './shortcuts.ts'
 
 const CHANNEL_ENABLED_PREFIX = 'channel_enabled:'
-const HOST_POST_AUTHOR_PREFIX = 'host_post_author:'
 const inboundSenderIsOwner = new WeakMap<ChannelInboundMessage, boolean>()
 
 /** Internal tag for channel adapters to carry owner provenance without expanding public inbound types. */
@@ -35,42 +34,6 @@ function getInboundSenderIsOwner(
   msg: ChannelInboundMessage,
 ): boolean | undefined {
   return inboundSenderIsOwner.get(msg)
-}
-
-export function persistHostPostAuthorInTx(
-  db: VelaDatabase,
-  channel: string,
-  externalMessageId: string,
-  authorName: string,
-): void {
-  if (!channel || !externalMessageId || !authorName) return
-  db.run(
-    `INSERT INTO kv_meta (key, value_json, updated_at)
-     VALUES (?, ?, ?)
-     ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
-    `${HOST_POST_AUTHOR_PREFIX}${channel}:${externalMessageId}`,
-    JSON.stringify(authorName),
-    new Date().toISOString(),
-  )
-}
-
-export function getHostPostAuthorInDb(
-  db: VelaDatabase,
-  channel: string,
-  externalMessageId: string,
-): string | undefined {
-  if (!channel || !externalMessageId) return undefined
-  const row = db.get<{ value_json: string }>(
-    'SELECT value_json FROM kv_meta WHERE key = ?',
-    `${HOST_POST_AUTHOR_PREFIX}${channel}:${externalMessageId}`,
-  )
-  if (!row) return undefined
-  try {
-    const parsed = JSON.parse(row.value_json) as unknown
-    return typeof parsed === 'string' && parsed ? parsed : undefined
-  } catch {
-    return undefined
-  }
 }
 
 export function hasChannelEnabledInDb(db: VelaDatabase, name: string): boolean {
@@ -109,20 +72,7 @@ export function setChannelEnabledInDb(
   )
 }
 
-export function isChannelBindingActive(
-  db: VelaDatabase,
-  bindings: ChannelBindingStore,
-  binding: ChannelBinding,
-): boolean {
-  if (!binding.enabled || !isChannelEnabledInDb(db, binding.channel)) {
-    return false
-  }
-  if (!binding.threadId) return true
-  const root = bindings.findByExternal(binding.channel, binding.externalId)
-  return !(root && !root.enabled)
-}
-
-export function getActiveHubSession(
+function getActiveHubSession(
   db: VelaDatabase,
   projects: ProjectStore,
   sessions: SessionStoreControl,
@@ -144,20 +94,14 @@ export function getActiveHubSession(
 }
 
 type ChannelTarget = { binding: ChannelBinding; session: SessionRecord }
-const pendingTopics = new WeakMap<
-  VelaDatabase,
-  Map<string, Promise<ChannelTarget | undefined>>
->()
-
-async function resolveChannelTargetInDb(params: {
+function resolveChannelTargetInDb(params: {
   db: VelaDatabase
   projects: ProjectStore
   sessions: SessionStoreControl
   bindings: ChannelBindingStore
   msg: ChannelInboundMessage
   allowCreateTopic?: boolean
-  createChild?: import('./worktrees/sessions.ts').CreateChildSession
-}): Promise<ChannelTarget | undefined> {
+}): ChannelTarget | undefined {
   const {
     db,
     projects,
@@ -232,14 +176,6 @@ async function resolveChannelTargetInDb(params: {
   if (!msg.threadId || !allowCreateTopic) return undefined
   const root = bindings.findByExternal(msg.channel, msg.externalChatId)
   if (!root?.enabled || !root.projectId) return undefined
-  const key = JSON.stringify([msg.channel, msg.externalChatId, msg.threadId])
-  let pending = pendingTopics.get(db)
-  if (!pending) {
-    pending = new Map()
-    pendingTopics.set(db, pending)
-  }
-  const other = pending.get(key)
-  if (other) return other
   const input: CreateSessionInput = {
     projectId: root.projectId,
     kind: 'topic',
@@ -248,36 +184,31 @@ async function resolveChannelTargetInDb(params: {
     thinkingLevel: msg.topicEngine?.thinkingLevel,
     name: (msg.rawText ?? msg.text).trim().slice(0, 60) || 'Topic',
   }
-  const publish = (child: CreateSessionInput, worktreeId?: string) =>
-    db.transaction(() => {
-      if (
-        bindings.findByExternal(msg.channel, msg.externalChatId, msg.threadId)
-      )
-        throw Error(
-          'Topic binding was created concurrently; retry this delivery',
-        )
-      const topicSession = sessions.create(child, worktreeId)
-      const topicBinding = bindings.upsert({
-        channel: msg.channel,
-        externalId: msg.externalChatId,
-        threadId: msg.threadId,
-        kind: 'group',
-        projectId: root.projectId,
-        sessionId: topicSession.id,
-        enabled: true,
-        ...(msg.threadRootId ? { config: { rootId: msg.threadRootId } } : {}),
-      })
-      return { binding: topicBinding, session: topicSession }
+  return db.transaction(() => {
+    const existing = bindings.findByExternal(
+      msg.channel,
+      msg.externalChatId,
+      msg.threadId,
+    )
+    if (existing) {
+      const session = existing.sessionId
+        ? sessions.get(existing.sessionId)
+        : undefined
+      return session ? { binding: existing, session } : undefined
+    }
+    const topicSession = sessions.create(input)
+    const topicBinding = bindings.upsert({
+      channel: msg.channel,
+      externalId: msg.externalChatId,
+      threadId: msg.threadId,
+      kind: 'group',
+      projectId: root.projectId,
+      sessionId: topicSession.id,
+      enabled: true,
+      ...(msg.threadRootId ? { config: { rootId: msg.threadRootId } } : {}),
     })
-  const task = params.createChild
-    ? params.createChild(input, publish)
-    : Promise.resolve(publish(input))
-  pending.set(key, task)
-  try {
-    return await task
-  } finally {
-    pending.delete(key)
-  }
+    return { binding: topicBinding, session: topicSession }
+  })
 }
 
 function getOrCreateHubSession(
@@ -289,19 +220,9 @@ function getOrCreateHubSession(
   return db.transaction(() => {
     const project = projects.get(projectId)
     if (!project) return undefined
-    if (project.hubSessionId) {
-      const linked = sessions.get(project.hubSessionId)
-      if (linked && !linked.archived) return linked
-    }
-    const existingHub = db.get<{ id: string }>(
-      `SELECT id FROM sessions
-       WHERE project_id = ? AND kind = 'hub' AND archived = 0
-       ORDER BY created_at ASC, rowid ASC LIMIT 1`,
-      projectId,
-    )
-    const hub = existingHub
-      ? sessions.get(existingHub.id)!
-      : sessions.create({ projectId, kind: 'hub' })
+    const existing = getActiveHubSession(db, projects, sessions, projectId)
+    if (existing && project.hubSessionId === existing.id) return existing
+    const hub = existing ?? sessions.create({ projectId, kind: 'hub' })
     db.run(
       `UPDATE projects SET hub_session_id = ?, updated_at = ? WHERE id = ?`,
       hub.id,
@@ -344,7 +265,6 @@ export async function ingestChannelMessageInRuntime(params: {
   bindings: ChannelBindingStore
   eventBus?: RuntimeEventBus
   inFlightDeliveries?: Set<string>
-  createChild?: import('./worktrees/sessions.ts').CreateChildSession
   adapter: ChannelAdapter
   msg: ChannelInboundMessage
   executeShortcut: (input: {
@@ -391,7 +311,7 @@ export async function ingestChannelMessageInRuntime(params: {
     const shortcut =
       msg.passive === true ? undefined : parseControlShortcut(shortcutSource)
     if (shortcut) {
-      const resolved = await resolveChannelTargetInDb({
+      const resolved = resolveChannelTargetInDb({
         db,
         projects,
         sessions,
@@ -458,8 +378,7 @@ export async function ingestChannelMessageInRuntime(params: {
       }
     }
 
-    const resolved = await resolveChannelTargetInDb({
-      createChild: params.createChild,
+    const resolved = resolveChannelTargetInDb({
       db,
       projects,
       sessions,
@@ -590,22 +509,6 @@ export async function ingestChannelMessageInRuntime(params: {
               )
             }
           }
-        }
-        const hostMessageId =
-          (msg.raw as { message?: { message_id?: string } } | undefined)
-            ?.message?.message_id ?? msg.messageId
-        if (
-          enqueued.inserted &&
-          msg.senderId.startsWith('sdk:') &&
-          hostMessageId &&
-          msg.senderName
-        ) {
-          persistHostPostAuthorInTx(
-            db,
-            msg.channel,
-            hostMessageId,
-            msg.senderName,
-          )
         }
         if (enqueued.inserted && wake && !passive && eventBus) {
           resolveWaitForInputOnUserReplyInTx(db, eventBus, {

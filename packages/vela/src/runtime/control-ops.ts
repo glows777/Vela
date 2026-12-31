@@ -2,12 +2,14 @@ import { basename, isAbsolute, posix, relative, win32 } from 'node:path'
 import { activeBranch } from '../db/active-branch.ts'
 import type { VelaDatabase } from '../db/index.ts'
 import type { ExecutionEnv } from '../shared/execution.ts'
-import { legacyWorktreeDisplay } from '../shared/managed-worktree-message.ts'
-import { extractContentText, type ModelMessage } from '../shared/messages.ts'
+import {
+  extractContentText,
+  legacyWorktreeDisplay,
+  type ModelMessage,
+} from '../shared/messages.ts'
 import * as approvals from './approvals.ts'
 import type { BlobStore } from './blobs.ts'
 import {
-  type CreateSessionInput,
   ProjectStore,
   type SessionRecord,
   SessionStoreControl,
@@ -118,7 +120,6 @@ function resolveRootBindingForCaller(
 }
 
 export interface ControlOpsContext {
-  createChild?: import('./worktrees/sessions.ts').CreateChildSession
   db: VelaDatabase
   blobs: BlobStore
   eventBus: RuntimeEventBus
@@ -135,7 +136,6 @@ export async function startProjectSession(
     driver?: string
     model?: string
     thinkingLevel?: string
-    worktree?: boolean
     brief: string
     replyToMessageId?: string
     currentHandoffDepth?: number
@@ -199,84 +199,78 @@ export async function startProjectSession(
       }
     }
 
-    const childInput: CreateSessionInput = {
-      projectId: project.id,
-      kind: childKind,
-      name: title,
-      driver: input.driver,
-      model: input.model,
-      thinkingLevel: input.thinkingLevel,
-      parentSessionId: caller.id,
-      worktree: input.worktree,
-    }
-    const publish = (prepared: CreateSessionInput, worktreeId?: string) =>
-      ctx.db.transaction(() => {
-        const created = sessions.create(prepared, worktreeId)
+    child = ctx.db.transaction(() => {
+      const created = sessions.create({
+        projectId: project.id,
+        kind: childKind,
+        name: title,
+        driver: input.driver,
+        model: input.model,
+        thinkingLevel: input.thinkingLevel,
+        parentSessionId: caller.id,
+      })
 
-        if (clonedAttachments.length > 0) {
-          ctx.blobs.bindSession(
-            clonedAttachments.map((a) => a.blobId),
-            created.id,
-          )
-        }
+      if (clonedAttachments.length > 0) {
+        ctx.blobs.bindSession(
+          clonedAttachments.map((a) => a.blobId),
+          created.id,
+        )
+      }
 
-        enqueueInboxEvent(ctx.db, {
-          sessionId: created.id,
-          projectId: project.id,
-          source: 'session',
-          wake: true,
-          payload: {
-            type: 'session_start',
-            title,
-            text: brief,
-            callerSessionId: caller.id,
-            handoffDepth: nextDepth,
-            ...(clonedAttachments.length
-              ? { attachments: clonedAttachments }
-              : {}),
-          },
-        })
+      enqueueInboxEvent(ctx.db, {
+        sessionId: created.id,
+        projectId: project.id,
+        source: 'session',
+        wake: true,
+        payload: {
+          type: 'session_start',
+          title,
+          text: brief,
+          callerSessionId: caller.id,
+          handoffDepth: nextDepth,
+          ...(clonedAttachments.length
+            ? { attachments: clonedAttachments }
+            : {}),
+        },
+      })
 
-        if (rootBinding) {
-          let anchorMessageId = input.replyToMessageId
-          if (anchorMessageId) {
-            const alreadyAnchoredInOutbox = ctx.db.get<{ ok: number }>(
-              `SELECT 1 AS ok FROM outbox
+      if (rootBinding) {
+        let anchorMessageId = input.replyToMessageId
+        if (anchorMessageId) {
+          const alreadyAnchoredInOutbox = ctx.db.get<{ ok: number }>(
+            `SELECT 1 AS ok FROM outbox
              WHERE channel = ? AND external_chat_id = ? AND kind = 'topic_start'
                AND reply_to_message_id = ? AND status IN ('pending', 'sending', 'sent')
              LIMIT 1`,
-              rootBinding.channel,
-              rootBinding.externalId,
-              anchorMessageId,
-            )
-            const alreadyAnchoredBinding = ctx.db.get<{ ok: number }>(
-              `SELECT 1 AS ok FROM channel_bindings
+            rootBinding.channel,
+            rootBinding.externalId,
+            anchorMessageId,
+          )
+          const alreadyAnchoredBinding = ctx.db.get<{ ok: number }>(
+            `SELECT 1 AS ok FROM channel_bindings
              WHERE channel = ? AND external_id = ? AND thread_id IS NOT NULL
                AND json_valid(config_json) AND json_extract(config_json, '$.rootId') = ?
              LIMIT 1`,
-              rootBinding.channel,
-              rootBinding.externalId,
-              anchorMessageId,
-            )
-            if (alreadyAnchoredInOutbox || alreadyAnchoredBinding) {
-              anchorMessageId = undefined
-            }
+            rootBinding.channel,
+            rootBinding.externalId,
+            anchorMessageId,
+          )
+          if (alreadyAnchoredInOutbox || alreadyAnchoredBinding) {
+            anchorMessageId = undefined
           }
-          enqueueOutboxInTx(ctx.db, {
-            sessionId: created.id,
-            channel: rootBinding.channel,
-            externalChatId: rootBinding.externalId,
-            replyToMessageId: anchorMessageId,
-            kind: 'topic_start',
-            text: title,
-            title,
-          })
         }
-        return created
-      })
-    child = ctx.createChild
-      ? await ctx.createChild(childInput, publish)
-      : publish(childInput)
+        enqueueOutboxInTx(ctx.db, {
+          sessionId: created.id,
+          channel: rootBinding.channel,
+          externalChatId: rootBinding.externalId,
+          replyToMessageId: anchorMessageId,
+          kind: 'topic_start',
+          text: title,
+          title,
+        })
+      }
+      return created
+    })
   } catch (error) {
     for (const att of clonedAttachments) {
       await ctx.blobs.deleteBlob(att.blobId).catch(() => {})
@@ -512,11 +506,11 @@ export function readProjectSessionMessages(
         id: string
         role: string | null
         content_json: string
-        details: string | null
+        details_json: string | null
         created_at: string
       }>(
         `${activeBranch('?')}
-         SELECT m.id, role, content_json, CASE WHEN json_valid(details_json) THEN details_json END AS details, created_at
+         SELECT m.id, role, content_json, details_json, created_at
          FROM vela_messages m JOIN branch ON m.id=branch.id
          WHERE session_id=? AND kind = 'message' AND role IN ('user', 'assistant')
            AND (role = 'user' OR stop_reason IS NULL OR stop_reason NOT IN ('error', 'aborted'))
@@ -530,7 +524,7 @@ export function readProjectSessionMessages(
     .map((row) => ({
       id: row.id,
       role: row.role ?? 'user',
-      text: extractMessageText(row.content_json, row.details),
+      text: extractMessageText(row.content_json, row.details_json),
       createdAt: row.created_at,
     }))
     .filter((m) => m.text.trim().length > 0)

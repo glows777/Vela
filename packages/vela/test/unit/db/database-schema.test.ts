@@ -48,12 +48,6 @@ const EXPECTED_TABLES = [
   'trusted_paths',
   'usage_records',
   'vela_messages',
-  'vela_messages_fts',
-  'vela_messages_fts_config',
-  'vela_messages_fts_data',
-  'vela_messages_fts_docsize',
-  'vela_messages_fts_idx',
-  'vela_search_documents',
   'vela_tool_calls',
   'worktrees',
 ]

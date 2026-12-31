@@ -56,7 +56,7 @@ test.each(['completed', 'failed', 'rolled back'] as const)(
   'a child with a %s turn wakes its hub and routes the hub reply to the group',
   async (path) => {
     const longDetail = `${'x'.repeat(820)} discarded tail`
-    const { db, runtime, project, hubId, hubInputs, root } = projectRuntime(
+    const { runtime, project, hubId, hubInputs } = projectRuntime(
       (request, db) => {
         if (path === 'rolled back') {
           db.transaction(() => {
@@ -91,24 +91,11 @@ test.each(['completed', 'failed', 'rolled back'] as const)(
         sessionId: hubId,
       })
     }
-    const now = new Date().toISOString()
-    db.run(
-      `INSERT INTO worktrees (id, project_id, repo_root, environment, path, branch, base_ref, status, created_at, updated_at)
-       VALUES ('release-tree', ?, ?, 'local', ?, 'release-branch', 'main', 'active', ?, ?)`,
-      project.id,
-      root,
-      join(root, 'release-tree'),
-      now,
-      now,
-    )
-    const child = runtime.sessions.create(
-      {
-        kind: 'topic',
-        projectId: project.id,
-        name: 'Release check',
-      },
-      'release-tree',
-    )
+    const child = runtime.sessions.create({
+      kind: 'topic',
+      projectId: project.id,
+      name: 'Release check',
+    })
     runtime.bindings.upsert({
       channel: 'lark',
       externalId: 'release-chat',
@@ -134,7 +121,7 @@ test.each(['completed', 'failed', 'rolled back'] as const)(
             childSessionId: child.id,
             status,
             handoffDepth: 1,
-            text: `Message from Vela's child session "Release check" (${child.id}): ${status} on branch release-branch.\n${'x'.repeat(799)}…\nCall session_read with session_id "${child.id}" for details.`,
+            text: `Message from Vela's child session "Release check" (${child.id}): ${status}.\n${'x'.repeat(799)}…\nCall session_read with session_id "${child.id}" for details.`,
           }),
         }),
       ],

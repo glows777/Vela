@@ -9,18 +9,16 @@ import type { DaemonLarkHost } from './lark-host.ts'
 import type { DaemonHello } from './protocol.ts'
 import type { DaemonRpcHandler } from './server-handlers.ts'
 import { holdsFence } from './update-fence.ts'
-import type { DaemonWebhooksHost } from './webhooks-host.ts'
 
 export function updateGate(opts: {
   runtime: LocalVelaRuntime
   hello: DaemonHello
   larkHost?: DaemonLarkHost
-  webhooksHost?: DaemonWebhooksHost
   logger: VelaLogger
   changing: () => boolean
   close: () => Promise<void>
 }) {
-  const { runtime, hello, larkHost, webhooksHost, logger } = opts
+  const { runtime, hello, larkHost, logger } = opts
   const control = updateControls.get(runtime)
   if (!control) throw Error('Daemon update admission is unavailable')
   const { agentDir, instanceId } = hello
@@ -73,19 +71,15 @@ export function updateGate(opts: {
         throw Error('Unverified replacement instance')
       if (!started || opts.changing()) return { ready: false }
       const channels = await runtime.channels.list()
-      const hooks = webhooksHost?.status()
       const offline = channels.find((c) => c.enabled && !c.connected)
       if (offline)
         return { ready: false, reason: `${offline.name} is not connected` }
-      if (hooks?.enabled && !hooks.listening)
-        return { ready: false, reason: 'Webhook receiver is unavailable' }
       inspectWork(control.db)
       return {
         ready: true,
         hello,
         schema: control.db.schemaVersion,
         channels: channels.filter((c) => c.enabled).map((c) => c.name),
-        webhooks: !!hooks?.listening,
       }
     },
     'update.release': ({ id }) => {
@@ -96,7 +90,6 @@ export function updateGate(opts: {
       const channels = (await runtime.channels.list())
         .filter((c) => c.enabled)
         .map((c) => c.name)
-      const webhooks = !!webhooksHost?.status().enabled
       if (instance !== instanceId || !holdsFence(agentDir, id, 'waiting'))
         throw Error('Stale update request')
       if (prepared && prepared !== id) throw Error('Another update is pending')
@@ -118,7 +111,7 @@ export function updateGate(opts: {
         }
       }, 500)
       watch.unref()
-      return { ...state, prepared: true, channels, webhooks }
+      return { ...state, prepared: true, channels }
     },
     'dev.refresh': ({ instance }) => {
       if (

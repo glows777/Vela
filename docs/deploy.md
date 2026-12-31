@@ -1,6 +1,6 @@
 # Deploy `vela daemon` and channel gateways
 
-`vela daemon run` runs the single-writer Vela daemon in the foreground without a terminal, serving CLI clients, SDK `connectRuntime()` callers over `<VELA_DIR>/vela-ipc.sock`, **Lark (`config.json` `lark`)**, and **`webhooks` (`POST /events/github` and `POST /events/generic`)** with automatic `config.json` / `SIGHUP` reload and live enablement via `vela.db`. (`vela serve` and the legacy SDK channel gateway are retired.)
+`vela daemon run` runs the single-writer Vela daemon in the foreground without a terminal, serving CLI clients, SDK `connectRuntime()` callers over `<VELA_DIR>/vela-ipc.sock`, and **Lark (`config.json` `lark`)** with automatic `config.json` / `SIGHUP` reload and live enablement via `vela.db`. (`vela serve` and the legacy SDK channel gateway are retired.)
 
 The daemon has no sandbox: the operating-system account it runs under is the boundary, and anyone with access to its socket can use everything that account can. Run it as a dedicated user that holds only the files, keys and network access needed (see [Security](security.md#channel-senders)), from a systemd unit.
 

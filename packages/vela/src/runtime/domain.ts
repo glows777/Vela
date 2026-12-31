@@ -7,7 +7,6 @@ import {
   type UpsertChannelBindingInput,
 } from './channel-bindings.ts'
 import { clearPendingBash } from './pending-bash.ts'
-import { checkReopenSubscriptions } from './pr-ownership.ts'
 import { ensureProjectHubInTx, setHubOptOutInTx } from './project-hub.ts'
 import {
   assertDriverLocation,
@@ -16,7 +15,6 @@ import {
   reconcileProjectDefaultsInDb,
 } from './project-reconcile.ts'
 import { sessionDefaults, threadDriver } from './session-defaults.ts'
-import { appendThreadUpdateInTx } from './thread-updates.ts'
 
 export { ChannelBindingStore, type UpsertChannelBindingInput }
 
@@ -76,7 +74,6 @@ export interface UpdateProjectInput {
 }
 
 export interface CreateSessionInput {
-  worktree?: boolean
   id?: string
   projectId?: string | null
   kind?: SessionKind
@@ -113,7 +110,6 @@ const sessionSelect = `SELECT sessions.*,
 
 interface SessionRow {
   has_stored_entries: number
-  worktree_id: string | null
   id: string
   project_id: string | null
   kind: string
@@ -162,7 +158,6 @@ function rowToSession(row: SessionRow): SessionRecord {
   return {
     id: row.id,
     projectId: row.project_id,
-    worktreeId: row.worktree_id,
     kind: row.kind as SessionKind,
     driver: row.driver,
     externalSessionId: row.external_session_id,
@@ -486,7 +481,7 @@ export class SessionStoreControl {
     return defaults
   }
 
-  create(input: CreateSessionInput = {}, worktreeId?: string): SessionRecord {
+  create(input: CreateSessionInput = {}): SessionRecord {
     const id = input.id ?? randomUUID()
     assertSafePathSegment(id, 'sessionId')
     const now = new Date().toISOString()
@@ -507,8 +502,8 @@ export class SessionStoreControl {
         `INSERT INTO sessions (
          id, project_id, kind, driver, external_session_id, name, archived,
          model, thinking_level, location_json, parent_session_id, state,
-         created_at, updated_at, worktree_id
-       ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 'idle', ?, ?, ?)`,
+         created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, 'idle', ?, ?)`,
         id,
         input.projectId ?? null,
         input.kind ?? 'chat',
@@ -521,14 +516,7 @@ export class SessionStoreControl {
         input.parentSessionId ?? null,
         now,
         now,
-        worktreeId ?? null,
       )
-      appendThreadUpdateInTx(this.db, id, {
-        reason: 'created',
-        name: input.name ?? null,
-        state: 'idle',
-        archived: false,
-      })
       return this.get(id)!
     })
   }
@@ -574,7 +562,6 @@ export class SessionStoreControl {
         new Date().toISOString(),
         id,
       )
-      appendThreadUpdateInTx(this.db, id, { reason: 'renamed', name })
       return this.get(id)!
     })
   }
@@ -595,7 +582,6 @@ export class SessionStoreControl {
         )
       }
       if (session.archived === archived) return session
-      if (!archived) checkReopenSubscriptions(this.db, id, session.projectId)
       const now = new Date().toISOString()
       this.db.run(
         'UPDATE sessions SET archived = ?, updated_at = ? WHERE id = ?',
@@ -603,12 +589,10 @@ export class SessionStoreControl {
         now,
         id,
       )
-      if (archived && !session.worktreeId) {
-        // Archive boundary for standalone sessions: drop pre-existing pending
-        // inbox rows while keeping dedupe records so cancelling an approval,
-        // manual unarchive, or a fresh auto-reopen cannot replay stale work.
-        // Worktree sessions are left intact because their async archive/restore
-        // transitions rely on pending rows to trigger ensureWorktreeWake.
+      if (archived) {
+        // Archive boundary: drop pre-existing pending inbox rows while keeping
+        // dedupe records so cancelling an approval, manual unarchive, or a
+        // fresh auto-reopen cannot replay stale work.
         this.db.run(
           `UPDATE inbox_events
            SET status = 'dropped', processed_at = COALESCE(processed_at, ?)
@@ -617,10 +601,6 @@ export class SessionStoreControl {
           id,
         )
       }
-      appendThreadUpdateInTx(this.db, id, {
-        reason: archived ? 'archived' : 'reopened',
-        archived,
-      })
       return this.get(id)!
     })
   }
@@ -656,7 +636,6 @@ export class SessionStoreControl {
       const cleaned = cleanupSessionMetadataInTx(this.db, id)
       clearPendingBash(this.db, id)
       this.db.run('DELETE FROM kv_meta WHERE key = ?', `external-mode:${id}`)
-      appendThreadUpdateInTx(this.db, id, { reason: 'deleted' })
       const res = this.db.run('DELETE FROM sessions WHERE id = ?', id)
       return {
         deleted: res.changes > 0,
@@ -702,11 +681,6 @@ export class SessionStoreControl {
         `external-mode:${id}`,
         `native-session:${id}`,
       )
-      appendThreadUpdateInTx(this.db, id, {
-        reason: 'state_changed',
-        state: 'idle',
-        waitingReason: null,
-      })
       return this.get(id)!
     })
   }

@@ -124,7 +124,6 @@ test.skipIf(process.platform === 'win32')(
       socketPath,
       hostEnv: {},
       enableLark: false,
-      enableWebhooks: false,
       registerSignalHandlers: false,
     })
     try {
@@ -172,7 +171,6 @@ test('saving terminal thinking visibility preserves the prompt snapshot of anoth
     defaultModel: model,
     registerSignalHandlers: false,
     enableLark: false,
-    enableWebhooks: false,
   })
   const client = await connectRuntime({ agentDir, autoStart: false })
   try {
@@ -184,16 +182,19 @@ test('saving terminal thinking visibility preserves the prompt snapshot of anoth
     }
     await client.sessions.create({ id: 'pinned', location })
     await talk('pinned', 'Pin the project resources')
-    const [hit] = await client.sessions.searchMessages({
-      query: 'Pin the project resources',
+    const pinnedMessages = await client.sessions.messages({
+      sessionId: 'pinned',
     })
-    expect(hit?.sessionId).toBe('pinned')
+    const firstUserMsg = pinnedMessages.messages.find(
+      (m) => m.role === 'user' && m.text.includes('Pin the project resources'),
+    )
+    expect(firstUserMsg).toBeDefined()
     const window = await client.sessions.messages({
       sessionId: 'pinned',
-      aroundMessageId: hit!.messageId,
+      aroundMessageId: firstUserMsg!.id,
       limit: 1,
     })
-    expect(window.messages.map((m) => m.id)).toEqual([hit!.messageId])
+    expect(window.messages.map((m) => m.id)).toEqual([firstUserMsg!.id])
     expect(model.calls[0]!.system).toContain('PINNED_INSTRUCTIONS')
     writeFileSync(instructions, 'UPDATED_INSTRUCTIONS')
 
@@ -508,7 +509,6 @@ test.skipIf(process.platform === 'win32')(
       appVersion: '0.12.1',
       hostEnv: { PATH: process.env.PATH, HOME: dir },
       enableLark: false,
-      enableWebhooks: false,
       registerSignalHandlers: false,
       defaultModel: createFauxModel({
         responses: [

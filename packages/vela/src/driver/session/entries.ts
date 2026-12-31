@@ -1,9 +1,9 @@
 import {
   legacyWorktreeDisplay,
+  type ModelMessage,
   publicTurnDetails,
-  replayTurnMessage,
-} from '../../shared/managed-worktree-message.ts'
-import type { ModelMessage, UserContent } from '../../shared/messages.ts'
+  type UserContent,
+} from '../../shared/messages.ts'
 import type { CustomMessageInfo } from '../agent/events.ts'
 import type { ExecutionLocation } from '../execution/types.ts'
 
@@ -287,7 +287,7 @@ export function entriesToMessages(
     }
     if (entry.type === 'message') {
       if (entry.stopReason) continue
-      messages.push(replayTurnMessage(entry.message, entry.details))
+      messages.push(entry.message)
     } else if (entry.type === 'custom_message') {
       messages.push({ role: 'user', content: entry.content })
     } else if (entry.type === 'bash_execution' && !entry.excludeFromContext) {
@@ -341,7 +341,7 @@ export function buildSessionContext(
     let message: ModelMessage
     if (entry.type === 'message') {
       if (entry.stopReason) continue
-      message = replayTurnMessage(entry.message, entry.details)
+      message = entry.message
     } else if (entry.type === 'custom_message')
       message = { role: 'user', content: entry.content }
     else if (entry.type === 'bash_execution' && !entry.excludeFromContext)

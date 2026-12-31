@@ -85,8 +85,8 @@ export function reconcileProjectDefaultsInDb(
   if (fields.location) {
     topicSets.push(
       nonLocal
-        ? "location_json = CASE WHEN worktree_id IS NULL AND driver = 'vela' THEN ? ELSE location_json END"
-        : 'location_json = CASE WHEN worktree_id IS NULL THEN ? ELSE location_json END',
+        ? "location_json = CASE WHEN driver = 'vela' THEN ? ELSE location_json END"
+        : 'location_json = ?',
     )
     topicParams.push(locationJson)
   }

@@ -88,15 +88,12 @@ fake.deliver(
 )
 await until('discussion evaluated', () => model.calls.length === 3)
 
-// 3. A host-submitted message delivered through Runtime channel submit
+// 3. A host-submitted note delivered directly into the hub session
 const hubSession = (await runtime.sessions.list()).find(
   (s) => s.kind === 'hub',
 )!
-await runtime.channels.submit('lark', {
-  chatId: 'oc_group',
-  sessionId: hubSession.id,
+await runtime.prompt(hubSession.id, {
   text: "Message from Vela's group session (not from a person):\nThe code is ORBIT-73",
-  author: { id: 'ou_alice', name: 'Alice' },
 })
 await until('note evaluated', () => model.calls.length === 4)
 

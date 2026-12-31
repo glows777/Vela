@@ -134,22 +134,16 @@ export async function drain(
           prepared: boolean
           busy?: string
           channels: string[]
-          webhooks: boolean
         }>(s, op.id, 'prepare')
         if (reply.busy) {
           waiting = `${s.agentDir}: ${reply.busy}`
           break
         }
-        if (
-          reply.prepared !== true ||
-          !Array.isArray(reply.channels) ||
-          typeof reply.webhooks !== 'boolean'
-        )
+        if (reply.prepared !== true || !Array.isArray(reply.channels))
           throw Error('Daemon does not support safe updates')
         op.required[s.agentDir] = {
           pid: s.hello!.pid,
           channels: reply.channels,
-          webhooks: reply.webhooks,
         }
       }
       if (!waiting) return
@@ -322,15 +316,13 @@ export async function ready(
         hello: DaemonHello
         schema: number
         channels: string[]
-        webhooks: boolean
       }>(s, op.id, 'ready')
       if (r.ready !== true) throw Error(r.reason ?? 'Service is starting')
       verifyHello(s, r.hello, version, protocolVersion)
       if (
         !Number.isInteger(r.schema) ||
         r.schema < SCHEMA_VERSION ||
-        required.channels.some((c) => !r.channels.includes(c)) ||
-        (required.webhooks && !r.webhooks)
+        required.channels.some((c) => !r.channels.includes(c))
       )
         throw Error('Database or configured channels are not ready')
       return

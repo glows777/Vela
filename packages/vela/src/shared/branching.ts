@@ -1,13 +1,4 @@
-/** A checkout snapshot Desktop can confirm before a fork. SDK callers may omit it. */
-export interface ForkCheckout {
-  worktreeId: string
-  head: string
-  changedPaths: string[]
-  statusKey: string
-}
-
 export interface ForkOptions {
-  expectedCheckout?: ForkCheckout | null
   /** `before` (default): the new session ends before this user message; `at`: it includes the entry */
   position?: 'before' | 'at'
   /** Id of the new session; default a new time-based id like the CLI's */

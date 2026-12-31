@@ -390,7 +390,6 @@ export async function runRuntimeLarkAttempt(params: {
           projectId,
           kind: 'topic',
           name: text.slice(0, 60),
-          worktree: false,
           location: { environment: 'local', cwd: workspace },
         })
         await runtime.bindings.upsert({

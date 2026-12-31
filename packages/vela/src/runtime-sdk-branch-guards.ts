@@ -6,10 +6,8 @@ export function branchBusy(engine: VelaRuntimeEngine, id: string) {
   if (!s) throw Error(`Session ${id} not found`)
   return (
     engine.isSessionBusy(id) ||
-    engine.admission.isPreparingFirstPrompt(id) ||
     s.state === 'running' ||
     s.state === 'waiting_human' ||
-    !!engine.getDriver(s.driver)?.control?.hasWorktreeWriter?.(id) ||
     !!engine.db.get(
       `SELECT 1 FROM runs WHERE session_id=? AND status IN ('running','queued','waiting_human')
       UNION ALL SELECT 1 FROM inbox_events WHERE session_id=? AND status IN ('pending','processing') AND passive=0

@@ -1,8 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { VelaDatabase } from '../db/index.ts'
 import { isOwnerLive } from './driver.ts'
-import { checkReopenSubscriptions } from './pr-ownership.ts'
-import { appendThreadUpdateInTx } from './thread-updates.ts'
 
 type InboxStatus = 'pending' | 'processing' | 'done' | 'dropped'
 
@@ -117,25 +115,11 @@ export function enqueueInboxEvent(
       return { event: rowToInbox(existing), inserted: false }
     }
     if (wake === 1 && passive === 0) {
-      const reopened = db.run(
-        "UPDATE sessions SET archived = 0, updated_at = ? WHERE id = ? AND archived = 1 AND kind != 'hub' AND worktree_id IS NULL",
+      db.run(
+        "UPDATE sessions SET archived = 0, updated_at = ? WHERE id = ? AND archived = 1 AND kind != 'hub'",
         now,
         input.sessionId,
       )
-      if (reopened.changes) {
-        checkReopenSubscriptions(
-          db,
-          input.sessionId,
-          db.get<{ project_id: string | null }>(
-            'SELECT project_id FROM sessions WHERE id=?',
-            input.sessionId,
-          )?.project_id ?? null,
-        )
-        appendThreadUpdateInTx(db, input.sessionId, {
-          reason: 'reopened',
-          archived: false,
-        })
-      }
     }
     if (isHumanWakeInput(input)) {
       db.run(
@@ -166,7 +150,6 @@ function inboxRouteInfo(row: InboxRow): {
   const isRouteSource =
     row.source === 'channel' ||
     row.source === 'timer' ||
-    row.source === 'webhook' ||
     row.source === 'handoff' ||
     (row.source === 'approval' && payload.waitForInput === true)
   const routeKey =
@@ -181,12 +164,10 @@ function inboxRouteInfo(row: InboxRow): {
       : undefined
   const isPassive = row.passive === 1
   const isRoutine = row.source === 'timer' && payload.kind === 'routine'
-  const isDefaultWebhook =
-    row.source === 'webhook' && payload.isDefaultTarget === true
   const needsAnnouncement =
     row.wake === 1 &&
     !isPassive &&
-    (isRoutine || isDefaultWebhook) &&
+    isRoutine &&
     Boolean(routeKey) &&
     typeof payload.threadId !== 'string' &&
     typeof payload.replyToMessageId !== 'string'
@@ -462,7 +443,7 @@ export function currentForwardOrigin(
   verifiedHuman: boolean,
 ): { senderName: string; messageId?: string } | undefined {
   const inputs = db.all<{
-    source: 'user' | 'channel' | 'webhook'
+    source: 'user' | 'channel'
     senderId: string | null
     senderName: string | null
     messageId: string | null
@@ -477,8 +458,7 @@ export function currentForwardOrigin(
      FROM inbox_events
      WHERE session_id = ? AND run_id = ? AND wake = 1
        AND status IN ('processing', 'done')
-       AND ((source = 'webhook' AND json_extract(payload_json, '$.type') = 'webhook')
-         OR (source = 'channel' AND json_extract(payload_json, '$.type') = 'channel')
+       AND ((source = 'channel' AND json_extract(payload_json, '$.type') = 'channel')
          OR (source = 'user' AND passive = 0 AND ? = 1))`,
     hubId,
     runId,
@@ -525,7 +505,7 @@ export function listDeferredWakeSessionIds(db: VelaDatabase): string[] {
        WHERE e.status = 'pending'
          AND e.wake = 1
          AND s.state != 'waiting_human'
-         AND (s.archived = 0 OR s.worktree_id IS NOT NULL)`,
+         AND s.archived = 0`,
     )
     .map((row) => row.session_id)
 }
@@ -563,7 +543,7 @@ export function isArchivedStandaloneSessionInDb(
 ): boolean {
   return Boolean(
     db.get<{ ok: number }>(
-      'SELECT 1 AS ok FROM sessions WHERE id = ? AND archived = 1 AND worktree_id IS NULL LIMIT 1',
+      'SELECT 1 AS ok FROM sessions WHERE id = ? AND archived = 1 LIMIT 1',
       sessionId,
     ),
   )
@@ -601,7 +581,7 @@ export function listSessionsWithPendingWake(db: VelaDatabase): string[] {
      WHERE e.session_id IS NOT NULL
        AND e.status = 'pending'
        AND e.wake = 1
-       AND (s.archived = 0 OR s.worktree_id IS NOT NULL)
+       AND s.archived = 0
        AND NOT (
          s.kind = 'topic'
          AND NOT EXISTS (

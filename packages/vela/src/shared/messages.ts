@@ -208,3 +208,84 @@ export function extractContentText(content: unknown, separator = '\n'): string {
     .map((part) => part.text)
     .join(separator)
 }
+
+export const LEGACY_WORKTREE_PREFIX = '[Managed worktree] '
+
+function replaceLeadingUserText(
+  message: VelaMessage,
+  text: string,
+): VelaMessage {
+  if (message.role !== 'user') return message
+  if (typeof message.content === 'string') return { ...message, content: text }
+  const [first, ...attachments] = message.content
+  return {
+    ...message,
+    content: [
+      { type: 'text', text },
+      ...(first?.type === 'text' ? attachments : message.content),
+    ],
+  }
+}
+
+/**
+ * Read-side normalization for pre-v0.15 persisted user messages that stored a
+ * `[Managed worktree] {...}` JSON header in the leading text part. Preserves
+ * clean human text in `/fork`, `/tree`, history views, exports, and Dream
+ * without mutating stored rows while SCHEMA_VERSION remains at 4.
+ */
+export function legacyWorktreeDisplay(
+  message: VelaMessage,
+  details?: Record<string, unknown>,
+): VelaMessage {
+  if (
+    message.role !== 'user' ||
+    !Array.isArray(details?.inboxEventIds) ||
+    typeof details.managedWorktreeModelText === 'string'
+  )
+    return message
+  const firstText =
+    typeof message.content === 'string'
+      ? message.content
+      : message.content[0]?.type === 'text'
+        ? message.content[0].text
+        : undefined
+  if (!firstText?.startsWith(LEGACY_WORKTREE_PREFIX)) return message
+  const end = firstText.indexOf('\n\n')
+  const header = end === -1 ? firstText : firstText.slice(0, end)
+  const body = end === -1 ? '' : firstText.slice(end + 2)
+  const human = details.dreamHumanText
+  if (
+    typeof human === 'string' &&
+    human.startsWith(header) &&
+    firstText.startsWith(human) &&
+    !body.startsWith(human)
+  )
+    return message
+  let checkout: Record<string, unknown> | null
+  try {
+    checkout = JSON.parse(header.slice(LEGACY_WORKTREE_PREFIX.length))
+  } catch {
+    return message
+  }
+  if (
+    !checkout ||
+    typeof checkout.worktreeId !== 'string' ||
+    typeof checkout.cwd !== 'string' ||
+    typeof checkout.branch !== 'string' ||
+    typeof checkout.status !== 'string'
+  )
+    return message
+  return replaceLeadingUserText(
+    message,
+    typeof human === 'string' ? human : body,
+  )
+}
+
+/** Strips legacy internal `managedWorktreeModelText` from read-side user message details. */
+export function publicTurnDetails(
+  details: Record<string, unknown>,
+): Record<string, unknown> {
+  if (typeof details.managedWorktreeModelText !== 'string') return details
+  const { managedWorktreeModelText: _, ...visible } = details
+  return visible
+}

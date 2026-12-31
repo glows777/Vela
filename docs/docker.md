@@ -12,10 +12,9 @@ The first resolve records the sandbox instance for the session. When Vela observ
 
 On macOS the engine must already serve the configured socket and share the owner-allocated workspace. Files written there must be owned by the host user and writable from both sides. The group reported on the Mac can differ from the group seen in the Linux container.
 
-### Self-managed drivers and managed worktrees
+### Self-managed drivers
 
 - **Self-managed custom drivers are mutually excluded**: Custom `AgentDriver` implementations declaring `executionEnv: 'self'` manage their own host-side tool execution and cannot run in a Docker environment. Starting or configuring one on a Docker-bound project or session fails loudly; choose the built-in `vela` driver or a `local` workspace instead. (Legacy built-in headless external drivers `claude-code`, `codex`, and `pi` were retired from `@glows777/vela`.)
-- **Managed Git worktrees**: For Git projects bound to a Docker environment, Vela verifies that both the main checkout and its canonical Git common dir live under `/workspace`, then allocates managed worktrees at `/workspace/.worktrees/<repo>/<slug>-<6hex>` inside the container so `.git` pointers stay reachable across the bind mount. Hydration (`.worktreeinclude`, `sharedDirectories`, and approved `worktreeSetup`) executes inside the container. See [Managed worktree settings](settings.md#managed-worktree-settings).
 
 ### Owner environment reference
 

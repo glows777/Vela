@@ -1,5 +1,4 @@
 import { describe, expect, test } from 'bun:test'
-import { readSessionDiff } from '../../../packages/vela/src/runtime/worktrees/diff.ts'
 import { createRemoteHerdrExecutionEnv } from '../src/main/herdr/diff.ts'
 import type { HerdrExecOptions, HerdrExecResult } from '../src/shared/herdr.ts'
 
@@ -31,7 +30,7 @@ function makeExecResult(
 }
 
 describe('createRemoteHerdrExecutionEnv', () => {
-  test('executes remote git diff over machineExec preserving NUL bytes and strict argv', async () => {
+  test('executes remote git commands, canonicalPath, and fileInfo over machineExec preserving NUL bytes and strict argv', async () => {
     const calls: HerdrExecOptions[] = []
     const env = createRemoteHerdrExecutionEnv(
       {
@@ -45,15 +44,6 @@ describe('createRemoteHerdrExecutionEnv', () => {
 
           const argv = opts.argv!
           if (argv[0] === 'git') {
-            if (argv.includes('--show-toplevel')) {
-              return makeExecResult('/srv/app\n')
-            }
-            if (argv.includes('rev-parse') && argv.includes('HEAD')) {
-              return makeExecResult('abc1234\n')
-            }
-            if (argv.includes('--numstat') && argv.includes('--no-index')) {
-              return makeExecResult('2\t0\tnew file.txt\0', '', 1)
-            }
             if (argv.includes('--numstat')) {
               // Multiple NUL-delimited records, including spaces in path.
               return makeExecResult(
@@ -61,9 +51,6 @@ describe('createRemoteHerdrExecutionEnv', () => {
                 '',
                 0,
               )
-            }
-            if (argv.includes('ls-files')) {
-              return makeExecResult('new file.txt\0', '', 0)
             }
             if (argv.includes('--patch')) {
               return makeExecResult(
@@ -88,44 +75,44 @@ describe('createRemoteHerdrExecutionEnv', () => {
       '/srv/app',
     )
 
-    const list = await readSessionDiff(
-      env,
-      '/srv/app',
-      { scope: 'working' },
-      new Set(),
+    let numstatStdout = ''
+    const numstat = await env.exec(
+      ['git', '-C', '/srv/app', 'diff', '--numstat', '-z'],
+      {
+        onOutput(chunk, _signal, meta) {
+          if (meta?.stream === 'stdout') numstatStdout += chunk
+        },
+      },
     )
-    expect(list.files).toEqual([
-      {
-        path: 'new file.txt',
-        untracked: true,
-        binary: false,
-        additions: 2,
-        deletions: 0,
-      },
-      {
-        path: 'README.md',
-        untracked: false,
-        binary: false,
-        additions: 1,
-        deletions: 0,
-      },
-      {
-        path: 'src/index.ts',
-        untracked: false,
-        binary: false,
-        additions: 3,
-        deletions: 1,
-      },
-    ])
+    expect(numstat.ok).toBe(true)
+    if (numstat.ok) {
+      expect(numstat.value.exitCode).toBe(0)
+      expect(numstatStdout).toBe('3\t1\tsrc/index.ts\x001\t0\tREADME.md\x00')
+    }
 
-    const patch = await readSessionDiff(
-      env,
-      '/srv/app',
-      { scope: 'working', path: 'src/index.ts' },
-      new Set(),
+    let patchStdout = ''
+    const patch = await env.exec(
+      ['git', '-C', '/srv/app', 'diff', '--patch', '--', 'src/index.ts'],
+      {
+        onOutput(chunk, _signal, meta) {
+          if (meta?.stream === 'stdout') patchStdout += chunk
+        },
+      },
     )
-    expect(patch.patch?.text).toContain('+new')
-    expect(calls.length).toBeGreaterThan(0)
+    expect(patch.ok).toBe(true)
+    if (patch.ok) expect(patchStdout).toContain('+new')
+
+    const canonical = await env.canonicalPath('/srv/app')
+    expect(canonical).toEqual({ ok: true, value: '/srv/app' })
+
+    const info = await env.fileInfo('/srv/app/new file.txt')
+    expect(info.ok).toBe(true)
+    if (info.ok) {
+      expect(info.value.kind).toBe('file')
+      expect(info.value.name).toBe('new file.txt')
+      expect(info.value.path).toBe('/srv/app/new file.txt')
+    }
+    expect(calls).toHaveLength(4)
   })
 
   test('rejects non-argv shell strings in exec', async () => {

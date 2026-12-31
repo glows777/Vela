@@ -4,7 +4,6 @@
  */
 
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { $ } from 'bun'
@@ -44,7 +43,6 @@ import {
   loadConfig,
   loadModels,
   memoryCredentialStore,
-  RuntimeWebhookReceiver,
   silentLogger,
   startDaemon,
   startDaemonServer,
@@ -82,7 +80,7 @@ import {
 } from '@glows777/vela/testing'
 import { z } from 'zod'
 
-// Verify root package converges to the 18 Runtime/Daemon symbols (no legacy/retired exports).
+// Verify root package converges to the 17 Runtime/Daemon symbols (no legacy/retired exports).
 const rootExports = Object.entries(rootNamespace as Record<string, unknown>)
   .filter(([, value]) => value !== undefined)
   .map(([key]) => key)
@@ -91,7 +89,6 @@ const expectedRootExports = [
   'DaemonAlreadyRunningError',
   'EnvironmentRegistry',
   'LarkChannelAdapter',
-  'RuntimeWebhookReceiver',
   'connectRuntime',
   'createLarkChannelAdapter',
   'createLocalExecutionEnv',
@@ -109,6 +106,7 @@ const expectedRootExports = [
 ].sort()
 assert.deepEqual(rootExports, expectedRootExports)
 for (const retired of [
+  'RuntimeWebhookReceiver',
   'createVela',
   'VelaSession',
   'web',
@@ -148,7 +146,6 @@ const _smokeChecks = (
   _env?: EnvironmentRegistry,
   _cls?: typeof LarkChannelAdapter,
   _err?: typeof DaemonAlreadyRunningError,
-  _recv?: typeof RuntimeWebhookReceiver,
   _cfg?: typeof larkConfig,
   _lc?: typeof loadConfig,
   _lm?: typeof loadModels,
@@ -161,7 +158,7 @@ const _smokeChecks = (
   _st?: typeof stopDaemon,
   _rt?: VelaRuntime,
 ) => void [
-  _c, _s, _cap, _kind, _state, _env, _cls, _err, _recv, _cfg, _lc, _lm, _fc,
+  _c, _s, _cap, _kind, _state, _env, _cls, _err, _cfg, _lc, _lm, _fc,
   _mc, _le, _sl, _gs, _sd, _st, _rt,
 ]
 void _smokeChecks
@@ -485,14 +482,11 @@ try {
     agentDir: ipcAgentDir,
     defaultModel: createFauxModel({ responses: [fauxText('ipc daemon hello')] }),
     enableLark: false,
-    enableWebhooks: false,
     registerSignalHandlers: false,
   })
   const ipcClient = await connectRuntime({ agentDir: ipcAgentDir })
   try {
-    assert.deepEqual(await ipcClient.worktrees.list(), [])
     const sess = await ipcClient.sessions.create({ name: 'ipc-smoke' })
-    assert.equal(sess.worktreeId, null)
     await ipcClient.prompt(sess.id, { text: 'hi ipc' })
     await ipcClient.waitForIdle(sess.id)
     const msgPage = await ipcClient.sessions.messages({ sessionId: sess.id })
@@ -513,7 +507,6 @@ const runtimeOpts: CreateRuntimeOptions = {
 }
 const rt: LocalVelaRuntime = createRuntime(runtimeOpts)
 try {
-  assert.equal(await rt.worktrees.get('unknown'), undefined)
   const rtSession = await rt.sessions.create({ name: 'smoke' })
   await rt.prompt(rtSession.id, { text: 'hello runtime' })
   await rt.waitForIdle(rtSession.id)
@@ -739,47 +732,21 @@ async function cli(app: string, runtime: string, version: string) {
   }
 }
 
-async function reserveFreePort(): Promise<number> {
-  return await new Promise<number>((resolvePort, reject) => {
-    const server = createServer()
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address()
-      const port = typeof address === 'object' && address ? address.port : 0
-      server.close((error) => {
-        if (error) reject(error)
-        else resolvePort(port)
-      })
-    })
-  })
-}
-
 async function nodeDaemonSmoke(app: string) {
-  const webhookPort = await reserveFreePort()
   const daemonDir = join(app, 'daemon-agent')
   await mkdir(daemonDir, { recursive: true })
-  const webhookSecret = 'smoke-webhook-secret'
-  await writeFile(
-    join(daemonDir, 'config.json'),
-    JSON.stringify({
-      webhooks: {
-        port: webhookPort,
-        generic: { secret: '$VELA_WEBHOOK_SECRET', source: 'smoke' },
-      },
-    }),
-  )
+  const daemonEnv = {
+    PATH: process.env.PATH ?? '',
+    HOME: join(app, 'home'),
+    TMPDIR: tmpdir(),
+    VELA_DIR: daemonDir,
+  }
 
   const proc = Bun.spawn(
     ['node', './node_modules/.bin/vela', 'daemon', 'run'],
     {
       cwd: app,
-      env: {
-        PATH: process.env.PATH ?? '',
-        HOME: join(app, 'home'),
-        TMPDIR: tmpdir(),
-        VELA_DIR: daemonDir,
-        VELA_WEBHOOK_SECRET: webhookSecret,
-      },
+      env: daemonEnv,
       stdin: 'ignore',
       stdout: 'pipe',
       stderr: 'pipe',
@@ -797,34 +764,26 @@ async function nodeDaemonSmoke(app: string) {
   })()
   try {
     const deadline = Date.now() + 20_000
-    let webhookStatus = 0
+    let ready = false
     while (Date.now() < deadline) {
       if (proc.exitCode !== null)
         throw new Error(
-          `packaged vela daemon exited before webhook check (${proc.exitCode}): ${stderr || stdout}`,
+          `packaged vela daemon exited before status check (${proc.exitCode}): ${stderr || stdout}`,
         )
-      try {
-        const res = await fetch(
-          `http://127.0.0.1:${webhookPort}/events/generic`,
-          {
-            method: 'POST',
-            headers: {
-              'content-type': 'application/json',
-              'x-vela-delivery': 'smoke-1',
-              'x-vela-signature-256': 'sha256=deadbeef',
-            },
-            body: JSON.stringify({ key: 'smoke:test', summary: 'hi' }),
-          },
-        )
-        webhookStatus = res.status
+      const status = await $`node ./node_modules/.bin/vela daemon status`
+        .cwd(app)
+        .env(daemonEnv)
+        .nothrow()
+        .quiet()
+      if (status.exitCode === 0 && /running/i.test(status.stdout.toString())) {
+        ready = true
         break
-      } catch {
-        await new Promise((done) => setTimeout(done, 50))
       }
+      await new Promise((done) => setTimeout(done, 50))
     }
-    if (webhookStatus !== 403)
+    if (!ready)
       throw new Error(
-        `packaged vela daemon webhook listener expected 403 on bad signature, got ${webhookStatus}: ${stderr || stdout}`,
+        `packaged vela daemon did not become ready before timeout: ${stderr || stdout}`,
       )
 
     proc.kill('SIGTERM')
@@ -834,7 +793,7 @@ async function nodeDaemonSmoke(app: string) {
       throw new Error(
         `packaged vela daemon SIGTERM exit failed (${code}): ${stderr || stdout}`,
       )
-    console.log('packaged vela daemon webhook lifecycle ok')
+    console.log('packaged vela daemon lifecycle ok')
   } finally {
     if (proc.exitCode === null) proc.kill('SIGKILL')
     await proc.exited

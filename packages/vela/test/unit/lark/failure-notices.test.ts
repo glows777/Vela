@@ -161,24 +161,6 @@ test.each([1, 2])(
   },
 )
 
-test('Lark failure notice excludes a host post marked as mentioned', async () => {
-  const { registered, runtime, project, finished, fake } = await failureFixture(
-    [fauxError('400 Invalid request')],
-  )
-  const post = await registered.submitFromHost({
-    chatId: 'oc_group',
-    sessionId: project.hubSessionId!,
-    author: { id: 'liam', name: 'Liam' },
-    text: 'Host post',
-  })
-  expect(post.outcome).toBe('posted')
-  await waitFor(() => finished.length === 1, 'host request failure')
-  await runtime.waitForIdle()
-  expect(finished[0]?.status).toBe('failed')
-  expect(fake.sent).toHaveLength(1)
-  expect(fake.sent[0]?.chatId).toBe('oc_group')
-})
-
 test('Lark failure notice uses safe copy and one delivery UUID across restart after a lost receipt', async () => {
   const { fake, runtime, dir, adapter } = await failureFixture([
     fauxError('400 Invalid safety_identifier. Prompt: hello, token=sk-secret'),

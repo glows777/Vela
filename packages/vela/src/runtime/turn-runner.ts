@@ -1,10 +1,6 @@
 import type { VelaDatabase } from '../db/index.ts'
 import type { VelaLogger } from '../shared/logger.ts'
-import {
-  isRetiredExternalDriver,
-  retiredExternalDriverError,
-} from '../shared/retired-drivers.ts'
-import { prepareTurnAnnouncement } from './channel-control.ts'
+import { prepareTurnAnnouncement } from './channel-announcements.ts'
 import type { ChannelAdapter } from './channels.ts'
 import {
   type AgentDriver,
@@ -13,10 +9,7 @@ import {
 } from './driver.ts'
 import type { RuntimeEventBus } from './event-bus.ts'
 import type { RunEndStatus } from './events.ts'
-import { requeueProcessingForRunInTx } from './inbox.ts'
 import { assertDriverLocation } from './project-reconcile.ts'
-import { clearRunKvMetaInTx } from './run-state.ts'
-import { setSessionStateInTx } from './thread-updates.ts'
 import {
   type ClaimedTurn,
   commitCompletedTurnInTx,
@@ -46,8 +39,6 @@ export async function executeRuntimeClaimedTurn(params: {
   let result: DriverTurnResult | undefined
   try {
     if (!driver) {
-      if (isRetiredExternalDriver(claimed.session.driver))
-        throw retiredExternalDriverError(claimed.session.driver)
       throw new Error(
         `No AgentDriver registered for "${claimed.session.driver}"`,
       )
@@ -95,24 +86,6 @@ export async function executeRuntimeClaimedTurn(params: {
           },
         })
       : { skipTurn: false, outboxTarget: initialTarget, inputs: claimed.inputs }
-    if (announced.deferTurn) {
-      const now = new Date().toISOString()
-      db.transaction(() => {
-        db.run(
-          `UPDATE runs
-           SET status = 'interrupted', owner_token = NULL, finished_at = ?, updated_at = ?
-           WHERE id = ? AND owner_token = ?`,
-          now,
-          now,
-          claimed.runId,
-          claimed.ownerToken,
-        )
-        setSessionStateInTx(db, claimed.session.id, 'idle', null, now)
-        requeueProcessingForRunInTx(db, claimed.runId)
-        clearRunKvMetaInTx(db, claimed.runId)
-      })
-      return { lostOwnership: false, status: 'interrupted' }
-    }
     if (announced.skipTurn) {
       finalizeTurnInDb({
         db,

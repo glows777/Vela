@@ -528,27 +528,6 @@ test('R1 P1/P2: sqlite savepoint hooks, isolated subscribers, outbox leases, tim
     })
     expect(edited?.nextFireAt).toBe(dueTimer.nextFireAt)
 
-    // 4. Subscription overlapping '*' + exact enqueues once
-    runtime.subscriptions.create({
-      source: 'github',
-      eventKey: '*',
-      projectId: projB.id,
-      sessionId: sA.id,
-    })
-    runtime.subscriptions.create({
-      source: 'github',
-      eventKey: 'pr:1',
-      projectId: projB.id,
-      sessionId: sA.id,
-    })
-    const subRes = runtime.subscriptions.dispatchEvent({
-      source: 'github',
-      eventKey: 'pr:1',
-      dedupeKey: 'deliv-1',
-      summary: 'PR opened',
-    })
-    expect(subRes.enqueuedCount).toBe(1)
-
     // 5. Cross-manager background_jobs live handles stay protected during recover()
     const mgr2 = new BackgroundJobManager(db)
     const job = mgr2.recordStart({

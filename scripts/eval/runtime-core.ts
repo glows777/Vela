@@ -263,7 +263,6 @@ export async function runRuntimeCoreAttempt(params: {
 
       await runtime.sessions.create({
         id: 'dream-correction',
-        worktree: false,
         projectId: project.id,
         kind: 'work',
         location: { environment: 'local', cwd },
@@ -333,7 +332,6 @@ export async function runRuntimeCoreAttempt(params: {
 
       await runtime.sessions.create({
         id: 'dream-recall',
-        worktree: false,
         projectId: project.id,
         kind: 'work',
         location: { environment: 'local', cwd },
@@ -350,7 +348,6 @@ export async function runRuntimeCoreAttempt(params: {
     } else {
       await runtime.sessions.create({
         id: 'default',
-        worktree: false,
         projectId: project.id,
         kind: 'work',
         location: { environment: 'local', cwd },

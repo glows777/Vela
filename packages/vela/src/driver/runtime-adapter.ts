@@ -22,6 +22,7 @@ import {
   createRuntimeControl,
   type RuntimeControlHandle,
 } from './runtime-control.ts'
+import type { ForkSessionHost } from './runtime-control-tree.ts'
 import {
   clearActiveSessionTurnState,
   createDriverSharedState,
@@ -87,7 +88,7 @@ export type VelaAgentDriverHandle = AgentDriver & {
  */
 export function createVelaAgentDriver(
   options: VelaAgentDriverOptions,
-  workspaces?: import('../runtime/worktrees/fork.ts').ForkWorkspaces,
+  forkHost?: ForkSessionHost,
 ): VelaAgentDriverHandle {
   const logger = options.logger ?? silentLogger
   const models =
@@ -112,7 +113,7 @@ export function createVelaAgentDriver(
     extensionConfig: options.extensionConfig ?? {},
   })
 
-  const control = createRuntimeControl(state, workspaces)
+  const control = createRuntimeControl(state, forkHost)
 
   const steer = (input: SteeringInput) =>
     enqueueDurableSteer({ state, ...input })
@@ -477,7 +478,6 @@ export function createVelaAgentDriver(
         )
       const prepareTurnMessages = (defer: boolean) =>
         prepareRuntimeTurnMessages({
-          worktreeMetadata: options.worktreeMetadata,
           db: options.db,
           blobs: options.blobs,
           store: activeStore,

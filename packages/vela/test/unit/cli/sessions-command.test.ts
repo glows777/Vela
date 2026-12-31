@@ -1,6 +1,5 @@
 import { afterEach, expect, spyOn, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tempDir } from '../../../../../test/support/vela.ts'
 import { runSessionsCommand } from '../../../src/cli/sessions-command.ts'
@@ -822,70 +821,6 @@ test('delete enforces --parent guard, idempotency on missing sessions, and CLI b
   expect(await rt.sessions.get('parent-sess')).toBeUndefined()
 })
 
-test('delete preserves lossless dirty-worktree guard and never forces worktree removal', async () => {
-  const root = tempDir()
-  dirs.push(root)
-  const repo = join(realpathSync(root.path), 'repo')
-  mkdirSync(repo)
-  const git = (...args: string[]) =>
-    execFileSync(
-      'git',
-      [
-        '-C',
-        repo,
-        '-c',
-        'user.name=Fixture',
-        '-c',
-        'user.email=fixture@example.invalid',
-        ...args,
-      ],
-      { encoding: 'utf8' },
-    ).trim()
-  git('init', '-q', '-b', 'main')
-  git('commit', '--allow-empty', '-qm', 'initial')
-
-  const owner = join(root.path, 'owner')
-  mkdirSync(owner)
-  writeFileSync(
-    join(owner, 'config.json'),
-    JSON.stringify({ worktreeBasePath: join(root.path, 'trees') }),
-  )
-  const rt = createRuntime({
-    agentDir: owner,
-    offline: true,
-    defaultModel: createFauxModel({ responses: [fauxText('worktree reply')] }),
-  })
-  runtimes.push(rt)
-  await rt.ready()
-
-  await rt.sessions.create({
-    id: 'wt-standalone',
-    driver: 'vela',
-    projectId: null,
-    location: { environment: 'local', cwd: repo },
-  })
-  await rt.prompt('wt-standalone', { text: 'work in tree', worktree: true })
-  await rt.waitForIdle('wt-standalone')
-
-  const record = await rt.sessions.get('wt-standalone')
-  expect(record?.worktreeId).toBeTruthy()
-  const worktreeCwd = record?.location?.cwd
-  expect(worktreeCwd).toBeTruthy()
-  const dirtyFile = join(worktreeCwd!, 'uncommitted.txt')
-  writeFileSync(dirtyFile, 'keep my uncommitted work\n')
-
-  const deleteSpy = spyOn(rt.sessions, 'delete')
-  const res = await execSessions(rt, ['delete', 'wt-standalone', '--json'])
-  expect(deleteSpy).toHaveBeenCalledWith('wt-standalone')
-  deleteSpy.mockRestore()
-
-  expect(res.code).toBe(1)
-  expect(res.stdout).toBe('')
-  expect(res.stderr.trim().length).toBeGreaterThan(0)
-  expect(existsSync(dirtyFile)).toBe(true)
-  expect(await rt.sessions.get('wt-standalone')).toBeDefined()
-}, 15_000)
-
 test('CLI spawn supports -- flag terminator and vela sessions list|read|delete over daemon IPC', async () => {
   const root = tempDir()
   dirs.push(root)
@@ -906,7 +841,6 @@ test('CLI spawn supports -- flag terminator and vela sessions list|read|delete o
     agentDir,
     socketPath,
     hostEnv: {},
-    enableWebhooks: false,
     enableLark: false,
     defaultModel: createFauxModel({
       responses: [fauxText('mock dash reply')],

@@ -1,7 +1,7 @@
 import type { VelaDatabase } from '../../db/index.ts'
 import { canonicalLocalPath } from '../../db/trust.ts'
 import type { ThinkingLevel } from '../../providers/models/index.ts'
-import { legacyWorktreeDisplay } from '../../shared/managed-worktree-message.ts'
+import { legacyWorktreeDisplay } from '../../shared/messages.ts'
 import { validateStoredLocation } from '../execution/location.ts'
 import type { ExecutionLocation } from '../execution/types.ts'
 import type { ModelMessage } from '../messages.ts'

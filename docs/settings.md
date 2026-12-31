@@ -30,7 +30,7 @@ Resources and defaults are prepared once for the session's location. Opening B b
 
 `dataDir` is a bootstrap exception: the host resolves its storage directory at startup, before it can locate saved sessions. It does not move when a session resumes elsewhere. Channel sessions continue to ignore project `tools`; channel tool selection retains its existing rules.
 
-Project extension registrations and configuration-driven MCP connections also follow the prepared session location and configuration snapshot. Sessions at the same location and snapshot share an instance until the last session closes; new sessions see changed settings without mutating existing ones. User custom extensions remain host singletons with user configuration, and explicit SDK/CLI extension factories remain host-owned. Providers, credentials, `defaultDriver`, `worktreeSetupApprovals`, `environments`, `location`, listeners (`lark`, `webhooks`, `eventDefaultTarget`) and `dataDir` remain host-level configuration. CLI `tools` and the model-cycling list (`enabledModels`) come from the prepared session’s user/project config, including after resume or session switches. Explicit CLI tool flags still apply on top, and the unscoped model picker and `--list-models` still list the host’s available models. If a session switch finds an invalid project tool list, the CLI reports the problem and keeps the current session.
+Project extension registrations and configuration-driven MCP connections also follow the prepared session location and configuration snapshot. Sessions at the same location and snapshot share an instance until the last session closes; new sessions see changed settings without mutating existing ones. User custom extensions remain host singletons with user configuration, and explicit SDK/CLI extension factories remain host-owned. Providers, credentials, `defaultDriver`, `environments`, `location`, listeners (`lark`) and `dataDir` remain host-level configuration. CLI `tools` and the model-cycling list (`enabledModels`) come from the prepared session’s user/project config, including after resume or session switches. Explicit CLI tool flags still apply on top, and the unscoped model picker and `--list-models` still list the host’s available models. If a session switch finds an invalid project tool list, the CLI reports the problem and keeps the current session.
 
 ## Merge rules
 
@@ -40,7 +40,7 @@ Project settings are applied on top of user settings:
 - `mcpServers` entries follow replacement/override semantics: a project entry with `command`, `url`, or `type` replaces the owner entry of that name outright; an entry without those keys overrides only `enabled`, `exposure`, and `toolExposure` (missing `${VAR}` references in `mcpServers` fail strict validation rather than expanding to empty strings; see [MCP servers](mcp.md)).
 - `extensions`, `skills` and `prompts` lists are concatenated: user entries first, then project entries.
 - `tools` with plain names replaces the user list; a list of only `+name` / `-name` entries is appended, and an empty list replaces it with no tools (see [tools](#tools)).
-- Host-owned keys (`defaultDriver`, `worktreeSetupApprovals`, `environments`, `location`, `providers`, `lark`, `webhooks`, `eventDefaultTarget`) are stripped from `<project>/.vela/config.json` before merging.
+- Host-owned keys (`defaultDriver`, `environments`, `location`, `providers`, `lark`) are stripped from `<project>/.vela/config.json` before merging.
 - Every other value is replaced by the project's value.
 
 Relative paths in `extensions`, `skills` and `prompts` resolve from the directory of the config file that lists them. `~` expands to the home directory.
@@ -72,17 +72,10 @@ Relative paths in `extensions`, `skills` and `prompts` resolve from the director
 | `mcpServers` | object | `{}` | MCP server definitions (see [MCP servers](mcp.md)). |
 | `defaultDriver` | string | `vela` | Default driver for new projects and standalone sessions created without an explicit driver. The terminal CLI always selects `vela`. An unknown or retired external default stops creation when used and the error lists the registered drivers. Children inherit the project or thread default unless created with an explicit driver. |
 | `environments`, `location` | object | none | Host-only execution environments (Docker containers with `env`, `credentials`, `skills`, `mcp`, `prompts` and `allow` boundary controls; see [Docker](docker.md)) and reserved default location (not yet applied by CLI startup). |
-| `baseRef` | string | `origin/main` | Default base ref for new managed Git worktrees. See [Managed worktree settings](#managed-worktree-settings). |
-| `worktreeBasePath` | string | `~/vela/worktrees` | Parent directory for local managed Git worktrees (`<worktreeBasePath>/<repo>`). |
-| `sharedDirectories` | string[] | `[]` | Git-ignored directories symlinked from the main checkout into managed worktrees (such as `node_modules`). |
-| `worktreeSetup` | string | none | Optional shell script run when hydrating a new managed worktree (requires matching owner approval in `worktreeSetupApprovals`). |
-| `worktreeSetupApprovals` | array | `[]` | Host-only list of `{ environment, repoRoot, sha256 }` approvals authorizing `worktreeSetup` scripts. |
 | `lark` | object | `{}` | Host-only built-in Lark channel settings (`appId`, `appSecret`, `owners`, `chats`, `timezone`). |
 | `web` | object | `{}` | Built-in web search configuration (`tavilyKey`, `serperKey`). |
 | `memory` | object | `{}` | Built-in memory extension settings (`dream`). |
-| `webhooks` | object | none | Host-only HTTP webhook receiver settings (for example GitHub webhook `secret`, `repositories`, `apps`, `issueLabels`). |
 | `dataDir` | string | under `~/.vela/projects/` | The project's data directory (see [Data directory](#data-directory)). A relative path resolves from the working folder. |
-| `eventDefaultTarget` | `{ channel: string, chatId: string }` | none (drop) | Host-only optional fallback for external events with no matching subscription. The top-level conversation must already exist and be enabled; it is never created implicitly. Both fields must be nonempty and surrounding whitespace is trimmed (also for the direct channel-aware SDK option). Matching disabled/unavailable subscriptions never fall through here. See [external events](channels-reference.md#external-event-subscriptions). |
 | `shellPath` | string | `bash` on `PATH`; Git for Windows Bash on Windows | Shell the `bash` tool runs commands with (`<shellPath> -c <command>`), like pi's `shellPath`. On Windows, Vela looks for Git for Windows at its standard install paths and on `PATH`, preferring `bin\\bash.exe` so a `bash.cmd` shim cannot shadow it. |
 | `limits` | object | see below | Overrides runtime limits. |
 | `autoCompaction` | boolean | `true` | Compact the context automatically (pi's `compaction.enabled`). `false` turns off threshold summaries and compact-and-retry on overflow. `/compact` still works. See [Sessions](sessions.md#turning-automatic-compaction-off). |
@@ -143,7 +136,7 @@ A list of extension files and directories to load, and `builtin:` switches that 
 
 ### Built-in and custom extension sections
 
-Built-in capabilities read top-level sections (`lark`, `web`, `memory`, `webhooks`, and strict-variable `mcpServers` — see [MCP servers](mcp.md)), while custom third-party extensions read `extensionConfig.<name>` as `vela.config`. String values in `lark`, `web`, `memory`, `webhooks`, and `extensionConfig` support `$NAME` or `${NAME}` once per config layer (an unset variable becomes an empty string; `$$` is a literal `$`). Placing any built-in extension name (`lark`, `web`, `mcp`, `memory`, `channel`, `local`, `background`, `todo`) under `extensionConfig` is rejected.
+Built-in capabilities read top-level sections (`lark`, `web`, `memory`, and strict-variable `mcpServers` — see [MCP servers](mcp.md)), while custom third-party extensions read `extensionConfig.<name>` as `vela.config`. String values in `lark`, `web`, `memory`, and `extensionConfig` support `$NAME` or `${NAME}` once per config layer (an unset variable becomes an empty string; `$$` is a literal `$`). Placing any built-in extension name (`lark`, `web`, `mcp`, `memory`, `channel`, `local`, `background`, `todo`) under `extensionConfig` is rejected.
 
 ```json
 {
@@ -207,24 +200,6 @@ A project's `.vela/config.json`, `.vela/extensions/`, `.vela/prompts/`, `.vela/S
 When a project is not trusted, Vela prints a `[trust]` notice and runs with the user configuration only. Saved decisions live in the `trusted_paths` table of `~/.vela/vela.db` (or `$VELA_DIR/vela.db`), mapping canonical local paths (or owner-scoped `env:<encodedOwnerDataDir>:<encodedName>:<posixCwd>` container keys, such as `env:team%2Fdev:/workspace` for an environment named `team/dev`) to `1` (`true`) or `0` (`false`).
 
 Trust only controls what loads at startup. It does not limit what tools can do afterwards, and it does not make a project's files safe to read; see [Security](security.md#project-trust).
-
-## Managed worktree settings
-
-New work and topic sessions in Git projects receive separate checkouts. The hub stays in its project workspace. Pass `worktree: false` to `sessions.create` or `session_start` to use the project checkout. A standalone session can opt in with `worktree: true` and an explicit Git location.
-
-Archiving a managed session checks for active writers, Git changes, changed private files and replaced shared links. A clean checkout moves to a sibling trash directory for cleanup. An explicit reopen or a fresh non-passive wake restores the session at a new path with its history and memory. Unmerged branches are retained. An owned branch can be removed after Git proves its changes reached the fetched base and its tip still matches the checked commit. A missing, manually deleted branch requires inspection.
-
-`sessions.delete(id, { force: true })` discards uncommitted edits and private-file changes. The runtime still stops writers and verifies checkout and link ownership. Shared directory targets remain in the main checkout. An exact GitHub PR subscription belongs to one active session per project. A conflicting request identifies the session that already receives its events.
-
-Local checkout metadata uses filesystem notifications for Git administration files. Docker checkouts keep their metadata in the container. Request `worktrees.status(id)` for Git changes in either environment. See the [worktree SDK](sdk.md#git-worktrees).
-
-The runtime allocator reads `baseRef`, `worktreeBasePath`, `sharedDirectories`, and `worktreeSetup` from owner config and the trusted main checkout's `.vela/config.json`. Project values take precedence. With no explicit `baseRef`, the allocator tries the fetched `origin/main`, then local `main`, then the current branch of the main checkout. A detached checkout uses its current commit. To use a specific base, set `baseRef` to an existing branch. An empty repository needs its first commit before Vela can create a worktree.
-
-For local projects, the default parent is `~/vela/worktrees/<repo>`. Local Lark groups use their group data directory, and Docker environments use `/workspace/.worktrees/<repo>` inside the container.
-
-List private files or directories in `.worktreeinclude` in the main checkout, one literal relative path per line. Blank lines and `#` comment lines are skipped. Directory names may end in `/`. Missing entries and missing shared directories are skipped so a single config can cover optional local files. Existing entries must be ignored by Git. Copies are independent, with a combined limit of 2 GiB and 50,000 files. Use `sharedDirectories` for ignored directories whose contents should be shared, such as `node_modules`. Changes made through a shared link are visible in the main checkout.
-
-`worktreeSetup` contains shell source. A skipped setup reports its SHA-256 digest. To approve it, review the source and add a `worktreeSetupApprovals` entry in the owner's `config.json` with `environment`, `repoRoot` (the canonical main checkout path in that environment), and `sha256`. Changing any of those values requires a matching approval. The runner receives `VELA_ROOT_PATH` and `VELA_WORKTREE_PATH` and starts in the new checkout.
 
 ## Context files
 

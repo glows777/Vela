@@ -9,20 +9,15 @@ import {
   type DaemonStatus,
   parseChannelChatsParams,
   parseChannelSetEnabledParams,
-  parseChannelSubmitParams,
 } from './protocol.ts'
 import { resolveSettingsOwnerHooks } from './settings-discovery.ts'
-import type {
-  DaemonWebhooksHost,
-  startDaemonConfigWatcher,
-} from './webhooks-host.ts'
+import type { startDaemonConfigWatcher } from './webhooks-host.ts'
 
 export interface ConnectedClient {
   socket: Socket
   disconnected: boolean
   subEvents: boolean
   subDeltas: boolean
-  subLiveTurns: boolean
   subChannels: boolean
   configuredSessions: Set<string>
   activeLogins: Map<number, PendingLoginClient>
@@ -44,7 +39,6 @@ export function createDaemonHandlers(deps: {
   runtime: LocalVelaRuntime
   hello: DaemonHello
   startedAtMs: number
-  webhooksHost?: DaemonWebhooksHost
   getConfigWatcher: () =>
     | ReturnType<typeof startDaemonConfigWatcher>
     | undefined
@@ -60,7 +54,6 @@ export function createDaemonHandlers(deps: {
     runtime,
     hello,
     startedAtMs,
-    webhooksHost,
     getConfigWatcher,
     requestClose,
     nextPromptId,
@@ -89,7 +82,6 @@ export function createDaemonHandlers(deps: {
         startedAt: hello.startedAt,
         uptimeMs: Math.max(0, Date.now() - startedAtMs),
         channels: await runtime.channels.list(),
-        ...(webhooksHost ? { webhooks: webhooksHost.status() } : {}),
       }
     },
     'daemon.stop': () => {
@@ -115,13 +107,6 @@ export function createDaemonHandlers(deps: {
     'environments.restart': (p) =>
       runtime.environments.restart(p.name, p.options),
     'environments.catalog': () => runtime.environments.catalog(),
-    'worktrees.list': (p) => runtime.worktrees.list(p),
-    'worktrees.get': (p) => runtime.worktrees.get(p.id),
-    'worktrees.create': (p) => runtime.worktrees.create(p),
-    'worktrees.archive': (p) => runtime.worktrees.archive(p.id),
-    'worktrees.restore': (p) => runtime.worktrees.restore(p.id),
-    'worktrees.remove': (p) => runtime.worktrees.remove(p.id, p.options),
-    'worktrees.status': (p) => runtime.worktrees.status(p.id),
     'projects.list': (p) => runtime.projects.list(p),
     'projects.get': (p) => runtime.projects.get(p.id),
     'projects.ensureHub': (p) => runtime.projects.ensureHub(p.id),
@@ -150,27 +135,12 @@ export function createDaemonHandlers(deps: {
           prevOwner.configuredSessions.delete(p.id)
           sessionOverrideOwners.delete(p.id)
         }
-        if (
-          p.options?.force !== undefined &&
-          typeof p.options.force !== 'boolean'
-        )
-          throw Error('force must be a boolean')
-        return runtime.sessions.delete(p.id, p.options)
+        return runtime.sessions.delete(p.id)
       }),
     'sessions.reset': (p) =>
       serializeSessionConfigure(p.id, () => runtime.sessions.reset(p.id)),
     'sessions.status': (p) => runtime.sessions.status(p.id),
-    'sessions.getLiveState': (p) => runtime.sessions.getLiveState(p.sessionId),
-    'sessions.subscribeLiveState': (_p, c) => {
-      c.subLiveTurns = true
-      return true
-    },
-    'sessions.unsubscribeLiveState': (_p, c) => {
-      c.subLiveTurns = false
-      return true
-    },
     'sessions.activity': (p) => runtime.sessions.activity(p),
-    'sessions.searchMessages': (p) => runtime.sessions.searchMessages(p),
     'sessions.messages': (p) => runtime.sessions.messages(p),
     'sessions.configure': (p, client) =>
       serializeSessionConfigure(p.sessionId, async () => {
@@ -195,9 +165,6 @@ export function createDaemonHandlers(deps: {
         sessionOverrideOwners.set(p.sessionId, client)
         client.configuredSessions.add(p.sessionId)
       }),
-    'sessions.setDriver': (p) =>
-      runtime.sessions.setDriver(p.sessionId, p.driver, p.options),
-    'sessions.setMode': (p) => runtime.sessions.setMode(p.sessionId, p.mode),
     'sessions.setModel': (p) =>
       runtime.sessions.setModel(p.sessionId, p.modelRef),
     'sessions.setThinkingLevel': (p) =>
@@ -205,7 +172,6 @@ export function createDaemonHandlers(deps: {
     'sessions.compact': (p) =>
       runtime.sessions.compact(p.sessionId, p.instructions),
     'sessions.branchInfo': (p) => runtime.sessions.branchInfo(p.sessionId),
-    'sessions.forkPreview': (p) => runtime.sessions.forkPreview(p.sessionId),
     'sessions.tree': (p) => runtime.sessions.tree(p.sessionId),
     'sessions.navigateTree': (p) =>
       runtime.sessions.navigateTree(p.sessionId, p.targetId, p.options),
@@ -214,7 +180,6 @@ export function createDaemonHandlers(deps: {
     'sessions.fork': (p) =>
       runtime.sessions.fork(p.sessionId, p.entryId, p.options),
     'sessions.clone': (p) => runtime.sessions.clone(p.sessionId, p.options),
-    'sessions.diff': (p) => runtime.sessions.diff(p.sessionId, p.options),
     'sessions.inspect': (p) => runtime.sessions.inspect(p.sessionId, p.options),
     'sessions.execBash': (p) =>
       runtime.sessions.execBash(p.sessionId, p.command, p.options),
@@ -241,9 +206,6 @@ export function createDaemonHandlers(deps: {
     'timers.createFollowup': (p) => runtime.timers.createFollowup(p),
     'timers.update': (p) => runtime.timers.update(p.id, p.patch),
     'timers.delete': (p) => runtime.timers.delete(p.id, p.filter),
-    'subscriptions.list': (p) => runtime.subscriptions.list(p),
-    'subscriptions.create': (p) => runtime.subscriptions.create(p),
-    'subscriptions.remove': (p) => runtime.subscriptions.remove(p.id),
     'bindings.list': (p) => runtime.bindings.list(p),
     'bindings.get': (p) => runtime.bindings.get(p.id),
     'bindings.upsert': (p) => runtime.bindings.upsert(p),
@@ -257,10 +219,6 @@ export function createDaemonHandlers(deps: {
     'channels.chats': (p) => {
       const { channel } = parseChannelChatsParams(p)
       return runtime.channels.chats(channel)
-    },
-    'channels.submit': (p) => {
-      const { channel, input } = parseChannelSubmitParams(p)
-      return runtime.channels.submit(channel, input)
     },
     'channels.subscribe': (_p, c) => {
       c.subChannels = true

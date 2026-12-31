@@ -35,7 +35,6 @@ export interface ProjectRecord {
 }
 
 export interface SessionRecord {
-  worktreeId: string | null
   id: string
   projectId: string | null
   kind: SessionKind

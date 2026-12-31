@@ -15,10 +15,6 @@ export type {
   ChannelChatInfo,
   ChannelConnectionState,
   ChannelDeliveryResult,
-  ChannelHostSubmitAttachment,
-  ChannelHostSubmitAttachmentUpload,
-  ChannelHostSubmitInput,
-  ChannelHostSubmitResult,
   ChannelInboundAttachment,
   ChannelInboundMessage,
   ChannelIngestReceipt,
@@ -66,17 +62,6 @@ export type {
   StreamDeltaEvent,
   StreamDeltaFrame,
 } from './events.ts'
-export type {
-  LiveReplyBlock,
-  LiveToolSnapshot,
-  LiveTurnDeltaOp,
-  LiveTurnPatch,
-  LiveTurnPatchEvent,
-  LiveTurnPatchListener,
-  LiveTurnSnapshot,
-  LiveTurnState,
-  LiveTurnStatus,
-} from './live-turn-projector.ts'
 export * from './memory/index.ts'
 export type {
   RuntimeMessageDelivery,
@@ -85,13 +70,4 @@ export type {
 } from './messages.ts'
 export { SqliteOAuthRegistrationStore } from './oauth-registrations.ts'
 export { VelaRuntimeEngine } from './runtime.ts'
-export type { SubscriptionRecord } from './subscriptions.ts'
 export type { TimerKind, TimerRecord, TimerTarget } from './timers.ts'
-export {
-  extractGithubRepositories,
-  normalizeWebhookConfigKey,
-  type RuntimeWebhookEvent,
-  RuntimeWebhookReceiver,
-  type RuntimeWebhookStatus,
-  type WebhookReceiverConfig,
-} from './webhooks/index.ts'

@@ -62,17 +62,11 @@ export function recordChildStatusNoteForHubInTx(
       )
     : undefined
 
-  const branch = session.worktreeId
-    ? db.get<{ branch: string }>(
-        'SELECT branch FROM worktrees WHERE id = ?',
-        session.worktreeId,
-      )?.branch
-    : undefined
   const name = session.name ? ` ${JSON.stringify(session.name)}` : ''
   const summary = options.detail?.replace(/\s+/g, ' ').trim() ?? ''
   const clipped = summary.length > 800 ? `${summary.slice(0, 799)}…` : summary
   const text = [
-    `Message from Vela's child session${name} (${session.id}): ${status}${branch ? ` on branch ${branch}` : ''}.`,
+    `Message from Vela's child session${name} (${session.id}): ${status}.`,
     clipped,
     `Call session_read with session_id ${JSON.stringify(session.id)} for details.`,
   ]

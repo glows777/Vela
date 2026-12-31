@@ -93,7 +93,7 @@ test('builtin switches follow owner, trusted workspace, then session order', asy
       owner,
       workspace,
     ),
-  ).toEqual([...core, 'timers', 'subscriptions'])
+  ).toEqual([...core, 'timers'])
   expect(await requestTools({ extensions: ['builtin:collaboration'] })).toEqual(
     [...core, 'wait_for_input', 'send_file'],
   )
@@ -224,7 +224,6 @@ test('standalone, Hub, bound topic and DM keep role-scoped requests across resta
           await runtime.sessions.create({
             id: 'topic',
             location,
-            worktree: false,
             projectId: project.id,
             kind: 'topic',
           })
@@ -283,7 +282,6 @@ test('standalone, Hub, bound topic and DM keep role-scoped requests across resta
       'memory',
       'web_fetch',
       'timers',
-      'subscriptions',
       'wait_for_input',
       'send_file',
       'skip_reply',

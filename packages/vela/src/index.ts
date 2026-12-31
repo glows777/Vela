@@ -158,10 +158,6 @@ export {
   type ChannelChatInfo,
   type ChannelConnectionState,
   type ChannelDeliveryResult,
-  type ChannelHostSubmitAttachment,
-  type ChannelHostSubmitAttachmentUpload,
-  type ChannelHostSubmitInput,
-  type ChannelHostSubmitResult,
   type ChannelInboundAttachment,
   type ChannelInboundMessage,
   type ChannelIngestReceipt,
@@ -188,9 +184,6 @@ export {
   type RuntimeMessageDelivery,
   type RuntimeMessagePage,
   type RuntimeMessageRecord,
-  type RuntimeWebhookEvent,
-  RuntimeWebhookReceiver,
-  type RuntimeWebhookStatus,
   type SessionKind,
   type SessionRecord,
   type SessionState,
@@ -198,42 +191,19 @@ export {
   type StreamDeltaEvent,
   type StreamDeltaFrame,
   type StreamDeltaListener,
-  type SubscriptionRecord,
   type TimerKind,
   type TimerRecord,
   type TimerTarget,
   type UpdateProjectInput,
   type UpsertChannelBindingInput,
-  type WebhookReceiverConfig,
 } from './runtime/index.ts'
-export type {
-  MessageSearchInput,
-  MessageSearchResult,
-} from './runtime/message-search.ts'
 export type {
   SessionActivity,
   SessionActivityInput,
 } from './runtime/session-activity.ts'
-export type {
-  CreateWorktreeInput,
-  GitDiffFile,
-  SessionDiff,
-  SessionDiffOptions,
-  WorktreeRecord,
-  WorktreeStatus,
-} from './runtime/worktrees/types.ts'
 export {
   type CreateRuntimeOptions,
   createRuntime,
-  type LiveReplyBlock,
-  type LiveToolSnapshot,
-  type LiveTurnDeltaOp,
-  type LiveTurnPatch,
-  type LiveTurnPatchEvent,
-  type LiveTurnPatchListener,
-  type LiveTurnSnapshot,
-  type LiveTurnState,
-  type LiveTurnStatus,
   type LocalVelaRuntime,
   type RuntimeLarkDiscoveryGroup,
   type RuntimeLarkSetupInput,
@@ -255,7 +225,6 @@ export type {
 } from './runtime-sdk-types.ts'
 export type {
   BranchEntrySummary,
-  ForkCheckout,
   SessionBranchInfo,
 } from './shared/branching.ts'
 export type { OAuthRegistration } from './shared/oauth-registration.ts'

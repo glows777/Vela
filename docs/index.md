@@ -4,7 +4,7 @@ Vela is a self-hosted AI coworker and multi-agent workbench. Use **Vela Desktop*
 
 ## Run Vela in group chats
 
-- [Channels](channels.md): enabling chats, topics, managed worktrees, schedules, costs and permissions.
+- [Channels](channels.md): enabling chats, topics, schedules, costs and permissions.
 - [Docker execution environment](docker.md): container isolation, `environments.<name>` boundary valves (`env`, `credentials`, `skills`, `mcp`, `prompts`) and restricted egress.
 - [Deploy](deploy.md): run `vela daemon run` under a dedicated user.
 - [Security](security.md): what a chat member can make Vela do, and how to limit it.
@@ -15,7 +15,7 @@ New to Vela? Follow the [Quickstart](quickstart.md) to install it, connect a mod
 
 - [CLI](cli.md): options, run modes, keybindings and slash commands.
 - [Models](models.md): built-in providers, `providers` config, thinking levels and the offline demo model.
-- [Settings](settings.md): `config.json`, managed Git worktrees, the data directory, project trust, `AGENTS.md`, skills and prompt templates.
+- [Settings](settings.md): `config.json`, the data directory, project trust, `AGENTS.md`, skills and prompt templates.
 - [Tools](tools.md): the built-in tools the model can call.
 - [Sessions and context](sessions.md): continuing sessions, standalone CLI workspace sessions, queued messages and compaction.
 - [Upgrading Vela](upgrading.md): v0.10.x to v0.11.0 notes and v0.9 breaking migration guide.
@@ -42,7 +42,7 @@ Open `apps/mobile/Vela.xcodeproj` (iOS 26.0+) from a checkout to try the interac
 - [Extensions](extensions.md): add tools, slash commands, model providers and channels, and hook into the agent loop.
 - [Built-in extensions](built-in-extensions.md): memory, web, Lark and MCP.
 - [MCP servers](mcp.md): connect Model Context Protocol servers and use their tools.
-- [Channels reference](channels-reference.md): writing a channel, the gateway lifecycle, custom transports, external events and SDK host access.
+- [Channels reference](channels-reference.md): writing a channel, the gateway lifecycle, custom transports and SDK host access.
 - [Testing](testing.md): test extensions and SDK code offline with the faux model.
 - [Session format](session-format.md): the SQLite session model and JSONL export format.
 

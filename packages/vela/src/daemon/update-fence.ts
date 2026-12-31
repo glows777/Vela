@@ -36,7 +36,6 @@ const receipt = z.object({
     z.object({
       pid: z.number().int().positive(),
       channels: z.array(z.string()),
-      webhooks: z.boolean(),
     }),
   ),
 })

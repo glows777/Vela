@@ -267,38 +267,6 @@ test.skipIf(process.platform === 'win32')(
   },
 )
 
-test.skipIf(process.platform === 'win32')(
-  'an SDK driver change while editing or admitting a CLI prompt cannot launch an agent',
-  async () => {
-    const { runtime, marker } = await startExternalDefault()
-    const id = 'changed'
-    const pane = await openPane(id)
-    await runtime.sessions.setDriver(id, 'custom-ext')
-    pane.write('!echo should-not-run\r')
-    await pane.waitFor('is unavailable in the CLI')
-    expect((await runtime.sessions.get(id))?.hasStoredEntries).toBe(false)
-    await runtime.sessions.setDriver(id, 'vela')
-    const prompt = runtime.prompt
-    const submitted = spyOn(runtime, 'prompt').mockImplementationOnce(
-      async (target, input) => {
-        await runtime.sessions.setDriver(target, 'custom-ext')
-        return prompt(target, input)
-      },
-    )
-    const from = pane.output().length
-    pane.write('Do not send to custom-ext\r')
-    await pane.waitFor('is unavailable in the CLI', from)
-    expect(submitted).toHaveBeenCalledTimes(1)
-    expect((await runtime.sessions.get(id))?.hasStoredEntries).toBe(false)
-    expect(
-      (await runtime.events.list({ sessionId: id })).some(
-        (e) => e.type === 'run_started',
-      ),
-    ).toBe(false)
-    expect(existsSync(marker)).toBe(false)
-  },
-)
-
 async function resumePane(pane: ReturnType<typeof launch>, id: string) {
   const from = pane.output().length
   pane.write('/resume\r')
@@ -688,7 +656,6 @@ test.skipIf(process.platform === 'win32')(
       registerSignalHandlers: false,
       defaultModel: model,
       enableLark: false,
-      enableWebhooks: false,
     })
     try {
       const id = 'slot-picker'
@@ -785,7 +752,6 @@ test.skipIf(process.platform === 'win32')(
       defaultModel: model,
       registerSignalHandlers: false,
       enableLark: false,
-      enableWebhooks: false,
     })
     const client = await connectRuntime({
       agentDir,
@@ -863,7 +829,6 @@ test.skipIf(process.platform === 'win32').each(['kept', 'erased'] as const)(
       defaultModel: model,
       registerSignalHandlers: false,
       enableLark: false,
-      enableWebhooks: false,
     })
     try {
       const id = 'numeric-draft'
@@ -922,7 +887,6 @@ test
       defaultModel: model,
       registerSignalHandlers: false,
       enableLark: false,
-      enableWebhooks: false,
     })
     try {
       const id = 'closed-menu'

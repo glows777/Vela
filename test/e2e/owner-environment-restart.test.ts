@@ -129,7 +129,6 @@ async function ownerRestart(mode: 'sdk' | 'daemon' | 'docker') {
         ...opts,
         environments: registry(),
         enableLark: false,
-        enableWebhooks: false,
         registerSignalHandlers: false,
       })
       closeDaemon = () => server.close()

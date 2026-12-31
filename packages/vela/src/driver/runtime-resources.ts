@@ -16,7 +16,6 @@ import type {
 import { resolveMemoryDirs } from '../runtime/memory/index.ts'
 import { projectWorkspace } from '../runtime/project-workspace.ts'
 import type { MaterializedSkillLocation } from '../runtime/skill-materializer.ts'
-import { checkoutAdmin } from '../runtime/worktrees/identity.ts'
 import { isReleaseProject } from '../shared/environment.ts'
 import { resolveHostSkillDirs } from './config/paths.ts'
 import { loadProjectSettings } from './config/project-settings.ts'
@@ -80,47 +79,6 @@ export async function sessionTrustOverride(
   )
     return override.approve
   return host?.(location)
-}
-
-export async function sessionTrust(
-  db: VelaDatabase,
-  sessionId: string,
-  location: ExecutionLocation,
-  scope: string,
-  resolveEnv: () => Promise<ExecutionEnv>,
-) {
-  const direct = savedTrust(db, location, scope)
-  const row = db.get<{
-    repo_root: string
-    path: string
-    environment: string
-    status: string
-  }>(
-    `SELECT w.repo_root,w.path,w.environment,w.status FROM sessions s JOIN worktrees w ON w.id=s.worktree_id WHERE s.id=? AND w.project_id IS s.project_id`,
-    sessionId,
-  )
-  if (!row) return { saved: direct, managed: false }
-  if (
-    direct === false ||
-    row.environment !== location.environment ||
-    row.path !== location.cwd ||
-    row.status !== 'active'
-  )
-    return { saved: false, managed: true }
-  const inherited = savedTrust(
-    db,
-    { environment: row.environment, cwd: row.repo_root },
-    scope,
-  )
-  if (inherited === false || !(direct || inherited))
-    return { saved: false, managed: true }
-  await checkoutAdmin(
-    await resolveEnv(),
-    row.environment,
-    row.repo_root,
-    row.path,
-  )
-  return { saved: true, managed: true }
 }
 
 /**
