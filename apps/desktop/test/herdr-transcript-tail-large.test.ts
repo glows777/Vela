@@ -282,7 +282,6 @@ describe('large transcript byte-window paging (#1179)', () => {
             return { text: replacement, first: 1, last: 1, lines: 1 }
           },
         }),
-        largeThresholdBytes: 10,
       })
       const afterReset = await smallReader.open()
       expect(afterReset.messages.map((m) => m.text)).toEqual(['after-truncate'])
@@ -325,14 +324,13 @@ describe('large transcript byte-window paging (#1179)', () => {
           },
           on: null,
           io: makeIO(homeDir),
-          largeThresholdBytes: 1,
         })
         await expect(reader.open()).rejects.toThrow()
       }
     })
   })
 
-  test('switches from line mode to byte mode when a local file grows past threshold', async () => {
+  test('stays in unified byte mode with zero readLines calls as a local file grows from small to large', async () => {
     await withTempHome(async (homeDir) => {
       const sessDir = join(homeDir, '.codex', 'sessions', '2026')
       mkdirSync(sessDir, { recursive: true })
@@ -355,17 +353,16 @@ describe('large transcript byte-window paging (#1179)', () => {
             return { text: line1, first: 1, last: 1, lines: 1 }
           },
         }),
-        largeThresholdBytes: 512,
       })
       const first = await reader.open()
-      expect(readLinesCalls).toBe(1)
-      expect(reader.getIdMode()).toBe('line')
+      expect(readLinesCalls).toBe(0)
+      expect(reader.getIdMode()).toBe('byte')
       expect(first.messages.map((m) => m.text)).toEqual(['small-1'])
 
       const bigLine = `${makeCodexUser(`big-${'z'.repeat(800)}`, '2026-12-24T00:01:00Z')}\n`
       appendFileSync(filePath, bigLine, 'utf8')
       const second = await reader.tail()
-      expect(readLinesCalls).toBe(1)
+      expect(readLinesCalls).toBe(0)
       expect(reader.getIdMode()).toBe('byte')
       expect(second.messages.some((m) => m.text.startsWith('big-'))).toBe(true)
     })
@@ -437,7 +434,6 @@ describe('large transcript byte-window paging (#1179)', () => {
         on: null,
         io: makeIO(homeDir),
         pageSize: 10,
-        largeThresholdBytes: 1,
         byteWindowTargetBytes: 64 * 1024,
         maxSingleLineReadBytes: 128 * 1024,
       })
@@ -511,7 +507,6 @@ describe('large transcript byte-window paging (#1179)', () => {
         on: null,
         io: makeIO(homeDir),
         pageSize: 10,
-        largeThresholdBytes: 1,
         byteWindowTargetBytes: 64 * 1024,
         maxSingleLineReadBytes: 128 * 1024,
       })
@@ -561,7 +556,6 @@ describe('large transcript byte-window paging (#1179)', () => {
             throw new Error('must not hydrate with byte offsets')
           },
         }),
-        largeThresholdBytes: 1,
       })
       const aState = await agyReader.open()
       expect(readLinesCalls).toBe(0)
