@@ -380,6 +380,7 @@ struct VelaSendNowPillButton: View {
     let action: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
 
     var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
@@ -391,7 +392,7 @@ struct VelaSendNowPillButton: View {
         } label: {
             HStack(spacing: 4) {
                 if isBusy { ProgressView().controlSize(.mini) }
-                Text(VelaL10n.r("Send now")).font(.caption2.weight(.semibold))
+                Text(VelaL10n.r("Send now", locale: locale)).font(.caption2.weight(.semibold))
             }
             .foregroundStyle(prominent ? colors.onProminent : colors.ink)
             .padding(.horizontal, 9)

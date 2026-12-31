@@ -25,7 +25,7 @@ import SwiftUI
 /// all form sheets across Herdr, Projects, and Settings.
 struct VelaFormSheetScaffold<Content: View>: View {
     let title: LocalizedStringResource
-    var cancelTitle: LocalizedStringResource = VelaL10n.r("Cancel")
+    var cancelTitle: LocalizedStringResource? = nil
     let submitTitle: LocalizedStringResource
     let isSubmitting: Bool
     let submitDisabled: Bool
@@ -38,6 +38,7 @@ struct VelaFormSheetScaffold<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
 
     var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
@@ -54,7 +55,8 @@ struct VelaFormSheetScaffold<Content: View>: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(cancelTitle, action: onCancel).disabled(disableCancelWhileSubmitting && isSubmitting)
+                    Button(cancelTitle ?? VelaL10n.r("Cancel", locale: locale), action: onCancel)
+                        .disabled(disableCancelWhileSubmitting && isSubmitting)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(action: onSubmit) {

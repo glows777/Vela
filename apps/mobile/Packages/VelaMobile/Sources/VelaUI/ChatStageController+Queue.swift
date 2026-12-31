@@ -73,8 +73,9 @@ extension ChatStageController {
         terminal: HerdrTerminal,
         session: BridgeSessionModel
     ) async {
-        guard !isQueueActionInFlight else { return }
         let address = terminal.address
+        syncActiveTerminal(to: address, session: session)
+        guard !isQueueActionInFlight else { return }
         composerError = nil
         await runGuarded(for: address, session: session, busyKeyPath: \.isQueueActionInFlight, onError: {
             self.composerError = $0.localizedDescription
