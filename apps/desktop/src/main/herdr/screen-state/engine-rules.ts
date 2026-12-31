@@ -9,6 +9,10 @@ import {
   findCodexComposerRange,
   inputBoxBelow,
   inputBoxShowsLines,
+  isInsideLiveInputBox,
+  MAX_INPUT_BOX_SPAN,
+  PI_RULE_ROW_RE,
+  RULE_ROW_RE,
 } from '../live-input-box.ts'
 import {
   type ExtractedComposer,
@@ -70,8 +74,53 @@ const AGY_MODEL_GO_BACK_RE = /^Keyboard:.*\besc\s+Go Back\b/im
 export const PI_SPINNER_ROW_RE = /^\s*(?:[─━]{1,2}\s+)?[⠀-⣿]\s/
 const PI_RETRYING_RE = /^\s*(?:[─━]{1,2}\s+)?[⠀-⣿]\s+Retrying \(\d+\/\d+\)/m
 
-const RATE_LIMIT_QUICK_CUE_RE =
-  /(?:usage[_\s]?limit|rate[_\s]?limit|quota\s+(?:reached|exceeded)|too\s+many\s+requests|resource_exhausted|insufficient[_\s]quota|out\s+of\s+(?:its|your)\s+allowance|hit\s+your\s+|reached\s+your\s+|stop\s+and\s+wait\b.*\blimit|\b429\b|limit\s+(?:reached|exceeded)\b)/i
+function isRowInsidePiRuleBox(
+  prepared: PreparedScreen,
+  rowIndex: number,
+): boolean {
+  const rows = prepared.ownRows
+  if (rowIndex <= 0 || rowIndex >= rows.length - 1) return false
+  let top = -1
+  for (
+    let i = rowIndex - 1;
+    i >= 0 && rowIndex - i <= MAX_INPUT_BOX_SPAN;
+    i--
+  ) {
+    if (PI_RULE_ROW_RE.test(rows[i]!)) {
+      top = i
+      break
+    }
+  }
+  if (top < 0) return false
+  let bottom = -1
+  for (
+    let i = rowIndex + 1;
+    i < rows.length && i - top <= MAX_INPUT_BOX_SPAN;
+    i++
+  ) {
+    if (RULE_ROW_RE.test(rows[i]!)) {
+      bottom = i
+      break
+    }
+  }
+  if (bottom < 0) return false
+  // Ensure the bottom rule sits near the bottom footer of the terminal (not mid-scrollback).
+  let nonEmptyBelow = 0
+  for (let i = bottom + 1; i < rows.length; i++) {
+    if (rows[i]!.trim()) nonEmptyBelow++
+  }
+  return nonEmptyBelow <= 6
+}
+
+function isRowInsideAnyComposer(
+  prepared: PreparedScreen,
+  rowIndex: number,
+): boolean {
+  return (
+    isInsideLiveInputBox(prepared.ownRows, rowIndex, rowIndex, -1) ||
+    isRowInsidePiRuleBox(prepared, rowIndex)
+  )
+}
 
 export type EngineScreenRule = {
   readonly engine: ScreenEngine
@@ -105,7 +154,7 @@ export function isClaudeSigningInOn(prepared: PreparedScreen): boolean {
     seen++
     if (CLAUDE_PRESS_ENTER_RE.test(row) && seen === 1) return true
     if (CLAUDE_SIGNIN_MENU_RE.test(row) || CLAUDE_SIGNIN_CODE_RE.test(row)) {
-      return !inputBoxBelow(rows, i)
+      return !inputBoxBelow(rows, i) && !isRowInsideAnyComposer(prepared, i)
     }
   }
   return false
@@ -116,10 +165,14 @@ export function isCodexSigningInOn(prepared: PreparedScreen): boolean {
   const bottom = prepared.nonEmptyOwn.slice(-24)
   if (bottom.some((row) => CODEX_TURN_RUNS_RE.test(row.text))) return false
   if (findCodexComposerRange(prepared.ownRows, 0) !== null) return false
+  if (inputBoxShowsLines(prepared.ownRows, { allowBorderlessCodex: false })) {
+    return false
+  }
 
   let welcomeIdx = -1
   let sawAuthChoice = false
   for (const row of bottom) {
+    if (isRowInsideAnyComposer(prepared, row.index)) continue
     if (CODEX_SIGNIN_STRONG_RE.test(row.text)) {
       return !inputBoxBelow(prepared.ownRows, row.index)
     }
@@ -145,7 +198,8 @@ function isAgySigningInOn(prepared: PreparedScreen): boolean {
     .some(
       (row) =>
         AGY_SIGNIN_RE.test(row.text) &&
-        !inputBoxBelow(prepared.ownRows, row.index),
+        !inputBoxBelow(prepared.ownRows, row.index) &&
+        !isRowInsideAnyComposer(prepared, row.index),
     )
 }
 
@@ -161,7 +215,8 @@ function isPiOrVelaSigningInOn(prepared: PreparedScreen): boolean {
     .some(
       (row) =>
         PI_VELA_SIGNIN_RE.test(row.text) &&
-        !inputBoxBelow(prepared.ownRows, row.index),
+        !inputBoxBelow(prepared.ownRows, row.index) &&
+        !isRowInsideAnyComposer(prepared, row.index),
     )
 }
 
@@ -217,22 +272,22 @@ export function isPiSpinnerOn(prepared: PreparedScreen): boolean {
   return prepared.nonEmptyOwn.some((row) => PI_SPINNER_ROW_RE.test(row.text))
 }
 
-export function hasQuickRateLimitCueOn(prepared: PreparedScreen): boolean {
-  return prepared.nonEmptyOwn
-    .slice(-24)
-    .some((row) => RATE_LIMIT_QUICK_CUE_RE.test(row.text))
-}
-
-export function waitsOnPersonOn(prepared: PreparedScreen): boolean {
+export function waitsOnPersonOn(
+  prepared: PreparedScreen,
+  engine: ScreenEngine = 'unknown',
+): boolean {
   if (prepared.nonEmptyOwn.length === 0) return false
+  const signIn =
+    engine === 'unknown'
+      ? isClaudeSigningInOn(prepared) || isCodexSigningInOn(prepared)
+      : ENGINE_SCREEN_RULES[engine].detectSignIn(prepared)
   return (
     hasAgySubagentApprovalRow(prepared.ownRows) >= 0 ||
     hasNumberedApprovalOn(prepared) ||
     hasNumberedCursorMenuOn(prepared) ||
     hasConfirmPromptOn(prepared) ||
     hasUnnumberedChoiceOn(prepared) ||
-    isClaudeSigningInOn(prepared) ||
-    isCodexSigningInOn(prepared)
+    signIn
   )
 }
 

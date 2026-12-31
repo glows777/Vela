@@ -21,6 +21,11 @@ import {
   ensureTerminalStartupReady,
   markTerminalAgentStarted,
 } from '../src/main/herdr/startup-readiness.ts'
+import {
+  composerDraft,
+  composerHolds,
+  waitsOnPerson,
+} from '../src/main/herdr/submit-screen.ts'
 import { setMainLocale } from '../src/main/i18n.ts'
 import type { HerdrTerminal } from '../src/shared/herdr.ts'
 import {
@@ -784,5 +789,223 @@ describe('delivery gate & startup-blocked localization: zero cross-engine copy l
       }),
     ).resolves.toBeUndefined()
     arbitrator.dispose()
+  })
+
+  test('never false-positives Codex sign-in on Claude or pi composer drafts and unwraps shell/runtime argv', () => {
+    const claudeDraftScreen = [
+      '● Ready.',
+      '────────────────────────────────────────',
+      '❯ Explain how to sign in with ChatGPT',
+      '────────────────────────────────────────',
+      '  ? for shortcuts',
+    ].join('\n')
+    expect(waitsOnPerson(claudeDraftScreen)).toBe(false)
+    expect(composerDraft('claude', claudeDraftScreen)).toBe(
+      'Explain how to sign in with ChatGPT',
+    )
+    expect(
+      composerHolds(
+        claudeDraftScreen,
+        'Explain how to sign in with ChatGPT',
+        'claude',
+      ),
+    ).toBe(true)
+    expect(
+      classifyTerminalScreen({ screen: claudeDraftScreen, engine: 'claude' })
+        .kind,
+    ).toBe('ready_for_input')
+
+    const piDraftScreen = [
+      ' ▀▀█  v1.12.0',
+      'Ready.',
+      '────────────────────────────────────────',
+      'Explain how to sign in with ChatGPT or provide your own api key',
+      '────────────────────────────────────────',
+      '~/repo',
+    ].join('\n')
+    expect(waitsOnPerson(piDraftScreen)).toBe(false)
+    expect(composerDraft('pi', piDraftScreen)).toBe(
+      'Explain how to sign in with ChatGPT or provide your own api key',
+    )
+    expect(
+      composerHolds(
+        piDraftScreen,
+        'Explain how to sign in with ChatGPT or provide your own api key',
+        'pi',
+      ),
+    ).toBe(true)
+    expect(
+      classifyTerminalScreen({ screen: piDraftScreen, engine: 'pi' }).kind,
+    ).toBe('ready_for_input')
+
+    // Unwraps Herdr.app shell-wrapped argv and Node/Bun runtime wrappers even when engine & status.app are empty.
+    expect(
+      resolveTerminalScreenEngine({
+        engine: '',
+        status: null,
+        foreground: null,
+        argv: ['zsh', '-lic', 'exec "$@"', '--', 'codex', '--no-daemon'],
+      }),
+    ).toBe('codex')
+    expect(
+      resolveTerminalScreenEngine({
+        engine: '',
+        status: null,
+        foreground: {
+          pid: 42,
+          name: 'node',
+          argv: ['node', '/opt/homebrew/bin/codex'],
+          cwd: '/repo',
+        },
+        argv: ['zsh', '-li'],
+      }),
+    ).toBe('codex')
+    expect(
+      resolveTerminalScreenEngine({
+        engine: '',
+        status: null,
+        foreground: {
+          pid: 43,
+          name: 'bun',
+          argv: ['bun', '--smol', '/usr/local/bin/vela'],
+          cwd: '/repo',
+        },
+        argv: ['zsh'],
+      }),
+    ).toBe('vela')
+    expect(
+      resolveTerminalScreenEngine({
+        engine: '',
+        status: null,
+        foreground: {
+          pid: 44,
+          name: 'node',
+          argv: ['node', '-e', 'codex'],
+          cwd: '/repo',
+        },
+        argv: ['node', '-e', 'codex'],
+      }),
+    ).toBe('unknown')
+  })
+
+  test('startup gate waits on composerless working/rate_limited frames, catches all snooze rate limits, and guards agy/vela/credential post-startup sends', async () => {
+    // 1. Composerless working & rate_limited frames MUST wait during startup until composer renders.
+    expect(
+      evaluateDeliveryGate({
+        screen: '• Working (2s • esc to interrupt)',
+        engine: 'codex',
+        phase: 'startup',
+      }).action,
+    ).toBe('wait')
+    expect(
+      evaluateDeliveryGate({
+        screen: "You've hit your 5-hour usage limit · resets 5pm (UTC)",
+        engine: 'codex',
+        phase: 'startup',
+      }).action,
+    ).toBe('wait')
+
+    // 2. Unified classifier delegates directly to parseScreenRateLimitPrepared (zero pre-filter drift).
+    const creditLimit = inspectTerminalScreen({
+      screen: 'Error: quota limit — out of credits',
+      engine: 'codex',
+      nowMs: 1_700_000_000_000,
+    })
+    expect(creditLimit.facts.rateLimit).not.toBeNull()
+    expect(creditLimit.facts.rateLimit?.billingQuotaWithoutReset).toBe(true)
+
+    // 3. Old scrollback trust text (>12 non-empty rows above) does not relabel a later approval as folder_trust.
+    const staleTrustApproval = [
+      'Do you trust the files in this folder?',
+      ...Array.from({ length: 14 }, (_, idx) => `log line ${idx + 1}`),
+      'Allow running git status?',
+      '❯ 1. Yes',
+      '  2. No',
+      'Esc to cancel',
+    ].join('\n')
+    const approvalState = classifyTerminalScreen({
+      screen: staleTrustApproval,
+      engine: 'claude',
+    })
+    expect(approvalState.kind).toBe('modal_blocking')
+    if (approvalState.kind === 'modal_blocking') {
+      expect(approvalState.dialogKind).toBe('approval')
+    }
+
+    // 4. Post-startup (freshStart: false) delivery blocks unsigned agy, vela, keys-only pi, and unreported credential prompts with 0 sends.
+    const sent: Array<{ terminal: string; text: string }> = []
+    const screens: Record<string, string> = {
+      't-agy-post': AGY_FOLDER_TRUST_SCREEN,
+      't-vela-post': CLAUDE_FOLDER_TRUST_SCREEN,
+      't-pi-keys': CLAUDE_FOLDER_TRUST_SCREEN,
+      't-codex-cred': '[sudo] password for user: ',
+    }
+    const core = new FakeHerdrCore({
+      onRpc: (call) => {
+        if (call.method === 'terminal.read') {
+          return {
+            text: screens[String(call.params.terminal)] ?? '',
+            complete: true,
+            how: 'screen',
+            why: null,
+          }
+        }
+        if (call.method === 'terminal.send') {
+          sent.push({
+            terminal: String(call.params.terminal),
+            text: String(call.params.text),
+          })
+          return { turn: 2, started: true, status: 'working' }
+        }
+        return undefined
+      },
+    })
+    activeCores.push(core)
+    for (const [addr, engine, pid] of [
+      ['t-agy-post', 'agy', 951],
+      ['t-vela-post', 'vela', 952],
+      ['t-pi-keys', 'pi', 953],
+      ['t-codex-cred', 'codex', 954],
+    ] as const) {
+      core.terminals.set(
+        addr,
+        makeTerminalRecord(addr, {
+          turn: 1,
+          argv: [engine],
+          status: {
+            state: 'idle',
+            app: engine === 'agy' ? 'antigravity' : engine,
+          },
+          foreground: { pid, name: engine, argv: [engine], cwd: '/repo' },
+        }),
+      )
+    }
+    await core.listen()
+    const client = new HerdrClient({ socketPath: core.socketPath })
+    activeClients.push(client)
+    client.start()
+    await waitFor(() => client.getSnapshot().terminals.length === 4)
+
+    for (const [addr, expectedKind, expectedAgent] of [
+      ['t-agy-post', 'folder_trust', 'Antigravity'],
+      ['t-vela-post', 'folder_trust', 'Vela'],
+      ['t-pi-keys', 'folder_trust', 'pi'],
+      ['t-codex-cred', 'credential', 'Codex'],
+    ] as const) {
+      let caught: unknown
+      try {
+        await deliverTerminalPrompt(client, addr, 'do not paste', {
+          freshStart: false,
+          sleep: instantSleep,
+        })
+      } catch (err) {
+        caught = err
+      }
+      expect(caught).toBeInstanceOf(HerdrAgentStartupBlockedError)
+      const typed = caught as HerdrAgentStartupBlockedError
+      expect(typed.dialogKind).toBe(expectedKind)
+      expect(typed.message).toContain(expectedAgent)
+    }
+    expect(sent).toEqual([])
   })
 })

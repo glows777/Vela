@@ -207,13 +207,14 @@ export function evaluateDeliveryGate(
       code:
         phase === 'startup' ||
         state.dialogKind === 'sign_in' ||
-        state.dialogKind === 'folder_trust'
+        state.dialogKind === 'folder_trust' ||
+        state.dialogKind === 'credential'
           ? 'agent_blocked'
           : 'modal_open',
     }
   }
 
-  if (state.kind === 'booting' && phase === 'startup') {
+  if (phase === 'startup' && !state.hasComposer) {
     return {
       action: 'wait',
       state,

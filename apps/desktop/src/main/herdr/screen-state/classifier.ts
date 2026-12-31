@@ -17,7 +17,6 @@ import {
   detectDismissibleOverlayOn,
   ENGINE_SCREEN_RULES,
   extractComposerForPrepared,
-  hasQuickRateLimitCueOn,
   isAgyInputBoxOn,
   isAgyModelGoBackOn,
   isClaudeLimitMenuOn,
@@ -144,13 +143,16 @@ function classifyUncached(
     ? inputBoxShowsLines(prepared.ownRows, { allowBorderlessCodex: true })
     : agyInputBoxVisible
 
-  const claudeSigningIn = isClaudeSigningInOn(prepared)
-  const codexSigningIn = isCodexSigningInOn(prepared)
+  const claudeSigningIn =
+    (engine === 'claude' || engine === 'unknown') &&
+    isClaudeSigningInOn(prepared)
+  const codexSigningIn =
+    (engine === 'codex' || engine === 'unknown') && isCodexSigningInOn(prepared)
   const codexHeldElsewhere = isCodexHeldElsewhereOn(prepared)
   const codexGoalPromptOpen = isCodexGoalPromptOn(prepared)
   const agyModelGoBack = isAgyModelGoBackOn(prepared)
   const screenDialog = isScreenDialogOn(prepared)
-  const waitsOnPerson = waitsOnPersonOn(prepared)
+  const waitsOnPerson = waitsOnPersonOn(prepared, engine)
   const pickerOpen = isPickerOpenOn(prepared)
   const piDismissiblePickerOpen = isPiDismissiblePickerOn(
     prepared,
@@ -166,13 +168,11 @@ function classifyUncached(
   const draft = computeDraft(engine, composer, blockedOrModal)
 
   const rateLimit: TerminalScreenRateLimit | null =
-    claudeLimitMenuOpen || hasQuickRateLimitCueOn(prepared)
-      ? parseScreenRateLimitPrepared(
-          prepared,
-          input.nowMs ?? Date.now(),
-          claudeLimitMenuOpen,
-        )
-      : null
+    parseScreenRateLimitPrepared(
+      prepared,
+      input.nowMs ?? Date.now(),
+      claudeLimitMenuOpen,
+    )
 
   const overlay = detectDismissibleOverlayOn(prepared, engine, {
     claudeLimitMenuOpen,

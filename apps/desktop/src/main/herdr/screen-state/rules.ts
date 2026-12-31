@@ -316,6 +316,6 @@ export function hasUnnumberedChoiceOn(prepared: PreparedScreen): boolean {
 
 export function isFolderTrustOn(prepared: PreparedScreen): boolean {
   return prepared.nonEmptyOwn
-    .slice(-25)
+    .slice(-12)
     .some((row) => FOLDER_TRUST_RE.test(row.text))
 }

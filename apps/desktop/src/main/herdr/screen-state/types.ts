@@ -6,6 +6,7 @@
 import {
   type HerdrTerminal,
   normalizeHerdrEngine,
+  unwrapHerdrShellArgv,
 } from '../../../shared/herdr.ts'
 import type { SupportedLocale } from '../../../shared/i18n/index.ts'
 import { getMainTranslator } from '../../i18n.ts'
@@ -179,27 +180,55 @@ export function normalizeScreenEngine(
   return 'unknown'
 }
 
+const RUNTIME_INTERPRETERS = new Set([
+  'node',
+  'bun',
+  'deno',
+  'tsx',
+  'python',
+  'python3',
+])
+const NON_SCRIPT_FLAGS = new Set(['-e', '--eval', '-c', '-m', '-p', '--print'])
+
+function engineFromArgv(argv: readonly string[] | undefined): ScreenEngine {
+  if (!argv || argv.length === 0) return 'unknown'
+  const effective = unwrapHerdrShellArgv(argv)
+  const firstNorm = normalizeHerdrEngine(effective[0])
+  if (!firstNorm) return 'unknown'
+  const firstEngine = normalizeScreenEngine(firstNorm)
+  if (firstEngine !== 'unknown') return firstEngine
+  if (RUNTIME_INTERPRETERS.has(firstNorm) || /^python\d/.test(firstNorm)) {
+    for (let i = 1; i < effective.length; i++) {
+      const arg = effective[i]!
+      if (NON_SCRIPT_FLAGS.has(arg) || arg === '--') return 'unknown'
+      if (!arg.startsWith('-')) {
+        return normalizeScreenEngine(arg)
+      }
+    }
+  }
+  return 'unknown'
+}
+
 /**
  * Resolves the canonical `ScreenEngine` for a Herdr terminal snapshot using the
- * live foreground command first, then OSC status app, terminal engine, and argv[0].
+ * live foreground command first (unwrapping shell and runtime wrappers), then
+ * OSC status app, terminal engine, and launch argv.
  */
 export function resolveTerminalScreenEngine(
   terminal: TerminalEngineHint | null | undefined,
 ): ScreenEngine {
   if (!terminal) return 'unknown'
-  const candidates = [
-    terminal.foreground?.argv[0],
-    terminal.foreground?.name,
-    terminal.status?.app,
-    terminal.engine,
-    terminal.argv[0],
+  const candidates: ScreenEngine[] = [
+    engineFromArgv(terminal.foreground?.argv),
+    normalizeScreenEngine(terminal.foreground?.name),
+    normalizeScreenEngine(terminal.status?.app),
+    normalizeScreenEngine(terminal.engine),
+    engineFromArgv(terminal.argv),
   ]
-  for (const raw of candidates) {
-    const engine = normalizeScreenEngine(raw)
+  for (const engine of candidates) {
     if (engine !== 'unknown' && engine !== 'shell') return engine
   }
-  for (const raw of candidates) {
-    const engine = normalizeScreenEngine(raw)
+  for (const engine of candidates) {
     if (engine === 'shell') return 'shell'
   }
   return 'unknown'

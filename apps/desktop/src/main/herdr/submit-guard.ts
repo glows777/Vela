@@ -28,6 +28,7 @@ import {
 } from './codex-takeover.ts'
 import { closeClaudeLimitMenu } from './limit-menu.ts'
 import {
+  ENGINE_SCREEN_RULES,
   evaluateDeliveryGate,
   HerdrAgentStartupBlockedError,
   resolveTerminalScreenEngine,
@@ -471,8 +472,7 @@ export async function deliverHardenedPrompt(
     !sendOpts?.force &&
     terminal?.state !== 'finished' &&
     Boolean(client.readScreen) &&
-    (guardEngine === 'claude' ||
-      guardEngine === 'codex' ||
+    (ENGINE_SCREEN_RULES[screenEngine].startupGuarded ||
       deliveryMode !== 'standard' ||
       (options?.clearDraft !== false &&
         guardEngine !== null &&
@@ -501,7 +501,8 @@ export async function deliverHardenedPrompt(
       if (
         gate.dialogKind === 'sign_in' ||
         (terminal?.status?.state !== 'blocked' &&
-          gate.dialogKind === 'folder_trust')
+          (gate.dialogKind === 'folder_trust' ||
+            gate.dialogKind === 'credential'))
       ) {
         throw new HerdrAgentStartupBlockedError({
           engine: gate.engine,
