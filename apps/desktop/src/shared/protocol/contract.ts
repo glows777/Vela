@@ -11,14 +11,41 @@ import {
   type HostServiceScope,
   type RpcMethodExposure,
 } from './methods.ts'
+import type { RpcRoutingPolicy } from './routing.ts'
 
-type RpcMethodSpec<TParams = unknown, TResult = unknown> = {
+type RpcMethodSpec<
+  TParams = unknown,
+  TResult = unknown,
+  TRouting extends RpcRoutingPolicy = RpcRoutingPolicy,
+> = {
   readonly exposure: RpcMethodExposure
+  readonly routing?: TRouting
   readonly params: z.ZodType<TParams>
   readonly result: z.ZodType<TResult>
 }
 
+type RoutedRpcMethodSpec<
+  TRouting extends RpcRoutingPolicy = RpcRoutingPolicy,
+  TParams = unknown,
+  TResult = unknown,
+> = RpcMethodSpec<TParams, TResult, TRouting> & {
+  readonly routing: TRouting
+}
+
 export type RpcMethodMap = Record<string, RpcMethodSpec>
+
+export type RoutedRpcMethodMap<
+  TRouting extends RpcRoutingPolicy = RpcRoutingPolicy,
+> = Record<string, RoutedRpcMethodSpec<TRouting>>
+
+export type MethodsWithRoutingKind<
+  TMethods extends RoutedRpcMethodMap,
+  TKind extends RpcRoutingPolicy['kind'],
+> = {
+  [K in keyof TMethods & string]: TMethods[K]['routing']['kind'] extends TKind
+    ? K
+    : never
+}[keyof TMethods & string]
 
 export type RpcEventMap = Record<string, z.ZodType>
 
@@ -65,6 +92,28 @@ export function defineRpcContract<
     events: (def.events ?? {}) as TEvents,
     models: (def.models ?? {}) as TModels,
   }
+}
+
+/**
+ * Defines a multi-host RPC contract where every method MUST declare a
+ * compile-time exhaustive `routing` policy matching `TRouting`.
+ */
+export function defineRoutedRpcContract<TRouting extends RpcRoutingPolicy>() {
+  return <
+    TScope extends string,
+    TChannel extends string,
+    TMethods extends RoutedRpcMethodMap<TRouting>,
+    TEvents extends RpcEventMap = Record<never, z.ZodType>,
+    TModels extends RpcModelMap = Record<never, z.ZodType>,
+  >(def: {
+    scope: TScope
+    channel: TChannel
+    label: string
+    methods: TMethods
+    events?: TEvents
+    models?: TModels
+  }): RpcContract<TScope, TChannel, TMethods, TEvents, TModels> =>
+    defineRpcContract(def)
 }
 
 function formatZodIssue(issue: z.core.$ZodIssue): string {

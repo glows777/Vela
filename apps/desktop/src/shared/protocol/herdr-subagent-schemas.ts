@@ -5,7 +5,9 @@
 
 import { z } from 'zod'
 import { CanonicalTurnSchema, ChatMessageSchema } from './canonical-models.ts'
+import type { RoutedRpcMethodMap } from './contract.ts'
 import { identifierString, terminalSchema } from './herdr-input-schemas.ts'
+import { type HerdrRoutingPolicy, routeByTerminal } from './routing.ts'
 
 const HerdrActiveSubagentKindSchema = z
   .enum(['claude_bg', 'claude_teammate', 'pi', 'agy', 'codex'])
@@ -81,13 +83,14 @@ const HerdrSubagentTranscriptResultSchema = z
 export const HERDR_SUBAGENT_METHODS = {
   getSubagentTranscript: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('input.terminal'),
     params: z.object({
       method: z.literal('getSubagentTranscript'),
       input: HerdrSubagentTranscriptInputSchema,
     }),
     result: HerdrSubagentTranscriptResultSchema,
   },
-}
+} satisfies RoutedRpcMethodMap<HerdrRoutingPolicy>
 
 export const HERDR_SUBAGENT_MODELS = {
   HerdrActiveSubagentKind: HerdrActiveSubagentKindSchema,

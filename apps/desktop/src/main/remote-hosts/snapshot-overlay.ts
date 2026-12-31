@@ -11,6 +11,8 @@ import type {
   HerdrTerminal,
 } from '../../shared/herdr.ts'
 import { PROJECT_LABEL_KEY } from '../../shared/projects.ts'
+import { herdrRpcContract } from '../../shared/protocol/herdr-contract.ts'
+import type { HerdrResponseRewriteKind } from '../../shared/protocol/routing.ts'
 import {
   formatBridgeTerminalAddress,
   parseBridgeTerminalAddress,
@@ -45,30 +47,21 @@ export function rewriteRemoteHerdrTerminal(
 }
 
 /**
- * Rewrites terminal address fields returned by remote `scope: 'herdr'` RPCs so
- * Renderer components consistently observe `bridge:<hostId>:<remoteAddr>`.
+ * Applies a declarative `HerdrResponseRewriteKind` to a remote `scope: 'herdr'`
+ * RPC response so Renderer components consistently observe `bridge:<hostId>:<addr>`.
  */
-export function rewriteRemoteHerdrResponse(
-  method: string,
+export function applyHerdrResponseRewrite(
+  kind: HerdrResponseRewriteKind,
   data: unknown,
   hostId: RemoteHostId,
 ): unknown {
-  if (!isRecord(data)) return data
-  switch (method) {
-    case 'get':
-    case 'kill':
-    case 'label':
-    case 'rename':
-    case 'setPinned':
+  if (kind === 'none' || !isRecord(data)) return data
+  switch (kind) {
+    case 'terminal':
       return typeof data.address === 'string'
         ? rewriteRemoteHerdrTerminal(data as unknown as HerdrTerminal, hostId)
         : data
-    case 'restartTerminal':
-    case 'resumeTerminal':
-    case 'wakeTerminal':
-    case 'reconnectDisconnected':
-    case 'setPermissionMode':
-    case 'branchSession':
+    case 'nested-terminal':
       if (!isRecord(data.terminal) || typeof data.terminal.address !== 'string')
         return data
       return {
@@ -78,8 +71,7 @@ export function rewriteRemoteHerdrResponse(
           hostId,
         ),
       }
-    case 'executeRewind':
-    case 'rewindForResend':
+    case 'rewind-result':
       return {
         ...data,
         ...(isRecord(data.terminal) && typeof data.terminal.address === 'string'
@@ -99,21 +91,14 @@ export function rewriteRemoteHerdrResponse(
             }
           : {}),
       }
-    case 'getTranscript':
-    case 'loadEarlierTranscript':
-    case 'bindTranscript':
-    case 'getModelControl':
-    case 'getReplySuggestions':
-    case 'setScheduledSend':
-    case 'getPermissionState':
-    case 'snoozeTerminal':
+    case 'terminal-field':
       return typeof data.terminal === 'string'
         ? {
             ...data,
             terminal: prefixRemoteTerminalAddress(hostId, data.terminal),
           }
         : data
-    case 'applyModelChange':
+    case 'state-terminal-field':
       if (!isRecord(data.state) || typeof data.state.terminal !== 'string') {
         return data
       }
@@ -124,14 +109,14 @@ export function rewriteRemoteHerdrResponse(
           terminal: prefixRemoteTerminalAddress(hostId, data.state.terminal),
         },
       }
-    case 'getApproval':
+    case 'address-field':
       return typeof data.address === 'string'
         ? {
             ...data,
             address: prefixRemoteTerminalAddress(hostId, data.address),
           }
         : data
-    case 'archiveTerminal':
+    case 'terminal-address-field':
       return typeof data.terminalAddress === 'string'
         ? {
             ...data,
@@ -141,9 +126,29 @@ export function rewriteRemoteHerdrResponse(
             ),
           }
         : data
-    default:
-      return data
+    default: {
+      const _exhaustive: never = kind
+      return _exhaustive
+    }
   }
+}
+
+/**
+ * Rewrites terminal address fields returned by remote `scope: 'herdr'` RPCs
+ * using the `responseRewrite` policy declared in `herdrRpcContract`.
+ */
+export function rewriteRemoteHerdrResponse(
+  method: string,
+  data: unknown,
+  hostId: RemoteHostId,
+): unknown {
+  if (!Object.hasOwn(herdrRpcContract.methods, method)) return data
+  const routing =
+    herdrRpcContract.methods[method as keyof typeof herdrRpcContract.methods]
+      .routing
+  const kind =
+    routing.kind === 'local-only' ? 'none' : (routing.responseRewrite ?? 'none')
+  return applyHerdrResponseRewrite(kind, data, hostId)
 }
 
 export type RemoteHostSnapshotEntry = {

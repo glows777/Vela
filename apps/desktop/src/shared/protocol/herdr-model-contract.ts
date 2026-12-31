@@ -3,6 +3,7 @@
  */
 
 import { z } from 'zod'
+import type { RoutedRpcMethodMap } from './contract.ts'
 import {
   HerdrModelChangeInputSchema,
   HerdrModelChangeSchema,
@@ -15,10 +16,12 @@ import {
   HerdrModelChangeResultSchema,
   HerdrModelStateSchema,
 } from './herdr-wire-schemas.ts'
+import { type HerdrRoutingPolicy, routeByTerminal } from './routing.ts'
 
 export const HERDR_MODEL_METHODS = {
   getModelControl: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal', 'terminal-field'),
     params: z.object({
       method: z.literal('getModelControl'),
       terminal: identifierString(
@@ -32,13 +35,14 @@ export const HERDR_MODEL_METHODS = {
   },
   applyModelChange: {
     exposure: 'bridge' as const,
+    routing: routeByTerminal('input.terminal', 'state-terminal-field'),
     params: z.object({
       method: z.literal('applyModelChange'),
       input: HerdrModelChangeInputSchema,
     }),
     result: HerdrModelChangeResultSchema,
   },
-}
+} satisfies RoutedRpcMethodMap<HerdrRoutingPolicy>
 
 export const HERDR_MODEL_MODELS = {
   HerdrModelState: HerdrModelStateSchema,
