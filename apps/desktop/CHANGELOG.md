@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- **Project Library, FilesPanel, & Pop-out PDF previews opening blank in Chromium's OOPIF PDF viewer**: allowed Chromium's built-in PDF Viewer internal `<embed>` stream navigation (`chrome-extension://mhjfbmdgcfjbbpaeojofohoefgiehjai/<uuid>`) strictly when initiated by its extension page inside a `vela-artifact://<token>/...` host frame across `createSubframeNavigationGuard` / `shouldAllowFrameNavigation` and PDF `shouldAllowPopoutNavigation` (without weakening CSP or allowing untrusted frames to reach extension URLs), validated PDF header signatures for `project-library` previews, and replaced the stuck loading fallback on artifact load failures with a shared `ArtifactStageFallback` offering Reload and local Reveal in Finder actions. [#1392](https://github.com/glows777/Vela/issues/1392)
 - **Engine- & dialog-aware startup-blocked errors (Codex sign-in no longer misreports Antigravity folder trust)**: made `HerdrAgentStartupBlockedError` carry the actual `engine` and detected `dialogKind` (`sign_in`, `folder_trust`, `credential`, `picker`, or generic confirmation) with parameterized `en` and `zh-Hans` localization (`main.herdr.submit.startupBlocked*`), eliminating hardcoded Antigravity folder-trust copy on non-Antigravity engines while guarding unsigned Codex and folder-trust prompts across both fresh-start and post-startup delivery gates. [#1384](https://github.com/glows777/Vela/issues/1384) [#1393](https://github.com/glows777/Vela/issues/1393)
 
 ## [0.17.3] - 2026-12-30

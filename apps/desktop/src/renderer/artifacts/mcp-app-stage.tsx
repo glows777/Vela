@@ -16,7 +16,7 @@ import type { ArtifactFeedbackOutcome } from './artifact-context.tsx'
 import {
   type ArtifactLoadError,
   ArtifactStageFallback,
-} from './artifact-stage-controls.tsx'
+} from './artifact-stage-fallback.tsx'
 import { McpAppFrame } from './mcp-app-frame.tsx'
 import type { VelaThemeSnapshot } from './theme-sync.ts'
 

@@ -12,9 +12,18 @@ import type {
   ArtifactSessionHandle,
 } from '../../shared/artifacts.ts'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
-import type { McpAppToolResult } from '../../shared/mcp-apps.ts'
+import type { McpAppHandle, McpAppToolResult } from '../../shared/mcp-apps.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
-import { suggestedExportStem } from './media-export.ts'
+import {
+  captureRenderedMarkdownHtml,
+  openMarkdownPopout,
+} from './markdown-popout.ts'
+import {
+  escapeHtml,
+  openMermaidPopout,
+  suggestedExportStem,
+} from './media-export.ts'
+import type { VelaThemeSnapshot } from './theme-sync.ts'
 
 export type ArtifactViewportMode = 'fill' | 'tablet' | 'mobile'
 
@@ -42,6 +51,8 @@ export type SessionArtifactSource =
       path: string
       mime?: string
       linkedFolderId?: string
+      /** Absolute host path for local Project Library files (enables Reveal fallback on load error). */
+      revealPath?: string
       messageId?: string
       sourceThreadId?: string
     }
@@ -390,4 +401,93 @@ export async function saveArtifactItem(options: {
   }
 
   return { saved: false }
+}
+
+/** Dispatches Pop-out window creation across Mermaid, Markdown, Open Artifacts, MCP App, and framed artifacts. */
+export async function openArtifactItemPopout(options: {
+  bridge: ArtifactBridge
+  scope: string
+  item: SessionArtifactItem
+  activeHandle: ArtifactSessionHandle | null
+  oaEmbedUrl: string | null
+  mcpAppHandle: McpAppHandle | null
+  markdownElement: HTMLElement | null
+  resolveSourceText: () => Promise<string>
+  theme: VelaThemeSnapshot
+  t: TranslateFn
+}): Promise<void> {
+  const {
+    bridge,
+    scope,
+    item,
+    activeHandle,
+    oaEmbedUrl,
+    mcpAppHandle,
+    markdownElement,
+    resolveSourceText,
+    theme,
+    t,
+  } = options
+
+  if (item.kind === 'mermaid') {
+    if (typeof bridge.register !== 'function' || !bridge.openPopout) return
+    const source = await resolveSourceText()
+    await openMermaidPopout({
+      bridge,
+      scope,
+      artifactId: item.id,
+      title: item.title,
+      source,
+      theme,
+      labels: {
+        fit: t('artifacts.canvas.fit'),
+        actualSize: t('artifacts.canvas.actualSize'),
+        zoomIn: t('artifacts.canvas.zoomIn'),
+        zoomOut: t('artifacts.canvas.zoomOut'),
+      },
+    })
+    return
+  }
+
+  if (item.kind === 'markdown') {
+    if (typeof bridge.register !== 'function' || !bridge.openPopout) return
+    const htmlFragment = markdownElement
+      ? captureRenderedMarkdownHtml(markdownElement)
+      : `<pre><code>${escapeHtml(await resolveSourceText())}</code></pre>`
+    await openMarkdownPopout({
+      bridge,
+      scope,
+      artifactId: item.id,
+      title: item.title,
+      htmlFragment,
+      theme,
+    })
+    return
+  }
+
+  if (item.source.kind === 'open-artifacts') {
+    if (!oaEmbedUrl || typeof bridge.openPopoutUrl !== 'function') return
+    await bridge.openPopoutUrl({
+      scope,
+      artifactId: item.source.artifactId,
+      url: oaEmbedUrl,
+      title: item.title,
+    })
+    return
+  }
+
+  if (item.source.kind === 'mcp-app') {
+    if (!mcpAppHandle || typeof bridge.openMcpAppPopout !== 'function') return
+    await bridge.openMcpAppPopout({
+      token: mcpAppHandle.artifact.token,
+      title: item.title,
+      theme: theme.appearance,
+      toolArguments: item.source.toolArguments,
+      toolResult: item.source.toolResult,
+    })
+    return
+  }
+
+  if (!activeHandle || !bridge.openPopout) return
+  await bridge.openPopout(activeHandle.token, item.title)
 }

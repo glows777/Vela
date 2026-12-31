@@ -945,6 +945,52 @@ describe('Project Library artifact loading, sandbox registration, and error hand
       }),
     ).toThrow(/query or fragment/i)
 
+    // Invalid PDF bytes without %PDF- header fail loudly instead of opening a dead viewer;
+    // valid PDFs (including leading preamble within 1024 bytes) and local revealPath pass cleanly.
+    const pdfItem = buildProjectLibraryArtifactItem(
+      'apollo',
+      {
+        kind: 'file',
+        path: 'Artifacts/brief.pdf',
+        name: 'brief.pdf',
+        sizeBytes: 128,
+        updatedAt: Date.now(),
+        source: 'managed',
+        mimeType: 'application/pdf',
+      },
+      '/Users/dev/.vela/projects/apollo/library/Artifacts/brief.pdf',
+    )!
+    expect(pdfItem.source).toMatchObject({
+      kind: 'project-library',
+      revealPath:
+        '/Users/dev/.vela/projects/apollo/library/Artifacts/brief.pdf',
+    })
+    expect(() =>
+      buildProjectLibraryRegisterInput('project:apollo', pdfItem, {
+        encoding: 'base64',
+        dataBase64: Buffer.from('plain text masquerading as pdf').toString(
+          'base64',
+        ),
+        mime: 'application/pdf',
+        totalBytes: 30,
+      }),
+    ).toThrow(/valid PDF header/i)
+    const preamblePdfReg = buildProjectLibraryRegisterInput(
+      'project:apollo',
+      pdfItem,
+      {
+        encoding: 'base64',
+        dataBase64: Buffer.from('\uFEFF%PDF-1.7\n%%EOF\n').toString('base64'),
+        mime: 'application/pdf',
+        totalBytes: 18,
+      },
+    )
+    expect(preamblePdfReg?.source).toMatchObject({
+      kind: 'inline-binary',
+      entryPath: 'brief.pdf',
+      mime: 'application/pdf',
+    })
+
     // useArtifactStageData renders cleanly with a project-library active artifact
     function StageProbe({ item }: { item: SessionArtifactItem }) {
       const stage = useArtifactStageData({

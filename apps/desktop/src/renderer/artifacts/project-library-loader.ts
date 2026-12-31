@@ -25,6 +25,22 @@ import type {
 } from './artifact-types.ts'
 
 const BINARY_CHUNK_MAX_BYTES = Math.floor(LIBRARY_MAX_READ_CHUNK_BYTES / 3) * 3
+/** ISO 32000-1 §7.5.2 allows `%PDF-` anywhere within the first 1,024 bytes. */
+const PDF_HEADER_SEARCH_BYTES = 1024
+
+function hasPdfHeaderSignature(dataBase64: string): boolean {
+  const maxPrefixChars = Math.min(
+    dataBase64.length,
+    Math.ceil(PDF_HEADER_SEARCH_BYTES / 3) * 4,
+  )
+  const alignedChars = Math.floor(maxPrefixChars / 4) * 4
+  if (alignedChars < 8) return false
+  try {
+    return atob(dataBase64.slice(0, alignedChars)).includes('%PDF-')
+  } catch {
+    return false
+  }
+}
 
 type ProjectLibraryArtifactSource = Extract<
   SessionArtifactSource,
@@ -241,7 +257,12 @@ export function buildProjectLibraryRegisterInput(
         // Fall back to extension-derived MIME when reported MIME does not match entryPath.
       }
     }
-    resolveInlineBinaryArtifactKind(entryPath, mime)
+    const resolvedKind = resolveInlineBinaryArtifactKind(entryPath, mime)
+    if (resolvedKind === 'pdf' && !hasPdfHeaderSignature(loaded.dataBase64)) {
+      throw new Error(
+        `Could not preview PDF "${path}": the file does not contain a valid PDF header.`,
+      )
+    }
     return {
       scope,
       title: item.title,
