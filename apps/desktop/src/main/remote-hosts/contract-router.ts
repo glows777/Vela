@@ -16,10 +16,12 @@ import type {
 import { BridgeRpcError } from '../../shared/protocol/methods.ts'
 import type {
   HerdrResponseRewriteKind,
+  HerdrRoutingPolicy,
   ProjectKeyFieldPath,
   ProjectResponseRewriteKind,
   ProjectsRoutingPolicy,
   TerminalFieldPath,
+  WorkspaceRoutingPolicy,
 } from '../../shared/protocol/routing.ts'
 import {
   isBridgeTerminalAddress,
@@ -168,7 +170,9 @@ export type TerminalCustomHandler<TContext = undefined> = (
 ) => Promise<unknown>
 
 export async function dispatchTerminalContractRequest<
-  TMethods extends RoutedRpcMethodMap,
+  TMethods extends RoutedRpcMethodMap<
+    HerdrRoutingPolicy | WorkspaceRoutingPolicy
+  >,
   TContext = undefined,
 >(options: {
   contract: RpcContract<string, string, TMethods>
@@ -261,8 +265,10 @@ export async function dispatchTerminalContractRequest<
       }
       return await handler(request, dispatchLocal, context as TContext)
     }
-    default:
-      return await dispatchLocal(request)
+    default: {
+      const _exhaustive: never = routing
+      return _exhaustive
+    }
   }
 }
 
@@ -322,10 +328,15 @@ function extractProjectTarget(
 ): ResolvedProjectRoutingContext {
   let payload = basePayload
   let keyHostId: RemoteHostId | undefined
+  let hasUnprefixedKey = false
 
   for (const field of resolveProjectKeyFields(method, keyField)) {
     const value = payload[field]
-    if (typeof value !== 'string' || !value.startsWith('@')) continue
+    if (typeof value !== 'string') continue
+    if (!value.startsWith('@')) {
+      if (value.trim().length > 0) hasUnprefixedKey = true
+      continue
+    }
     const parsed = parseStrictRemoteProjectKey(value)
     if (rawHostId !== undefined && rawHostId !== parsed.hostId) {
       throw new BridgeRpcError(
@@ -341,6 +352,13 @@ function extractProjectTarget(
     }
     keyHostId = parsed.hostId
     payload = { ...payload, [field]: parsed.slug }
+  }
+
+  if (rawHostId === undefined && keyHostId !== undefined && hasUnprefixedKey) {
+    throw new BridgeRpcError(
+      'invalid_request',
+      `Cross-host project keys (local vs "${keyHostId}") are not allowed in one request.`,
+    )
   }
 
   const effectiveHostId =

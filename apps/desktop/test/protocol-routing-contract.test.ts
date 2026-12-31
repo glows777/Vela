@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { z } from 'zod'
 import type { HerdrIpcSender } from '../src/main/herdr/ipc-dispatch.ts'
 import type { RemoteHostBridgeClient } from '../src/main/remote-hosts/bridge-client.ts'
+import { dispatchTerminalContractRequest } from '../src/main/remote-hosts/contract-router.ts'
 import {
   createRemoteHerdrProxy,
   type RemoteHerdrProxy,
@@ -236,7 +237,21 @@ describe('Declarative RPC contract routing metadata and compile-time exhaustiven
       const _incompleteProjects: Record<ProjectsCustomRoutingMethod, true> = {
         listProjects: true,
       }
-      return [_incompleteHerdr, _incompleteProjects]
+      // @ts-expect-error projectsRpcContract (by-project-key) must not satisfy terminal contract router
+      const _rejectNonTerminalContract = () =>
+        dispatchTerminalContractRequest({
+          contract: projectsRpcContract,
+          scope: 'herdr',
+          registry: {} as RemoteHostRegistry,
+          request: { method: 'info' },
+          dispatchLocal: async () => undefined,
+          customHandlers: {
+            listProjects: async () => [],
+            adoptTerminal: async () => ({}),
+            setPresenceView: async () => ({}),
+          },
+        })
+      return [_incompleteHerdr, _incompleteProjects, _rejectNonTerminalContract]
     }
     expect(typeof compileTimeGuard).toBe('function')
   })
@@ -559,6 +574,25 @@ describe('Contract-driven multi-host Herdr, Workspace, and Projects routing secu
                   terminalAddress: payload.terminalAddress,
                 },
               }
+            case 'routines':
+              return {
+                routines: [{ id: 'rtn-1', name: 'Nightly' }],
+                recentRuns: [
+                  { id: 'run-1', terminalAddress: 't-routine-run' },
+                  { id: 'run-2', terminalAddress: 'bridge:macb:t-already' },
+                ],
+              }
+            case 'message':
+              if (payload.action === 'resolveApproval') {
+                return {
+                  approval: { id: 'apr-1', status: 'approved' },
+                  delivery: {
+                    id: 'dlv-1',
+                    targetMainTerminalAddress: 't-p2p-target',
+                  },
+                }
+              }
+              return { ok: true, forwarded: payload }
             default:
               return { ok: true }
           }
@@ -623,7 +657,46 @@ describe('Contract-driven multi-host Herdr, Workspace, and Projects routing secu
     })
     expect(router.isFocusedViewingRemoteChannel('macb', 'demo')).toBe(true)
 
-    // 3. Fail-closed: local-only `deleteProject` via composite key or hostId, invalid keys, host mismatch, cross-host P2P, unknown remote method.
+    // 2b. Nested remote terminal addresses in `routines` (`recentRuns`) and `message` (`resolveApproval.delivery`) are rewritten cleanly.
+    const routinesRes = (await router.dispatchRequest({
+      method: 'routines',
+      action: 'list',
+      projectSlug: '@macb/demo',
+      includeRecentRuns: true,
+    })) as { recentRuns: Array<{ id: string; terminalAddress: string }> }
+    expect(routinesRes.recentRuns).toEqual([
+      { id: 'run-1', terminalAddress: 'bridge:macb:t-routine-run' },
+      { id: 'run-2', terminalAddress: 'bridge:macb:t-already' },
+    ])
+
+    const resolvedApproval = (await router.dispatchRequest({
+      method: 'message',
+      hostId: 'macb',
+      action: 'resolveApproval',
+      approvalId: 'apr-1',
+      decision: 'allow_once',
+    })) as { delivery: { targetMainTerminalAddress: string } }
+    expect(resolvedApproval.delivery.targetMainTerminalAddress).toBe(
+      'bridge:macb:t-p2p-target',
+    )
+
+    // Explicit `hostId` with plain slugs remains allowed for same-host P2P.
+    const explicitHostP2p = (await router.dispatchRequest({
+      method: 'message',
+      hostId: 'macb',
+      action: 'notify',
+      fromProjectSlug: 'alpha',
+      toProjectSlug: 'beta',
+      body: 'same remote host',
+    })) as { forwarded: Record<string, unknown> }
+    expect(explicitHostP2p.forwarded).toMatchObject({
+      method: 'message',
+      action: 'notify',
+      fromProjectSlug: 'alpha',
+      toProjectSlug: 'beta',
+    })
+
+    // 3. Fail-closed: local-only `deleteProject` via composite key or hostId, invalid keys, host mismatch, cross-host P2P (including mixed local + remote), unknown remote method.
     await expect(
       router.dispatchRequest({
         method: 'deleteProject',
@@ -631,6 +704,7 @@ describe('Contract-driven multi-host Herdr, Workspace, and Projects routing secu
       }),
     ).rejects.toMatchObject({ code: 'unauthorized' })
 
+    const callsBeforeBad = calls.length
     for (const badReq of [
       { method: 'info', projectSlug: '@local/demo' },
       { method: 'info', projectSlug: '@BAD HOST/demo' },
@@ -646,12 +720,40 @@ describe('Contract-driven multi-host Herdr, Workspace, and Projects routing secu
         toProjectSlug: '@other/b',
         body: 'hi',
       },
+      {
+        method: 'message',
+        action: 'notify',
+        fromProjectSlug: 'alpha',
+        toProjectSlug: '@macb/beta',
+        body: 'mixed local-to-remote',
+      },
+      {
+        method: 'message',
+        action: 'notify',
+        fromProjectSlug: '@macb/alpha',
+        toProjectSlug: 'beta',
+        body: 'mixed remote-to-local',
+      },
+      {
+        method: 'message',
+        action: 'ask',
+        fromProjectSlug: 'alpha',
+        toProjectSlug: '@macb/beta',
+        body: 'mixed ask',
+      },
+      {
+        method: 'message',
+        action: 'revokeGrant',
+        projectSlugA: 'alpha',
+        projectSlugB: '@macb/beta',
+      },
       { method: 'nonExistentMethod', hostId: 'macb' },
     ]) {
       await expect(router.dispatchRequest(badReq)).rejects.toMatchObject({
         code: 'invalid_request',
       })
     }
+    expect(calls.length).toBe(callsBeforeBad)
     expect(localCalls).toHaveLength(0)
   })
 })

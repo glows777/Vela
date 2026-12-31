@@ -92,6 +92,20 @@ function rewriteRoutineRunRecord(
   }
 }
 
+function rewriteRoutineRunArray(
+  raw: unknown[],
+  hostId: RemoteHostId,
+): unknown[] {
+  return raw.map((item) =>
+    isRecord(item) && typeof item.terminalAddress === 'string'
+      ? rewriteRoutineRunRecord(
+          item as unknown as ProjectRoutineRunRecord,
+          hostId,
+        )
+      : item,
+  )
+}
+
 function rewriteNotificationEvent(
   notification: ProjectNotificationEvent,
   hostId: RemoteHostId,
@@ -345,28 +359,39 @@ export function applyProjectResponseRewrite(
       return rewriteLaunchLike(data, hostId, hostName)
     case 'routine-runs':
       if (Array.isArray(data)) {
-        return data.map((item) =>
-          isRecord(item) && typeof item.terminalAddress === 'string'
-            ? rewriteRoutineRunRecord(
-                item as unknown as ProjectRoutineRunRecord,
-                hostId,
-              )
-            : item,
-        )
+        return rewriteRoutineRunArray(data, hostId)
       }
-      if (isRecord(data) && typeof data.terminalAddress === 'string') {
-        return rewriteRoutineRunRecord(
-          data as unknown as ProjectRoutineRunRecord,
-          hostId,
-        )
+      if (isRecord(data)) {
+        if (Array.isArray(data.recentRuns)) {
+          return {
+            ...data,
+            recentRuns: rewriteRoutineRunArray(data.recentRuns, hostId),
+          }
+        }
+        if (typeof data.terminalAddress === 'string') {
+          return rewriteRoutineRunRecord(
+            data as unknown as ProjectRoutineRunRecord,
+            hostId,
+          )
+        }
       }
       return data
     case 'p2p-receipt':
-      if (
-        isRecord(data) &&
-        typeof data.targetMainTerminalAddress === 'string'
-      ) {
+      if (!isRecord(data)) return data
+      if (typeof data.targetMainTerminalAddress === 'string') {
         return rewriteP2PReceipt(data as unknown as P2PDeliveryReceipt, hostId)
+      }
+      if (
+        isRecord(data.delivery) &&
+        typeof data.delivery.targetMainTerminalAddress === 'string'
+      ) {
+        return {
+          ...data,
+          delivery: rewriteP2PReceipt(
+            data.delivery as unknown as P2PDeliveryReceipt,
+            hostId,
+          ),
+        }
       }
       return data
     default: {
