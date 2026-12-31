@@ -1,16 +1,18 @@
 /**
- * Workspace-local Bun resolver for `@glows777/vela/internal/*` imports used by
- * `apps/desktop/src/{main,bridge}` and desktop tests without expanding the public
+ * Workspace-local `Bun.build` plugin for `@glows777/vela/internal/*` imports when
+ * bundling Desktop main/preload Electron E2E harnesses without expanding the public
  * `@glows777/vela` npm export map (`packages/vela/api/public-api*.txt`).
+ *
+ * Runtime execution (`bun run` / `bun test`) resolves `@glows777/vela/internal/*`
+ * natively through `apps/desktop/tsconfig.json` `compilerOptions.paths` so Bun 1.4.x
+ * and 1.5.x share the exact same resolution path without relying on Bun 1.5-only
+ * runtime `Bun.plugin` interception.
  *
  * Mirrors `apps/desktop/tsconfig.main.json` and `apps/desktop/vite.main.config.mjs`.
  */
 
 import { existsSync } from 'node:fs'
 import { resolve, sep } from 'node:path'
-
-const REGISTERED_KEY = Symbol.for('vela.internalPluginRegistered')
-const globalState = globalThis as Record<symbol, boolean | undefined>
 
 export function createVelaInternalPlugin(
   target: 'src' | 'dist' = 'src',
@@ -57,9 +59,4 @@ export async function bundleDesktopMain(
   if (!built.success) {
     throw new Error(built.logs.map((log) => log.message).join('\n'))
   }
-}
-
-if (!globalState[REGISTERED_KEY]) {
-  globalState[REGISTERED_KEY] = true
-  Bun.plugin(createVelaInternalPlugin('src'))
 }
