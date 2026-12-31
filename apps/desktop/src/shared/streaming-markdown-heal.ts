@@ -1,20 +1,33 @@
 /**
  * Pure plain-Markdown streaming holdback and non-destructive inline syntax
- * healing (`heldTableRow`, Setext-underline holdback, unclosed emphasis /
- * strikethrough / code spans / pending links respecting KaTeX `$...$` spans),
- * plus strict CodeLink URL validation and RFC 4180 CSV serialization.
+ * healing (`heldTableRow`, Setext-underline holdback, partial `<details>` /
+ * `> [!ALERT` holdback, unclosed emphasis / strikethrough / code spans /
+ * pending links respecting KaTeX `$...$` spans), plus strict CodeLink URL
+ * validation and RFC 4180 CSV serialization.
  *
+ * Built on the unified CommonMark scanner in `shared/markdown-scanner.ts`.
  * Zero React, DOM, or Node imports.
  */
 
-import { holdbackIncompleteFenceTail } from './streaming-fence-holdback.ts'
 import {
-  holdbackPartialTagOrAlertTail,
-  holdbackSetextUnderlineTail,
-  holdbackTableHeaderTail,
-  inspectTailBlockState,
+  ATX_HEADING_RE,
+  createContainerFenceState,
+  findDoubleDollarClose,
+  findSafeInlineMathClose,
+  isAsciiAlphaNum,
+  isAsciiDigit,
   isEscaped,
-} from './streaming-markdown-holdback.ts'
+  isWhitespaceOrEof,
+  leadingSpaces,
+  MATH_BLOCK_FENCE_RE,
+  readLineAt,
+  scanBacktickSpanEnd,
+  skipAutolink,
+  skipLinkDestination,
+  stepContainerFenceLine,
+  THEMATIC_BREAK_RE,
+} from './markdown-scanner.ts'
+import { holdbackIncompleteFenceTail } from './streaming-fence-holdback.ts'
 
 export {
   advanceIncrementalMarkdownSplit,
@@ -36,68 +49,192 @@ const TRAILING_WS_RE = /[ \t]+$/
 const ENV_VAR_PREFIX_RE = /^\$[A-Z_][A-Z0-9_]*(?:[\s,.;:!?)/]|$)/
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0 controls in URLs
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
+const PARTIAL_DETAILS_TAG_RE =
+  /^ {0,3}<\/?(?:de(?:t(?:a(?:i(?:l(?:s(?:\s[^>\n]*)?)?)?)?)?)?|su(?:m(?:m(?:a(?:r(?:y(?:\s[^>\n]*)?)?)?)?)?)?)$/i
+const PARTIAL_ALERT_MARKER_RE =
+  /^ {0,3}>[ \t]*\[!(?:n(?:o(?:t(?:e)?)?)?|t(?:i(?:p)?)?|i(?:m(?:p(?:o(?:r(?:t(?:a(?:n(?:t)?)?)?)?)?)?)?)?|w(?:a(?:r(?:n(?:i(?:n(?:g)?)?)?)?)?)?|c(?:a(?:u(?:t(?:i(?:o(?:n)?)?)?)?)?)?)?$/i
+const GFM_DELIM_CELL_RE = /^:?-+:?$/
+const SETEXT_HOLD_RE = /^(?:-{1,3}|={1,3}|\*{1,3})$/
 
-function isAsciiDigit(ch: string | undefined): boolean {
-  if (!ch) return false
-  const code = ch.charCodeAt(0)
-  return code >= 48 && code <= 57
-}
+const isPunctuation = (ch: string | undefined): boolean =>
+  Boolean(ch && /[\p{P}\p{S}]/u.test(ch))
 
-function isAsciiAlphaNum(ch: string | undefined): boolean {
-  if (!ch) return false
-  const code = ch.charCodeAt(0)
-  return (
-    (code >= 48 && code <= 57) ||
-    (code >= 65 && code <= 90) ||
-    (code >= 97 && code <= 122)
-  )
-}
+/** Inspects trailing block context using the unified CommonMark container/fence state machine. */
+function inspectTailBlockState(text: string): {
+  readonly inFence: boolean
+  readonly inMathBlock: boolean
+  readonly inIndentedCode: boolean
+  readonly activeParaStart: number
+} {
+  const state = createContainerFenceState()
+  let inMathBlock = false
+  let lastLineIndentedCode = false
+  let prevBlank = true
+  let activeParaStart = 0
 
-function isWhitespace(ch: string | undefined): boolean {
-  return (
-    ch === undefined || ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r'
-  )
-}
+  for (let pos = 0; pos <= text.length; ) {
+    const slice = readLineAt(text, pos)
+    const nextPos = slice.hasNewline ? slice.next : text.length
+    const step = stepContainerFenceLine(state, slice.content)
 
-function isPunctuation(ch: string | undefined): boolean {
-  return Boolean(ch && /[\p{P}\p{S}]/u.test(ch))
-}
-
-function scanBacktickSpanEnd(text: string, openPos: number): number {
-  let len = 0
-  while (openPos + len < text.length && text[openPos + len] === '`') len++
-  let cursor = openPos + len
-  while (cursor < text.length) {
-    if (text[cursor] !== '`') {
-      cursor++
-      continue
+    if (inMathBlock) {
+      state.fence = null
+      if (MATH_BLOCK_FENCE_RE.test(step.inner)) {
+        inMathBlock = false
+        activeParaStart = nextPos
+      }
+      lastLineIndentedCode = false
+    } else if (step.kind === 'fence-open' || step.kind === 'fence-body') {
+      lastLineIndentedCode = false
+      prevBlank = false
+    } else if (step.kind === 'fence-close') {
+      activeParaStart = nextPos
+      lastLineIndentedCode = false
+      prevBlank = false
+    } else {
+      if (step.closedPriorFence) activeParaStart = pos
+      if (MATH_BLOCK_FENCE_RE.test(step.inner)) {
+        inMathBlock = true
+        lastLineIndentedCode = false
+        prevBlank = false
+      } else if (step.inner.trim() === '') {
+        prevBlank = true
+        lastLineIndentedCode = false
+        activeParaStart = nextPos
+      } else {
+        lastLineIndentedCode =
+          (prevBlank || lastLineIndentedCode) && step.inner.startsWith('    ')
+        prevBlank = false
+      }
     }
-    let closeLen = 0
-    while (cursor + closeLen < text.length && text[cursor + closeLen] === '`') {
-      closeLen++
-    }
-    if (closeLen === len) return cursor + closeLen
-    cursor += closeLen
+    if (!slice.hasNewline) break
+    pos = slice.next
   }
-  return -1
+
+  return {
+    inFence: state.fence !== null,
+    inMathBlock,
+    inIndentedCode: lastLineIndentedCode,
+    activeParaStart,
+  }
+}
+
+function splitGfmTableRowCells(line: string): string[] {
+  let trimmed = line.trim()
+  if (trimmed.startsWith('|')) trimmed = trimmed.slice(1)
+  if (trimmed.endsWith('|') && !isEscaped(trimmed, trimmed.length - 1)) {
+    trimmed = trimmed.slice(0, -1)
+  }
+  const cells: string[] = []
+  let start = 0
+  for (let i = 0; i < trimmed.length; i++) {
+    if (trimmed[i] === '\\') i++
+    else if (trimmed[i] === '|') {
+      cells.push(trimmed.slice(start, i).trim())
+      start = i + 1
+    }
+  }
+  cells.push(trimmed.slice(start).trim())
+  return cells
+}
+
+function isValidGfmTablePair(headerLine: string, delimLine: string): boolean {
+  if (!headerLine.includes('|')) return false
+  const delimTrim = delimLine.trim()
+  if (!delimTrim.includes('-') || !/^[|\-: \t]+$/.test(delimTrim)) return false
+  const delimCells = splitGfmTableRowCells(delimLine)
+  if (
+    delimCells.length === 0 ||
+    !delimCells.every((c) => GFM_DELIM_CELL_RE.test(c))
+  ) {
+    return false
+  }
+  return splitGfmTableRowCells(headerLine).length === delimCells.length
+}
+
+/** Holds back trailing `|`-prefixed table header line(s) until `|---|` arrives. */
+function holdbackTableHeaderTail(text: string): string {
+  if (!text.includes('|')) return text
+  const rawLines = text.split('\n')
+  const lastIdx =
+    rawLines.length > 1 && rawLines[rawLines.length - 1] === ''
+      ? rawLines.length - 2
+      : rawLines.length - 1
+  if (lastIdx < 0) return text
+
+  let paraStartIdx = lastIdx
+  while (paraStartIdx > 0 && rawLines[paraStartIdx - 1]!.trim() !== '') {
+    paraStartIdx--
+  }
+  for (let i = paraStartIdx; i < lastIdx; i++) {
+    if (
+      isValidGfmTablePair(
+        rawLines[i]!.replace(/\r$/, ''),
+        rawLines[i + 1]!.replace(/\r$/, ''),
+      )
+    ) {
+      return text
+    }
+  }
+
+  let cutIdx = lastIdx + 1
+  for (let i = lastIdx; i >= paraStartIdx; i--) {
+    if (!rawLines[i]!.replace(/\r$/, '').trimStart().startsWith('|')) break
+    cutIdx = i
+  }
+  if (cutIdx > lastIdx) return text
+
+  let cutOffset = 0
+  for (let i = 0; i < cutIdx; i++) cutOffset += rawLines[i]!.length + 1
+  return text.slice(0, cutOffset)
+}
+
+/** Holds back trailing 1-3 `-`, `=`, or `*` chars under a paragraph, or partial `<details`/`> [!ALERT` markers. */
+function holdbackTrailingBlockLine(text: string): string {
+  if (!text || text.endsWith('\n')) return text
+  const lastNl = text.lastIndexOf('\n')
+  const lastLine = text.slice(lastNl + 1).replace(/\r$/, '')
+  const prevNl = lastNl > 0 ? text.lastIndexOf('\n', lastNl - 1) : -1
+  const prevLine =
+    lastNl > 0 ? text.slice(prevNl + 1, lastNl).replace(/\r$/, '') : ''
+
+  if (
+    (lastLine.includes('<') && PARTIAL_DETAILS_TAG_RE.test(lastLine)) ||
+    (lastLine.includes('[!') &&
+      (lastNl <= 0 || !prevLine.trimStart().startsWith('>')) &&
+      PARTIAL_ALERT_MARKER_RE.test(lastLine))
+  ) {
+    return text.slice(0, lastNl + 1)
+  }
+
+  if (
+    lastNl < 0 ||
+    prevLine.trim() === '' ||
+    ATX_HEADING_RE.test(prevLine) ||
+    THEMATIC_BREAK_RE.test(prevLine)
+  ) {
+    return text
+  }
+  const cand =
+    /^ {0,3}>/.test(prevLine) && /^ {0,3}>/.test(lastLine)
+      ? lastLine.replace(/^ {0,3}>[ \t]?/, '')
+      : lastLine
+  const lead = leadingSpaces(cand)
+  return lead <= 3 && SETEXT_HOLD_RE.test(cand.slice(lead).trimEnd())
+    ? text.slice(0, lastNl + 1)
+    : text
 }
 
 function findOpenCodeSpanTicks(para: string): number {
-  let i = 0
-  while (i < para.length) {
-    if (para[i] === '\\') {
-      i += 2
-      continue
-    }
-    if (para[i] === '`') {
+  for (let i = 0; i < para.length; ) {
+    if (para[i] === '\\') i += 2
+    else if (para[i] === '`') {
       let ticks = 0
-      while (i + ticks < para.length && para[i + ticks] === '`') ticks++
+      while (para[i + ticks] === '`') ticks++
       const close = scanBacktickSpanEnd(para, i)
       if (close < 0) return i + ticks === para.length ? 0 : ticks
       i = close
-      continue
-    }
-    i++
+    } else i++
   }
   return 0
 }
@@ -117,14 +254,7 @@ function trimTrailingInlineMarkers(para: string): string {
       continue
     }
     if (last === '\\') {
-      let run = 0
-      while (
-        run < trimmed.length &&
-        trimmed[trimmed.length - 1 - run] === '\\'
-      ) {
-        run++
-      }
-      if ((run & 1) === 1) {
+      if (!isEscaped(trimmed, trimmed.length - 1)) {
         current = trimmed.slice(0, -1)
         continue
       }
@@ -133,9 +263,8 @@ function trimTrailingInlineMarkers(para: string): string {
     if (last === '`') {
       let k = trimmed.length
       while (k > 0 && trimmed[k - 1] === '`') k--
-      const run = trimmed.length - k
       const before = trimmed.slice(0, k)
-      if (findOpenCodeSpanTicks(before) !== run) {
+      if (findOpenCodeSpanTicks(before) !== trimmed.length - k) {
         current = before
         continue
       }
@@ -165,63 +294,25 @@ function trimTrailingInlineMarkers(para: string): string {
 
 /** Skips a closed `$...$` or `$$...$$` math span starting at `pos`, or returns -1 (unclosed math) / 0 (currency). */
 function skipMathSpan(para: string, pos: number): number {
-  if (para[pos + 1] === '$') {
-    for (let j = pos + 2; j + 1 < para.length; j++) {
-      if (para[j] === '\\') {
-        j++
-        continue
-      }
-      if (para[j] === '$' && para[j + 1] === '$') return j + 2
-    }
-    return -1
-  }
+  if (para[pos + 1] === '$') return findDoubleDollarClose(para, pos)
   if (
     isAsciiAlphaNum(para[pos - 1]) ||
     pos + 1 >= para.length ||
-    isWhitespace(para[pos + 1])
+    isWhitespaceOrEof(para[pos + 1])
   ) {
     return 0
   }
-  for (let j = pos + 1; j < para.length; j++) {
-    const ch = para[j]!
-    if (ch === '\\') {
-      j++
-      continue
-    }
-    if (ch === '`') {
-      if (scanBacktickSpanEnd(para, j) >= 0) break
-      continue
-    }
-    if (ch !== '$') continue
-    if (para[j + 1] === '$') break
-    const prev = para[j - 1]
-    const next = para[j + 1]
-    const validClose =
-      !isWhitespace(prev) &&
-      !isAsciiDigit(next) &&
-      !(
-        (prev === '/' || prev === ':' || prev === '=' || prev === '@') &&
-        isAsciiAlphaNum(next) &&
-        !isAsciiDigit(next)
-      ) &&
-      !(
-        (prev === '(' || prev === '[') &&
-        (j - 2 <= pos || isWhitespace(para[j - 2]))
-      )
-    if (validClose) return j + 1
-    break
-  }
+  const close = findSafeInlineMathClose(para, pos)
+  if (close >= 0) return close + 1
   if (isAsciiDigit(para[pos + 1])) return 0
   const rest = para.slice(pos)
-  if (ENV_VAR_PREFIX_RE.test(rest) && !/[\\^{}]/.test(rest)) return 0
-  return -1
+  return ENV_VAR_PREFIX_RE.test(rest) && !/[\\^{}]/.test(rest) ? 0 : -1
 }
 
 function pendingLinkCloser(para: string): string {
-  let i = 0
   let lastDest = -1
   let lastOpenBracket = -1
-  while (i < para.length) {
+  for (let i = 0; i < para.length; ) {
     const ch = para[i]!
     if (ch === '\\') {
       i += 2
@@ -263,60 +354,15 @@ function pendingLinkCloser(para: string): string {
   let depth = 0
   for (let j = 0; j < rest.length; j++) {
     const ch = rest[j]!
-    if (ch === '\\') {
-      j++
-      continue
-    }
-    if (ch === '(') depth++
+    if (ch === '\\') j++
+    else if (ch === '(') depth++
     else if (ch === ')') {
       if (depth === 0) return ''
       depth--
-    } else if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+    } else if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r')
       return ''
-    }
   }
   return ')'.repeat(depth + 1)
-}
-
-function skipLinkDestination(text: string, openParenIdx: number): number {
-  let i = openParenIdx + 1
-  if (text[i] === '<') {
-    i++
-    while (i < text.length) {
-      if (text[i] === '\\') {
-        i += 2
-        continue
-      }
-      if (text[i] === '>') {
-        i++
-        break
-      }
-      i++
-    }
-  }
-  let depth = 0
-  while (i < text.length) {
-    const ch = text[i]!
-    if (ch === '\\') {
-      i += 2
-      continue
-    }
-    if (ch === '(') depth++
-    else if (ch === ')') {
-      if (depth === 0) return i + 1
-      depth--
-    } else if (ch === '\n') {
-      return -1
-    }
-    i++
-  }
-  return -1
-}
-
-function skipAutolink(text: string, ltIdx: number): number {
-  const gt = text.indexOf('>', ltIdx + 1)
-  if (gt < 0) return -1
-  return /^https?:\/\/\S+$/i.test(text.slice(ltIdx + 1, gt)) ? gt + 1 : -1
 }
 
 type DelimiterEntry = { char: '*' | '_' | '~'; len: number }
@@ -334,10 +380,9 @@ function findOpenerIndex(
 function computeEmphasisAndStrikeClosers(para: string): string {
   const stack: DelimiterEntry[] = []
   let lineStart = true
-  let i = 0
   const coreEnd = para.replace(TRAILING_WS_RE, '').length
 
-  while (i < coreEnd) {
+  for (let i = 0; i < coreEnd; ) {
     const ch = para[i]!
     if (ch === '\n') {
       lineStart = true
@@ -366,7 +411,7 @@ function computeEmphasisAndStrikeClosers(para: string): string {
     }
     if (ch === '<') {
       lineStart = false
-      const afterAuto = skipAutolink(para, i)
+      const afterAuto = skipAutolink(para, i, true)
       if (afterAuto > 0) {
         i = afterAuto
         continue
@@ -376,11 +421,7 @@ function computeEmphasisAndStrikeClosers(para: string): string {
       lineStart = false
       const next = skipMathSpan(para, i)
       if (next < 0) break
-      if (next > 0) {
-        i = next
-        continue
-      }
-      i++
+      i = next > 0 ? next : i + 1
       continue
     }
 
@@ -389,33 +430,24 @@ function computeEmphasisAndStrikeClosers(para: string): string {
       while (i + run < coreEnd && para[i + run] === ch) run++
       const before = i > 0 ? para[i - 1] : undefined
       const after = i + run < coreEnd ? para[i + run] : undefined
+      const atLineStart = lineStart
+      lineStart = false
 
       if (
-        lineStart &&
+        atLineStart &&
         ch === '*' &&
         run === 1 &&
         (after === ' ' || after === '\t')
       ) {
-        lineStart = false
         i += run
         continue
       }
-      lineStart = false
-
       if (ch === '~') {
         if (run === 1) {
-          if (
-            i + run === coreEnd &&
-            stack.length > 0 &&
-            stack[stack.length - 1]!.char === '~' &&
-            stack[stack.length - 1]!.len === 2
-          ) {
-            stack[stack.length - 1]!.len = 1
-          }
-          i += run
-          continue
-        }
-        if (run === 2) {
+          const top = stack[stack.length - 1]
+          if (i + run === coreEnd && top?.char === '~' && top.len === 2)
+            top.len = 1
+        } else if (run === 2) {
           const idx = findOpenerIndex(stack, '~')
           if (idx >= 0) stack.splice(idx, 1)
           else stack.push({ char: '~', len: 2 })
@@ -423,7 +455,6 @@ function computeEmphasisAndStrikeClosers(para: string): string {
         i += run
         continue
       }
-
       if (
         ch === '*' &&
         run === 1 &&
@@ -435,13 +466,12 @@ function computeEmphasisAndStrikeClosers(para: string): string {
         continue
       }
 
-      const beforeWs = isWhitespace(before)
-      const afterWs = isWhitespace(after)
+      const beforeWs = isWhitespaceOrEof(before)
+      const afterWs = isWhitespaceOrEof(after)
       const beforePunct = isPunctuation(before)
       const afterPunct = isPunctuation(after)
       const leftFlanking = !afterWs && (!afterPunct || beforeWs || beforePunct)
       const rightFlanking = !beforeWs && (!beforePunct || afterWs || afterPunct)
-
       const canOpen =
         ch === '_'
           ? leftFlanking && (!rightFlanking || beforePunct)
@@ -451,15 +481,15 @@ function computeEmphasisAndStrikeClosers(para: string): string {
           ? rightFlanking && (!leftFlanking || afterPunct)
           : rightFlanking
 
+      const top = stack[stack.length - 1]
       if (
         run === 1 &&
         i + run === coreEnd &&
         rightFlanking &&
-        stack.length > 0 &&
-        stack[stack.length - 1]!.char === ch &&
-        stack[stack.length - 1]!.len >= 2
+        top?.char === ch &&
+        top.len >= 2
       ) {
-        stack[stack.length - 1]!.len -= 1
+        top.len -= 1
         i += run
         continue
       }
@@ -476,13 +506,11 @@ function computeEmphasisAndStrikeClosers(para: string): string {
               : Math.min(opener.len, remaining)
           opener.len -= take
           remaining -= take
-          if (opener.len === 0) stack.splice(matchIdx, stack.length - matchIdx)
-          else stack.splice(matchIdx + 1)
+          stack.splice(opener.len === 0 ? matchIdx : matchIdx + 1)
         }
       }
-      if (remaining > 0 && canOpen) {
+      if (remaining > 0 && canOpen)
         stack.push({ char: ch, len: Math.min(remaining, 3) })
-      }
       i += run
       continue
     }
@@ -515,17 +543,13 @@ export function healStreamingMarkdownTail(
     return { sourceText: source, healedText: source, sourceLen: source.length }
   }
 
-  source = holdbackPartialTagOrAlertTail(source)
-  source = holdbackTableHeaderTail(source)
-  source = holdbackSetextUnderlineTail(source)
+  source = holdbackTrailingBlockLine(holdbackTableHeaderTail(source))
   if (!source) return { sourceText: '', healedText: '', sourceLen: 0 }
-
   if (/\n[ \t]*\r?\n[ \t]*$/.test(source)) {
     return { sourceText: source, healedText: source, sourceLen: source.length }
   }
 
   const paraStart = Math.min(ctx.activeParaStart, source.length)
-
   const prefix = source.slice(0, paraStart)
   const rawPara = source.slice(paraStart)
   const trimmedPara = trimTrailingInlineMarkers(rawPara)
@@ -537,7 +561,6 @@ export function healStreamingMarkdownTail(
   }
 
   let healedPara = trimmedPara
-
   const linkSuffix = pendingLinkCloser(healedPara)
   if (linkSuffix) healedPara += linkSuffix
 
@@ -550,22 +573,19 @@ export function healStreamingMarkdownTail(
     ) {
       trailingTicks++
     }
-    const needed =
+    healedPara += '`'.repeat(
       trailingTicks > 0 && trailingTicks < openTicks
         ? openTicks - trailingTicks
-        : openTicks
-    healedPara += '`'.repeat(needed)
+        : openTicks,
+    )
   }
 
   const emphasisSuffix = computeEmphasisAndStrikeClosers(healedPara)
   if (emphasisSuffix) {
     const wsMatch = TRAILING_WS_RE.exec(healedPara)
-    if (wsMatch) {
-      const ws = wsMatch[0]
-      healedPara = `${healedPara.slice(0, -ws.length)}${emphasisSuffix}${ws}`
-    } else {
-      healedPara += emphasisSuffix
-    }
+    healedPara = wsMatch
+      ? `${healedPara.slice(0, -wsMatch[0].length)}${emphasisSuffix}${wsMatch[0]}`
+      : `${healedPara}${emphasisSuffix}`
   }
 
   return {
@@ -587,32 +607,30 @@ export function parseInlineCodeUrl(raw: string): string | null {
     trimmed.length > 2048 ||
     /\s/.test(trimmed) ||
     CONTROL_CHAR_RE.test(trimmed) ||
-    !/^https?:\/\//i.test(trimmed)
+    !/^https?:\/\//i.test(trimmed) ||
+    !URL.canParse(trimmed)
   ) {
     return null
   }
-  if (!URL.canParse(trimmed)) return null
   const url = new URL(trimmed)
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
-  if (!url.hostname) return null
-  return url.href
+  return (url.protocol === 'http:' || url.protocol === 'https:') && url.hostname
+    ? url.href
+    : null
 }
 
 /** Escapes a single CSV field per RFC 4180. */
 export function escapeCsvCell(value: string): string {
-  if (
-    value.includes(',') ||
+  return value.includes(',') ||
     value.includes('"') ||
     value.includes('\n') ||
     value.includes('\r')
-  ) {
-    return `"${value.replaceAll('"', '""')}"`
-  }
-  return value
+    ? `"${value.replaceAll('"', '""')}"`
+    : value
 }
 
 /** Serializes tabular rows into an RFC 4180 CSV string with CRLF line endings. */
 export function rowsToRfc4180Csv(rows: readonly (readonly string[])[]): string {
-  if (rows.length === 0) return ''
-  return `${rows.map((row) => row.map(escapeCsvCell).join(',')).join('\r\n')}\r\n`
+  return rows.length === 0
+    ? ''
+    : `${rows.map((row) => row.map(escapeCsvCell).join(',')).join('\r\n')}\r\n`
 }

@@ -4,7 +4,7 @@
  * per-turn changed-file stats, and cross-client renderers.
  */
 
-type LineDiffOp = 'context' | 'remove' | 'add'
+export type LineDiffOp = 'context' | 'remove' | 'add'
 
 export type LineDiffRow = {
   op: LineDiffOp
@@ -146,6 +146,49 @@ function backtrackMyers(
 }
 
 /**
+ * Computes a bounded Myers shortest edit script between two string sequences
+ * (lines or inline tokens) after O(N) common prefix/suffix trimming.
+ */
+export function computeSequenceDiff(
+  oldItems: readonly string[],
+  newItems: readonly string[],
+): {
+  prefix: number
+  suffix: number
+  midSteps: EditStep[] | null
+} {
+  let prefix = 0
+  const minLen = Math.min(oldItems.length, newItems.length)
+  while (prefix < minLen && oldItems[prefix] === newItems[prefix]) {
+    prefix++
+  }
+  let suffix = 0
+  while (
+    suffix < minLen - prefix &&
+    oldItems[oldItems.length - 1 - suffix] ===
+      newItems[newItems.length - 1 - suffix]
+  ) {
+    suffix++
+  }
+
+  const oldMid = oldItems.slice(prefix, oldItems.length - suffix)
+  const newMid = newItems.slice(prefix, newItems.length - suffix)
+
+  let midSteps: EditStep[] | null = null
+  if (oldMid.length === 0 && newMid.length === 0) {
+    midSteps = []
+  } else if (oldMid.length === 0) {
+    midSteps = new Array<EditStep>(newMid.length).fill('add')
+  } else if (newMid.length === 0) {
+    midSteps = new Array<EditStep>(oldMid.length).fill('remove')
+  } else if (oldMid.length + newMid.length <= MAX_MYERS_TOTAL_LINES) {
+    midSteps = myersEditScript(oldMid, newMid)
+  }
+
+  return { prefix, suffix, midSteps }
+}
+
+/**
  * Computes a line-level Myers/LCS diff between `oldText` and `newText` with
  * 1-based line numbers (`oldStart`/`newStart`), exact `added`/`removed` counts,
  * and a bounded display row limit for very large edits.
@@ -171,34 +214,9 @@ export function computeLineDiff(
       : oldStart
   const maxRows = options?.maxRows ?? 600
 
-  // Trim identical leading and trailing lines in O(N) before running Myers.
-  let prefix = 0
-  const minLen = Math.min(oldLines.length, newLines.length)
-  while (prefix < minLen && oldLines[prefix] === newLines[prefix]) {
-    prefix++
-  }
-  let suffix = 0
-  while (
-    suffix < minLen - prefix &&
-    oldLines[oldLines.length - 1 - suffix] ===
-      newLines[newLines.length - 1 - suffix]
-  ) {
-    suffix++
-  }
-
+  const { prefix, suffix, midSteps } = computeSequenceDiff(oldLines, newLines)
   const oldMid = oldLines.slice(prefix, oldLines.length - suffix)
   const newMid = newLines.slice(prefix, newLines.length - suffix)
-
-  let midSteps: EditStep[] | null = null
-  if (oldMid.length === 0 && newMid.length === 0) {
-    midSteps = []
-  } else if (oldMid.length === 0) {
-    midSteps = new Array<EditStep>(newMid.length).fill('add')
-  } else if (newMid.length === 0) {
-    midSteps = new Array<EditStep>(oldMid.length).fill('remove')
-  } else if (oldMid.length + newMid.length <= MAX_MYERS_TOTAL_LINES) {
-    midSteps = myersEditScript(oldMid, newMid)
-  }
 
   const rows: LineDiffRow[] = []
   let added = 0

@@ -15,6 +15,11 @@ import {
 import { useEffect, useMemo, useState } from 'react'
 import type { I18nFormatters } from '../../shared/i18n/index.ts'
 import type { VelaUiPropValue } from '../../shared/intelligent-ui/types.ts'
+import {
+  computeSequenceDiff,
+  computeLineDiff as computeSharedLineDiff,
+  type LineDiffOp,
+} from '../../shared/line-diff.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import {
@@ -311,85 +316,51 @@ export function VelaTable({ props }: { props: VelaUiProps }) {
 type DiffMode = 'diff' | 'original' | 'revised'
 type DiffOp = { id: string; kind: 'same' | 'del' | 'add'; text: string }
 
-const MAX_LCS_CELLS = 40_000
+function mapDiffKind(op: LineDiffOp): DiffOp['kind'] {
+  return op === 'remove' ? 'del' : op === 'add' ? 'add' : 'same'
+}
 
-function computeLcsDiff(a: readonly string[], b: readonly string[]): DiffOp[] {
-  const n = a.length
-  const m = b.length
-  if (n === 0 && m === 0) return []
-  if (n === 0) return [{ id: 'op-0', kind: 'add', text: b.join('') }]
-  if (m === 0) return [{ id: 'op-0', kind: 'del', text: a.join('') }]
-  if (n * m > MAX_LCS_CELLS) {
-    return [
-      { id: 'op-0', kind: 'del', text: a.join('') },
-      { id: 'op-1', kind: 'add', text: b.join('') },
-    ]
+function computeWordDiff(a: readonly string[], b: readonly string[]): DiffOp[] {
+  if (a.length === 0 && b.length === 0) return []
+  const { prefix, suffix, midSteps } = computeSequenceDiff(a, b)
+  const ops: DiffOp[] = []
+  const push = (kind: DiffOp['kind'], text: string) => {
+    if (!text) return
+    const prev = ops[ops.length - 1]
+    if (prev && prev.kind === kind) prev.text += text
+    else ops.push({ id: `op-${ops.length}`, kind, text })
   }
-
-  const stride = m + 1
-  const dp = new Uint32Array((n + 1) * stride)
-  for (let i = n - 1; i >= 0; i--) {
-    for (let j = m - 1; j >= 0; j--) {
-      if (a[i] === b[j]) {
-        dp[i * stride + j] = dp[(i + 1) * stride + (j + 1)]! + 1
+  for (let i = 0; i < prefix; i++) push('same', a[i]!)
+  const oldMidEnd = a.length - suffix
+  const newMidEnd = b.length - suffix
+  if (midSteps) {
+    let oi = prefix
+    let ni = prefix
+    for (const step of midSteps) {
+      if (step === 'context') {
+        push('same', a[oi++]!)
+        ni++
+      } else if (step === 'remove') {
+        push('del', a[oi++]!)
       } else {
-        const down = dp[(i + 1) * stride + j]!
-        const right = dp[i * stride + (j + 1)]!
-        dp[i * stride + j] = down >= right ? down : right
+        push('add', b[ni++]!)
       }
     }
+  } else {
+    for (let i = prefix; i < oldMidEnd; i++) push('del', a[i]!)
+    for (let i = prefix; i < newMidEnd; i++) push('add', b[i]!)
   }
-
-  const ops: DiffOp[] = []
-  let i = 0
-  let j = 0
-  const push = (kind: DiffOp['kind'], text: string) => {
-    const prev = ops[ops.length - 1]
-    if (prev && prev.kind === kind) {
-      prev.text += text
-    } else {
-      ops.push({ id: `op-${ops.length}`, kind, text })
-    }
-  }
-
-  while (i < n && j < m) {
-    if (a[i] === b[j]) {
-      push('same', a[i]!)
-      i++
-      j++
-    } else if (dp[(i + 1) * stride + j]! >= dp[i * stride + (j + 1)]!) {
-      push('del', a[i]!)
-      i++
-    } else {
-      push('add', b[j]!)
-      j++
-    }
-  }
-  while (i < n) {
-    push('del', a[i]!)
-    i++
-  }
-  while (j < m) {
-    push('add', b[j]!)
-    j++
-  }
+  for (let i = oldMidEnd; i < a.length; i++) push('same', a[i]!)
   return ops
 }
 
-function computeLineDiff(before: string, after: string): DiffOp[] {
-  const aLines = before.split('\n').map((line) => `${line}\n`)
-  const bLines = after.split('\n').map((line) => `${line}\n`)
-  const raw = computeLcsDiff(aLines, bLines)
-  const out: DiffOp[] = []
-  for (const op of raw) {
-    const lines = op.text.endsWith('\n')
-      ? op.text.slice(0, -1).split('\n')
-      : op.text.split('\n')
-    for (const line of lines) {
-      out.push({ id: `line-${out.length}`, kind: op.kind, text: line })
-    }
-  }
-  return out
+function computeLineDiffOps(before: string, after: string): DiffOp[] {
+  const { rows } = computeSharedLineDiff(before, after, { maxRows: Infinity })
+  return rows.map((row, idx) => ({
+    id: `line-${idx}`,
+    kind: mapDiffKind(row.op),
+    text: row.text,
+  }))
 }
 
 function readDiffMode(value: unknown): DiffMode | undefined {
@@ -432,12 +403,12 @@ export function VelaDiff({
     if (activeMode !== 'diff' || granularity !== 'word') return []
     const a = before.split(/(\s+)/).filter((part) => part.length > 0)
     const b = after.split(/(\s+)/).filter((part) => part.length > 0)
-    return computeLcsDiff(a, b)
+    return computeWordDiff(a, b)
   }, [activeMode, granularity, before, after])
 
   const lineOps = useMemo(() => {
     if (activeMode !== 'diff' || granularity !== 'line') return []
-    return computeLineDiff(before, after)
+    return computeLineDiffOps(before, after)
   }, [activeMode, granularity, before, after])
 
   const selectMode = (next: DiffMode) => {

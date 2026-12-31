@@ -64,7 +64,7 @@ const SWIFT_DUPLICATION_IGNORE = [
  */
 const DUPLICATION_CEILINGS: Readonly<Record<string, number>> = {
   'packages/vela/src': 36,
-  'apps/desktop/src': 33,
+  'apps/desktop/src': 32,
   'packages/vela/test': 103,
   'apps/desktop/test': 922,
 }

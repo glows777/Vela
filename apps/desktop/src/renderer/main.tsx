@@ -16,6 +16,7 @@ import {
   installLocaleSync,
   useI18n,
 } from './i18n.tsx'
+import { warmCommonShikiLanguages } from './inspector/shiki-highlighter.ts'
 import { UpdateProvider } from './settings/updates.tsx'
 import { ensureTerminalProfile } from './terminal-profile-store.ts'
 import { applyStoredAppearance, installSystemThemeSync } from './theme.ts'
@@ -32,6 +33,7 @@ installLocaleSync(vela?.onEvent)
 installWindowFocusSync(vela?.onEvent)
 installCloseLayerSync(vela?.onEvent, vela?.respondCloseLayer)
 void ensureTerminalProfile().catch(() => {})
+void warmCommonShikiLanguages().catch(() => {})
 
 function HostError() {
   const { t } = useI18n()

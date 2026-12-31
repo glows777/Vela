@@ -68,7 +68,6 @@ interface HighlightedDiffBody {
 
 function highlightDiffRows(
   rows: readonly ParsedDiffRow[],
-  rawLang: string,
   shikiLang: ShikiLanguageId | null,
 ): ReadonlyMap<number, HighlightedDiffBody> {
   const result = new Map<number, HighlightedDiffBody>()
@@ -121,12 +120,9 @@ function highlightDiffRows(
     }
 
     if (hasDel && oldBodies.length > 0) {
-      const oldLines = highlightLinesBest(
-        oldBodies.join('\n'),
-        rawLang,
-        shikiLang,
-        { cache: false },
-      )
+      const oldLines = highlightLinesBest(oldBodies.join('\n'), shikiLang, {
+        cache: false,
+      })
       for (let k = 0; k < oldIndices.length; k += 1) {
         const idx = oldIndices[k]!
         if (rows[idx]!.kind === 'del') {
@@ -137,12 +133,9 @@ function highlightDiffRows(
     }
 
     if (newBodies.length > 0) {
-      const newLines = highlightLinesBest(
-        newBodies.join('\n'),
-        rawLang,
-        shikiLang,
-        { cache: false },
-      )
+      const newLines = highlightLinesBest(newBodies.join('\n'), shikiLang, {
+        cache: false,
+      })
       for (let k = 0; k < newIndices.length; k += 1) {
         const idx = newIndices[k]!
         const entry = result.get(idx)!
@@ -274,8 +267,8 @@ export function InspectorDiffViewer({
   const highlightedByRow = useMemo(() => {
     void readyTick
     if (!canHighlight) return null
-    return highlightDiffRows(rows, rawLang, shikiLang)
-  }, [rows, rawLang, shikiLang, canHighlight, readyTick])
+    return highlightDiffRows(rows, shikiLang)
+  }, [rows, shikiLang, canHighlight, readyTick])
 
   const canQuote = Boolean(onQuoteDiff && !isBinary && patch && rows.length > 0)
   const tableRef = useRef<HTMLTableElement | null>(null)
