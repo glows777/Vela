@@ -87,15 +87,19 @@ function AttachedChipTooltip({
   useEffect(() => {
     const dismiss = () => onDismiss()
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onDismiss()
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        onDismiss()
+      }
     }
     window.addEventListener('scroll', dismiss, true)
     window.addEventListener('resize', dismiss)
-    window.addEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
     return () => {
       window.removeEventListener('scroll', dismiss, true)
       window.removeEventListener('resize', dismiss)
-      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('keydown', onKey, true)
     }
   }, [onDismiss])
 
@@ -116,9 +120,12 @@ function AttachedChipTooltip({
     const top =
       spaceAbove >= height + TOOLTIP_GAP
         ? rect.top - height - TOOLTIP_GAP
-        : Math.min(
-            window.innerHeight - height - TOOLTIP_MARGIN,
-            rect.bottom + TOOLTIP_GAP,
+        : Math.max(
+            TOOLTIP_MARGIN,
+            Math.min(
+              window.innerHeight - height - TOOLTIP_MARGIN,
+              rect.bottom + TOOLTIP_GAP,
+            ),
           )
     setPos({ left, top })
   }, [payload])

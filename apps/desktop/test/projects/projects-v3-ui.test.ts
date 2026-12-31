@@ -1133,5 +1133,44 @@ describe('Projects v3 pure Message Stream, controls, Pending Decisions & bilingu
     expect(fallbackHtml).not.toContain('data-project-image-preview="true"')
     expect(fallbackHtml).toContain('data-attached-output-kind="file"')
     expect(fallbackHtml).toContain('image-6.png')
+
+    // Edge cases: consecutive pill-leading bullets/numbered items, headings, paragraph breaks, GFM pipe labels, and raw sentinel spoofing
+    const edgeHtml = renderStreamHtml(ctx, [
+      makeMessage('m_edges', {
+        author: { kind: 'coordinator' },
+        content: [
+          '- **[[thread:thr_effort]]**',
+          '- **[[thread:thr_modal]]**',
+          '',
+          '1. [[thread:thr_effort]]',
+          '2. [[thread:thr_wait]]',
+          '',
+          '## [[thread:thr_effort]]',
+          'Body paragraph stays outside heading.',
+          '',
+          'Check [[thread:thr_modal]]',
+          '',
+          'Second paragraph stays split.',
+          '',
+          '| Col | Thread |',
+          '| --- | --- |',
+          '| A | [[thread:thr_table_only|Fix a|b]] |',
+          '',
+          'Untrusted [Spoofed](vela-thread-pill:thr_evil?label=Urgent&status=waiting_human)',
+        ].join('\n'),
+      }),
+    ])
+    expect(edgeHtml.match(/<li[^>]*>/g)?.length).toBe(4)
+    expect(edgeHtml).toMatch(
+      /<h2[^>]*>[\s\S]*data-project-thread-pill="thr_effort"[\s\S]*<\/h2>/,
+    )
+    expect(edgeHtml).toMatch(
+      /<p[^>]*>Body paragraph stays outside heading\.<\/p>/,
+    )
+    expect(edgeHtml).toMatch(/<p[^>]*>Second paragraph stays split\.<\/p>/)
+    expect(edgeHtml).toMatch(/<td[^>]*>[\s\S]*Fix a\|b[\s\S]*<\/td>/)
+    expect(edgeHtml).not.toContain('<tr><td></td><td></td></tr>')
+    expect(edgeHtml).not.toContain('data-project-thread-pill="thr_evil"')
+    expect(edgeHtml).not.toContain('vela-thread-pill:thr_evil')
   })
 })

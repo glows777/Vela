@@ -24,6 +24,10 @@ public struct VelaMarkdownView: View {
     public var hostHasMath: Bool?
     public var terminalAddress: String?
     public var session: BridgeSessionModel?
+    /// Nonce-scoped `vela-thread-pill:<nonce>-<idx>` → `threadId` map emitted exclusively by
+    /// `ProjectsMessagesHelpers.coalesceInlineThreadPillSegmentsWithTokens` so raw Markdown links
+    /// in untrusted prose can never spoof thread navigation.
+    public var allowedThreadPillTokens: [String: String]?
     public var onOpenProjectThread: ((String) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
@@ -38,6 +42,7 @@ public struct VelaMarkdownView: View {
         hostHasMath: Bool? = nil,
         terminalAddress: String? = nil,
         session: BridgeSessionModel? = nil,
+        allowedThreadPillTokens: [String: String]? = nil,
         onOpenProjectThread: ((String) -> Void)? = nil
     ) {
         self.markdown = markdown
@@ -49,6 +54,7 @@ public struct VelaMarkdownView: View {
         self.hostHasMath = hostHasMath
         self.terminalAddress = terminalAddress
         self.session = session
+        self.allowedThreadPillTokens = allowedThreadPillTokens
         self.onOpenProjectThread = onOpenProjectThread
     }
 
@@ -103,7 +109,7 @@ public struct VelaMarkdownView: View {
         .textual.overflowMode(.scroll)
         .textual.textSelection(.enabled)
         .environment(\.openURL, OpenURLAction { url in
-            if let threadId = ProjectsMessagesHelpers.parseThreadPillSentinelURL(url),
+            if let threadId = allowedThreadPillTokens?[url.absoluteString],
                let onOpenProjectThread
             {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()

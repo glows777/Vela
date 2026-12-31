@@ -23,78 +23,42 @@ const THREAD_PILL_TOKEN_RE =
 
 const SAFE_THREAD_ID_RE = /^[A-Za-z0-9._:/-]{1,128}$/
 const THREAD_PILL_SENTINEL_PREFIX = 'vela-thread-pill:'
-const BLOCK_STARTER_AFTER_PILL_RE = /^(?:[-*+]\s|\d+[.)]\s|#{1,6}\s|>\s)/
-const BARE_BLOCK_PREFIX_BEFORE_PILL_RE =
-  /(?:^|\n)[ \t]*(?:[-*+]|\d+[.)]|#{1,6}|>)$/
+const BLOCK_STARTER_AFTER_PILL_RE =
+  /^(?:[-*+](?:\s|$)|\d+[.)](?:\s|$)|#{1,6}(?:\s|$)|>(?:\s|$)|\|[^\n|]*\|)/
+const BARE_BLOCK_PREFIX_LINE_RE = /^[ \t]*(?:[-*+]|\d+[.)]|#{1,6}|>)$/
+const HEADING_LINE_RE = /^[ \t]*#{1,6}(?:\s|$)/
 const TIGHT_BEFORE_PILL_RE = /[([（【「『“‘：/—]$/
 const TIGHT_AFTER_PILL_RE = /^(?:[.,;:!?)\]）】」』”’，。；：！？、\s（])/
 const CLOSING_EMPHASIS_AFTER_PILL_RE = /^(?:\*\*|__|~~|\*)/
 const OPENING_EMPHASIS_BEFORE_PILL_RE = /(\*\*|__|~~|\*)$/
 
-export type DecodedThreadPillSentinel = {
-  readonly threadId: string
-  readonly label?: string
-  readonly status?: string
-}
+let sentinelNonceSeq = 0
 
-/** Encodes a host-projected `thread_pill` segment into an internal Markdown link sentinel. */
-function encodeThreadPillSentinel(pill: {
-  threadId: string
-  label?: string
-  status?: string
-}): string | null {
-  if (!SAFE_THREAD_ID_RE.test(pill.threadId)) return null
-  const params = new URLSearchParams()
-  const label = pill.label?.trim()
-  const status = pill.status?.trim()
-  if (label) params.set('label', label.slice(0, 120))
-  if (status) params.set('status', status.slice(0, 32))
-  const query = params.toString()
-  return `${THREAD_PILL_SENTINEL_PREFIX}${encodeURIComponent(pill.threadId)}${query ? `?${query}` : ''}`
-}
+export type CanonicalThreadPillInline = Extract<
+  CanonicalProjectInline,
+  { kind: 'thread_pill' }
+>
 
-/** Decodes and validates an internal `vela-thread-pill:` Markdown link sentinel. */
-export function decodeThreadPillSentinel(
-  value: string | undefined,
-): DecodedThreadPillSentinel | null {
-  if (
-    typeof value !== 'string' ||
-    !value.startsWith(THREAD_PILL_SENTINEL_PREFIX)
-  ) {
-    return null
-  }
-  const rest = value.slice(THREAD_PILL_SENTINEL_PREFIX.length)
-  const qIdx = rest.indexOf('?')
-  const rawId = qIdx >= 0 ? rest.slice(0, qIdx) : rest
-  const rawQuery = qIdx >= 0 ? rest.slice(qIdx + 1) : ''
-  let threadId: string
-  try {
-    threadId = decodeURIComponent(rawId)
-  } catch {
-    return null
-  }
-  if (!SAFE_THREAD_ID_RE.test(threadId)) return null
-  if (!rawQuery) return { threadId }
-  const params = new URLSearchParams(rawQuery)
-  const label = params.get('label')?.trim() || undefined
-  const status = params.get('status')?.trim() || undefined
-  return {
-    threadId,
-    ...(label ? { label: label.slice(0, 120) } : {}),
-    ...(status ? { status: status.slice(0, 32) } : {}),
-  }
+export type CoalescedThreadPillRun = {
+  readonly markdown: string
+  readonly sentinels: ReadonlyMap<string, CanonicalThreadPillInline>
 }
 
 export function isThreadPillSegment(
   seg: CanonicalDisplaySegment | undefined,
 ): seg is Extract<CanonicalDisplaySegment, { kind: 'project_inline' }> & {
-  inline: Extract<CanonicalProjectInline, { kind: 'thread_pill' }>
+  inline: CanonicalThreadPillInline
 } {
   return seg?.kind === 'project_inline' && seg.inline.kind === 'thread_pill'
 }
 
 function escapeMarkdownLinkText(text: string): string {
-  return text.replace(/[\\[\]]/g, '\\$&').replace(/\r?\n/g, ' ')
+  return text.replace(/[\\[\]|]/g, '\\$&').replace(/\r?\n/g, ' ')
+}
+
+function lastLineOf(text: string): string {
+  const nl = text.lastIndexOf('\n')
+  return nl < 0 ? text : text.slice(nl + 1)
 }
 
 function countEmphasisDelimiterOnLine(line: string, delim: string): number {
@@ -128,8 +92,7 @@ function countEmphasisDelimiterOnLine(line: string, delim: string): number {
 }
 
 function findUnclosedTrailingEmphasis(markdown: string): string | null {
-  const nl = markdown.lastIndexOf('\n')
-  const lastLine = nl < 0 ? markdown : markdown.slice(nl + 1)
+  const lastLine = lastLineOf(markdown)
   const match = OPENING_EMPHASIS_BEFORE_PILL_RE.exec(lastLine)
   if (!match?.[1]) return null
   const delim = match[1]
@@ -138,39 +101,45 @@ function findUnclosedTrailingEmphasis(markdown: string): string | null {
 
 /**
  * Reassembles a contiguous run of `prose` and `project_inline(thread_pill)` segments
- * into a single CommonMark string using internal `vela-thread-pill:` link sentinels so
- * inline pills flow natively inside bold text, bullet/numbered lists, blockquotes, and
- * GFM tables without raw stray `**` or forced block breaks.
+ * into a single CommonMark string using nonce-scoped internal `vela-thread-pill:` link
+ * sentinels so inline pills flow natively inside bold text, bullet/numbered lists,
+ * blockquotes, and GFM tables without raw stray `**`, forced block breaks, or raw-link spoofing.
  */
 export function coalesceInlineThreadPillRun(
   segments: readonly (
     | Extract<CanonicalDisplaySegment, { kind: 'prose' }>
     | (Extract<CanonicalDisplaySegment, { kind: 'project_inline' }> & {
-        inline: Extract<CanonicalProjectInline, { kind: 'thread_pill' }>
+        inline: CanonicalThreadPillInline
       })
   )[],
-): string {
+): CoalescedThreadPillRun {
+  const sentinels = new Map<string, CanonicalThreadPillInline>()
+  const runNonce = `${(++sentinelNonceSeq).toString(36)}-${Math.random().toString(36).slice(2, 10)}`
   const items: Array<
     { kind: 'prose'; text: string } | { kind: 'pill'; markdown: string }
   > = []
 
+  let pillIdx = 0
   for (const seg of segments) {
     if (seg.kind === 'prose') {
       items.push({ kind: 'prose', text: seg.markdown })
       continue
     }
-    const sentinel = encodeThreadPillSentinel(seg.inline)
     const display = seg.inline.label?.trim() || seg.inline.threadId
-    items.push({
-      kind: 'pill',
-      markdown: sentinel
-        ? `[${escapeMarkdownLinkText(display)}](${sentinel})`
-        : display,
-    })
+    if (SAFE_THREAD_ID_RE.test(seg.inline.threadId)) {
+      const token = `${THREAD_PILL_SENTINEL_PREFIX}${runNonce}-${pillIdx++}`
+      sentinels.set(token, seg.inline)
+      items.push({
+        kind: 'pill',
+        markdown: `[${escapeMarkdownLinkText(display)}](${token})`,
+      })
+    } else {
+      items.push({ kind: 'pill', markdown: display })
+    }
   }
 
   // Strip symmetric unmatched emphasis wrappers directly hugging a pill
-  // (e.g. `**[[thread:...]]**`), which otherwise trip CommonMark flanking rules in CJK prose.
+  // (e.g. `**[[thread:...]]**`), preserving newline boundaries while removing horizontal padding.
   for (let i = 0; i < items.length; i++) {
     const cur = items[i]!
     if (cur.kind !== 'pill') continue
@@ -179,8 +148,8 @@ export function coalesceInlineThreadPillRun(
     if (prev?.kind !== 'prose' || next?.kind !== 'prose') continue
     const unclosed = findUnclosedTrailingEmphasis(prev.text)
     if (unclosed && next.text.startsWith(unclosed)) {
-      prev.text = prev.text.slice(0, -unclosed.length).trimEnd()
-      next.text = next.text.slice(unclosed.length).trimStart()
+      prev.text = prev.text.slice(0, -unclosed.length).replace(/[ \t]+$/, '')
+      next.text = next.text.slice(unclosed.length).replace(/^[ \t]+/, '')
     }
   }
 
@@ -190,7 +159,12 @@ export function coalesceInlineThreadPillRun(
     if (item.kind === 'prose') {
       if (!item.text) continue
       if (prevKind === 'pill') {
-        if (BLOCK_STARTER_AFTER_PILL_RE.test(item.text)) {
+        if (item.text.startsWith('\n')) {
+          out += item.text
+        } else if (
+          BLOCK_STARTER_AFTER_PILL_RE.test(item.text) ||
+          HEADING_LINE_RE.test(lastLineOf(out))
+        ) {
           out += `\n${item.text}`
         } else if (
           CLOSING_EMPHASIS_AFTER_PILL_RE.test(item.text) ||
@@ -201,7 +175,7 @@ export function coalesceInlineThreadPillRun(
           out += ` ${item.text}`
         }
       } else if (prevKind === 'prose') {
-        out += `\n\n${item.text}`
+        out += item.text.startsWith('\n') ? item.text : `\n\n${item.text}`
       } else {
         out += item.text
       }
@@ -210,12 +184,13 @@ export function coalesceInlineThreadPillRun(
     }
 
     if (prevKind === 'prose') {
+      const lastLine = lastLineOf(out)
       const unclosed = findUnclosedTrailingEmphasis(out)
       if (unclosed) {
         out += item.markdown
-      } else if (BARE_BLOCK_PREFIX_BEFORE_PILL_RE.test(out)) {
+      } else if (BARE_BLOCK_PREFIX_LINE_RE.test(lastLine)) {
         out += ` ${item.markdown}`
-      } else if (TIGHT_BEFORE_PILL_RE.test(out) || /\s$/.test(out)) {
+      } else if (TIGHT_BEFORE_PILL_RE.test(lastLine) || /\s$/.test(out)) {
         out += item.markdown
       } else {
         out += ` ${item.markdown}`
@@ -228,7 +203,7 @@ export function coalesceInlineThreadPillRun(
     prevKind = 'pill'
   }
 
-  return out
+  return { markdown: out, sentinels }
 }
 
 const PENDING_THREAD_PILL_TAIL_RE =
@@ -357,9 +332,14 @@ export function splitProseWithThreadPills(
   let proseBuf = ''
 
   const flushProse = () => {
-    const trimmed = proseBuf.trim()
+    const raw = proseBuf
     proseBuf = ''
-    if (trimmed) pieces.push({ kind: 'prose', text: trimmed })
+    if (!raw.trim()) return
+    const afterPill = pieces[pieces.length - 1]?.kind === 'thread_pill'
+    const normalized = afterPill
+      ? raw.replace(/^[ \t]+/, '').trimEnd()
+      : raw.trim()
+    if (normalized) pieces.push({ kind: 'prose', text: normalized })
   }
 
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
@@ -409,7 +389,7 @@ export function splitProseWithThreadPills(
     } else {
       const rest = line.slice(cursor)
       if (rest) proseBuf += rest
-      if (lineSuffix && proseBuf) proseBuf += lineSuffix
+      if (lineSuffix) proseBuf += lineSuffix
     }
   }
 

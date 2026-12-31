@@ -8,6 +8,7 @@
 
 import { memo, useMemo } from 'react'
 import {
+  type CanonicalThreadPillInline,
   coalesceInlineThreadPillRun,
   isThreadPillSegment,
 } from '../../shared/display-projection/project-inline.ts'
@@ -19,6 +20,7 @@ import { extractMdxFallbackMarkdown } from '../../shared/intelligent-ui/mdx-scan
 import { IntelligentUiBlock } from '../intelligent-ui/index.ts'
 import {
   ProjectInlineSegment,
+  ProjectThreadPillSentinelsContext,
   useProjectInlineContext,
 } from '../projects/project-inline-context.tsx'
 import { ResolvedCodeBlock } from './code-block.tsx'
@@ -85,6 +87,7 @@ type RenderGroup =
       kind: 'coalesced_prose'
       id: string
       markdown: string
+      sentinels: ReadonlyMap<string, CanonicalThreadPillInline>
     }
   | { kind: 'block'; segment: CanonicalDisplaySegment }
 
@@ -143,11 +146,12 @@ function groupDisplaySegments(
     }
 
     const coalesced = coalesceInlineThreadPillRun(run)
-    if (coalesced) {
+    if (coalesced.markdown) {
       groups.push({
         kind: 'coalesced_prose',
         id: run[0]!.id,
-        markdown: coalesced,
+        markdown: coalesced.markdown,
+        sentinels: coalesced.sentinels,
       })
     }
   }
@@ -247,19 +251,23 @@ export const DisplaySegmentsView = memo(function DisplaySegmentsView({
       {groups.map((group, groupIdx) => {
         if (group.kind === 'coalesced_prose') {
           return (
-            <ReplyText
+            <ProjectThreadPillSentinelsContext.Provider
               key={group.id}
-              text={group.markdown}
-              live={live && groupIdx === lastProseGroupIdx}
-              inLiveTurn={inLiveTurn}
-              sessionId={sessionId}
-              runId={runId}
-              messageId={messageId}
-              blockKey={group.id}
-              ptySoftWrap={ptySoftWrap}
-              allowMdx={false}
-              projectedProse
-            />
+              value={group.sentinels}
+            >
+              <ReplyText
+                text={group.markdown}
+                live={live && groupIdx === lastProseGroupIdx}
+                inLiveTurn={inLiveTurn}
+                sessionId={sessionId}
+                runId={runId}
+                messageId={messageId}
+                blockKey={group.id}
+                ptySoftWrap={ptySoftWrap}
+                allowMdx={false}
+                projectedProse
+              />
+            </ProjectThreadPillSentinelsContext.Provider>
           )
         }
 

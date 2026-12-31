@@ -228,7 +228,7 @@ public struct ProjectMessageRowView: View {
                             ProjectAttachedOutputsView(
                                 messageId: message.id,
                                 outputs: outputs,
-                                terminalAddress: terminalAddress,
+                                terminalAddress: resolvedRelayTerminalAddress,
                                 session: session,
                                 alignment: .leading,
                                 onOpenLibraryNode: onOpenLibraryNode
@@ -339,20 +339,25 @@ public struct ProjectMessageRowView: View {
         }
     }
 
+    private var resolvedRelayTerminalAddress: String? {
+        if case .thread(let threadId, _) = message.author,
+           let matched = threads.first(where: { $0.id == threadId })
+        {
+            return matched.terminalAddress
+        }
+        return terminalAddress
+    }
+
     @ViewBuilder
     private func messageContentBody(colors: VelaMonoColors) -> some View {
         if let rawSegments = ProjectsMessagesHelpers.hostRenderSegments(for: message) {
-            let renderSegments = ProjectsMessagesHelpers.coalesceInlineThreadPillSegments(rawSegments) { threadId, explicitLabel, fallbackStatus in
+            let coalesced = ProjectsMessagesHelpers.coalesceInlineThreadPillSegmentsWithTokens(rawSegments) { threadId, explicitLabel, fallbackStatus in
                 let label = resolvedThreadPillLabel(threadId: threadId, explicitLabel: explicitLabel)
                 let mark = resolvedThreadPillMark(threadId: threadId, fallbackStatus: fallbackStatus)
-                return ProjectsMessagesHelpers.inlineThreadPillMarkdown(
-                    threadId: threadId,
-                    label: label,
-                    glyph: inlinePillGlyph(for: mark)
-                )
+                return (label: label, glyph: inlinePillGlyph(for: mark))
             }
             VStack(alignment: .leading, spacing: 10) {
-                ForEach(renderSegments) { segment in
+                ForEach(coalesced.segments) { segment in
                     switch segment {
                     case .prose(let segId, let text, let hasMath):
                         VelaMarkdownView(
@@ -363,6 +368,9 @@ public struct ProjectMessageRowView: View {
                             hostHasMath: hasMath,
                             terminalAddress: terminalAddress,
                             session: session,
+                            allowedThreadPillTokens: coalesced.allowedThreadPillTokens.isEmpty
+                                ? nil
+                                : coalesced.allowedThreadPillTokens,
                             onOpenProjectThread: onOpenThread
                         )
                     case .code(_, let lang, let code, let isClosed):
@@ -428,17 +436,13 @@ public struct ProjectMessageRowView: View {
                     )
                 }
             }
-            let coalesced = ProjectsMessagesHelpers.coalesceInlineThreadPillSegments(synthSegments) { threadId, explicitLabel, fallbackStatus in
+            let coalesced = ProjectsMessagesHelpers.coalesceInlineThreadPillSegmentsWithTokens(synthSegments) { threadId, explicitLabel, fallbackStatus in
                 let label = resolvedThreadPillLabel(threadId: threadId, explicitLabel: explicitLabel)
                 let mark = resolvedThreadPillMark(threadId: threadId, fallbackStatus: fallbackStatus)
-                return ProjectsMessagesHelpers.inlineThreadPillMarkdown(
-                    threadId: threadId,
-                    label: label,
-                    glyph: inlinePillGlyph(for: mark)
-                )
+                return (label: label, glyph: inlinePillGlyph(for: mark))
             }
             VStack(alignment: .leading, spacing: 8) {
-                ForEach(coalesced) { seg in
+                ForEach(coalesced.segments) { seg in
                     switch seg {
                     case .prose(let segId, let chunk, _):
                         VelaMarkdownView(
@@ -447,6 +451,9 @@ public struct ProjectMessageRowView: View {
                             baseId: segId,
                             terminalAddress: terminalAddress,
                             session: session,
+                            allowedThreadPillTokens: coalesced.allowedThreadPillTokens.isEmpty
+                                ? nil
+                                : coalesced.allowedThreadPillTokens,
                             onOpenProjectThread: onOpenThread
                         )
                     case .projectInline(_, .threadPill(let threadId, let explicitLabel, _, _)):

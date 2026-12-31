@@ -357,6 +357,14 @@ export function projectMarkdownDisplaySegments(
             chunks.length > 1 || rawPieces.length > 1 || pillPieces.length > 1,
         })
 
+        const prevSeg = displaySegments[displaySegments.length - 1]
+        const leadingPillBreak =
+          pillPieces.length > 1 &&
+          prevSeg?.kind === 'project_inline' &&
+          prevSeg.inline.kind === 'thread_pill'
+            ? (sub.text.match(/^\n{1,2}/)?.[0] ?? '')
+            : ''
+        let appliedLeadingBreak = false
         for (const safe of guarded) {
           if (safe.kind === 'artifact_card') {
             displaySegments.push({
@@ -372,10 +380,15 @@ export function projectMarkdownDisplaySegments(
           )
           const trimmedMd = trimProseSegment(protectedProse.markdown)
           if (!trimmedMd) continue
+          const finalMd =
+            !appliedLeadingBreak && leadingPillBreak
+              ? `${leadingPillBreak}${trimmedMd}`
+              : trimmedMd
+          appliedLeadingBreak = true
           displaySegments.push({
             kind: 'prose',
             id: `${baseId}:prose:${proseIdx++}`,
-            markdown: trimmedMd,
+            markdown: finalMd,
             ...(protectedProse.hasMath ? { hasMath: true } : {}),
           })
         }

@@ -420,10 +420,13 @@ public extension ProjectsMessagesHelpers {
     private static let threadPillSentinelScheme = "vela-thread-pill"
     private static let previewableRasterExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp"]
     private static let blockStarterAfterPillRegex = try! NSRegularExpression(
-        pattern: #"^(?:[-*+]\s|\d+[.)]\s|#{1,6}\s|>\s)"#
+        pattern: #"^(?:[-*+](?:\s|$)|\d+[.)](?:\s|$)|#{1,6}(?:\s|$)|>(?:\s|$)|\|[^\n|]*\|)"#
     )
-    private static let bareBlockPrefixBeforePillRegex = try! NSRegularExpression(
-        pattern: #"(?:^|\n)[ \t]*(?:[-*+]|\d+[.)]|#{1,6}|>)$"#
+    private static let bareBlockPrefixLineRegex = try! NSRegularExpression(
+        pattern: #"^[ \t]*(?:[-*+]|\d+[.)]|#{1,6}|>)$"#
+    )
+    private static let headingLineRegex = try! NSRegularExpression(
+        pattern: #"^[ \t]*#{1,6}(?:\s|$)"#
     )
     private static let tightBeforePillChars: Set<Character> = [
         "(", "[", "（", "【", "「", "『", "“", "‘", "：", "/", "—"
@@ -434,16 +437,34 @@ public extension ProjectsMessagesHelpers {
     ]
 
     /// Returns true when a `file` attached output points to a previewable raster image uploaded via Herdr.
+    /// Matches Desktop's `herdr-core/(<session>/)?files/<tid>/<filename>` path shape and checks path segments
+    /// for `..` traversal without falsely rejecting legitimate filenames like `v1..v2.png`.
     static func isPreviewableRasterImageOutput(_ output: ProjectAttachedOutput) -> Bool {
         guard output.kind == .file else { return false }
         let rawPath = output.pathOrUrl.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !rawPath.isEmpty,
-              !rawPath.contains("\0"),
-              !rawPath.contains(".."),
-              rawPath.range(of: "herdr-core", options: .caseInsensitive) != nil,
-              rawPath.contains("/files/") || rawPath.contains("\\files\\")
-        else { return false }
-        let pathExt = (rawPath as NSString).pathExtension.lowercased()
+        guard !rawPath.isEmpty, !rawPath.contains("\0") else { return false }
+        let normalized = rawPath.replacingOccurrences(of: "\\", with: "/")
+        guard normalized.hasPrefix("/") || normalized.hasPrefix("~/") else { return false }
+        let segments = normalized.split(separator: "/").map(String.init)
+        guard segments.count >= 4, !segments.contains(".."), !segments.contains(".") else {
+            return false
+        }
+        guard let herdrIdx = segments.firstIndex(where: { $0.caseInsensitiveCompare("herdr-core") == .orderedSame }) else {
+            return false
+        }
+        let afterHerdr = segments[(herdrIdx + 1)...]
+        let hasValidFilesShape: Bool
+        if afterHerdr.count == 3, afterHerdr[afterHerdr.startIndex] == "files" {
+            hasValidFilesShape = true
+        } else if afterHerdr.count == 4, afterHerdr[afterHerdr.index(after: afterHerdr.startIndex)] == "files" {
+            hasValidFilesShape = true
+        } else {
+            hasValidFilesShape = false
+        }
+        guard hasValidFilesShape, let fileName = segments.last, !fileName.isEmpty else {
+            return false
+        }
+        let pathExt = (fileName as NSString).pathExtension.lowercased()
         let labelExt = (output.label.trimmingCharacters(in: .whitespacesAndNewlines) as NSString).pathExtension.lowercased()
         return previewableRasterExtensions.contains(pathExt) || previewableRasterExtensions.contains(labelExt)
     }
@@ -454,28 +475,6 @@ public extension ProjectsMessagesHelpers {
             return nil
         }
         return host
-    }
-
-    /// Encodes a validated thread ID into an internal `vela-thread-pill:` link sentinel.
-    static func encodeThreadPillSentinelURL(threadId: String) -> String? {
-        guard isValidThreadPillId(threadId) else { return nil }
-        var allowed = CharacterSet.urlPathAllowed
-        allowed.remove(charactersIn: "?#")
-        guard let encoded = threadId.addingPercentEncoding(withAllowedCharacters: allowed) else { return nil }
-        return "\(threadPillSentinelScheme):\(encoded)"
-    }
-
-    /// Decodes an internal `vela-thread-pill:` URL back into a validated thread ID.
-    static func parseThreadPillSentinelURL(_ url: URL) -> String? {
-        guard url.scheme?.lowercased() == threadPillSentinelScheme else { return nil }
-        let raw = url.absoluteString
-        let prefix = "\(threadPillSentinelScheme):"
-        guard raw.lowercased().hasPrefix(prefix) else { return nil }
-        let encoded = String(raw.dropFirst(prefix.count))
-        guard let decoded = encoded.removingPercentEncoding, isValidThreadPillId(decoded) else {
-            return nil
-        }
-        return decoded
     }
 
     private static func isValidThreadPillId(_ value: String) -> Bool {
@@ -490,8 +489,34 @@ public extension ProjectsMessagesHelpers {
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "[", with: "\\[")
             .replacingOccurrences(of: "]", with: "\\]")
+            .replacingOccurrences(of: "|", with: "\\|")
             .replacingOccurrences(of: "\r\n", with: " ")
             .replacingOccurrences(of: "\n", with: " ")
+    }
+
+    private static func lastLine(of text: String) -> String {
+        text.split(separator: "\n", omittingEmptySubsequences: false).last.map(String.init) ?? text
+    }
+
+    private static func trimTrailingHorizontalSpaces(_ text: String) -> String {
+        var end = text.endIndex
+        while end > text.startIndex {
+            let prev = text.index(before: end)
+            if text[prev] == " " || text[prev] == "\t" {
+                end = prev
+            } else {
+                break
+            }
+        }
+        return String(text[..<end])
+    }
+
+    private static func trimLeadingHorizontalSpaces(_ text: String) -> String {
+        var start = text.startIndex
+        while start < text.endIndex && (text[start] == " " || text[start] == "\t") {
+            start = text.index(after: start)
+        }
+        return String(text[start...])
     }
 
     private static func countEmphasisOnLine(_ line: String, delimiter: String) -> Int {
@@ -554,8 +579,8 @@ public extension ProjectsMessagesHelpers {
                   let delim = unclosedTrailingEmphasis(in: prevText),
                   nextText.hasPrefix(delim)
             else { continue }
-            let trimmedPrev = String(prevText.dropLast(delim.count)).trimmingCharacters(in: .whitespaces)
-            let trimmedNext = String(nextText.dropFirst(delim.count)).trimmingCharacters(in: .whitespaces)
+            let trimmedPrev = trimTrailingHorizontalSpaces(String(prevText.dropLast(delim.count)))
+            let trimmedNext = trimLeadingHorizontalSpaces(String(nextText.dropFirst(delim.count)))
             pieces[i - 1] = .prose(trimmedPrev)
             pieces[i + 1] = .prose(trimmedNext)
         }
@@ -567,30 +592,39 @@ public extension ProjectsMessagesHelpers {
             case .prose(let text):
                 guard !text.isEmpty else { continue }
                 if prevWasPill == true {
-                    let range = NSRange(text.startIndex..<text.endIndex, in: text)
-                    if blockStarterAfterPillRegex.firstMatch(in: text, range: range) != nil {
-                        out += "\n\(text)"
-                    } else if ["**", "__", "~~", "*"].contains(where: { text.hasPrefix($0) })
-                        || (text.first.map { tightAfterPillChars.contains($0) } ?? false)
-                    {
+                    if text.hasPrefix("\n") {
                         out += text
                     } else {
-                        out += " \(text)"
+                        let textRange = NSRange(text.startIndex..<text.endIndex, in: text)
+                        let outLastLine = lastLine(of: out)
+                        let outLineRange = NSRange(outLastLine.startIndex..<outLastLine.endIndex, in: outLastLine)
+                        if blockStarterAfterPillRegex.firstMatch(in: text, range: textRange) != nil
+                            || headingLineRegex.firstMatch(in: outLastLine, range: outLineRange) != nil
+                        {
+                            out += "\n\(text)"
+                        } else if ["**", "__", "~~", "*"].contains(where: { text.hasPrefix($0) })
+                            || (text.first.map { tightAfterPillChars.contains($0) } ?? false)
+                        {
+                            out += text
+                        } else {
+                            out += " \(text)"
+                        }
                     }
                 } else if prevWasPill == false {
-                    out += "\n\n\(text)"
+                    out += text.hasPrefix("\n") ? text : "\n\n\(text)"
                 } else {
                     out += text
                 }
                 prevWasPill = false
             case .pill(let md):
                 if prevWasPill == false {
-                    let range = NSRange(out.startIndex..<out.endIndex, in: out)
+                    let outLastLine = lastLine(of: out)
+                    let outLineRange = NSRange(outLastLine.startIndex..<outLastLine.endIndex, in: outLastLine)
                     if unclosedTrailingEmphasis(in: out) != nil {
                         out += md
-                    } else if bareBlockPrefixBeforePillRegex.firstMatch(in: out, range: range) != nil {
+                    } else if bareBlockPrefixLineRegex.firstMatch(in: outLastLine, range: outLineRange) != nil {
                         out += " \(md)"
-                    } else if let last = out.last, tightBeforePillChars.contains(last) || last.isWhitespace {
+                    } else if let last = outLastLine.last, tightBeforePillChars.contains(last) || last.isWhitespace {
                         out += md
                     } else {
                         out += " \(md)"
@@ -606,20 +640,32 @@ public extension ProjectsMessagesHelpers {
         return out
     }
 
+    /// Result of coalescing inline thread pills into nonce-scoped Markdown links so untrusted raw
+    /// `[Spoofed](vela-thread-pill:...)` links in user/agent prose can never forge thread navigation.
+    struct CoalescedThreadPillResult: Sendable {
+        public let segments: [CanonicalTurnRenderSegment]
+        public let allowedThreadPillTokens: [String: String]
+    }
+
     /// Coalesces contiguous `.prose` + `.projectInline(.threadPill)` runs that mix prose and inline
-    /// pills into single `.prose` Markdown blocks with `vela-thread-pill:` links so bullets and
-    /// bold `**[[thread:...]]**` flow inline cleanly on iOS 26 without raw `**` or forced block breaks.
+    /// pills into single `.prose` Markdown blocks with nonce-scoped `vela-thread-pill:` links so
+    /// bullets, headings, tables, and bold `**[[thread:...]]**` flow inline cleanly on iOS 26.
     /// Standalone pill-only runs remain `.projectInline(.threadPill)` for full capsule rendering.
-    static func coalesceInlineThreadPillSegments(
+    static func coalesceInlineThreadPillSegmentsWithTokens(
         _ segments: [CanonicalTurnRenderSegment],
-        resolvePillMarkdown: (String, String?, String?) -> String
-    ) -> [CanonicalTurnRenderSegment] {
+        resolvePillPresentation: (String, String?, String?) -> (label: String, glyph: String)
+    ) -> CoalescedThreadPillResult {
         let hasInlinePill = segments.contains { seg in
             if case .projectInline(_, .threadPill) = seg { return true }
             return false
         }
-        guard hasInlinePill else { return segments }
+        guard hasInlinePill else {
+            return CoalescedThreadPillResult(segments: segments, allowedThreadPillTokens: [:])
+        }
 
+        let nonce = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)
+        var tokenIdx = 0
+        var allowedTokens: [String: String] = [:]
         var result: [CanonicalTurnRenderSegment] = []
         var i = 0
         while i < segments.count {
@@ -640,6 +686,7 @@ public extension ProjectsMessagesHelpers {
             var hasPill = false
             var hasMath = false
             var pieces: [CoalescePiece] = []
+            var runTokens: [String: String] = [:]
             while i < segments.count {
                 switch segments[i] {
                 case .prose(_, let text, let segHasMath):
@@ -649,7 +696,16 @@ public extension ProjectsMessagesHelpers {
                     i += 1
                 case .projectInline(_, .threadPill(let threadId, let label, let status, _)):
                     hasPill = true
-                    pieces.append(.pill(resolvePillMarkdown(threadId, label, status)))
+                    let presentation = resolvePillPresentation(threadId, label, status)
+                    let escaped = escapeMarkdownLinkLabel(presentation.label)
+                    if isValidThreadPillId(threadId) {
+                        let tokenUrl = "\(threadPillSentinelScheme):\(nonce)-\(tokenIdx)"
+                        tokenIdx += 1
+                        runTokens[tokenUrl] = threadId
+                        pieces.append(.pill("[\(presentation.glyph) \(escaped) ›](\(tokenUrl))"))
+                    } else {
+                        pieces.append(.pill(escaped))
+                    }
                     i += 1
                 default:
                     break
@@ -668,6 +724,7 @@ public extension ProjectsMessagesHelpers {
             if hasProse && hasPill {
                 let joined = joinCoalescedPieces(pieces)
                 if !joined.isEmpty {
+                    for (k, v) in runTokens { allowedTokens[k] = v }
                     result.append(
                         .prose(
                             id: "\(segments[start].id):inline",
@@ -680,19 +737,6 @@ public extension ProjectsMessagesHelpers {
                 result.append(contentsOf: segments[start..<i])
             }
         }
-        return result
-    }
-
-    /// Formats an inline Markdown sentinel link for a thread pill (`[● Title ›](vela-thread-pill:<id>)`).
-    static func inlineThreadPillMarkdown(
-        threadId: String,
-        label: String,
-        glyph: String = "●"
-    ) -> String {
-        let escaped = escapeMarkdownLinkLabel(label)
-        guard let url = encodeThreadPillSentinelURL(threadId: threadId) else {
-            return escaped
-        }
-        return "[\(glyph) \(escaped) ›](\(url))"
+        return CoalescedThreadPillResult(segments: result, allowedThreadPillTokens: allowedTokens)
     }
 }

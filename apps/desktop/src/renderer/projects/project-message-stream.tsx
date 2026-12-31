@@ -293,23 +293,22 @@ function ProjectMessageRow({
 
   if (message.author.kind === 'human') {
     const humanQuoteLabel = t('projects.v3.author.you')
-    const humanActions =
-      copyText || (onQuote && copyText)
-        ? {
-            ...(copyText ? { copyMarkdown: copyText } : {}),
-            ...(onQuote && copyText
-              ? {
-                  onReply: () =>
-                    onQuote({
-                      messageId: message.id,
-                      authorLabel: humanQuoteLabel,
-                      timestamp: clock || undefined,
-                      text: copyText,
-                    }),
-                }
-              : {}),
-          }
-        : undefined
+    const humanActions = copyText
+      ? {
+          copyMarkdown: copyText,
+          ...(onQuote
+            ? {
+                onReply: () =>
+                  onQuote({
+                    messageId: message.id,
+                    authorLabel: humanQuoteLabel,
+                    timestamp: clock || undefined,
+                    text: copyText,
+                  }),
+              }
+            : {}),
+        }
+      : undefined
 
     return (
       <article
@@ -330,6 +329,7 @@ function ProjectMessageRow({
           ) : null}
           {message.attachedOutputs?.length ? (
             <ProjectAttachedOutputs
+              messageId={message.id}
               outputs={message.attachedOutputs}
               sourceThreadId={sourceThreadId}
               terminalAddress={terminalAddress}
@@ -371,6 +371,11 @@ function ProjectMessageRow({
       message.author.kind === 'coordinator'
         ? t('projects.v3.relay.fromCoordinator')
         : t('projects.v3.relay.fromThread', { title: authorLabel })
+    const relayTerminalAddress =
+      message.author.kind === 'thread'
+        ? (inlineCtx?.threadsById.get(message.author.threadId)
+            ?.terminalAddress ?? terminalAddress)
+        : terminalAddress
     return (
       <ProjectCollapsedRelayRow
         projectSlug={projectSlug}
@@ -382,29 +387,28 @@ function ProjectMessageRow({
         fullTime={fullTime}
         showInlineQuote={showInlineQuote}
         sourceThreadId={sourceThreadId}
-        terminalAddress={terminalAddress}
+        terminalAddress={relayTerminalAddress}
         segments={segments}
       />
     )
   }
 
-  const assistantActions =
-    copyText || (onQuote && copyText)
-      ? {
-          ...(copyText ? { copyMarkdown: copyText } : {}),
-          ...(onQuote && copyText
-            ? {
-                onReply: () =>
-                  onQuote({
-                    messageId: message.id,
-                    authorLabel,
-                    timestamp: clock || undefined,
-                    text: copyText,
-                  }),
-              }
-            : {}),
-        }
-      : undefined
+  const assistantActions = copyText
+    ? {
+        copyMarkdown: copyText,
+        ...(onQuote
+          ? {
+              onReply: () =>
+                onQuote({
+                  messageId: message.id,
+                  authorLabel,
+                  timestamp: clock || undefined,
+                  text: copyText,
+                }),
+            }
+          : {}),
+      }
+    : undefined
 
   return (
     <article
@@ -530,6 +534,15 @@ export function ProjectMessageStream({
     scrollRef.current?.focus({ preventScroll: true })
   }, [])
 
+  const focusComposerInput = useCallback(() => {
+    const root = scrollRef.current?.closest(
+      '[data-project-main-pane], [data-project-thread-drilldown], [role="dialog"]',
+    )
+    root
+      ?.querySelector<HTMLTextAreaElement>('[data-project-msg-input]')
+      ?.focus()
+  }, [])
+
   const handleQuote = useMemo(() => {
     if (onQuoteMessage) return onQuoteMessage
     if (!composerDraftKey) return undefined
@@ -537,14 +550,9 @@ export function ProjectMessageStream({
       composerDraft(
         projectMessageComposerDraftKey(composerDraftKey),
       ).addReplyQuote(quote)
-      const root = scrollRef.current?.closest(
-        '[data-project-main-pane], [data-project-thread-drilldown], [role="dialog"]',
-      )
-      root
-        ?.querySelector<HTMLTextAreaElement>('[data-project-msg-input]')
-        ?.focus()
+      focusComposerInput()
     }
-  }, [composerDraftKey, onQuoteMessage])
+  }, [composerDraftKey, focusComposerInput, onQuoteMessage])
 
   const preparedRows = useMemo(() => {
     const rows: Array<{
@@ -636,8 +644,9 @@ export function ProjectMessageStream({
       composerDraft(projectMessageComposerDraftKey(composerDraftKey)).add([
         readyFile(attachment),
       ])
+      focusComposerInput()
     },
-    [composerDraftKey],
+    [composerDraftKey, focusComposerInput],
   )
 
   const imageAnnotateValue = useMemo<ImageAnnotateContextValue>(

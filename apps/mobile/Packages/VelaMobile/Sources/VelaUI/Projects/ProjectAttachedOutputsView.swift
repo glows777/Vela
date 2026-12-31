@@ -150,6 +150,14 @@ public struct ProjectAttachedOutputsView: View {
                 }
             }
         }
+        .onChange(of: terminalAddress) { _, _ in
+            failedImageKeys.removeAll()
+        }
+        .onChange(of: session.connectionStatus.isConnected) { _, isConnected in
+            if isConnected {
+                failedImageKeys.removeAll()
+            }
+        }
         .fullScreenCover(item: $lightboxItem) { payload in
             ProjectImageLightboxView(
                 title: payload.title,
@@ -344,10 +352,11 @@ private struct ProjectAttachmentImageThumbnail: View {
                 ), let decoded = decodeImageDataURL(dataUrl) {
                     ProjectAttachmentThumbnailCache.store(decoded, forKey: cacheKey)
                     image = decoded
-                } else {
+                } else if !Task.isCancelled {
                     onUnavailable()
                 }
             } catch {
+                if Task.isCancelled || error is CancellationError { return }
                 onUnavailable()
             }
         }
@@ -372,6 +381,16 @@ private struct ProjectImageLightboxView: View {
 
     private var displayedImage: UIImage { fullImage ?? initialImage }
 
+    private func clampedOffset(_ candidate: CGSize, for currentScale: CGFloat, in size: CGSize) -> CGSize {
+        guard currentScale > 1.02 else { return .zero }
+        let maxX = max(0, (currentScale - 1) * size.width / 2)
+        let maxY = max(0, (currentScale - 1) * size.height / 2)
+        return CGSize(
+            width: min(maxX, max(-maxX, candidate.width)),
+            height: min(maxY, max(-maxY, candidate.height))
+        )
+    }
+
     var body: some View {
         NavigationStack {
             GeometryReader { geo in
@@ -386,6 +405,7 @@ private struct ProjectImageLightboxView: View {
                         MagnifyGesture()
                             .onChanged { value in
                                 scale = max(1, min(4, baseScale * value.magnification))
+                                offset = clampedOffset(offset, for: scale, in: geo.size)
                             }
                             .onEnded { _ in
                                 baseScale = scale
@@ -396,6 +416,10 @@ private struct ProjectImageLightboxView: View {
                                         offset = .zero
                                         baseOffset = .zero
                                     }
+                                } else {
+                                    let clamped = clampedOffset(offset, for: scale, in: geo.size)
+                                    offset = clamped
+                                    baseOffset = clamped
                                 }
                             }
                     )
@@ -403,13 +427,17 @@ private struct ProjectImageLightboxView: View {
                         DragGesture()
                             .onChanged { value in
                                 guard scale > 1.02 else { return }
-                                offset = CGSize(
-                                    width: baseOffset.width + value.translation.width,
-                                    height: baseOffset.height + value.translation.height
+                                offset = clampedOffset(
+                                    CGSize(
+                                        width: baseOffset.width + value.translation.width,
+                                        height: baseOffset.height + value.translation.height
+                                    ),
+                                    for: scale,
+                                    in: geo.size
                                 )
                             }
                             .onEnded { _ in
-                                baseOffset = offset
+                                baseOffset = clampedOffset(offset, for: scale, in: geo.size)
                             }
                     )
                     .onTapGesture(count: 2) {

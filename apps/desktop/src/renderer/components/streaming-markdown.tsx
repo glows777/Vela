@@ -20,7 +20,6 @@ import {
   encodeAssistantImageSentinel,
   parseAssistantImageMarkdownTarget,
 } from '../../shared/assistant-images.ts'
-import { decodeThreadPillSentinel } from '../../shared/display-projection/project-inline.ts'
 import {
   extractMdxFallbackMarkdown,
   hasVelaMdxSignal,
@@ -37,6 +36,7 @@ import { IntelligentUiBlock } from '../intelligent-ui/index.ts'
 import {
   ProjectInlineSegment,
   useProjectInlineContext,
+  useProjectThreadPillSentinels,
 } from '../projects/project-inline-context.tsx'
 import { vela } from '../vela.ts'
 import { CodeBlock } from './code-block.tsx'
@@ -253,20 +253,11 @@ function MessageLink({
   const [failed, setFailed] = useState(false)
   const mediaLayout = useContext(InlineMediaLayoutContext)
   const projectInlineCtx = useProjectInlineContext()
-  const threadPill = decodeThreadPillSentinel(href)
+  const threadPillSentinels = useProjectThreadPillSentinels()
+  const threadPill = href ? threadPillSentinels?.get(href) : undefined
   if (threadPill) {
     if (!projectInlineCtx) return <>{children}</>
-    return (
-      <ProjectInlineSegment
-        inline={{
-          kind: 'thread_pill',
-          threadId: threadPill.threadId,
-          ...(threadPill.label ? { label: threadPill.label } : {}),
-          ...(threadPill.status ? { status: threadPill.status } : {}),
-          raw: '',
-        }}
-      />
-    )
+    return <ProjectInlineSegment inline={threadPill} />
   }
   const localImagePath = decodeAssistantImageSentinel(href)
   if (localImagePath) {
@@ -322,13 +313,6 @@ function MessageLink({
 }
 
 const markdownUrlTransform: UrlTransform = (href, key, node) => {
-  if (
-    key === 'href' &&
-    node.tagName === 'a' &&
-    decodeThreadPillSentinel(href)
-  ) {
-    return href
-  }
   if (
     (key === 'src' && node.tagName === 'img') ||
     (key === 'href' && node.tagName === 'a')
@@ -567,13 +551,27 @@ const MarkdownBlock = memo(function MarkdownBlock({
     [text, isLiveTail],
   )
 
+  const threadPillSentinels = useProjectThreadPillSentinels()
+  const urlTransform = useMemo<UrlTransform>(
+    () =>
+      threadPillSentinels && threadPillSentinels.size > 0
+        ? (href, key, node) =>
+            key === 'href' &&
+            node.tagName === 'a' &&
+            threadPillSentinels.has(href)
+              ? href
+              : markdownUrlTransform(href, key, node)
+        : markdownUrlTransform,
+    [threadPillSentinels],
+  )
+
   const rendered = (
     <MarkdownBlockSourceContext.Provider value={blockSource}>
       <Markdown
         skipHtml
         remarkPlugins={remarkPlugins}
         rehypePlugins={rehypePlugins}
-        urlTransform={markdownUrlTransform}
+        urlTransform={urlTransform}
         components={MARKDOWN_COMPONENTS}
       >
         {shielded.text}
