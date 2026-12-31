@@ -22,20 +22,23 @@ import {
 } from '../../bridge/protocol.ts'
 import type { HerdrAttachControl, HerdrSnapshot } from '../../shared/herdr.ts'
 import { createSnapshotDeltaReceiver } from '../../shared/herdr-snapshot-delta.ts'
-import { isRecord } from '../herdr/model.ts'
 import {
   closeWebSocketBounded,
   computeReconnectDelayMs,
   type DetachedSocketMap,
   decodeServerPtyBinary,
-  dispatchBridgeServerEvent,
+  dispatchBridgeTextFrame,
   PendingRpcTracker,
+  ReconnectSendWaitQueue,
   RemoteBridgeClientError,
   type RemoteBridgeClientErrorCode,
   type RemoteBridgeEventKey,
   type RemoteBridgeEventMap,
+  type RemoteBridgeRequestOptions,
   RemoteBridgeRpcError,
+  type RemoteHostBridgeClientOptions,
   rawDataToUint8Array,
+  resolveBridgeRequestConfig,
   terminateAllDetachedSockets,
   terminateWebSocketSafe,
 } from './bridge-client-frames.ts'
@@ -54,10 +57,13 @@ import {
 export {
   RemoteBridgeClientError,
   type RemoteBridgeEventMap,
+  type RemoteBridgeRequestOptions,
   RemoteBridgeRpcError,
+  type RemoteHostBridgeClientOptions,
 }
 
 const DEFAULT_RPC_TIMEOUT_MS = 30_000
+const DEFAULT_SEND_WAIT_MS = 5_000
 const DEFAULT_HANDSHAKE_TIMEOUT_MS = 15_000
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000
 const DEFAULT_READ_TIMEOUT_MS = 45_000
@@ -65,30 +71,11 @@ const DEFAULT_RECONNECT_BASE_MS = 1_000
 const DEFAULT_RECONNECT_MAX_MS = 30_000
 const BRIDGE_CLOSE_TOKEN_ROTATED = 4001
 
-const PROJECTS_NOT_CONFIGURED_HINT =
-  'Remote Host Bridge does not have Projects enabled (check for .projects-controller.lock contention with another Vela process or --no-projects).'
-
 const utf8Encoder = new TextEncoder()
 const utf8Decoder = new TextDecoder('utf-8')
 
 type ListenerSetMap = {
   [K in RemoteBridgeEventKey]: Set<(payload: RemoteBridgeEventMap[K]) => void>
-}
-
-export type RemoteHostBridgeClientOptions = {
-  hostId?: RemoteHostId
-  baseUrl: string
-  token: string
-  autoReconnect?: boolean
-  rpcTimeoutMs?: number
-  handshakeTimeoutMs?: number
-  heartbeatIntervalMs?: number
-  readTimeoutMs?: number
-  reconnectBaseDelayMs?: number
-  reconnectMaxDelayMs?: number
-  now?: () => number
-  random?: () => number
-  onError?: (context: string, error: Error) => void
 }
 
 type ConnectWaiter = {
@@ -110,6 +97,7 @@ export class RemoteHostBridgeClient {
   private token: string
   private readonly autoReconnect: boolean
   private readonly rpcTimeoutMs: number
+  private readonly sendWaitMs: number
   private readonly handshakeTimeoutMs: number
   private readonly heartbeatIntervalMs: number
   private readonly readTimeoutMs: number
@@ -132,6 +120,7 @@ export class RemoteHostBridgeClient {
   }
 
   private readonly pendingRpcs = new PendingRpcTracker()
+  private readonly sendWaitQueue = new ReconnectSendWaitQueue()
   private readonly connectWaiters: ConnectWaiter[] = []
   private readonly detachedSockets: DetachedSocketMap = new Map()
   private readonly snapshotReceiver: ReturnType<
@@ -158,6 +147,7 @@ export class RemoteHostBridgeClient {
     this.token = assertValidBridgeToken(options.token)
     this.autoReconnect = options.autoReconnect !== false
     this.rpcTimeoutMs = options.rpcTimeoutMs ?? DEFAULT_RPC_TIMEOUT_MS
+    this.sendWaitMs = Math.max(0, options.sendWaitMs ?? DEFAULT_SEND_WAIT_MS)
     this.handshakeTimeoutMs =
       options.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS
     this.heartbeatIntervalMs =
@@ -255,9 +245,12 @@ export class RemoteHostBridgeClient {
     this.manualDisconnect = true
     this.clearReconnectTimer()
     this.teardownSocket(1000, 'Client disconnected', false)
-    this.rejectConnectWaiters(
-      clientError('disconnected', 'Remote Host Bridge client disconnected.'),
+    const err = clientError(
+      'disconnected',
+      'Remote Host Bridge client disconnected.',
     )
+    this.sendWaitQueue.rejectAll(err)
+    this.rejectConnectWaiters(err)
     this.setStatus({
       ...this.status,
       state: 'disconnected',
@@ -312,37 +305,58 @@ export class RemoteHostBridgeClient {
     }
   }
 
-  request<T = unknown>(
+  cancelPendingSendWaits(reason = 'Send cancelled.'): void {
+    this.sendWaitQueue.rejectAll(clientError('aborted', reason))
+  }
+
+  async request<T = unknown>(
     scope: BridgeRequestScope,
     payload: Record<string, unknown>,
-    timeoutMs = this.rpcTimeoutMs,
+    timeoutOrOptions: number | RemoteBridgeRequestOptions = this.rpcTimeoutMs,
   ): Promise<T> {
-    if (this.disposed) {
-      return Promise.reject(
-        clientError('disposed', 'Remote Host Bridge client is disposed.'),
-      )
+    this.assertRequestAllowed()
+    const { timeoutMs, waitMs, shouldWait, signal } =
+      resolveBridgeRequestConfig(scope, payload, timeoutOrOptions, {
+        rpcTimeoutMs: this.rpcTimeoutMs,
+        sendWaitMs: this.sendWaitMs,
+      })
+    if (
+      (!this.ws || this.ws.readyState !== WebSocket.OPEN) &&
+      shouldWait &&
+      this.status.state === 'reconnecting'
+    ) {
+      await this.sendWaitQueue.wait({
+        waitMs: Math.min(waitMs, timeoutMs),
+        signal,
+      })
     }
-    if (this.authBlocked) {
-      return Promise.reject(
-        clientError(
-          'unauthorized',
-          'Remote Host Bridge requires re-authentication.',
-        ),
-      )
+    if (signal?.aborted) {
+      throw clientError('aborted', 'Remote Host Bridge request aborted.')
     }
+    this.assertRequestAllowed()
     const socket = this.ws
     if (!socket || socket.readyState !== WebSocket.OPEN) {
-      return Promise.reject(
-        clientError('disconnected', 'Remote Host Bridge is not connected.'),
-      )
+      throw clientError('disconnected', 'Remote Host Bridge is not connected.')
     }
-    return this.pendingRpcs.send<T>({
+    return await this.pendingRpcs.send<T>({
       socket,
       scope,
       payload,
       timeoutMs,
       getSecret: () => this.token,
     })
+  }
+
+  private assertRequestAllowed(): void {
+    if (this.disposed) {
+      throw clientError('disposed', 'Remote Host Bridge client is disposed.')
+    }
+    if (this.authBlocked) {
+      throw clientError(
+        'unauthorized',
+        'Remote Host Bridge requires re-authentication.',
+      )
+    }
   }
 
   sendAttachControl(
@@ -388,9 +402,12 @@ export class RemoteHostBridgeClient {
     terminateAllDetachedSockets(this.detachedSockets)
     this.snapshotReceiver.reset()
     this.latestSnapshot = null
-    this.rejectConnectWaiters(
-      clientError('disposed', 'Remote Host Bridge client disposed.'),
+    const disposedErr = clientError(
+      'disposed',
+      'Remote Host Bridge client disposed.',
     )
+    this.sendWaitQueue.rejectAll(disposedErr)
+    this.rejectConnectWaiters(disposedErr)
     for (const key of Object.keys(this.listeners) as RemoteBridgeEventKey[]) {
       this.listeners[key].clear()
     }
@@ -460,6 +477,7 @@ export class RemoteHostBridgeClient {
         error: undefined,
       })
       for (const waiter of this.connectWaiters.splice(0)) waiter.resolve()
+      this.sendWaitQueue.resolveAll()
     })
 
     socket.on('message', (raw: RawData, isBinary: boolean) => {
@@ -545,6 +563,7 @@ export class RemoteHostBridgeClient {
         `Remote Host Bridge returned HTTP ${statusCode} redirect; redirects are disallowed.`,
       )
       this.pendingRpcs.rejectAll(err)
+      this.sendWaitQueue.rejectAll(err)
       this.rejectConnectWaiters(err)
       this.setStatus({
         ...this.status,
@@ -567,6 +586,7 @@ export class RemoteHostBridgeClient {
     this.clearReconnectTimer()
     const err = clientError('unauthorized', message)
     this.pendingRpcs.rejectAll(err)
+    this.sendWaitQueue.rejectAll(err)
     this.rejectConnectWaiters(err)
     this.setStatus({
       ...this.status,
@@ -595,6 +615,7 @@ export class RemoteHostBridgeClient {
       this.scheduleReconnect()
       return
     }
+    this.sendWaitQueue.rejectAll(error)
     this.setStatus({
       ...this.status,
       state: 'disconnected',
@@ -676,20 +697,15 @@ export class RemoteHostBridgeClient {
   }
 
   private handleTextFrame(socket: WebSocket, text: string): void {
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(text)
-    } catch (err) {
-      this.reportError('ws:json', err)
-      return
-    }
-    if (!isRecord(parsed) || typeof parsed.type !== 'string') return
-    if (parsed.type === 'ping') {
-      this.sendTextSafe(socket, '{"type":"pong"}')
-      return
-    }
-    if (parsed.type === 'pong') {
-      if (this.pendingPingSentMs !== null) {
+    dispatchBridgeTextFrame(text, {
+      token: this.token,
+      pendingRpcs: this.pendingRpcs,
+      snapshotReceiver: this.snapshotReceiver,
+      sendPong: () => {
+        this.sendTextSafe(socket, '{"type":"pong"}')
+      },
+      onPong: () => {
+        if (this.pendingPingSentMs === null) return
         const latencyMs = Math.max(
           0,
           Math.round(this.now() - this.pendingPingSentMs),
@@ -698,38 +714,20 @@ export class RemoteHostBridgeClient {
         if (this.status.latencyMs !== latencyMs) {
           this.setStatus({ ...this.status, latencyMs })
         }
-      }
-      return
-    }
-    if (parsed.type === 'res') {
-      this.pendingRpcs.handleResponse(parsed, {
-        token: this.token,
-        onProjectsOk: () => {
-          if (this.status.projectsError) {
-            this.setStatus({ ...this.status, projectsError: undefined })
-          }
-        },
-        onProjectsNotConfigured: (errPayload) => {
-          const sanitized = formatSanitizedBridgeError(errPayload.message, [
-            this.token,
-          ])
-          const hint = sanitized
-            ? `${sanitized} ${PROJECTS_NOT_CONFIGURED_HINT}`
-            : PROJECTS_NOT_CONFIGURED_HINT
-          if (this.status.projectsError !== hint) {
-            this.setStatus({ ...this.status, projectsError: hint })
-          }
-        },
-      })
-      return
-    }
-    if (parsed.type === 'event') {
-      dispatchBridgeServerEvent(
-        parsed,
-        this.snapshotReceiver,
-        (event, payload) => this.emit(event, payload),
-      )
-    }
+      },
+      onProjectsOk: () => {
+        if (this.status.projectsError) {
+          this.setStatus({ ...this.status, projectsError: undefined })
+        }
+      },
+      onProjectsError: (hint) => {
+        if (this.status.projectsError !== hint) {
+          this.setStatus({ ...this.status, projectsError: hint })
+        }
+      },
+      emit: (event, payload) => this.emit(event, payload),
+      reportError: (context, err) => this.reportError(context, err),
+    })
   }
 
   private sendTextSafe(socket: WebSocket, text: string): boolean {

@@ -398,6 +398,10 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
 
     // MARK: - Stateful Transcript Watch, Attachments & Side Chat Teardown
 
+    public func cancelPendingSendWaits() async {
+        await client.cancelPendingSendWaits()
+    }
+
     public func putAttachment(
         terminal: String,
         name: String,
@@ -417,7 +421,8 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
                 name: name,
                 dataBase64: data.base64EncodedString()
             ),
-            as: HerdrPutResult.self
+            as: HerdrPutResult.self,
+            waitForReconnect: true
         )
     }
 

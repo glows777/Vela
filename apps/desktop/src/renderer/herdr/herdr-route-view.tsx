@@ -256,7 +256,13 @@ export function HerdrRouteView({
         initialPendingMessage={hint?.initialPendingMessage ?? null}
         initialFind={
           hint?.initialFindQuery && hint.initialFindSeq
-            ? { query: hint.initialFindQuery, seq: hint.initialFindSeq }
+            ? {
+                query: hint.initialFindQuery,
+                seq: hint.initialFindSeq,
+                ...(hint.initialFindAnchor
+                  ? { anchor: hint.initialFindAnchor }
+                  : {}),
+              }
             : null
         }
         autoFocusComposer={hint?.autoFocusComposer ?? false}

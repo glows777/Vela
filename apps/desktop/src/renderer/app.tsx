@@ -1,6 +1,7 @@
 import { MotionConfig } from 'motion/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ThemeAppearance } from '../shared/bridge.ts'
+import type { HerdrTranscriptSearchAnchor } from '../shared/herdr.ts'
 import type { LocalePreference } from '../shared/i18n/index.ts'
 import { isMacPlatform } from '../shared/platform.ts'
 import { styles } from './app-styles.ts'
@@ -205,9 +206,20 @@ export function App({ resume }: { resume?: Resume }) {
   ])
 
   const openAgent = useCallback(
-    (address: string, options?: { notice?: string; findQuery?: string }) => {
+    (
+      address: string,
+      options?: {
+        notice?: string
+        findQuery?: string
+        findAnchor?: HerdrTranscriptSearchAnchor
+      },
+    ) => {
       if (options?.findQuery)
-        herdrLaunch.setLaunchFindQuery(address, options.findQuery)
+        herdrLaunch.setLaunchFindQuery(
+          address,
+          options.findQuery,
+          options.findAnchor,
+        )
       else if (options?.notice)
         herdrLaunch.setLaunchNotice(address, options.notice)
       else herdrLaunch.clearLaunchHintFor(address)
@@ -508,8 +520,8 @@ export function App({ resume }: { resume?: Resume }) {
           paletteItems={paletteItems}
           agentSearch={{
             herdrConnected: herdrSnapshot?.connection === 'connected',
-            onAgentChatHit: ({ terminal, query }) =>
-              openAgent(terminal, { findQuery: query }),
+            onAgentChatHit: ({ terminal, query, anchor }) =>
+              openAgent(terminal, { findQuery: query, findAnchor: anchor }),
           }}
           onPaletteOpenChange={setPaletteOpen}
           themePreviewOpen={themePreviewOpen}

@@ -418,6 +418,7 @@ export function HerdrArchivedPreview({
           containerRef={mainRef}
           contentVersion={`archived:${chat.id}:${state?.messages.length ?? 0}:${state?.totalLines ?? 0}`}
           focusSeq={findFocusSeq}
+          loadingInitial={loading && !state}
           hasEarlier={Boolean(state?.hasEarlier)}
           onClose={closeFind}
         />

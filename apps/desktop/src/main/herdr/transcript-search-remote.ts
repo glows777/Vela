@@ -13,6 +13,7 @@
  *   (POSIX `sh` safe) + canonical host `parseTranscript` + `findMatch`.
  */
 
+import type { HerdrTranscriptSearchAnchor } from '../../shared/herdr.ts'
 import { parseTranscript, toIndexedLines } from './parsers/index.ts'
 import { allowedRootRelative } from './parsers/normalize.ts'
 import type {
@@ -48,12 +49,21 @@ export type RemoteSearchRawHit = {
   address: string
   snippet: string
   role: 'user' | 'assistant'
+  anchor?: HerdrTranscriptSearchAnchor
 }
 
 export type LocalMatchFinder = (
-  messages: ReadonlyArray<{ role: 'user' | 'assistant'; text: string }>,
+  messages: ReadonlyArray<{
+    role: 'user' | 'assistant'
+    text: string
+    messageId?: string
+  }>,
   terms: readonly string[],
-) => { snippet: string; role: 'user' | 'assistant' } | null
+) => {
+  snippet: string
+  role: 'user' | 'assistant'
+  anchor?: HerdrTranscriptSearchAnchor
+} | null
 
 function matchParsedTranscript(
   target: RemoteSearchTarget,
@@ -67,13 +77,14 @@ function matchParsedTranscript(
       (m): m is typeof m & { role: 'user' | 'assistant' } =>
         (m.role === 'user' || m.role === 'assistant') && Boolean(m.text.trim()),
     )
-    .map((m) => ({ role: m.role, text: m.text }))
+    .map((m) => ({ role: m.role, text: m.text, messageId: m.id }))
   const found = findMatch(chatMsgs, terms)
   if (!found) return null
   return {
     address: target.address,
     role: found.role,
     snippet: found.snippet,
+    ...(found.anchor ? { anchor: found.anchor } : {}),
   }
 }
 

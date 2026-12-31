@@ -11,6 +11,7 @@ import {
   Check,
   ChevronDown,
   Download,
+  FolderOpen,
   Globe,
   Monitor,
   MoreHorizontal,
@@ -308,6 +309,7 @@ export function ArtifactOverflowMenu({
   allowNetwork,
   canCopySource,
   canSaveAs = false,
+  canRevealInFinder = false,
   canOpenBrowser,
   copied,
   onPopout,
@@ -315,6 +317,7 @@ export function ArtifactOverflowMenu({
   onReload,
   onCopySource,
   onSaveAs,
+  onRevealInFinder,
   onOpenInBrowser,
 }: {
   canPopout: boolean
@@ -322,6 +325,7 @@ export function ArtifactOverflowMenu({
   allowNetwork: boolean
   canCopySource: boolean
   canSaveAs?: boolean
+  canRevealInFinder?: boolean
   canOpenBrowser: boolean
   copied: boolean
   onPopout: () => void
@@ -329,6 +333,7 @@ export function ArtifactOverflowMenu({
   onReload: () => void
   onCopySource: () => void
   onSaveAs?: () => void
+  onRevealInFinder?: () => void
   onOpenInBrowser: () => void
 }) {
   const { t } = useI18n()
@@ -461,6 +466,24 @@ export function ArtifactOverflowMenu({
               <span className="inline-flex items-center gap-2">
                 <Download size={13} aria-hidden="true" />
                 <span>{t('artifacts.actions.saveAs')}</span>
+              </span>
+            </button>
+          ) : null}
+
+          {canRevealInFinder && onRevealInFinder ? (
+            <button
+              type="button"
+              role="menuitem"
+              data-artifact-reveal-in-finder="true"
+              className={itemClass}
+              onClick={() => {
+                setOpen(false)
+                onRevealInFinder()
+              }}
+            >
+              <span className="inline-flex items-center gap-2">
+                <FolderOpen size={13} aria-hidden="true" />
+                <span>{t('projects.library.revealInFinder')}</span>
               </span>
             </button>
           ) : null}

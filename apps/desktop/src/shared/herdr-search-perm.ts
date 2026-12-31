@@ -15,6 +15,13 @@ export type HerdrTranscriptSearchInput = {
   includeFinished?: boolean
 }
 
+export type HerdrTranscriptSearchAnchor = {
+  messageId?: string
+  byteOffset?: number
+  /** Compact verbatim excerpt around the hit used to disambiguate duplicate query terms. */
+  excerpt?: string
+}
+
 export type HerdrTranscriptSearchHit = {
   terminal: string
   engine: string
@@ -26,6 +33,8 @@ export type HerdrTranscriptSearchHit = {
   live: boolean
   /** Last activity epoch timestamp in milliseconds (`Int64` in Swift). */
   updatedAt: number
+  /** Optional hit location anchor for backward paging and exact `⌘F` landing. */
+  anchor?: HerdrTranscriptSearchAnchor
 }
 
 export type HerdrTranscriptSearchResult = {

@@ -21,7 +21,12 @@ export async function openGuestHttpsRouter(
     socket.on('error', () => socket.destroy())
   }
   const server = createServer((_req, res) => {
-    res.writeHead(403, { connection: 'close' }).end()
+    res
+      .writeHead(403, {
+        'x-content-type-options': 'nosniff',
+        connection: 'close',
+      })
+      .end()
   })
   server.on('connection', own)
   server.on('connect', (request, socket, head) => {

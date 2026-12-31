@@ -564,14 +564,15 @@ function renderClientBindingMethod(
       : spec.timeoutSeconds !== undefined
         ? `, timeoutSeconds: ${spec.timeoutSeconds}`
         : ''
+  const waitArg = spec.waitForReconnect ? ', waitForReconnect: true' : ''
 
   if (returnType === 'Void') {
     lines.push(
-      `        try await rpcClient.sendVoidRequest(scope: .${scopeKey}, payload: ${payloadExpr}${timeoutArg})`,
+      `        try await rpcClient.sendVoidRequest(scope: .${scopeKey}, payload: ${payloadExpr}${timeoutArg}${waitArg})`,
     )
   } else {
     lines.push(
-      `        try await rpcClient.sendRequest(scope: .${scopeKey}, payload: ${payloadExpr}, as: ${returnType}.self${timeoutArg})`,
+      `        try await rpcClient.sendRequest(scope: .${scopeKey}, payload: ${payloadExpr}, as: ${returnType}.self${timeoutArg}${waitArg})`,
     )
   }
   lines.push('    }')

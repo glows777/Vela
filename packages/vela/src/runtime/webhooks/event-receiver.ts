@@ -169,6 +169,7 @@ export class RuntimeWebhookReceiver {
       if (res.destroyed) return
       res.writeHead(status, {
         'content-type': 'text/plain; charset=utf-8',
+        'x-content-type-options': 'nosniff',
         ...(status === 405 ? { allow: 'POST' } : {}),
         connection: 'close',
       })

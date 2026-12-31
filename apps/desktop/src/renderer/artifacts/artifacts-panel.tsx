@@ -437,11 +437,19 @@ export function ArtifactsPanel({
       : handle.url
     : undefined
   const revealPath =
-    active.source.kind === 'project-library' &&
+    (active.source.kind === 'project-library' ||
+      active.source.kind === 'workspace') &&
     active.source.revealPath &&
     typeof vela?.revealPath === 'function'
       ? active.source.revealPath
       : undefined
+  const handleRevealInFinder = revealPath
+    ? () => {
+        void vela
+          .revealPath(revealPath)
+          .catch((cause) => showTransientNotice(errorMessage(cause)))
+      }
+    : undefined
   const inlineStageActive =
     (mode === 'code' && hasSource) ||
     active.kind === 'mermaid' ||
@@ -552,6 +560,7 @@ export function ArtifactsPanel({
             allowNetwork={handle?.allowNetwork === true}
             canCopySource={hasSource}
             canSaveAs={canSaveAs}
+            canRevealInFinder={Boolean(handleRevealInFinder)}
             canOpenBrowser={canOpenBrowser}
             copied={copiedSource}
             onPopout={handlePopout}
@@ -559,6 +568,7 @@ export function ArtifactsPanel({
             onReload={handleReload}
             onCopySource={handleCopySource}
             onSaveAs={handleSaveAs}
+            onRevealInFinder={handleRevealInFinder}
             onOpenInBrowser={handleOpenInBrowser}
           />
 
@@ -704,16 +714,7 @@ export function ArtifactsPanel({
           <ArtifactStageFallback
             loadError={loadError}
             onReload={handleReload}
-            onRevealFile={
-              revealPath
-                ? () =>
-                    void vela
-                      .revealPath(revealPath)
-                      .catch((cause) =>
-                        showTransientNotice(errorMessage(cause)),
-                      )
-                : undefined
-            }
+            onRevealFile={handleRevealInFinder}
             onOpenInBrowser={canOpenBrowser ? handleOpenInBrowser : undefined}
           />
         )}

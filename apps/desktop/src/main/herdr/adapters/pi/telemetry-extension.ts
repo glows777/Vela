@@ -437,10 +437,19 @@ export default function velaPiTelemetry(pi) {
 
   const syncSessionLabels = (ctx, includePhase) => {
     const pairs = includePhase ? ['vela.phase=idle'] : []
-    const sid = ctx?.sessionManager?.getSessionId?.()
-    if (typeof sid === 'string' && VALID_ID.test(sid) && sid !== lastSessionId) {
-      lastSessionId = sid
-      pairs.push('vela.session=pi:id:' + sid)
+    const isPersisted = ctx?.sessionManager?.isPersisted?.()
+    if (isPersisted === false) {
+      pairs.push('vela.session_saved=0')
+    } else {
+      const sid = ctx?.sessionManager?.getSessionId?.()
+      if (typeof sid === 'string' && VALID_ID.test(sid) && sid !== lastSessionId) {
+        lastSessionId = sid
+        pairs.push('vela.session=pi:id:' + sid)
+      }
+      const sfile = ctx?.sessionManager?.getSessionFile?.()
+      if (typeof sfile === 'string' && sfile.trim() && !CONTROL_CHARS.test(sfile)) {
+        pairs.push('pi.session_file=' + sfile.trim())
+      }
     }
     const model = formatModel(ctx?.model)
     if (model) pairs.push('vela.model=' + model)

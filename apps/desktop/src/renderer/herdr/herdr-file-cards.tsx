@@ -23,6 +23,7 @@ import type { TranslateFn } from '../../shared/i18n/index.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import { useSessionArtifactsContext } from '../artifacts/artifact-context.tsx'
 import { localFileDragProps } from '../components/file-drag.ts'
+import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { formatByteSize } from '../inspector/files-helpers.ts'
 import { inspectorTargetKey } from '../inspector/inspector-styles.ts'
@@ -113,6 +114,23 @@ export type HerdrFileCardsProps = {
 
 type VerifiedDeliverable = DeliverableCandidate & { size: number }
 
+export async function revealDeliverableFile(options: {
+  relPath: string
+  fullPath: string
+  cacheKey: string
+  revealPath: (path: string) => Promise<void>
+  fallbackMessage: string
+}): Promise<{ ok: true } | { ok: false; message: string }> {
+  try {
+    await options.revealPath(options.fullPath)
+    return { ok: true }
+  } catch (cause) {
+    existenceCache.delete(options.cacheKey)
+    const detail = errorMessage(cause)
+    return { ok: false, message: detail || options.fallbackMessage }
+  }
+}
+
 export function HerdrFileCards({
   messageId,
   mergedMessageIds,
@@ -143,6 +161,14 @@ export function HerdrFileCards({
   )
 
   const [verified, setVerified] = useState<VerifiedDeliverable[]>([])
+  const [revealError, setRevealError] = useState<{
+    scope: string
+    relPath: string
+    message: string
+  } | null>(null)
+  const revealScope = `${messageId}\0${targetKey}`
+  const activeRevealError =
+    revealError?.scope === revealScope ? revealError : null
 
   useEffect(() => {
     if (candidates.length === 0) {
@@ -205,7 +231,22 @@ export function HerdrFileCards({
 
   const handleReveal = (relPath: string) => {
     if (!isLocal || !cleanCwd || typeof vela?.revealPath !== 'function') return
-    void vela.revealPath(`${cleanCwd}/${relPath}`).catch(() => {})
+    setRevealError(null)
+    void revealDeliverableFile({
+      relPath,
+      fullPath: `${cleanCwd}/${relPath}`,
+      cacheKey: `${targetKey}\0${relPath}`,
+      revealPath: (path) => vela.revealPath(path),
+      fallbackMessage: t('herdr.fileCards.revealFailed'),
+    }).then((result) => {
+      if (!result.ok) {
+        setRevealError({
+          scope: revealScope,
+          relPath,
+          message: result.message,
+        })
+      }
+    })
   }
 
   return (
@@ -262,6 +303,15 @@ export function HerdrFileCards({
           </div>
         )
       })}
+      {activeRevealError ? (
+        <div
+          role="alert"
+          data-herdr-file-card-error={activeRevealError.relPath}
+          className="w-full text-[11.5px] text-accent-ink"
+        >
+          {activeRevealError.message}
+        </div>
+      ) : null}
     </section>
   )
 }

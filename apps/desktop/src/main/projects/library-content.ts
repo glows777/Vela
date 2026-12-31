@@ -95,6 +95,11 @@ const OTHER_TEXT_MIME: Readonly<Record<string, string>> = {
 const OTHER_BINARY_MIME: Readonly<Record<string, string>> = {
   '.pdf': 'application/pdf',
   '.zip': 'application/zip',
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.docx':
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.pptx':
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation',
   '.gz': 'application/gzip',
   '.tar': 'application/x-tar',
   '.wasm': 'application/wasm',

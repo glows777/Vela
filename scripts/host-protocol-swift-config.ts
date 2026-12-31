@@ -384,6 +384,8 @@ export interface ClientMethodBindingSpec {
   timeoutSeconds?: string
   /** Optional exposed `timeoutSeconds` parameter with default expression. */
   timeoutParamDefault?: string
+  /** Wait briefly during transient `reconnecting` windows before failing with `disconnected`. */
+  waitForReconnect?: boolean
   /** Fixed field values passed into the `*ScopeRequest` case (not exposed as function params). */
   fixedCaseArgs?: Record<string, string>
   /** When set, constructs this generated input struct and passes it as `input: <Type>(...)`. */
@@ -501,7 +503,7 @@ export const CLIENT_METHOD_BINDINGS: Readonly<
       swiftName: 'attachTerminal',
       params: [{ name: 'streamId' }, { name: 'options', caseField: 'opts' }],
     },
-    { requestCase: 'send', swiftName: 'sendMessage' },
+    { requestCase: 'send', swiftName: 'sendMessage', waitForReconnect: true },
     {
       requestCase: 'loadEarlierTranscript',
       swiftName: 'loadEarlierTranscript',
@@ -729,6 +731,7 @@ export const CLIENT_METHOD_BINDINGS: Readonly<
           swiftType: 'String',
           defaultExpr: null,
         },
+        { name: 'includeOverview' },
       ],
     },
     {
@@ -1165,6 +1168,7 @@ export const CLIENT_METHOD_BINDINGS: Readonly<
       swiftName: 'sendProjectMessage',
       returnType: 'ProjectSendMessageResult',
       timeoutSeconds: '45',
+      waitForReconnect: true,
       params: [
         {
           name: 'slug',

@@ -276,6 +276,7 @@ export function ProjectMainPane({
     isRemote,
     messages: feed.messages,
     terminal: mainTerminal,
+    herdrTerminals: herdrSnapshot?.terminals,
     transcript: mainTranscript,
     workspaceCwd: mainTerminal?.cwd ?? project.repos[0]?.path,
     title: project.name,

@@ -8,6 +8,8 @@
  */
 
 import type {
+  LibraryLinkedFolder,
+  LibraryTreeResult,
   ProjectRecord,
   ProjectThreadTodoSummary,
 } from '../../shared/projects.ts'
@@ -408,6 +410,60 @@ export async function refreshProjectsList(): Promise<ProjectRecord[]> {
   }
 }
 
+function extractLibraryScopeFromTree(tree?: LibraryTreeResult): {
+  libraryRootPath?: string
+  linkedFolders?: LibraryLinkedFolder[]
+} {
+  if (!tree) return {}
+  const linkedFolders: LibraryLinkedFolder[] = []
+  for (const node of tree.nodes ?? []) {
+    if (
+      node.kind === 'linked_folder' &&
+      node.linkedFolderId &&
+      node.linkedHostPath &&
+      !node.broken
+    ) {
+      linkedFolders.push({
+        id: node.linkedFolderId,
+        name: node.name,
+        hostPath: node.linkedHostPath,
+        addedAt: node.updatedAt,
+      })
+    }
+  }
+  return {
+    ...(tree.rootPath ? { libraryRootPath: tree.rootPath } : {}),
+    linkedFolders,
+  }
+}
+
+export function syncProjectLibraryScope(
+  projectKey: ProjectKey,
+  tree: LibraryTreeResult,
+): void {
+  const { key } = splitProjectKey(projectKey)
+  const scope = extractLibraryScopeFromTree(tree)
+  updateProjectsStoreState((prev) => {
+    const cur = prev.detailsByKey[key]
+    if (!cur) return prev
+    return {
+      ...prev,
+      detailsByKey: {
+        ...prev.detailsByKey,
+        [key]: {
+          ...cur,
+          ...(scope.libraryRootPath !== undefined
+            ? { libraryRootPath: scope.libraryRootPath }
+            : {}),
+          ...(scope.linkedFolders !== undefined
+            ? { linkedFolders: scope.linkedFolders }
+            : {}),
+        },
+      },
+    }
+  })
+}
+
 async function loadProjectDetailInternal(
   projectKey: ProjectKey,
   force: boolean,
@@ -430,6 +486,7 @@ async function loadProjectDetailInternal(
     try {
       const info = await bridge.info({
         projectSlug,
+        includeOverview: true,
         ...(hostId ? { hostId } : {}),
       })
       if (
@@ -461,6 +518,7 @@ async function loadProjectDetailInternal(
       const actionableFailedProposals = incomingProposals.filter(
         (p) => p.status !== 'pending',
       )
+      const libraryScope = extractLibraryScopeFromTree(info.libraryTree)
       const detail: ProjectDetailState = {
         project: normalizedProject,
         instructions: info.instructions ?? '',
@@ -469,6 +527,9 @@ async function loadProjectDetailInternal(
         pendingP2PApprovals: info.pendingP2PApprovals ?? [],
         p2pGrants: info.p2pGrants ?? [],
         todosByThreadId: prevDetail?.todosByThreadId ?? {},
+        libraryRootPath:
+          libraryScope.libraryRootPath ?? prevDetail?.libraryRootPath,
+        linkedFolders: libraryScope.linkedFolders ?? prevDetail?.linkedFolders,
         loadedAt: Date.now(),
         loading: false,
         error: null,

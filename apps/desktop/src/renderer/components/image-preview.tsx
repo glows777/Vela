@@ -1,4 +1,4 @@
-import { PenLine } from 'lucide-react'
+import { ImageOff, PenLine } from 'lucide-react'
 import {
   createContext,
   isValidElement,
@@ -25,6 +25,21 @@ import {
 } from './image-viewer-content.tsx'
 
 export type { LoadImage }
+
+const SVG_EXT_RE = /\.svg(?:$|[?#])/i
+const SVG_DATA_URL_RE = /^data:image\/svg\+xml\b/i
+
+/** True when an attachment or image preview refers to an SVG (which cannot be raster-annotated). */
+export function isSvgImageRef(
+  name?: string | null,
+  mimeType?: string | null,
+  src?: string | null,
+): boolean {
+  if (mimeType?.toLowerCase().includes('image/svg+xml')) return true
+  if (name && SVG_EXT_RE.test(name.trim())) return true
+  if (src && SVG_DATA_URL_RE.test(src.trim())) return true
+  return false
+}
 
 type OpenedImage = ViewerImage & {
   trigger: HTMLButtonElement
@@ -96,7 +111,8 @@ export function ImageViewerScope({
           image={activeImage}
           openSeq={activeImage?.openSeq}
           onAnnotate={
-            activeImage
+            activeImage &&
+            !isSvgImageRef(activeImage.name, undefined, activeImage.initialSrc)
               ? (loadedSrc) => {
                   handoffToAnnotateRef.current = true
                   setImage(undefined)
@@ -189,10 +205,14 @@ export function ImageViewer({
         </DialogTrigger>
         <ImageViewerContent
           image={{ name, load }}
-          onAnnotate={(loadedSrc) => {
-            setViewerOpen(false)
-            setAnnotateSrc(loadedSrc)
-          }}
+          onAnnotate={
+            isSvgImageRef(name)
+              ? undefined
+              : (loadedSrc) => {
+                  setViewerOpen(false)
+                  setAnnotateSrc(loadedSrc)
+                }
+          }
         />
       </Dialog>
       <ImageAnnotateDialog
@@ -257,7 +277,7 @@ export function ImagePreview({
   width?: number
   height?: number
   retained?: boolean
-  initialSrc?: string
+  initialSrc?: string | null
   maxWidth?: number
   missing?: string
   /** Render as a block-level grid (`display: grid`) instead of inline-grid inside prose. */
@@ -373,35 +393,39 @@ export function ImagePreview({
               }}
             />
           </ImageViewer>
-          <button
-            type="button"
-            className={styles.annotatePill}
-            data-image-annotate="true"
-            data-annotate-label={t('chat.image.annotate')}
-            aria-label={t('chat.image.annotateAria', { name })}
-            title={t('chat.image.annotate')}
-            onClick={(event) => {
-              event.stopPropagation()
-              if (scope) {
-                scope.openAnnotate({
-                  name,
-                  load,
-                  trigger: event.currentTarget,
-                })
-              } else {
-                setLocalAnnotateOpen(true)
-              }
-            }}
-          >
-            <PenLine size={11} aria-hidden="true" />
-          </button>
-          {!scope ? (
-            <ImageAnnotateDialog
-              open={localAnnotateOpen}
-              name={name}
-              load={load}
-              onOpenChange={setLocalAnnotateOpen}
-            />
+          {!isSvgImageRef(name, undefined, preview) ? (
+            <>
+              <button
+                type="button"
+                className={styles.annotatePill}
+                data-image-annotate="true"
+                data-annotate-label={t('chat.image.annotate')}
+                aria-label={t('chat.image.annotateAria', { name })}
+                title={t('chat.image.annotate')}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  if (scope) {
+                    scope.openAnnotate({
+                      name,
+                      load,
+                      trigger: event.currentTarget,
+                    })
+                  } else {
+                    setLocalAnnotateOpen(true)
+                  }
+                }}
+              >
+                <PenLine size={11} aria-hidden="true" />
+              </button>
+              {!scope ? (
+                <ImageAnnotateDialog
+                  open={localAnnotateOpen}
+                  name={name}
+                  load={load}
+                  onOpenChange={setLocalAnnotateOpen}
+                />
+              ) : null}
+            </>
           ) : null}
         </>
       ) : !load || preview === null ? (
@@ -493,26 +517,48 @@ export function LocalMarkdownImage({
   path,
   alt,
   block = false,
+  initialPreview,
 }: {
   path: string
   alt?: string
   block?: boolean
+  initialPreview?: string | null
 }) {
   const { t } = useI18n()
   const { ctx, scopePathKey, refreshKey, previewLoad, load } =
     useAssistantImageLoaders(path)
   if (!ctx) return alt ? <span>{alt}</span> : null
   const name = alt?.trim() || basenameOfPath(path, t('chat.image.fallbackName'))
+  const fallbackNode = !block ? (
+    <span
+      data-assistant-image-fallback="true"
+      className="inline-flex max-w-full items-center gap-2 rounded-[var(--vela-radius-md)] border border-hairline bg-surface-subtle px-2.5 py-1.5 text-[12px] text-muted"
+      title={path}
+    >
+      <ImageOff
+        size={14}
+        className="flex-none text-subtle"
+        aria-hidden="true"
+      />
+      <span className="truncate font-medium text-ink">{name}</span>
+      <span className="flex-none text-[11px] text-subtle">
+        {t('chat.image.unavailable')}
+      </span>
+    </span>
+  ) : alt ? (
+    <span>{alt}</span>
+  ) : null
   return (
     <ImagePreview
       key={scopePathKey}
       name={name}
       maxWidth={360}
       block={block}
+      initialSrc={initialPreview}
       refreshKey={refreshKey}
       previewLoad={previewLoad}
       load={load}
-      fallback={alt ? <span>{alt}</span> : null}
+      fallback={fallbackNode}
       dataAttributes={{ 'data-assistant-image': 'true' }}
     />
   )

@@ -9,9 +9,33 @@ import {
   useRef,
   useState,
 } from 'react'
+import type { HerdrTranscriptSearchAnchor } from '../../shared/herdr.ts'
 import { useI18n } from '../i18n.tsx'
 import { velaMotion } from '../ui/motion.ts'
 import { useOverlayLayer } from '../ui/overlay-stack.ts'
+import {
+  evaluateFindAutoPage,
+  FIND_AUTO_PAGE_MAX_PAGES,
+  FIND_AUTO_PAGE_MAX_STALLS,
+  FIND_AUTO_PAGE_TIMEOUT_MS,
+  FIND_MAX_MATCHES,
+  type FindMatchAnchor,
+  findTextMatches,
+  hasUsableFindAnchor,
+  isNearBottomForFind,
+  parseMergedReadingIds,
+  resolveAnchoredFindMatchIndex,
+  resolveInitialFindIndex,
+  resolvePreservedFindIndex,
+} from './session-find-anchor.ts'
+
+export {
+  type FindMatchAnchor,
+  findTextMatches,
+  isNearBottomForFind,
+  resolveInitialFindIndex,
+  resolvePreservedFindIndex,
+}
 
 const styles = {
   findBar:
@@ -26,112 +50,6 @@ const styles = {
 
 const HIGHLIGHT_ALL = 'vela-find'
 const HIGHLIGHT_CURRENT = 'vela-find-current'
-const MAX_MATCHES = 2000
-const FIND_BOTTOM_THRESHOLD_PX = 160
-
-type TextMatchSpan = { start: number; end: number }
-
-export type FindMatchAnchor = {
-  readingId: string | null
-  occurrenceInReading: number
-}
-
-/** True when the scroll viewport is positioned near the bottom of the transcript. */
-export function isNearBottomForFind(
-  scrollTop: number,
-  clientHeight: number,
-  scrollHeight: number,
-  thresholdPx = FIND_BOTTOM_THRESHOLD_PX,
-): boolean {
-  if (scrollHeight <= clientHeight) return true
-  return scrollHeight - clientHeight - scrollTop <= thresholdPx
-}
-
-/** Picks the starting match index: bottom-most (`total - 1`) when near bottom, else top (`0`). */
-export function resolveInitialFindIndex(
-  total: number,
-  nearBottom: boolean,
-): number {
-  if (total <= 0) return 0
-  return nearBottom ? total - 1 : 0
-}
-
-/** Resolves the preserved active index across streaming/DOM updates using its `(readingId, occurrence)` anchor. */
-export function resolvePreservedFindIndex(
-  anchors: readonly FindMatchAnchor[],
-  previousAnchor: FindMatchAnchor | null,
-  fallbackIndex: number,
-): number {
-  if (anchors.length === 0) return 0
-  if (previousAnchor && previousAnchor.readingId !== null) {
-    const matched = anchors.findIndex(
-      (anchor) =>
-        anchor.readingId === previousAnchor.readingId &&
-        anchor.occurrenceInReading === previousAnchor.occurrenceInReading,
-    )
-    if (matched >= 0) return matched
-  }
-  return Math.max(0, Math.min(fallbackIndex, anchors.length - 1))
-}
-
-function foldForFind(text: string): {
-  folded: string
-  starts: number[]
-  ends: number[]
-} {
-  let folded = ''
-  const starts: number[] = []
-  const ends: number[] = []
-  let sourceOffset = 0
-  let prevPlainI = false
-  for (const codePoint of text) {
-    const nextOffset = sourceOffset + codePoint.length
-    if (prevPlainI && codePoint === '\u0307') {
-      ends[ends.length - 1] = nextOffset
-      prevPlainI = false
-      sourceOffset = nextOffset
-      continue
-    }
-    prevPlainI = codePoint === 'i' || codePoint === 'I'
-    // İ (U+0130) lowercases to i + U+0307 in JS; fold it to plain i so lowercase queries match it.
-    const piece = codePoint === '\u0130' ? 'i' : codePoint.toLowerCase()
-    for (let i = 0; i < piece.length; i++) {
-      starts.push(sourceOffset)
-      ends.push(nextOffset)
-    }
-    folded += piece
-    sourceOffset = nextOffset
-  }
-  return { folded, starts, ends }
-}
-
-/**
- * Returns every non-overlapping case-insensitive match of `needle` inside `haystack`
- * as original UTF-16 spans. Case folding can change string length (for example İ
- * U+0130 and i/I + U+0307 fold to plain i), so folded match indices map back to the
- * source code point boundaries.
- */
-export function findTextMatches(
-  haystack: string,
-  needle: string,
-): TextMatchSpan[] {
-  if (!needle) return []
-  const { folded: lower, starts, ends } = foldForFind(haystack)
-  const target = foldForFind(needle).folded
-  const spans: TextMatchSpan[] = []
-  let from = 0
-  while (from <= lower.length - target.length) {
-    const at = lower.indexOf(target, from)
-    if (at < 0) break
-    spans.push({
-      start: starts[at]!,
-      end: ends[at + target.length - 1]!,
-    })
-    from = at + target.length
-    if (spans.length >= MAX_MATCHES) break
-  }
-  return spans
-}
 
 const SCROLL_BOX_SELECTOR =
   'section[aria-label="Session messages"], [data-conversation-scroll="true"]'
@@ -176,15 +94,43 @@ function collectRanges(
       return node.nodeValue ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP
     },
   })
+  const hostTextCache = new WeakMap<HTMLElement, string>()
+  const hostMergedCache = new WeakMap<
+    HTMLElement,
+    readonly string[] | undefined
+  >()
   let current = walker.nextNode()
-  while (current && ranges.length < MAX_MATCHES) {
+  while (current && ranges.length < FIND_MAX_MATCHES) {
     const text = current.nodeValue ?? ''
+    const parentEl =
+      current instanceof Element ? current : current.parentElement
     const host =
-      (current instanceof Element
-        ? current
-        : current.parentElement
-      )?.closest<HTMLElement>('[data-reading-id]') ?? null
+      parentEl?.closest<HTMLElement>('[data-reading-id],[data-reading-ids]') ??
+      null
     const readingId = host?.getAttribute('data-reading-id') ?? null
+    let mergedReadingIds: readonly string[] | undefined
+    let hostText: string | null = null
+    if (host) {
+      if (hostMergedCache.has(host)) {
+        mergedReadingIds = hostMergedCache.get(host)
+      } else {
+        mergedReadingIds = parseMergedReadingIds(
+          host.getAttribute('data-reading-ids') ??
+            host
+              .closest<HTMLElement>('[data-reading-ids]')
+              ?.getAttribute('data-reading-ids'),
+        )
+        hostMergedCache.set(host, mergedReadingIds)
+      }
+      if (hostTextCache.has(host)) {
+        hostText = hostTextCache.get(host) ?? null
+      } else {
+        hostText = host.textContent ?? ''
+        hostTextCache.set(host, hostText)
+      }
+    } else if (parentEl) {
+      hostText = parentEl.textContent ?? null
+    }
     for (const { start, end } of findTextMatches(text, query)) {
       const range = document.createRange()
       range.setStart(current, start)
@@ -192,8 +138,13 @@ function collectRanges(
       ranges.push(range)
       const count = readingId !== null ? (readingCounts.get(readingId) ?? 0) : 0
       if (readingId !== null) readingCounts.set(readingId, count + 1)
-      anchors.push({ readingId, occurrenceInReading: count })
-      if (ranges.length >= MAX_MATCHES) break
+      anchors.push({
+        readingId,
+        occurrenceInReading: count,
+        ...(mergedReadingIds ? { mergedReadingIds } : {}),
+        ...(hostText !== null ? { hostText } : {}),
+      })
+      if (ranges.length >= FIND_MAX_MATCHES) break
     }
     current = walker.nextNode()
   }
@@ -231,9 +182,15 @@ export function SessionFindBar({
   contentVersion,
   focusSeq,
   initialQuery,
+  initialAnchor,
   initialQuerySeq = 0,
   preferLatest = false,
+  loadingInitial = false,
   hasEarlier = false,
+  loadingEarlier = false,
+  onLoadEarlier,
+  autoPageTimeoutMs = FIND_AUTO_PAGE_TIMEOUT_MS,
+  autoPageMaxPages = FIND_AUTO_PAGE_MAX_PAGES,
   onClose,
 }: {
   open?: boolean
@@ -241,9 +198,15 @@ export function SessionFindBar({
   contentVersion: string | number
   focusSeq: number
   initialQuery?: string
+  initialAnchor?: HerdrTranscriptSearchAnchor
   initialQuerySeq?: number
   preferLatest?: boolean
+  loadingInitial?: boolean
   hasEarlier?: boolean
+  loadingEarlier?: boolean
+  onLoadEarlier?: () => Promise<void> | void
+  autoPageTimeoutMs?: number
+  autoPageMaxPages?: number
   onClose: () => void
 }) {
   const { t } = useI18n()
@@ -252,10 +215,15 @@ export function SessionFindBar({
   const [query, setQuery] = useState(initialQuery ?? '')
   const [matchCount, setMatchCount] = useState(0)
   const [activeIndex, setActiveIndex] = useState(0)
+  const [searchingEarlier, setSearchingEarlier] = useState(false)
+  const [autoPageTick, setAutoPageTick] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
   const rangesRef = useRef<Range[]>([])
   const anchorsRef = useRef<FindMatchAnchor[]>([])
   const activeAnchorRef = useRef<FindMatchAnchor | null>(null)
+  const targetAnchorRef = useRef<HerdrTranscriptSearchAnchor | undefined>(
+    initialQuery?.trim() ? initialAnchor : undefined,
+  )
   const activeIndexRef = useRef(0)
   const lastTermRef = useRef('')
   const pendingScrollRef = useRef(Boolean(initialQuery?.trim()))
@@ -263,7 +231,28 @@ export function SessionFindBar({
   const startedNearBottomRef = useRef(false)
   const wasOpenRef = useRef(false)
   const openRef = useRef(open)
+  const autoPageRef = useRef({
+    active: Boolean(initialQuery?.trim() && (onLoadEarlier || loadingInitial)),
+    startedAt: Date.now(),
+    pagesLoaded: 0,
+    stalls: 0,
+    inFlight: false,
+    pendingCompletion: false,
+    versionAtRequest: contentVersion,
+  })
+  const autoPageTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const term = query.trim()
+
+  const cancelAutoPaging = useCallback(() => {
+    autoPageRef.current.active = false
+    autoPageRef.current.inFlight = false
+    autoPageRef.current.pendingCompletion = false
+    if (autoPageTimerRef.current !== null) {
+      clearTimeout(autoPageTimerRef.current)
+      autoPageTimerRef.current = null
+    }
+    setSearchingEarlier(false)
+  }, [])
 
   useLayoutEffect(() => {
     openRef.current = open
@@ -275,9 +264,33 @@ export function SessionFindBar({
     if (initialQuery !== undefined) {
       setQuery(initialQuery)
       setActiveIndex(0)
-      pendingScrollRef.current = Boolean(initialQuery.trim())
+      const trimmed = initialQuery.trim()
+      pendingScrollRef.current = Boolean(trimmed)
+      targetAnchorRef.current = trimmed ? initialAnchor : undefined
+      if (trimmed && (onLoadEarlier || loadingInitial)) {
+        autoPageRef.current = {
+          active: true,
+          startedAt: Date.now(),
+          pagesLoaded: 0,
+          stalls: 0,
+          inFlight: false,
+          pendingCompletion: false,
+          versionAtRequest: contentVersion,
+        }
+        setAutoPageTick((n) => n + 1)
+      } else {
+        cancelAutoPaging()
+      }
     }
-  }, [initialQuery, initialQuerySeq])
+  }, [
+    initialQuery,
+    initialAnchor,
+    initialQuerySeq,
+    loadingInitial,
+    onLoadEarlier,
+    contentVersion,
+    cancelAutoPaging,
+  ])
 
   const applyActive = useCallback(
     (ranges: Range[], index: number, scroll: boolean) => {
@@ -366,13 +379,34 @@ export function SessionFindBar({
       lastTermRef.current = currentTerm
       if (termChanged) pendingScrollRef.current = true
       const shouldInitialScroll = termChanged || pendingScrollRef.current
+      const targetAnchor = targetAnchorRef.current
+      const hasAnchor = hasUsableFindAnchor(targetAnchor)
+      const anchoredIndex =
+        shouldInitialScroll && hasAnchor
+          ? resolveAnchoredFindMatchIndex(anchors, targetAnchor)
+          : -1
+      const autoPagePending =
+        autoPageRef.current.active &&
+        (loadingInitial || (hasEarlier && Boolean(onLoadEarlier))) &&
+        (hasAnchor ? anchoredIndex < 0 : ranges.length === 0)
+      if (shouldInitialScroll && anchoredIndex >= 0) {
+        targetAnchorRef.current = undefined
+        cancelAutoPaging()
+      } else if (shouldInitialScroll && !hasAnchor && ranges.length > 0) {
+        cancelAutoPaging()
+      }
       const shouldScroll =
-        ranges.length > 0 && allowScrollOnTermChange && shouldInitialScroll
+        !autoPagePending &&
+        ranges.length > 0 &&
+        allowScrollOnTermChange &&
+        shouldInitialScroll
       const next = shouldInitialScroll
-        ? resolveInitialFindIndex(
-            ranges.length,
-            preferLatest || startedNearBottomRef.current,
-          )
+        ? anchoredIndex >= 0
+          ? anchoredIndex
+          : resolveInitialFindIndex(
+              ranges.length,
+              preferLatest || startedNearBottomRef.current,
+            )
         : resolvePreservedFindIndex(
             anchors,
             activeAnchorRef.current,
@@ -382,8 +416,17 @@ export function SessionFindBar({
       activeIndexRef.current = next
       setActiveIndex(next)
       applyActive(ranges, next, shouldScroll)
+      return { matchCount: ranges.length, anchoredIndex, hasAnchor }
     },
-    [applyActive, containerRef, preferLatest],
+    [
+      applyActive,
+      cancelAutoPaging,
+      containerRef,
+      hasEarlier,
+      loadingInitial,
+      onLoadEarlier,
+      preferLatest,
+    ],
   )
 
   useEffect(() => {
@@ -407,7 +450,10 @@ export function SessionFindBar({
 
   useEffect(() => {
     void contentVersion
+    void autoPageTick
     if (!open) {
+      cancelAutoPaging()
+      targetAnchorRef.current = undefined
       clearHighlights(findScrollBox(containerRef.current))
       rangesRef.current = []
       anchorsRef.current = []
@@ -420,8 +466,88 @@ export function SessionFindBar({
       setQuery('')
       return
     }
-    syncMatches(term, true)
-  }, [containerRef, contentVersion, open, syncMatches, term])
+    const synced = syncMatches(term, true)
+    const pager = autoPageRef.current
+    if (!pager.active || !term) return
+    if (pager.pendingCompletion && !pager.inFlight && !loadingEarlier) {
+      pager.pendingCompletion = false
+      if (contentVersion === pager.versionAtRequest) {
+        pager.stalls += 1
+      } else {
+        pager.stalls = 0
+      }
+    }
+    const elapsedMs = Date.now() - pager.startedAt
+    const decision = evaluateFindAutoPage({
+      active: pager.active,
+      open,
+      loadingInitial,
+      hasEarlier,
+      loadingEarlier: loadingEarlier || pager.inFlight,
+      hasLoadEarlier: Boolean(onLoadEarlier),
+      matchCount: synced?.matchCount ?? 0,
+      anchoredIndex: synced?.anchoredIndex ?? -1,
+      hasAnchor:
+        synced?.hasAnchor ?? hasUsableFindAnchor(targetAnchorRef.current),
+      pagesLoaded: pager.pagesLoaded,
+      stalls: pager.stalls,
+      elapsedMs,
+      maxPages: autoPageMaxPages,
+      maxStalls: FIND_AUTO_PAGE_MAX_STALLS,
+      timeoutMs: autoPageTimeoutMs,
+    })
+    if (decision === 'found') {
+      cancelAutoPaging()
+      return
+    }
+    if (decision === 'stop') {
+      cancelAutoPaging()
+      targetAnchorRef.current = undefined
+      if ((synced?.matchCount ?? 0) > 0 && pendingScrollRef.current) {
+        syncMatches(term, true)
+      }
+      return
+    }
+    setSearchingEarlier(true)
+    if (autoPageTimerRef.current === null) {
+      const remainingMs = Math.max(1, autoPageTimeoutMs - elapsedMs)
+      autoPageTimerRef.current = setTimeout(() => {
+        autoPageTimerRef.current = null
+        if (!autoPageRef.current.active) return
+        cancelAutoPaging()
+        targetAnchorRef.current = undefined
+        if (openRef.current && lastTermRef.current) {
+          syncMatches(lastTermRef.current, true)
+        }
+      }, remainingMs)
+    }
+    if (decision !== 'load' || !onLoadEarlier) return
+    pager.inFlight = true
+    pager.pendingCompletion = true
+    pager.pagesLoaded += 1
+    pager.versionAtRequest = contentVersion
+    void Promise.resolve(onLoadEarlier())
+      .catch(() => {})
+      .finally(() => {
+        if (!autoPageRef.current.active) return
+        autoPageRef.current.inFlight = false
+        setAutoPageTick((n) => n + 1)
+      })
+  }, [
+    autoPageMaxPages,
+    autoPageTick,
+    autoPageTimeoutMs,
+    cancelAutoPaging,
+    containerRef,
+    contentVersion,
+    hasEarlier,
+    loadingEarlier,
+    loadingInitial,
+    onLoadEarlier,
+    open,
+    syncMatches,
+    term,
+  ])
 
   // Preserve CSS Custom Highlight API ranges and active match anchor across live streaming DOM updates.
   useEffect(() => {
@@ -481,11 +607,14 @@ export function SessionFindBar({
   useEffect(() => {
     const root = containerRef.current
     return () => {
+      cancelAutoPaging()
       clearHighlights(findScrollBox(root))
     }
-  }, [containerRef])
+  }, [cancelAutoPaging, containerRef])
 
   const step = (delta: -1 | 1) => {
+    cancelAutoPaging()
+    targetAnchorRef.current = undefined
     const ranges = rangesRef.current
     if (ranges.length === 0) return
     const next =
@@ -537,7 +666,7 @@ export function SessionFindBar({
                 }
           }
           style={
-            hasEarlier
+            hasEarlier || searchingEarlier
               ? { flexWrap: 'wrap', rowGap: 2, paddingBottom: 6 }
               : undefined
           }
@@ -550,6 +679,8 @@ export function SessionFindBar({
             placeholder={t('chat.find.placeholder')}
             value={query}
             onChange={(event) => {
+              cancelAutoPaging()
+              targetAnchorRef.current = undefined
               setActiveIndex(0)
               setQuery(event.target.value)
             }}
@@ -600,12 +731,17 @@ export function SessionFindBar({
           >
             <X size={14} aria-hidden="true" />
           </button>
-          {hasEarlier ? (
+          {hasEarlier || searchingEarlier ? (
             <span
               className={styles.findCount}
               style={{ flexBasis: '100%', paddingInline: 0 }}
+              data-find-searching-earlier={
+                searchingEarlier ? 'true' : undefined
+              }
             >
-              {t('chat.find.loadedOnly')}
+              {searchingEarlier
+                ? t('chat.find.searchingEarlier')
+                : t('chat.find.loadedOnly')}
             </span>
           ) : null}
         </motion.search>

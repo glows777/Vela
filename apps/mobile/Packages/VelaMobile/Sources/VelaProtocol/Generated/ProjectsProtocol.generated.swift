@@ -3844,8 +3844,8 @@ public extension BridgeRPCClientHost {
         try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.listProjects(includeArchived: includeArchived), as: [ProjectRecord].self)
     }
 
-    func projectInfo(slug: String) async throws -> ProjectInfoResult {
-        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.info(projectSlug: slug), as: ProjectInfoResult.self)
+    func projectInfo(slug: String, includeOverview: Bool? = nil) async throws -> ProjectInfoResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.info(projectSlug: slug, includeOverview: includeOverview), as: ProjectInfoResult.self)
     }
 
     func createProject(
@@ -4054,7 +4054,7 @@ public extension BridgeRPCClientHost {
         attachedOutputs: [ProjectAttachedOutput]? = nil,
         attachments: [HerdrQueueAttachmentInput]? = nil
     ) async throws -> ProjectSendMessageResult {
-        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.sendMessage(projectSlug: slug, target: target, content: content, quoteMessageId: quoteMessageId, attachedOutputs: attachedOutputs, attachments: attachments), as: ProjectSendMessageResult.self, timeoutSeconds: 45)
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.sendMessage(projectSlug: slug, target: target, content: content, quoteMessageId: quoteMessageId, attachedOutputs: attachedOutputs, attachments: attachments), as: ProjectSendMessageResult.self, timeoutSeconds: 45, waitForReconnect: true)
     }
 
     func listProjectSubscriptions(slug: String, threadId: String? = nil) async throws -> ProjectSubscriptionsListResult {

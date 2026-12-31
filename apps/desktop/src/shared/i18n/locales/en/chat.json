@@ -104,6 +104,7 @@
   "chat.find.placeholder": "Find in session…",
   "chat.find.prevAria": "Previous match",
   "chat.find.prevTitle": "Previous match (Shift+Enter)",
+  "chat.find.searchingEarlier": "Searching earlier messages…",
   "chat.image.annotate": "Annotate",
   "chat.image.annotateAria": "Annotate {name}",
   "chat.image.externalDefault": "External image",

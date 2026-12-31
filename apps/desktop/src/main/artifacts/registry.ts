@@ -14,6 +14,7 @@ import {
   type ArtifactSessionHandle,
   type ArtifactSource,
   type ArtifactUpdateInput,
+  assertInlineBinaryPayloadHeader,
   detectPreviewableKind,
   getArtifactMimeType,
   getInlineLanguageMeta,
@@ -410,6 +411,7 @@ export function createArtifactRegistry(
         }
         const kind = resolveInlineBinaryArtifactKind(entryPath, mime)
         const bytes = decodeInlineBinaryBase64(input.dataBase64)
+        assertInlineBinaryPayloadHeader(kind, mime, bytes, entryPath)
         if (bytes.byteLength > maxTotalInlineBytes) {
           throw new RangeError(
             `Artifact payload (${bytes.byteLength} bytes) exceeds registry inline budget`,

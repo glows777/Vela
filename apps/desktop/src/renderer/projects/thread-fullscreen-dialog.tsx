@@ -252,6 +252,8 @@ export function ThreadFullscreenDialog({
     isRemote,
     messages: threadMessages.feed.messages,
     terminal: activeTerminal,
+    herdrTerminals: herdrSnapshot?.terminals,
+    worktreePath: activeThread?.worktreePath,
     transcript: fullscreenTranscript,
     workspaceCwd:
       activeTerminal?.cwd ?? activeThread?.worktreePath ?? activeThread?.cwd,

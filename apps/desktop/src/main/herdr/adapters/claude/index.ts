@@ -8,6 +8,7 @@ import path, { join } from 'node:path'
 import type { HerdrSlashCommand } from '../../../../shared/herdr.ts'
 import { parseClaudeTranscript } from '../../parsers/claude.ts'
 import {
+  allowedRootPath,
   allowedRootRelative,
   encodeClaudeCwd,
   isValidPid,
@@ -98,17 +99,27 @@ async function resolveClaudePid(
     }
   }
   const rel = `.claude/sessions/${pid}.json`
+  const localMetaPath = io.claudeConfigDir
+    ? join(io.claudeConfigDir, 'sessions', `${pid}.json`)
+    : join(io.homeDir, rel)
   const text = io.isLocal(on)
-    ? await io
-        .readLocalFile(join(io.homeDir, rel), MAX_META_BYTES)
-        .catch(() => null)
+    ? await io.readLocalFile(localMetaPath, MAX_META_BYTES).catch(() => null)
     : await io
         .readLines({ on, path: rel, offset: 1, limit: 200 })
         .then((res) => (res.last >= res.first ? res.text : null))
         .catch(() => null)
   const rec = parseClaudePidSessionJson(text, pid, { allowWindowsAbs: true })
   if (!rec) return null
-  const target = `${allowedRootRelative('claude')}/${encodeClaudeCwd(rec.cwd)}/${rec.sessionId}.jsonl`
+  const target =
+    io.isLocal(on) && io.claudeConfigDir
+      ? join(
+          allowedRootPath('claude', io.homeDir, undefined, undefined, {
+            claudeConfigDir: io.claudeConfigDir,
+          }),
+          encodeClaudeCwd(rec.cwd),
+          `${rec.sessionId}.jsonl`,
+        )
+      : `${allowedRootRelative('claude')}/${encodeClaudeCwd(rec.cwd)}/${rec.sessionId}.jsonl`
   const abs = validateTranscriptPath('claude', target, on, io)
   return abs
     ? makeFileBinding('claude', rec.sessionId, abs, 'pid', on, io)
@@ -158,7 +169,16 @@ export const claudeAdapter: HerdrEngineAdapter = {
     if (!isValidSessionId(sessionId)) return null
     const encodedCwd = encodeClaudeCwd(cwd)
     const fileName = `${sessionId}.jsonl`
-    const rel = `${allowedRootRelative('claude')}/${encodedCwd}/${fileName}`
+    const rel =
+      io.isLocal(on) && io.claudeConfigDir
+        ? join(
+            allowedRootPath('claude', io.homeDir, undefined, undefined, {
+              claudeConfigDir: io.claudeConfigDir,
+            }),
+            encodedCwd,
+            fileName,
+          )
+        : `${allowedRootRelative('claude')}/${encodedCwd}/${fileName}`
     const abs = validateTranscriptPath('claude', rel, on, io)
     if (io.isLocal(on)) {
       if (abs) {

@@ -314,6 +314,8 @@ export function ThreadDrilldown({
     isRemote,
     messages: threadMessages.feed.messages,
     terminal,
+    herdrTerminals: herdrSnapshot?.terminals,
+    worktreePath: thread.worktreePath,
     transcript: liveTranscript.state,
     workspaceCwd: effectiveTerminal.cwd,
     title: thread.title,

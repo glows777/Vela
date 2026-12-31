@@ -32,6 +32,7 @@ public final class ProjectsSessionModel {
     public var activeProjectError: String?
 
     public private(set) var libraryBySlug: [String: ProjectLibraryTreeResult] = [:]
+    private var unfilteredLibraryScopeBySlug: [String: ProjectLibraryTreeResult] = [:]
     public private(set) var isLoadingLibrary = false
     public var libraryError: String?
 
@@ -77,6 +78,7 @@ public final class ProjectsSessionModel {
         isLoadingActiveProject = false
         activeProjectError = nil
         libraryBySlug = [:]
+        unfilteredLibraryScopeBySlug = [:]
         isLoadingLibrary = false
         libraryError = nil
         memoryBySlug = [:]
@@ -130,6 +132,10 @@ public final class ProjectsSessionModel {
 
     public func info(for slug: String) -> ProjectInfoResult? {
         liveState.infoBySlug[slug]
+    }
+
+    public func libraryTree(for slug: String) -> ProjectLibraryTreeResult? {
+        unfilteredLibraryScopeBySlug[slug] ?? liveState.infoBySlug[slug]?.libraryTree
     }
 
     public func threads(for slug: String) -> [ProjectThreadRef] {
@@ -243,6 +249,7 @@ public final class ProjectsSessionModel {
             }
         case .projectDeleted(let slug):
             libraryBySlug.removeValue(forKey: slug)
+            unfilteredLibraryScopeBySlug.removeValue(forKey: slug)
             memoryBySlug.removeValue(forKey: slug)
             summaryRefreshErrorsBySlug.removeValue(forKey: slug)
             globalPendingP2PApprovals.removeAll { $0.fromProjectSlug == slug || $0.toProjectSlug == slug }
@@ -365,7 +372,7 @@ public final class ProjectsSessionModel {
         isLoadingActiveProject = true
         defer { isLoadingActiveProject = false }
         do {
-            let info = try await session.projectInfo(slug: slug)
+            let info = try await session.projectInfo(slug: slug, includeOverview: true)
             liveState.setInfo(info)
             summaryRefreshErrorsBySlug.removeValue(forKey: slug)
             activeProjectError = nil
@@ -664,6 +671,9 @@ public final class ProjectsSessionModel {
                 sortDir: sortDir
             )
             libraryBySlug[slug] = tree
+            if type == .all {
+                unfilteredLibraryScopeBySlug[slug] = tree
+            }
             libraryError = nil
         } catch is CancellationError {
             return

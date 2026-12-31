@@ -102,6 +102,7 @@
   "chat.find.placeholder": "在会话中查找…",
   "chat.find.prevAria": "上一个匹配",
   "chat.find.prevTitle": "上一个匹配（Shift+Enter）",
+  "chat.find.searchingEarlier": "正在查找更早的消息…",
   "chat.image.annotate": "标注",
   "chat.image.annotateAria": "标注 {name}",
   "chat.image.externalDefault": "外部图片",

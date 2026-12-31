@@ -368,7 +368,7 @@ async function runSingleToolCall(
           details,
           durationMs,
           discoveredTools:
-            name === 'tool_search' && !isError
+            name === 'tool_search' && !isError && !signal?.aborted
               ? registry.discoveredTools
               : undefined,
           store,

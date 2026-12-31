@@ -17,6 +17,7 @@ import type { RemoteCheckpointExecFn } from './checkpoints-remote.ts'
 import { deliverTerminalPrompt } from './commands.ts'
 import { detectTerminalEngine } from './parsers/normalize.ts'
 import type { SessionBinding } from './parsers/types.ts'
+import { classifyTerminalScreen } from './screen-state/index.ts'
 import type { HerdrPromptDeliveryClient } from './submit-guard.ts'
 import { toBindingTerminal } from './transcript-watch.ts'
 
@@ -53,19 +54,54 @@ export type HerdrRewindResendHost = {
   resendReadyTimeoutMs: number
 }
 
+async function safeReadRewindScreen(
+  host: HerdrRewindResendHost,
+  address: string,
+): Promise<string | null> {
+  if (!host.client.readScreen) return null
+  try {
+    return (await host.client.readScreen(address)).text
+  } catch {
+    return null
+  }
+}
+
+function isSettledForRewindResend(kind: string): boolean {
+  return (
+    kind === 'ready_for_input' ||
+    kind === 'shell_idle' ||
+    kind === 'dismissible_overlay'
+  )
+}
+
 async function stopWorkingTerminal(
   host: HerdrRewindResendHost,
   address: string,
-): Promise<void> {
+  engine: string,
+): Promise<boolean> {
   await host.client.interrupt(address).catch(() => {})
   const deadline = Date.now() + host.stopWaitTimeoutMs
-  while (Date.now() < deadline) {
+  while (true) {
     const current = host.client
       .getSnapshot()
       .terminals.find((item) => item.address === address)
-    if (current?.state !== 'live' || current.status?.state !== 'working') {
-      return
+    const snapshotIdle =
+      current?.state !== 'live' || current.status?.state !== 'working'
+    if (snapshotIdle) {
+      if (current?.state !== 'live' || !host.client.readScreen) return true
+      const screen = await safeReadRewindScreen(host, address)
+      if (screen !== null) {
+        const state = classifyTerminalScreen({
+          screen,
+          engine,
+          terminal: current,
+        })
+        if (state.kind !== 'working' && state.kind !== 'booting') return true
+      } else {
+        return true
+      }
     }
+    if (Date.now() >= deadline) return false
     await host.sleep(STOP_POLL_MS)
   }
 }
@@ -83,14 +119,63 @@ async function uploadAttachments(
   return paths
 }
 
+async function waitForSettledScreenBeforeResend(
+  host: HerdrRewindResendHost,
+  address: string,
+  engine: string,
+): Promise<void> {
+  if (!host.client.readScreen) {
+    if (host.resendInitialSettleMs > 0) {
+      await host.sleep(host.resendInitialSettleMs)
+    }
+    return
+  }
+  const deadline = Date.now() + host.resendReadyTimeoutMs
+  let lastKind = 'unknown'
+  while (true) {
+    const current = host.client
+      .getSnapshot()
+      .terminals.find((item) => item.address === address)
+    if (current && current.state !== 'live') {
+      throw new Error(
+        `Rewound terminal "${address}" exited before prompt could be resent.`,
+      )
+    }
+    const screen = await safeReadRewindScreen(host, address)
+    if (screen !== null) {
+      const state = classifyTerminalScreen({
+        screen,
+        engine,
+        terminal: current,
+      })
+      lastKind = state.kind
+      const statusSettled =
+        current?.status?.state === 'idle' || current?.status?.state === 'done'
+      if (
+        isSettledForRewindResend(state.kind) ||
+        (statusSettled &&
+          state.kind !== 'working' &&
+          state.kind !== 'modal_blocking')
+      ) {
+        return
+      }
+    }
+    if (Date.now() >= deadline) {
+      throw new Error(
+        `Timed out waiting for rewound ${engine} terminal to settle before resending (last screen state: ${lastKind}).`,
+      )
+    }
+    await host.sleep(STOP_POLL_MS)
+  }
+}
+
 async function deliverWhenReady(
   host: HerdrRewindResendHost,
   address: string,
+  engine: string,
   payload: string,
 ): Promise<void> {
-  if (host.resendInitialSettleMs > 0) {
-    await host.sleep(host.resendInitialSettleMs)
-  }
+  await waitForSettledScreenBeforeResend(host, address, engine)
   const deadline = Date.now() + host.resendReadyTimeoutMs
   let lastError: unknown = null
   while (true) {
@@ -177,7 +262,15 @@ export async function runHerdrRewindForResend(
     terminal.state === 'live' &&
     terminal.status?.state === 'working'
   ) {
-    await stopWorkingTerminal(host, terminal.address)
+    const stopped = await stopWorkingTerminal(host, terminal.address, engine)
+    if (!stopped) {
+      return {
+        ok: false,
+        code: 'agent_busy',
+        rewound: false,
+        message: t('main.herdr.rewind.agentBusy', { agent: engine }),
+      }
+    }
   }
 
   const rewound = await host.executeConversationRewind(
@@ -228,7 +321,7 @@ export async function runHerdrRewindForResend(
           : uploadedPaths.join('\n')
         : textToSend
 
-    await deliverWhenReady(host, targetTerminal.address, wirePayload)
+    await deliverWhenReady(host, targetTerminal.address, engine, wirePayload)
     host.notifySent?.(targetTerminal.address)
     return {
       ok: true,

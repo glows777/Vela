@@ -19,8 +19,38 @@ export type MermaidRenderOutput = {
 
 const MAX_SVG_CACHE = 64
 const svgCache = new Map<string, MermaidRenderOutput>()
+const inFlightRenders = new Map<string, Promise<MermaidRenderOutput>>()
+let renderQueue: Promise<unknown> = Promise.resolve()
 let mermaidInstancePromise: Promise<Mermaid> | null = null
 let renderCounter = 0
+
+export type MermaidRenderImpl = (
+  id: string,
+  source: string,
+  config: {
+    availableWidth?: number
+    config: {
+      startOnLoad: false
+      securityLevel: 'strict'
+      theme: 'base'
+      themeVariables: ReturnType<typeof buildMermaidThemeVariables>
+    }
+  },
+) => Promise<{
+  svg: string
+  diagramType: string
+  width?: number
+  height?: number
+}>
+
+function enqueueSerialRender<T>(task: () => Promise<T>): Promise<T> {
+  const next = renderQueue.then(task, task)
+  renderQueue = next.then(
+    () => undefined,
+    () => undefined,
+  )
+  return next
+}
 
 async function getMermaidInstance(): Promise<Mermaid> {
   if (!mermaidInstancePromise) {
@@ -189,7 +219,7 @@ function cachePut(key: string, value: MermaidRenderOutput): void {
 export async function renderMermaidSvg(
   source: string,
   theme: VelaThemeSnapshot,
-  options: { availableWidth?: number } = {},
+  options: { availableWidth?: number; renderImpl?: MermaidRenderImpl } = {},
 ): Promise<MermaidRenderOutput> {
   const trimmed = source.trim()
   if (!trimmed) {
@@ -203,31 +233,48 @@ export async function renderMermaidSvg(
     return cached
   }
 
-  const mermaid = await getMermaidInstance()
-  const id = `vela-mmd-${++renderCounter}`
-  const result = await mermaid.render(id, trimmed, {
-    ...(options.availableWidth
-      ? { availableWidth: options.availableWidth }
-      : {}),
-    config: {
-      startOnLoad: false,
-      securityLevel: 'strict',
-      theme: 'base',
-      themeVariables: buildMermaidThemeVariables(theme),
-    },
+  const existing = inFlightRenders.get(cacheKey)
+  if (existing) return existing
+
+  const pending = enqueueSerialRender(async () => {
+    const again = svgCache.get(cacheKey)
+    if (again) return again
+    const id = `vela-mmd-${++renderCounter}`
+    const renderOpts = {
+      ...(options.availableWidth
+        ? { availableWidth: options.availableWidth }
+        : {}),
+      config: {
+        startOnLoad: false as const,
+        securityLevel: 'strict' as const,
+        theme: 'base' as const,
+        themeVariables: buildMermaidThemeVariables(theme),
+      },
+    }
+    const result = options.renderImpl
+      ? await options.renderImpl(id, trimmed, renderOpts)
+      : await (await getMermaidInstance()).render(id, trimmed, renderOpts)
+
+    const output: MermaidRenderOutput = {
+      svg: sanitizeMermaidSvg(result.svg),
+      diagramType: result.diagramType,
+      width: result.width,
+      height: result.height,
+    }
+    cachePut(cacheKey, output)
+    return output
+  }).finally(() => {
+    if (inFlightRenders.get(cacheKey) === pending) {
+      inFlightRenders.delete(cacheKey)
+    }
   })
 
-  const output: MermaidRenderOutput = {
-    svg: sanitizeMermaidSvg(result.svg),
-    diagramType: result.diagramType,
-    width: result.width,
-    height: result.height,
-  }
-  cachePut(cacheKey, output)
-  return output
+  inFlightRenders.set(cacheKey, pending)
+  return pending
 }
 
 /** Clears cached SVGs (used by tests to verify fresh theme renders). */
 export function clearMermaidSvgCache(): void {
   svgCache.clear()
+  inFlightRenders.clear()
 }

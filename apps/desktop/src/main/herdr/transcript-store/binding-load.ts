@@ -42,6 +42,7 @@ import {
   type HerdrSlashEchoTracker,
 } from '../slash-echo.ts'
 import type { VelaMessagesFetcher } from '../vela-remote.ts'
+import { withTerminalTranscriptIO } from './io.ts'
 import {
   buildResolvedActiveBinding,
   isReusableTranscriptCache,
@@ -360,9 +361,14 @@ export function validateManualBinding(input: {
   if (!isValidSessionId(sessionId)) {
     throw new TypeError(`Invalid transcript sessionId: ${sessionId}`)
   }
-  assertUnderAllowedRoot(engine, path, io.homeDir, {
-    agyDataDir: io.isLocal(terminal.machine) ? io.agyDataDir : undefined,
-    verifyLocal: io.isLocal(terminal.machine),
+  const effectiveIo = withTerminalTranscriptIO(toBindingTerminal(terminal), io)
+  const isLocal = effectiveIo.isLocal(terminal.machine)
+  assertUnderAllowedRoot(engine, path, effectiveIo.homeDir, {
+    agyDataDir: isLocal ? effectiveIo.agyDataDir : undefined,
+    codexHome: isLocal ? effectiveIo.codexHome : undefined,
+    piSessionDir: isLocal ? effectiveIo.piSessionDir : undefined,
+    claudeConfigDir: isLocal ? effectiveIo.claudeConfigDir : undefined,
+    verifyLocal: isLocal,
   })
   return { engine, sessionId, path }
 }

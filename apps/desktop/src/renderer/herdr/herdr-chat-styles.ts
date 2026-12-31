@@ -43,7 +43,7 @@ export const chatStyles = {
   dirtyBadge: 'font-mono text-[10.5px] font-semibold leading-none tabular-nums',
   moreWrap: 'relative flex-none',
   moreMenu:
-    'absolute right-0 top-[calc(100%+6px)] z-30 min-w-[216px] p-1 rounded-inner border border-paper-edge bg-paper shadow-popover',
+    'absolute right-0 top-[calc(100%+6px)] z-30 min-w-[216px] max-h-[min(320px,50vh)] overflow-y-auto p-1 rounded-inner border border-paper-edge bg-paper shadow-popover',
   moreMenuItem:
     'flex w-full items-center justify-between gap-3 px-2.5 py-1.5 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-left text-[length:var(--vela-text-xs)] font-medium text-ink cursor-default hover:bg-menu-hover focus-visible:bg-menu-hover focus-visible:outline-none',
   moreMenuItemLeft: 'inline-flex items-center gap-2 min-w-0',
@@ -69,7 +69,7 @@ export const chatStyles = {
     'flex flex-1 items-center justify-center gap-2 px-5 text-muted text-[length:var(--vela-text-sm)]',
   tier2Body: 'flex flex-1 flex-col min-h-0 px-5 pb-3',
   approvalSlot:
-    'flex-none w-full px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pb-2',
+    'flex-none w-full max-h-[33vh] overflow-y-auto px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pb-2',
   liveRow:
     'flex flex-none items-center gap-2 w-full px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pb-1.5 text-muted text-[length:var(--vela-text-xs)]',
   composerDock:

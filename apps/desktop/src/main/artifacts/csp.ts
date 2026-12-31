@@ -166,6 +166,24 @@ export function buildArtifactCsp(policy: ArtifactNetworkPolicy): string {
   ].join('; ')
 }
 
+const SVG_ARTIFACT_CSP = [
+  "default-src 'none'",
+  "script-src 'none'",
+  "style-src 'self'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'none'",
+  "frame-src 'none'",
+  "form-action 'none'",
+  "base-uri 'none'",
+  "object-src 'none'",
+  'sandbox',
+].join('; ')
+
+function isSvgContentType(contentType: string): boolean {
+  return contentType.split(';')[0]?.trim().toLowerCase() === 'image/svg+xml'
+}
+
 /** Builds uniform security headers for every `vela-artifact://` response (including errors). */
 export function buildArtifactHeaders(options: {
   contentType: string
@@ -175,7 +193,12 @@ export function buildArtifactHeaders(options: {
 }): Headers {
   const headers = new Headers()
   headers.set('Content-Type', options.contentType)
-  headers.set('Content-Security-Policy', buildArtifactCsp(options.policy))
+  headers.set(
+    'Content-Security-Policy',
+    isSvgContentType(options.contentType)
+      ? SVG_ARTIFACT_CSP
+      : buildArtifactCsp(options.policy),
+  )
   headers.set('X-Content-Type-Options', 'nosniff')
   headers.set('Referrer-Policy', 'no-referrer')
   headers.set('Cache-Control', 'no-store')

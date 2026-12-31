@@ -104,10 +104,10 @@ export function useUsagePlanPricing({
           setPreferencesError('')
           dirtyStatsRef.current = true
           if (inFlightCountRef.current <= 1) {
-            dirtyStatsRef.current = false
             optimisticRef.current = { ...saved.includedEngines }
             setIncludedEngines(saved.includedEngines)
             await onSyncedChange()
+            dirtyStatsRef.current = false
           }
         } catch (cause) {
           if (!mountedRef.current) return
@@ -116,8 +116,12 @@ export function useUsagePlanPricing({
             optimisticRef.current = { ...confirmedRef.current }
             setIncludedEngines({ ...confirmedRef.current })
             if (dirtyStatsRef.current) {
-              dirtyStatsRef.current = false
-              await onSyncedChange()
+              try {
+                await onSyncedChange()
+                dirtyStatsRef.current = false
+              } catch {
+                // Retain dirtyStatsRef so the next sync retries stats refresh.
+              }
               if (!mountedRef.current) return
             }
           }

@@ -70,6 +70,7 @@ function sendHttpJson(
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
     'Content-Length': Buffer.byteLength(body, 'utf8'),
     ...extraHeaders,
   })
@@ -232,6 +233,7 @@ export async function handleProjectMcpHttpRequest(params: {
     res.writeHead(405, {
       Allow: 'POST',
       'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
       'Content-Length': 0,
     })
     res.end()
@@ -345,6 +347,7 @@ export async function handleProjectMcpHttpRequest(params: {
   if (!hasId) {
     res.writeHead(202, {
       'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
       'Content-Length': 0,
     })
     res.end()
