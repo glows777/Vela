@@ -446,6 +446,21 @@ public extension GeneratedProtocol {
         }
     }
 
+    enum WorkspaceStagePaths: Sendable, Equatable, Encodable {
+        case all
+        case paths([String])
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .all:
+                try container.encode("all")
+            case .paths(let list):
+                try container.encode(list)
+            }
+        }
+    }
+
     enum WorkspaceRpcMethod: String, Codable, Sendable, Equatable, CaseIterable {
         case gitStatus
         case gitDiff
@@ -461,5 +476,184 @@ public extension GeneratedProtocol {
         case listDir
         case searchFiles
         case readFile
+    }
+
+    enum WorkspaceScopeRequest: Encodable, Sendable, Equatable {
+        case gitStatus(target: WorkspaceInspectorTarget)
+        case gitDiff(target: WorkspaceInspectorTarget, options: WorkspaceDiffOptions)
+        case gitBranchDiff(target: WorkspaceInspectorTarget, options: WorkspaceBranchDiffOptions? = nil)
+        case stage(target: WorkspaceInspectorTarget, paths: WorkspaceStagePaths)
+        case unstage(target: WorkspaceInspectorTarget, paths: WorkspaceStagePaths)
+        case discard(
+            target: WorkspaceInspectorTarget,
+            path: String,
+            untracked: Bool? = nil
+        )
+        case commit(
+            target: WorkspaceInspectorTarget,
+            message: String,
+            stageAll: Bool? = nil
+        )
+        case push(target: WorkspaceInspectorTarget)
+        case gitLog(target: WorkspaceInspectorTarget, limit: Int? = nil)
+        case gitCommitDetail(target: WorkspaceInspectorTarget, sha: String)
+        case gitCommitDiff(
+            target: WorkspaceInspectorTarget,
+            sha: String,
+            path: String
+        )
+        case listDir(target: WorkspaceInspectorTarget, dir: String? = nil)
+        case searchFiles(target: WorkspaceInspectorTarget, query: String)
+        case readFile(target: WorkspaceInspectorTarget, path: String)
+
+        enum CodingKeys: String, CodingKey {
+            case method
+            case target
+            case options
+            case paths
+            case path
+            case untracked
+            case message
+            case stageAll
+            case limit
+            case sha
+            case dir
+            case query
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .gitStatus(let target):
+                try container.encode("gitStatus", forKey: .method)
+                try container.encode(target, forKey: .target)
+            case .gitDiff(let target, let options):
+                try container.encode("gitDiff", forKey: .method)
+                try container.encode(target, forKey: .target)
+                try container.encode(options, forKey: .options)
+            case .gitBranchDiff(let target, let options):
+                try container.encode("gitBranchDiff", forKey: .method)
+                try container.encode(target, forKey: .target)
+                try container.encodeIfPresent(options, forKey: .options)
+            case .stage(let target, let paths):
+                try container.encode("stage", forKey: .method)
+                try container.encode(target, forKey: .target)
+                try container.encode(paths, forKey: .paths)
+            case .unstage(let target, let paths):
+                try container.encode("unstage", forKey: .method)
+                try container.encode(target, forKey: .target)
+                try container.encode(paths, forKey: .paths)
+            case .discard(let target, let path, let untracked):
+                try container.encode("discard", forKey: .method)
+                try container.encode(target, forKey: .target)
+                try container.encode(path, forKey: .path)
+                try container.encodeIfPresent(untracked, forKey: .untracked)
+            case .commit(let target, let message, let stageAll):
+                try container.encode("commit", forKey: .method)
+                try container.encode(target, forKey: .target)
+                try container.encode(message, forKey: .message)
+                try container.encodeIfPresent(stageAll, forKey: .stageAll)
+            case .push(let target):
+                try container.encode("push", forKey: .method)
+                try container.encode(target, forKey: .target)
+            case .gitLog(let target, let limit):
+                try container.encode("gitLog", forKey: .method)
+                try container.encode(target, forKey: .target)
+                try container.encodeIfPresent(limit, forKey: .limit)
+            case .gitCommitDetail(let target, let sha):
+                try container.encode("gitCommitDetail", forKey: .method)
+                try container.encode(target, forKey: .target)
+                try container.encode(sha, forKey: .sha)
+            case .gitCommitDiff(let target, let sha, let path):
+                try container.encode("gitCommitDiff", forKey: .method)
+                try container.encode(target, forKey: .target)
+                try container.encode(sha, forKey: .sha)
+                try container.encode(path, forKey: .path)
+            case .listDir(let target, let dir):
+                try container.encode("listDir", forKey: .method)
+                try container.encode(target, forKey: .target)
+                if let dir, !dir.isEmpty {
+                    try container.encode(dir, forKey: .dir)
+                }
+            case .searchFiles(let target, let query):
+                try container.encode("searchFiles", forKey: .method)
+                try container.encode(target, forKey: .target)
+                try container.encode(query, forKey: .query)
+            case .readFile(let target, let path):
+                try container.encode("readFile", forKey: .method)
+                try container.encode(target, forKey: .target)
+                try container.encode(path, forKey: .path)
+            }
+        }
+    }
+}
+
+public extension BridgeRPCClientHost {
+    func workspaceGitStatus(target: WorkspaceInspectorTarget) async throws -> WorkspaceGitStatus {
+        try await rpcClient.sendRequest(scope: .workspace, payload: GeneratedProtocol.WorkspaceScopeRequest.gitStatus(target: target), as: WorkspaceGitStatus.self)
+    }
+
+    func workspaceGitDiff(target: WorkspaceInspectorTarget, options: WorkspaceDiffOptions) async throws -> WorkspaceDiffPatch {
+        try await rpcClient.sendRequest(scope: .workspace, payload: GeneratedProtocol.WorkspaceScopeRequest.gitDiff(target: target, options: options), as: WorkspaceDiffPatch.self)
+    }
+
+    func workspaceGitBranchDiff(target: WorkspaceInspectorTarget, options: WorkspaceBranchDiffOptions? = nil) async throws -> WorkspaceBranchDiff {
+        try await rpcClient.sendRequest(scope: .workspace, payload: GeneratedProtocol.WorkspaceScopeRequest.gitBranchDiff(target: target, options: options), as: WorkspaceBranchDiff.self)
+    }
+
+    func workspaceStage(target: WorkspaceInspectorTarget, paths: WorkspaceStagePaths) async throws -> WorkspaceGitStatus {
+        try await rpcClient.sendRequest(scope: .workspace, payload: GeneratedProtocol.WorkspaceScopeRequest.stage(target: target, paths: paths), as: WorkspaceGitStatus.self)
+    }
+
+    func workspaceUnstage(target: WorkspaceInspectorTarget, paths: WorkspaceStagePaths) async throws -> WorkspaceGitStatus {
+        try await rpcClient.sendRequest(scope: .workspace, payload: GeneratedProtocol.WorkspaceScopeRequest.unstage(target: target, paths: paths), as: WorkspaceGitStatus.self)
+    }
+
+    func workspaceDiscard(
+        target: WorkspaceInspectorTarget,
+        path: String,
+        untracked: Bool? = nil
+    ) async throws -> WorkspaceGitStatus {
+        try await rpcClient.sendRequest(scope: .workspace, payload: GeneratedProtocol.WorkspaceScopeRequest.discard(target: target, path: path, untracked: untracked), as: WorkspaceGitStatus.self)
+    }
+
+    func workspaceCommit(
+        target: WorkspaceInspectorTarget,
+        message: String,
+        stageAll: Bool? = nil
+    ) async throws -> WorkspaceCommitResult {
+        try await rpcClient.sendRequest(scope: .workspace, payload: GeneratedProtocol.WorkspaceScopeRequest.commit(target: target, message: message, stageAll: stageAll), as: WorkspaceCommitResult.self, timeoutSeconds: 60)
+    }
+
+    func workspacePush(target: WorkspaceInspectorTarget) async throws -> WorkspacePushResult {
+        try await rpcClient.sendRequest(scope: .workspace, payload: GeneratedProtocol.WorkspaceScopeRequest.push(target: target), as: WorkspacePushResult.self, timeoutSeconds: 60)
+    }
+
+    func workspaceGitLog(target: WorkspaceInspectorTarget, limit: Int? = 50) async throws -> WorkspaceCommitLog {
+        try await rpcClient.sendRequest(scope: .workspace, payload: GeneratedProtocol.WorkspaceScopeRequest.gitLog(target: target, limit: limit), as: WorkspaceCommitLog.self)
+    }
+
+    func workspaceCommitDetail(target: WorkspaceInspectorTarget, sha: String) async throws -> WorkspaceCommitDetail {
+        try await rpcClient.sendRequest(scope: .workspace, payload: GeneratedProtocol.WorkspaceScopeRequest.gitCommitDetail(target: target, sha: sha), as: WorkspaceCommitDetail.self)
+    }
+
+    func workspaceCommitDiff(
+        target: WorkspaceInspectorTarget,
+        sha: String,
+        path: String
+    ) async throws -> WorkspaceDiffPatch {
+        try await rpcClient.sendRequest(scope: .workspace, payload: GeneratedProtocol.WorkspaceScopeRequest.gitCommitDiff(target: target, sha: sha, path: path), as: WorkspaceDiffPatch.self)
+    }
+
+    func workspaceListDir(target: WorkspaceInspectorTarget, dir: String? = nil) async throws -> WorkspaceDirListing {
+        try await rpcClient.sendRequest(scope: .workspace, payload: GeneratedProtocol.WorkspaceScopeRequest.listDir(target: target, dir: dir), as: WorkspaceDirListing.self)
+    }
+
+    func workspaceSearchFiles(target: WorkspaceInspectorTarget, query: String) async throws -> WorkspaceFileSearchResult {
+        try await rpcClient.sendRequest(scope: .workspace, payload: GeneratedProtocol.WorkspaceScopeRequest.searchFiles(target: target, query: query), as: WorkspaceFileSearchResult.self)
+    }
+
+    func workspaceReadFile(target: WorkspaceInspectorTarget, path: String) async throws -> WorkspaceFilePreview {
+        try await rpcClient.sendRequest(scope: .workspace, payload: GeneratedProtocol.WorkspaceScopeRequest.readFile(target: target, path: path), as: WorkspaceFilePreview.self)
     }
 }

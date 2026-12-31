@@ -452,5 +452,3 @@ export const createEditFileTool = (cwd?: string): ToolDefinition => ({
     )
   },
 })
-
-export const readFileTool = createReadFileTool()

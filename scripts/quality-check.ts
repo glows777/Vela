@@ -62,9 +62,9 @@ const SWIFT_DUPLICATION_IGNORE = [
  * Stops dodging the 800-line file limit via copy-pasted twin files; ceilings only come down.
  */
 const DUPLICATION_CEILINGS: Readonly<Record<string, number>> = {
-  'packages/vela/src': 40,
+  'packages/vela/src': 36,
   'apps/desktop/src': 33,
-  'packages/vela/test': 108,
+  'packages/vela/test': 103,
   'apps/desktop/test': 926,
 }
 
@@ -73,7 +73,7 @@ const DUPLICATION_CEILINGS: Readonly<Record<string, number>> = {
  * Ratcheted from the 2026-12-31 baseline; ceilings only come down.
  */
 const SWIFT_DUPLICATION_CEILINGS: Readonly<Record<string, number>> = {
-  'apps/mobile/Packages/VelaMobile/Sources': 74,
+  'apps/mobile/Packages/VelaMobile/Sources': 52,
 }
 
 /**

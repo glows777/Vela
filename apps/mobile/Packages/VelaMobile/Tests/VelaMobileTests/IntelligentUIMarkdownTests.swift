@@ -222,12 +222,14 @@ struct IntelligentUIMarkdownImageTests {
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
 
-        let deadline = ContinuousClock.now + .seconds(10)
-        while !seen.withLock({ $0.contains(control) }), ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(20))
+        _ = try await TestWaitSupport.waitUntil(
+            timeout: .seconds(10),
+            pollInterval: .milliseconds(20)
+        ) {
+            seen.withLock { $0.contains(control) }
         }
-        // Both views resolve attachments in the same render pass; give stragglers a beat.
-        try await Task.sleep(for: .milliseconds(200))
+        // Yield once after control resolves so any concurrent sibling image attachment pass settles.
+        await Task.yield()
         let requested = seen.withLock { $0 }
         #expect(requested.contains(control), "control image never resolved; probe is not exercising Textual")
         #expect(!requested.contains(evil))

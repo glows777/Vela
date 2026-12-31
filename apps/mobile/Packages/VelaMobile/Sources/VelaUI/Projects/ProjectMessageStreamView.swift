@@ -11,7 +11,6 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
     @Bindable private var session: BridgeSessionModel
     private let projectSlug: String
     private let target: String
-    private let hasLegacySession: Bool
     private let terminalAddress: String?
     private let workspaceRoot: String?
     private let projectInlineHandlers: ProjectInlineActionHandlers?
@@ -38,7 +37,6 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         session: BridgeSessionModel,
         projectSlug: String,
         target: String = ProjectsMessagesHelpers.channelTarget,
-        hasLegacySession: Bool = false,
         terminalAddress: String? = nil,
         workspaceRoot: String? = nil,
         projectInlineHandlers: ProjectInlineActionHandlers? = nil,
@@ -52,7 +50,6 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         self.session = session
         self.projectSlug = projectSlug
         self.target = target
-        self.hasLegacySession = hasLegacySession
         self.terminalAddress = terminalAddress
         self.workspaceRoot = workspaceRoot
         self.projectInlineHandlers = projectInlineHandlers
@@ -157,6 +154,28 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
             return true
         }
         return targetTerminal?.isLive == true && targetTerminal?.status?.state == "working"
+    }
+
+    private var hasMainSession: Bool {
+        guard isChannel else { return false }
+        if targetTerminal != nil { return true }
+        if let addr = project?.mainTerminalAddress?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !addr.isEmpty
+        {
+            return true
+        }
+        return !(project?.previousMainSessions?.isEmpty ?? true)
+    }
+
+    private var emptyPresentation: ProjectMessageStreamEmptyPresentation {
+        ProjectsMessagesHelpers.emptyStreamPresentation(
+            isLoading: isLoading,
+            isChannel: isChannel,
+            hasMainSession: hasMainSession,
+            turnStatus: turnStatus,
+            terminal: targetTerminal,
+            thread: currentThread
+        )
     }
 
     private var retryableHumanPromptText: String? {
@@ -405,7 +424,7 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         return "\(messages.count)::\(id)::\(len)::\(segs)::\(outputs)"
     }
 
-    // MARK: - Load Earlier, Empty / Legacy Hint & Error Banner
+    // MARK: - Load Earlier, Empty & Error Banner
 
     private func loadEarlierButton(colors: VelaMonoColors) -> some View {
         HStack {
@@ -437,7 +456,8 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
 
     @ViewBuilder
     private func emptyOrLoadingView(colors: VelaMonoColors) -> some View {
-        if isLoading {
+        switch emptyPresentation {
+        case .loading:
             HStack(spacing: 10) {
                 ProgressView()
                 Text(VelaL10n.r("Loading messages…", locale: locale))
@@ -446,45 +466,9 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 40)
-        } else if hasLegacySession {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(
-                    isChannel
-                        ? VelaL10n.r("No channel messages yet.", locale: locale)
-                        : VelaL10n.r("No thread messages yet. Send a message below to guide this thread.", locale: locale)
-                )
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(colors.ink)
-                Text(
-                    VelaL10n.r(
-                        "Pre-v3 session history is available in Session view. New messages appear here.",
-                        locale: locale
-                    )
-                )
-                .font(.footnote)
-                .foregroundStyle(colors.inkSecondary)
-                Button {
-                    onSwitchToSession()
-                } label: {
-                    Text(VelaL10n.r("Open Session", locale: locale))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(colors.ink)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(colors.surfaceSubtle, in: Capsule())
-                        .overlay(Capsule().stroke(colors.hairlineStrong, lineWidth: 0.75))
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("projectLegacyOpenSessionButton")
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
-            .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(colors.hairline, lineWidth: 0.75)
-            )
-        } else if isChannel {
+        case .workingBlank:
+            EmptyView()
+        case .freshChannelStarter:
             VStack(alignment: .leading, spacing: 10) {
                 Text(verbatim: project?.name ?? projectSlug)
                     .font(.title3.weight(.bold))
@@ -525,7 +509,13 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, 8)
-        } else {
+        case .quietEmptyChannel:
+            Text(VelaL10n.r("No channel messages yet.", locale: locale))
+                .font(.subheadline)
+                .foregroundStyle(colors.inkSecondary)
+                .padding(.vertical, 24)
+                .accessibilityIdentifier("projectMessageEmptyLabel")
+        case .quietEmptyThread:
             Text(
                 VelaL10n.r(
                     "No thread messages yet. Send a message below to guide this thread.",
@@ -535,6 +525,7 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
             .font(.subheadline)
             .foregroundStyle(colors.inkSecondary)
             .padding(.vertical, 24)
+            .accessibilityIdentifier("projectMessageEmptyLabel")
         }
     }
 

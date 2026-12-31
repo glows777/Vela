@@ -15,23 +15,9 @@ import XCTest
 /// - Archived Chats & Auto-Sleep 0-PTY Wake (`listArchivedChats`, `getArchivedTranscript`, `reopenArchivedChat`, `wakeTerminal`)
 /// - `ByWord` Smooth Streaming Reveal respecting `accessibilityReduceMotion`
 @MainActor
-final class SliceF3ParityAndSegmentsTests: XCTestCase {
+final class HerdrDisplaySegmentsRuntimeTests: XCTestCase {
     private func connectSession(port: UInt16, token: String) async throws -> BridgeSessionModel {
-        let creds = BridgeCredentials(
-            baseURL: URL(string: "http://127.0.0.1:\(port)")!,
-            token: token,
-            name: "Loopback-F3"
-        )
-        let session = BridgeSessionModel(
-            credentialStore: InMemoryCredentialStore(initial: creds),
-            defaults: UserDefaults(suiteName: "VelaTest.f3.\(UUID().uuidString)")!
-        )
-        let deadline = Date().addingTimeInterval(5.0)
-        while !session.connectionStatus.isConnected && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(30))
-        }
-        XCTAssertTrue(session.connectionStatus.isConnected)
-        return session
+        try await VelaTestHelpers.connectLoopbackSession(port: port, token: token, label: "display-segments")
     }
 
     private func renderInWindow<V: View>(

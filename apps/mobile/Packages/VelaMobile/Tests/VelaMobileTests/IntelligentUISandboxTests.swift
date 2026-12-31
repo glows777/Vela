@@ -161,10 +161,13 @@ struct IntelligentUISandboxTests {
             streaming: false
         )
         #expect(timerRender.status == .ready)
-        let deadline = Date().addingTimeInterval(1.5)
-        while timerResultBox.get() == nil && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(25))
+        let timerReceived = try await TestWaitSupport.waitUntil(
+            timeout: .milliseconds(1500),
+            pollInterval: .milliseconds(10)
+        ) {
+            timerResultBox.get() != nil
         }
+        #expect(timerReceived)
         let timerOutcome = try #require(timerResultBox.get())
         #expect(timerOutcome.status == .error)
         #expect(timerOutcome.error?.code == .securityError)
@@ -472,13 +475,11 @@ struct IntelligentUISandboxTests {
             cachedRuntime: { runtime }
         )
 
-        let deadline = Date().addingTimeInterval(1.0)
-        while Date() < deadline {
-            if controller.tree?.root?.childNodes.first?.textContent == "token-final" {
-                observedClosedFrame = true
-                break
-            }
-            try await Task.sleep(for: .milliseconds(5))
+        observedClosedFrame = try await TestWaitSupport.waitUntilMainActor(
+            timeout: .seconds(1),
+            pollInterval: .milliseconds(5)
+        ) {
+            controller.tree?.root?.childNodes.first?.textContent == "token-final"
         }
         let settleMs = (CFAbsoluteTimeGetCurrent() - settleStart) * 1000.0
         #expect(observedClosedFrame == true)
@@ -581,7 +582,23 @@ struct IntelligentUISandboxTests {
         return __VelaMdx;
         """#
 
+        let turn2CommittedCode = #"""
+        function __VelaMdx() {
+          const [qps, setQps] = useState(1000);
+          return __h(Stack, { gap: "md", __mdxRoot: true },
+            __h(Markdown, { key: "mdx_0" }, __velaText("Committed QPS: ", () => qps)),
+            __h(Slider, { label: "QPS", value: qps, min: 100, max: 20000, onChange: setQps })
+          );
+        }
+        return __VelaMdx;
+        """#
+
+        let committedCompileCount = LockedBox<Int>(0)
         let compileHandler: IntelligentUIBlockController.CompileHandler = { req in
+            if req.source == turn2CommittedSource {
+                committedCompileCount.set(committedCompileCount.get() + 1)
+                return VelaUiCompileResult(status: .ok, code: turn2CommittedCode, runtimeSource: runtime)
+            }
             let code = req.source == turn1Source ? turn1Code : turn2Code
             return VelaUiCompileResult(status: .ok, code: code, runtimeSource: runtime)
         }
@@ -595,16 +612,14 @@ struct IntelligentUISandboxTests {
             compile: compileHandler,
             cachedRuntime: { runtime }
         )
-        let deadline1 = Date().addingTimeInterval(1.0)
-        while previewController.tree == nil && Date() < deadline1 {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        #expect(try await TestWaitSupport.waitUntilMainActor(timeout: .seconds(1)) { previewController.tree != nil })
         let sliderHandler = try #require(previewController.tree?.root?.childNodes[1].props["onChange"]?.handlerId)
         previewController.dispatch(handlerId: sliderHandler, args: [.number(8500)])
-        let deadline2 = Date().addingTimeInterval(1.0)
-        while previewController.tree?.root?.childNodes[0].textContent != "QPS: 8500" && Date() < deadline2 {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        #expect(
+            try await TestWaitSupport.waitUntilMainActor(timeout: .seconds(1)) {
+                previewController.tree?.root?.childNodes[0].textContent == "QPS: 8500"
+            }
+        )
         #expect(previewController.tree?.root?.childNodes[0].textContent == "QPS: 8500")
 
         // 2. While Turn 2 is actively streaming, older Turn 1 recycles in LazyVStack:
@@ -619,10 +634,7 @@ struct IntelligentUISandboxTests {
             cachedRuntime: { runtime }
         )
         #expect(recycledTurn1.tree == nil) // did NOT steal Turn 2's live tree!
-        let deadlineTurn1 = Date().addingTimeInterval(1.0)
-        while recycledTurn1.tree == nil && Date() < deadlineTurn1 {
-            try await Task.sleep(for: .milliseconds(5))
-        }
+        #expect(try await TestWaitSupport.waitUntilMainActor(timeout: .seconds(1)) { recycledTurn1.tree != nil })
         #expect(recycledTurn1.tree?.root?.childNodes[0].textContent == "Turn 1 body")
 
         // 3. Turn 2 preview disappears and committed Turn 2 mounts with Markdown formatting restored:
@@ -641,9 +653,14 @@ struct IntelligentUISandboxTests {
         #expect(committedTurn2.status == .ready)
         #expect(committedTurn2.tree?.root?.childNodes[0].textContent == "QPS: 8500")
 
-        // After settled compile hot-swaps onto the handed-off sandbox, slider stays at 8500!
-        try await Task.sleep(for: .milliseconds(40))
-        #expect(committedTurn2.tree?.root?.childNodes[0].textContent == "QPS: 8500")
+        // Wait deterministically for the settled compile hot-swap onto the handed-off sandbox, then verify 0 snap-back!
+        #expect(
+            try await TestWaitSupport.waitUntilMainActor(timeout: .seconds(1)) {
+                committedCompileCount.get() >= 1
+                    && committedTurn2.tree?.root?.childNodes[0].textContent == "Committed QPS: 8500"
+            }
+        )
+        #expect(committedTurn2.tree?.root?.childNodes[0].textContent == "Committed QPS: 8500")
         #expect(committedTurn2.tree?.root?.childNodes[1].props["value"]?.doubleValue == 8500)
     }
 }

@@ -4,7 +4,7 @@ import os
 import SwiftUI
 import VelaProtocol
 
-private struct ProjectsControllerTasks {
+internal struct ProjectsControllerTasks {
     var reconnectRefreshTask: Task<Void, Never>?
     var summaryRefreshTask: Task<Void, Never>?
     var prRefreshTask: Task<Void, Never>?
@@ -17,7 +17,7 @@ private struct ProjectsControllerTasks {
 @Observable
 public final class ProjectsSessionModel {
     internal weak var session: BridgeSessionModel?
-    private let tasks = OSAllocatedUnfairLock(initialState: ProjectsControllerTasks())
+    internal let tasks = OSAllocatedUnfairLock(initialState: ProjectsControllerTasks())
     private var lastConnectionWasConnected = false
 
     public internal(set) var liveState = ProjectsLiveState()
@@ -43,7 +43,8 @@ public final class ProjectsSessionModel {
     public var routinesError: String?
     public private(set) var runningRoutineIds: Set<String> = []
 
-    public private(set) var prStatusByThreadId: [String: HerdrWorktreePrStatus] = [:]
+    public internal(set) var prStatusByThreadId: [String: HerdrWorktreePrStatus] = [:]
+    public internal(set) var prStatusErrorsByThreadId: [String: String] = [:]
     public private(set) var approvalRevisionByThreadId: [String: Int] = [:]
     public private(set) var busyProposalKeys: Set<String> = []
     public private(set) var busyP2PApprovalIds: Set<String> = []
@@ -85,6 +86,7 @@ public final class ProjectsSessionModel {
         routinesError = nil
         runningRoutineIds = []
         prStatusByThreadId = [:]
+        prStatusErrorsByThreadId = [:]
         approvalRevisionByThreadId = [:]
         busyProposalKeys = []
         busyP2PApprovalIds = []
@@ -372,38 +374,6 @@ public final class ProjectsSessionModel {
             return
         } catch {
             activeProjectError = error.localizedDescription
-        }
-    }
-
-    private func schedulePrStatusRefresh(for info: ProjectInfoResult) {
-        let candidates: [(threadId: String, machine: String?, repoPath: String, branch: String)] =
-            info.threads.compactMap { thread in
-                guard let branch = thread.branch?.trimmingCharacters(in: .whitespacesAndNewlines),
-                    !branch.isEmpty
-                else { return nil }
-                let repo = info.project.repos.first(where: { $0.id == thread.repoId })
-                let repoPath = thread.worktreePath ?? repo?.path ?? thread.cwd
-                guard let repoPath, !repoPath.isEmpty else { return nil }
-                return (thread.id, thread.machine ?? repo?.machine, repoPath, branch)
-            }
-        guard !candidates.isEmpty else { return }
-        let task = Task { @MainActor [weak self] in
-            guard let self, let session = self.session else { return }
-            for item in candidates {
-                guard !Task.isCancelled, session.connectionStatus.isConnected else { return }
-                if let status = try? await session.getWorktreePrStatus(
-                    machine: item.machine,
-                    repoPath: item.repoPath,
-                    branch: item.branch
-                ) {
-                    guard !Task.isCancelled else { return }
-                    self.prStatusByThreadId[item.threadId] = status
-                }
-            }
-        }
-        tasks.withLock { box in
-            box.prRefreshTask?.cancel()
-            box.prRefreshTask = task
         }
     }
 

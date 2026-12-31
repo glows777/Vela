@@ -467,8 +467,6 @@
   "projects.v3.messages.emptyChannel": "No channel messages yet. Ask Coordinator to start working.",
   "projects.v3.messages.emptyThread": "No messages in this thread yet.",
   "projects.v3.messages.jumpToBottom": "Jump to latest",
-  "projects.v3.messages.legacyMainHint": "Pre-v3 history is available in Session. New messages you send appear here.",
-  "projects.v3.messages.legacyThreadHint": "Session transcript history is available in Session. New messages appear here.",
   "projects.v3.messages.loadEarlier": "Load earlier messages",
   "projects.v3.messages.loading": "Loading messages…",
   "projects.v3.messages.openSession": "View Session",

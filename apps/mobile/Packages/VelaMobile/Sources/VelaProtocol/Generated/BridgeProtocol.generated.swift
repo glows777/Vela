@@ -294,4 +294,97 @@ public enum GeneratedProtocol {
         case setSessionStatus
         case setTheme
     }
+
+    public enum BridgeScopeRequest: Encodable, Sendable, Equatable {
+        case getBridgeInfo
+        case getNotificationSettings
+        case saveNotificationSettings(patch: VelaProtocol.BridgeNotificationSettingsPatch)
+        case testNotification(channel: VelaProtocol.BridgeNotificationChannel? = nil)
+
+        enum CodingKeys: String, CodingKey {
+            case method
+            case patch
+            case channel
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .getBridgeInfo:
+                try container.encode("getBridgeInfo", forKey: .method)
+            case .getNotificationSettings:
+                try container.encode("getNotificationSettings", forKey: .method)
+            case .saveNotificationSettings(let patch):
+                try container.encode("saveNotificationSettings", forKey: .method)
+                try container.encode(patch, forKey: .patch)
+            case .testNotification(let channel):
+                try container.encode("testNotification", forKey: .method)
+                try container.encodeIfPresent(channel, forKey: .channel)
+            }
+        }
+    }
+
+    public enum UIScopeRequest: Encodable, Sendable, Equatable {
+        case compile(
+            source: String,
+            streaming: Bool = false,
+            includeRuntime: Bool = false,
+            mode: VelaProtocol.VelaUiCompileMode = .fenced,
+            ptySoftWrap: Bool = false
+        )
+
+        enum CodingKeys: String, CodingKey {
+            case method
+            case source
+            case streaming
+            case includeRuntime
+            case mode
+            case ptySoftWrap
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .compile(let source, let streaming, let includeRuntime, let mode, let ptySoftWrap):
+                try container.encode("compile", forKey: .method)
+                try container.encode(source, forKey: .source)
+                try container.encode(streaming, forKey: .streaming)
+                if includeRuntime != false {
+                    try container.encode(includeRuntime, forKey: .includeRuntime)
+                }
+                if mode != .fenced {
+                    try container.encode(mode, forKey: .mode)
+                }
+                if ptySoftWrap != false {
+                    try container.encode(ptySoftWrap, forKey: .ptySoftWrap)
+                }
+            }
+        }
+    }
+}
+
+public protocol BridgeRPCClientHost {
+    nonisolated var rpcClient: BridgeClient { get }
+}
+
+extension BridgeClient: BridgeRPCClientHost {
+    public nonisolated var rpcClient: BridgeClient { self }
+}
+
+public extension BridgeRPCClientHost {
+    func getBridgeInfo() async throws -> BridgeInfo {
+        try await rpcClient.sendRequest(scope: .bridge, payload: GeneratedProtocol.BridgeScopeRequest.getBridgeInfo, as: BridgeInfo.self)
+    }
+
+    func getNotificationSettings() async throws -> BridgeNotificationSettings {
+        try await rpcClient.sendRequest(scope: .bridge, payload: GeneratedProtocol.BridgeScopeRequest.getNotificationSettings, as: BridgeNotificationSettings.self)
+    }
+
+    func saveNotificationSettings(_ patch: BridgeNotificationSettingsPatch) async throws -> BridgeNotificationSettings {
+        try await rpcClient.sendRequest(scope: .bridge, payload: GeneratedProtocol.BridgeScopeRequest.saveNotificationSettings(patch: patch), as: BridgeNotificationSettings.self)
+    }
+
+    func testNotification(channel: BridgeNotificationChannel? = nil) async throws -> BridgeTestNotificationResult {
+        try await rpcClient.sendRequest(scope: .bridge, payload: GeneratedProtocol.BridgeScopeRequest.testNotification(channel: channel), as: BridgeTestNotificationResult.self, timeoutSeconds: 30)
+    }
 }

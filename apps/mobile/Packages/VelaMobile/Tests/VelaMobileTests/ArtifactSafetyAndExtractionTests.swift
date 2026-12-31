@@ -165,9 +165,9 @@ struct ArtifactSafetyAndExtractionTests {
         #expect(cards[0].title == "Release Prototype")
     }
 
-    @Test("HerdrTranscriptState decodes tools[].mcpApp and CanonicalTurn.renderSegments surfaces Workspace, Open Artifacts, and MCP App cards")
-    func decodesMcpAppAndExtractsTurnDeliverables() throws {
-        let json = """
+    @Test("CanonicalTurn.renderSegments consumes host-projected artifact cards and degrades gracefully to plain markdown when displaySegments is nil")
+    func hostProjectedArtifactsAndNilDisplaySegmentsFallback() throws {
+        let projectedJson = """
         {
           "terminal": "t-artifacts",
           "binding": { "kind": "file", "engine": "claude", "sessionId": "s-1", "source": "/tmp/s.jsonl" },
@@ -177,40 +177,7 @@ struct ArtifactSafetyAndExtractionTests {
               "sessionId": "t-artifacts",
               "role": "assistant",
               "text": "Created [Q4 Launch Deck](open-artifacts://artifact/art_deck01) and board.",
-              "createdAt": "2026-12-26T10:00:00Z",
-              "tools": [
-                {
-                  "id": "tool-mcp",
-                  "name": "inspect_metrics",
-                  "input": { "scope": "prod" },
-                  "output": "p95 latency: 42ms",
-                  "status": "done",
-                  "mcpApp": {
-                    "server": "analytics",
-                    "tool": "inspect_metrics",
-                    "resourceUri": "ui://analytics/dashboard.html",
-                    "prefersBorder": false
-                  }
-                },
-                {
-                  "id": "tool-write-html",
-                  "name": "write_file",
-                  "input": { "path": "demo/board.html", "content": "<!doctype html><h1>Board</h1>" },
-                  "status": "done"
-                },
-                {
-                  "id": "tool-write-oa-frag",
-                  "name": "write_file",
-                  "input": { "path": "deck/project/slides/cover.html", "content": "<section>Slide 1</section>" },
-                  "status": "done"
-                },
-                {
-                  "id": "tool-write-brain",
-                  "name": "write_to_file",
-                  "input": { "TargetFile": "/Users/dev/.gemini/brain/abc/implementation_plan.md", "CodeContent": "# Rollout Plan\\n\\nReady." },
-                  "status": "done"
-                }
-              ]
+              "createdAt": "2026-12-26T10:00:00Z"
             }
           ],
           "canonicalTurns": [
@@ -221,44 +188,55 @@ struct ArtifactSafetyAndExtractionTests {
                 "sessionId": "t-artifacts",
                 "role": "assistant",
                 "text": "Created [Q4 Launch Deck](open-artifacts://artifact/art_deck01) and board.",
-                "createdAt": "2026-12-26T10:00:00Z",
-                "tools": [
-                  {
-                    "id": "tool-mcp",
-                    "name": "inspect_metrics",
-                    "input": { "scope": "prod" },
-                    "output": "p95 latency: 42ms",
-                    "status": "done",
-                    "mcpApp": {
-                      "server": "analytics",
-                      "tool": "inspect_metrics",
-                      "resourceUri": "ui://analytics/dashboard.html",
-                      "prefersBorder": false
-                    }
-                  },
-                  {
-                    "id": "tool-write-html",
-                    "name": "write_file",
-                    "input": { "path": "demo/board.html", "content": "<!doctype html><h1>Board</h1>" },
-                    "status": "done"
-                  },
-                  {
-                    "id": "tool-write-oa-frag",
-                    "name": "write_file",
-                    "input": { "path": "deck/project/slides/cover.html", "content": "<section>Slide 1</section>" },
-                    "status": "done"
-                  },
-                  {
-                    "id": "tool-write-brain",
-                    "name": "write_to_file",
-                    "input": { "TargetFile": "/Users/dev/.gemini/brain/abc/implementation_plan.md", "CodeContent": "# Rollout Plan\\n\\nReady." },
-                    "status": "done"
-                  }
-                ]
+                "createdAt": "2026-12-26T10:00:00Z"
               },
               "mergedMessageIds": ["m-1"],
               "segments": [
                 { "kind": "markdown", "id": "m-1:md:0", "text": "Created [Q4 Launch Deck](open-artifacts://artifact/art_deck01) and board." }
+              ],
+              "displaySegments": [
+                { "kind": "prose", "id": "m-1:md:0:prose:0", "markdown": "Created launch deliverables." },
+                {
+                  "kind": "artifact_card",
+                  "id": "mcp:turn-1:tool-mcp",
+                  "card": {
+                    "artifactId": "mcp:turn-1:tool-mcp",
+                    "kind": "mcp-app",
+                    "title": "Inspect Metrics",
+                    "language": "mcp-app",
+                    "lineCount": 1,
+                    "byteLength": 17,
+                    "mcpServer": "analytics",
+                    "mcpTool": "inspect_metrics",
+                    "resourceUri": "ui://analytics/dashboard.html"
+                  }
+                },
+                {
+                  "kind": "artifact_card",
+                  "id": "oa:turn-1:art_deck01",
+                  "card": {
+                    "artifactId": "oa:turn-1:art_deck01",
+                    "kind": "open-artifacts",
+                    "title": "Q4 Launch Deck",
+                    "language": "artifact",
+                    "lineCount": 0,
+                    "byteLength": 0,
+                    "url": "open-artifacts://artifact/art_deck01"
+                  }
+                },
+                {
+                  "kind": "artifact_card",
+                  "id": "ws:turn-1:demo/board.html",
+                  "card": {
+                    "artifactId": "ws:turn-1:demo/board.html",
+                    "kind": "html",
+                    "title": "board.html",
+                    "language": "html",
+                    "lineCount": 1,
+                    "byteLength": 28,
+                    "sourcePath": "demo/board.html"
+                  }
+                }
               ]
             }
           ],
@@ -267,35 +245,80 @@ struct ArtifactSafetyAndExtractionTests {
         }
         """
 
-        let state = try JSONDecoder().decode(HerdrTranscriptState<ChatMessage>.self, from: Data(json.utf8))
-        #expect(state.mcpAppsByToolId["tool-mcp"]?.server == "analytics")
-        #expect(state.mcpAppsByToolId["tool-mcp"]?.resourceUri == "ui://analytics/dashboard.html")
-
-        let turn = try #require(state.canonicalTurns?.first)
-        let rendered = turn.renderSegments(isStreaming: false, mcpAppsByToolId: state.mcpAppsByToolId)
-        let cards = rendered.compactMap { seg -> CanonicalArtifactCard? in
+        let projectedState = try JSONDecoder().decode(HerdrTranscriptState<ChatMessage>.self, from: Data(projectedJson.utf8))
+        let projectedTurn = try #require(projectedState.canonicalTurns?.first)
+        let projectedCards = projectedTurn.renderSegments.compactMap { seg -> CanonicalArtifactCard? in
             if case .artifactCard(_, let card) = seg { return card }
             return nil
         }
+        #expect(projectedCards.count == 3)
+        #expect(projectedCards.first(where: { $0.kind == .mcpApp })?.mcpServer == "analytics")
+        #expect(projectedCards.first(where: { $0.kind == .openArtifacts })?.referenceUrl == "open-artifacts://artifact/art_deck01")
+        #expect(projectedCards.first(where: { $0.kind == .html })?.workspacePath == "demo/board.html")
 
-        // Expect: MCP App + Open Artifacts + workspace demo/board.html + agy brain .md (excluding OA slide fragment!)
-        #expect(cards.count == 4)
-        let mcpCard = try #require(cards.first(where: { $0.kind == .mcpApp }))
-        #expect(mcpCard.title == "Inspect Metrics")
-        #expect(mcpCard.mcpServer == "analytics")
+        // When `displaySegments == nil`, turns degrade safely to plain prose/steps/images
+        // without crashing or invoking the removed offline regex extractor.
+        let legacyJson = """
+        {
+          "terminal": "t-legacy",
+          "binding": { "kind": "file", "engine": "claude", "sessionId": "s-2", "source": "/tmp/s2.jsonl" },
+          "messages": [
+            {
+              "id": "m-legacy",
+              "sessionId": "t-legacy",
+              "role": "assistant",
+              "text": "Fallback markdown with [Link](open-artifacts://artifact/art_legacy01).",
+              "createdAt": "2026-12-26T10:00:00Z",
+              "tools": [
+                {
+                  "id": "tool-write-html",
+                  "name": "write_file",
+                  "input": { "path": "demo/board.html", "content": "<!doctype html><h1>Board</h1>" },
+                  "status": "done"
+                }
+              ]
+            }
+          ],
+          "canonicalTurns": [
+            {
+              "id": "turn-legacy",
+              "message": {
+                "id": "m-legacy",
+                "sessionId": "t-legacy",
+                "role": "assistant",
+                "text": "Fallback markdown with [Link](open-artifacts://artifact/art_legacy01).",
+                "createdAt": "2026-12-26T10:00:00Z",
+                "tools": [
+                  {
+                    "id": "tool-write-html",
+                    "name": "write_file",
+                    "input": { "path": "demo/board.html", "content": "<!doctype html><h1>Board</h1>" },
+                    "status": "done"
+                  }
+                ]
+              },
+              "mergedMessageIds": ["m-legacy"],
+              "segments": [
+                { "kind": "markdown", "id": "m-legacy:md:0", "text": "Fallback markdown with [Link](open-artifacts://artifact/art_legacy01)." }
+              ]
+            }
+          ],
+          "hasEarlier": false,
+          "totalLines": 1
+        }
+        """
 
-        let oaCard = try #require(cards.first(where: { $0.kind == .openArtifacts }))
-        #expect(oaCard.title == "Q4 Launch Deck")
-        #expect(oaCard.referenceUrl == "open-artifacts://artifact/art_deck01")
-
-        let htmlCard = try #require(cards.first(where: { $0.kind == .html }))
-        #expect(htmlCard.workspacePath == "demo/board.html")
-
-        let mdCard = try #require(cards.first(where: { $0.kind == .markdown }))
-        #expect(mdCard.title == "Rollout Plan")
-
-        let hasSlideFragment = cards.contains { $0.workspacePath?.contains("slides/cover.html") == true }
-        #expect(!hasSlideFragment)
+        let legacyState = try JSONDecoder().decode(HerdrTranscriptState<ChatMessage>.self, from: Data(legacyJson.utf8))
+        let legacyTurn = try #require(legacyState.canonicalTurns?.first)
+        #expect(legacyTurn.displaySegments == nil)
+        let legacyRendered = legacyTurn.renderSegments
+        #expect(legacyRendered == [
+            .prose(
+                id: "m-legacy:md:0",
+                markdown: "Fallback markdown with [Link](open-artifacts://artifact/art_legacy01).",
+                hasMath: nil
+            ),
+        ])
     }
 
     @Test("SafeMarkdownGuard offloads huge high-run prose to compact ArtifactCard, keeps small high-run prose inline, and neutralizes unsafe image/link schemes")

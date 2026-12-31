@@ -145,25 +145,12 @@ public extension ProjectsMessagesHelpers {
     static func collectInlineCardIds(
         messages: [ProjectMessage]
     ) -> ProjectInlineCardIds {
-        var proposalIds: Set<String> = []
-        var p2pIds: Set<String> = []
+        var ids = ProjectInlineCardIds()
         for message in messages {
             if case .human = message.author { continue }
-            guard let segments = message.displaySegments else { continue }
-            for seg in segments {
-                if case .projectInline(_, let inline) = seg {
-                    switch inline {
-                    case .proposeThreadsCard(let proposalId, _, _, _, _):
-                        proposalIds.insert(proposalId)
-                    case .p2pApprovalCard(let requestId, _, _, _, _, _, _, _):
-                        p2pIds.insert(requestId)
-                    case .threadPill:
-                        break
-                    }
-                }
-            }
+            ids.collect(from: message.displaySegments)
         }
-        return ProjectInlineCardIds(proposalIds: proposalIds, p2pRequestIds: p2pIds)
+        return ids
     }
 
     /// Selects the active inline Proposal / P2P card IDs rendered in `ProjectMainView`

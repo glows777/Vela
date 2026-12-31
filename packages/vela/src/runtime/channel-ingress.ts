@@ -354,7 +354,6 @@ export async function ingestChannelMessageInRuntime(params: {
     channel?: string
   }) => Promise<{ text: string; stopped?: boolean }>
   scheduleSession: (sessionId: string) => void
-  isRestartingSession?: (sessionId: string) => boolean
 }): Promise<ChannelIngestReceipt> {
   const {
     db,
@@ -367,7 +366,6 @@ export async function ingestChannelMessageInRuntime(params: {
     msg,
     executeShortcut,
     scheduleSession,
-    isRestartingSession,
   } = params
 
   if (!isChannelEnabledInDb(db, msg.channel)) {
@@ -609,13 +607,7 @@ export async function ingestChannelMessageInRuntime(params: {
             msg.senderName,
           )
         }
-        if (
-          enqueued.inserted &&
-          wake &&
-          !passive &&
-          eventBus &&
-          !(isRestartingSession?.(session.id) ?? false)
-        ) {
+        if (enqueued.inserted && wake && !passive && eventBus) {
           resolveWaitForInputOnUserReplyInTx(db, eventBus, {
             sessionId: session.id,
             replyText: msg.rawText ?? msg.text,

@@ -15,7 +15,6 @@ import {
 import type { RuntimeEventBus } from './event-bus.ts'
 import { externalQuestion } from './external-question.ts'
 import { currentForwardOrigin, enqueueInboxEvent } from './inbox.ts'
-import { isSessionRestartingInDb } from './main-reset-tips.ts'
 import { enqueueOutboxInTx } from './outbox.ts'
 import { MAX_HANDOFF_DEPTH } from './run-state.ts'
 import { normalizeWaitForInput, type WaitForInput } from './wait-for-input.ts'
@@ -125,7 +124,6 @@ export interface ControlOpsContext {
   eventBus: RuntimeEventBus
   scheduleSession: (sessionId: string) => void
   flushOutbox?: () => void
-  isRestartingSession?: (sessionId: string) => boolean
 }
 
 export async function startProjectSession(
@@ -365,11 +363,8 @@ export function forwardToProjectSession(
 
   let senderName = verifiedHuman ? input.humanProvenance?.senderName : undefined
   let forwardMessageId = input.replyToMessageId
-  const restarting =
-    ctx.isRestartingSession?.(target.id) ||
-    isSessionRestartingInDb(ctx.db, target.id)
   ctx.db.transaction(() => {
-    if (!restarting && sessions.get(target.id)?.state === 'waiting_human') {
+    if (sessions.get(target.id)?.state === 'waiting_human') {
       const pending = approvals.listRuntimePendingApprovals(ctx.db, target.id)
       if (
         pending.some(

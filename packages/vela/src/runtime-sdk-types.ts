@@ -626,6 +626,8 @@ export interface CreateRuntimeOptions {
   promptTemplates?: readonly PromptTemplate[]
   /** Enable per-project MCP pooling (lazy-loaded on first turn). Default `true`. */
   mcp?: boolean
+  /** @internal Custom runtime MCP adapter (e.g. shared pool or in-memory test transport). */
+  mcpAdapter?: import('./driver/runtime-adapter.ts').RuntimeMcpAdapter
   offline?: boolean
   dreamEnabled?: boolean
   autoCompaction?: boolean

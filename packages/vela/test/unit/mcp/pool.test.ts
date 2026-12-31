@@ -12,7 +12,7 @@ import {
 } from '../../../../../test/support/vela.ts'
 import { createRuntime } from '../../../src/index.ts'
 import { parseServers } from '../../../src/mcp/config.ts'
-import { McpPool, mcp } from '../../../src/mcp/index.ts'
+import { createRuntimeMcpAdapter, McpPool } from '../../../src/mcp/index.ts'
 import {
   createFauxModel,
   fauxText,
@@ -153,17 +153,19 @@ test('McpPool isolates buckets by (cwd, mcpServers) hash and supports refcounted
   }
 })
 
-test('mcp() with shared McpPool keeps system prompt free of transient <mcp_servers> across turns', async () => {
+test('shared McpPool with createRuntimeMcpAdapter keeps system prompt free of transient <mcp_servers> across turns', async () => {
   const fake = fakeMcpFactory()
   const pool = new McpPool({ idleTtlMs: 1000 })
   const t = createTestVela({
-    extensions: [
-      mcp({
-        pool,
-        servers: { docs: { command: 'unused' } },
-        createTransport: fake.createTransport,
+    files: {
+      '.vela/config.json': JSON.stringify({
+        mcpServers: { docs: { command: 'unused' } },
       }),
-    ],
+    },
+    mcpAdapter: createRuntimeMcpAdapter({
+      pool,
+      createTransport: fake.createTransport,
+    }),
     responses: [
       (req) => {
         expect(req.system).not.toContain('<mcp_servers>')
@@ -177,16 +179,18 @@ test('mcp() with shared McpPool keeps system prompt free of transient <mcp_serve
       },
     ],
   })
-  await t.run('/mcp')
-  const deadline = Date.now() + 2000
-  while (
-    !(await t.runtime.sessions.inspect(t.sessionId)).activeTools.includes(
-      'tool_search',
-    )
-  ) {
-    if (Date.now() > deadline) throw Error('Deferred ping did not register')
-    await Bun.sleep(5)
-  }
+  const { entries } = parseServers({ docs: { command: 'unused' } })
+  const warm = pool.acquire({
+    cwd: t.cwd,
+    entries,
+    errors: [],
+    createTransport: fake.createTransport,
+    onTools: () => {},
+    onError: () => {},
+  })
+  warm.start()
+  await warm.waitForAll()
+  await warm.release()
   await t.run('hi')
   expect(t.lastAssistantText()).toBe('ok')
   await t.cleanup()
@@ -246,7 +250,6 @@ test('McpPool preserves toolExposure rule order, detaches callbacks on dispose()
   })
   expect(validEmpty.hasWork).toBe(false)
   expect(invalidOnly.hasWork).toBe(true)
-  expect(invalidOnly.status(new Map())).toContain('bad config entry')
   invalidOnly.start()
   expect(invalidErrors).toEqual([['bad config entry']])
 
@@ -356,6 +359,28 @@ test('R2-P1-2 & R2-P1-3 & R2-P1-4 & R2-P2-1: MCP resume wait, deterministic dire
     return client
   }
 
+  const dataDir = join(dir.path, 'data')
+  mkdirSync(dataDir, { recursive: true })
+  writeFileSync(
+    join(dataDir, 'config.json'),
+    JSON.stringify({ mcpServers: { sample: { command: 'unused' } } }),
+  )
+  const pool1 = new McpPool({ idleTtlMs: 60_000 })
+  const { entries: sampleEntries } = parseServers({
+    sample: { command: 'unused' },
+  })
+  const warm1 = pool1.acquire({
+    cwd: dir.path,
+    entries: sampleEntries,
+    errors: [],
+    createTransport: delayedCreateTransport,
+    onTools: () => {},
+    onError: () => {},
+  })
+  warm1.start()
+  await warm1.waitForAll()
+  await warm1.release()
+
   const m1 = createFauxModel({
     responses: [
       fauxToolCall('tool_search', { query: 'mcp__sample__ping' }),
@@ -363,47 +388,33 @@ test('R2-P1-2 & R2-P1-3 & R2-P1-4 & R2-P2-1: MCP resume wait, deterministic dire
     ],
   })
   const v1 = createRuntime({
-    agentDir: join(dir.path, 'data'),
+    agentDir: dataDir,
     defaultModel: m1,
-    mcp: false,
     trustOverride: () => true,
-    extensions: [
-      mcp({
-        servers: { sample: { command: 'unused' } },
-        createTransport: delayedCreateTransport,
-      }),
-    ],
+    mcpAdapter: createRuntimeMcpAdapter({
+      pool: pool1,
+      createTransport: delayedCreateTransport,
+    }),
   })
   await v1.ready()
   await v1.sessions.create({
     id: 's-res',
     location: { environment: 'local', cwd: dir.path },
   })
-  await v1.sessions.runCommand('s-res', '/mcp')
-  const deadline = Date.now() + 2000
-  while (
-    !(await v1.sessions.inspect('s-res')).activeTools.includes('tool_search')
-  ) {
-    if (Date.now() > deadline) throw Error('Deferred ping did not register')
-    await Bun.sleep(5)
-  }
   await v1.prompt('s-res', { text: 'load it' })
   await v1.waitForIdle('s-res')
   await v1.dispose()
+  await pool1.dispose()
 
   delayConnect = true
   const m2 = createFauxModel({ responses: [fauxText('resumed-ok')] })
   const v2 = createRuntime({
-    agentDir: join(dir.path, 'data'),
+    agentDir: dataDir,
     defaultModel: m2,
-    mcp: false,
     trustOverride: () => true,
-    extensions: [
-      mcp({
-        servers: { sample: { command: 'unused' } },
-        createTransport: delayedCreateTransport,
-      }),
-    ],
+    mcpAdapter: createRuntimeMcpAdapter({
+      createTransport: delayedCreateTransport,
+    }),
   })
   await v2.ready()
   expect(await v2.sessions.get('s-res')).toBeDefined()
@@ -437,23 +448,25 @@ test('R2-P1-2 & R2-P1-3 & R2-P1-4 & R2-P2-1: MCP resume wait, deterministic dire
   }
   const orderAgentDir = join(dir.path, 'order-agent')
   mkdirSync(orderAgentDir, { recursive: true })
+  writeFileSync(
+    join(orderAgentDir, 'config.json'),
+    JSON.stringify({
+      mcpServers: {
+        alpha: { command: 'unused', exposure: 'direct' },
+        beta: { command: 'unused', exposure: 'direct' },
+      },
+    }),
+  )
   const orderM1 = createFauxModel({ responses: [fauxText('first')] })
   const orderV1 = createRuntime({
     agentDir: orderAgentDir,
     ephemeralSessions: true,
     defaultModel: orderM1,
-    mcp: false,
     trustOverride: () => true,
-    extensions: [
-      mcp({
-        pool,
-        servers: {
-          alpha: { command: 'unused', exposure: 'direct' },
-          beta: { command: 'unused', exposure: 'direct' },
-        },
-        createTransport: directOrderCreateTransport,
-      }),
-    ],
+    mcpAdapter: createRuntimeMcpAdapter({
+      pool,
+      createTransport: directOrderCreateTransport,
+    }),
   })
   await orderV1.ready()
   const orderS1 = await orderV1.sessions.create({ kind: 'work' })
@@ -470,18 +483,11 @@ test('R2-P1-2 & R2-P1-3 & R2-P1-4 & R2-P2-1: MCP resume wait, deterministic dire
     agentDir: orderAgentDir,
     ephemeralSessions: true,
     defaultModel: orderM2,
-    mcp: false,
     trustOverride: () => true,
-    extensions: [
-      mcp({
-        pool,
-        servers: {
-          alpha: { command: 'unused', exposure: 'direct' },
-          beta: { command: 'unused', exposure: 'direct' },
-        },
-        createTransport: directOrderCreateTransport,
-      }),
-    ],
+    mcpAdapter: createRuntimeMcpAdapter({
+      pool,
+      createTransport: directOrderCreateTransport,
+    }),
   })
   await orderV2.ready()
   const orderS2 = await orderV2.sessions.create({ kind: 'work' })
@@ -534,11 +540,12 @@ test('R2-P1-2 & R2-P1-3 & R2-P1-4 & R2-P2-1: MCP resume wait, deterministic dire
   await disposing
   expect(closeFinished).toBe(true)
 
-  // R2-P2-1: reconnected server does not replay stale failure to later lease
+  // R2-P2-1: recovered server does not replay stale failure to later lease
   const reconnectPool = new McpPool({ idleTtlMs: 60_000 })
   let shouldFail = true
   const rErrors1: string[][] = []
   const rErrors2: string[][] = []
+  const rErrors3: string[][] = []
   const rLease1 = reconnectPool.acquire({
     cwd: join(dir.path, 'rec'),
     entries,
@@ -562,8 +569,6 @@ test('R2-P1-2 & R2-P1-3 & R2-P1-4 & R2-P2-1: MCP resume wait, deterministic dire
   await rLease1.waitForAll()
   expect(rErrors1.length).toBe(1)
   shouldFail = false
-  const rec = await rLease1.reconnect('docs')
-  expect(rec.ok).toBe(true)
   const rLease2 = reconnectPool.acquire({
     cwd: join(dir.path, 'rec'),
     entries,
@@ -572,7 +577,17 @@ test('R2-P1-2 & R2-P1-3 & R2-P1-4 & R2-P2-1: MCP resume wait, deterministic dire
     onError: (e) => rErrors2.push(e),
   })
   rLease2.start()
-  await Bun.sleep(20)
+  await rLease2.waitForAll()
   expect(rErrors2).toEqual([])
+  const rLease3 = reconnectPool.acquire({
+    cwd: join(dir.path, 'rec'),
+    entries,
+    errors: [],
+    onTools: () => {},
+    onError: (e) => rErrors3.push(e),
+  })
+  rLease3.start()
+  await Bun.sleep(20)
+  expect(rErrors3).toEqual([])
   await reconnectPool.dispose()
 })

@@ -216,7 +216,6 @@ public struct ProjectMainView: View {
                     session: session,
                     projectSlug: projectSlug,
                     target: ProjectsMessagesHelpers.channelTarget,
-                    hasLegacySession: mainTerminal != nil,
                     terminalAddress: project?.mainTerminalAddress,
                     workspaceRoot: mainWorkspaceRoot,
                     projectInlineHandlers: inlineHandlers,

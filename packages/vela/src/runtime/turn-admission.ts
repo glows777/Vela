@@ -2,7 +2,6 @@
 export class TurnAdmission {
   private readonly preparingFirstPrompt = new Map<string, Promise<unknown>>()
   private readonly stopping = new Map<string, number>()
-  private readonly restarting = new Set<string>()
   private readonly paused = new Map<string, Set<string>>()
 
   constructor(
@@ -18,7 +17,6 @@ export class TurnAdmission {
       this.preparingFirstPrompt.size +
         this.branches.size +
         this.stopping.size +
-        this.restarting.size +
         this.paused.size >
       0
     )
@@ -97,18 +95,6 @@ export class TurnAdmission {
 
   isStopping(id: string) {
     return this.stopping.has(id)
-  }
-
-  isRestarting(id: string) {
-    return this.restarting.has(id)
-  }
-
-  enterRestart(id: string) {
-    this.restarting.add(id)
-  }
-
-  leaveRestart(id: string) {
-    this.restarting.delete(id)
   }
 
   enterStop(id: string) {

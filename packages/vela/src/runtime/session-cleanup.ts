@@ -1,6 +1,5 @@
 import { rmSync } from 'node:fs'
 import type { VelaDatabase } from '../db/index.ts'
-import { mainResetTipsKey } from './main-reset-tips.ts'
 import { clearRunKvMetaInTx } from './run-state.ts'
 
 function collectSessionBlobPathsInTx(
@@ -85,7 +84,7 @@ export function cleanupSessionMetadataInTx(
     `legacy_session_channel:${sessionId}`,
     `session_env_instance:${sessionId}`,
     `session_env_reset:${sessionId}`,
-    mainResetTipsKey(sessionId),
+    `main_reset_tips:${sessionId}`,
     uploadPrefix,
     uploadPrefix,
     runTargetPrefix,

@@ -132,26 +132,22 @@ public final class WorkspaceInspectorController {
     }
 
     public func stage(paths: WorkspaceStagePaths, label: String, session: BridgeSessionModel) async {
-        let gen = generation
-        let addr = targetAddress
-        mutatingAction = label
-        statusError = nil
-        commitFeedback = nil
-        defer { if isCurrent(gen, addr) { mutatingAction = nil } }
-        do {
-            let updated = try await session.workspaceStage(target: .herdr(address: addr), paths: paths)
-            guard isCurrent(gen, addr) else { return }
-            applyStatus(updated)
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent(gen, addr) else { return }
-            statusError = error.localizedDescription
+        await mutateStaging(label: label, session: session) { target in
+            try await session.workspaceStage(target: target, paths: paths)
         }
     }
 
     public func unstage(paths: WorkspaceStagePaths, label: String, session: BridgeSessionModel) async {
+        await mutateStaging(label: label, session: session) { target in
+            try await session.workspaceUnstage(target: target, paths: paths)
+        }
+    }
+
+    private func mutateStaging(
+        label: String,
+        session: BridgeSessionModel,
+        operation: (WorkspaceInspectorTarget) async throws -> WorkspaceGitStatus
+    ) async {
         let gen = generation
         let addr = targetAddress
         mutatingAction = label
@@ -159,7 +155,7 @@ public final class WorkspaceInspectorController {
         commitFeedback = nil
         defer { if isCurrent(gen, addr) { mutatingAction = nil } }
         do {
-            let updated = try await session.workspaceUnstage(target: .herdr(address: addr), paths: paths)
+            let updated = try await operation(.herdr(address: addr))
             guard isCurrent(gen, addr) else { return }
             applyStatus(updated)
             UIImpactFeedbackGenerator(style: .light).impactOccurred()

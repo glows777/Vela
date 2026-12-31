@@ -130,7 +130,6 @@ public struct VelaCodeSegmentView: View {
     public let textSize: ChatTextSize
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var copied = false
 
     public init(lang: String, code: String, isClosed: Bool, textSize: ChatTextSize = .default) {
         self.lang = lang
@@ -154,44 +153,12 @@ public struct VelaCodeSegmentView: View {
         )
         let displayCode = slice.lines.joined(separator: "\n")
 
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                Text(verbatim: languageLabel)
-                    .font(.caption2.monospaced().weight(.semibold))
-                    .foregroundStyle(colors.inkSecondary)
-                if !isClosed {
-                    VelaStatusMark(state: .working, size: 10)
-                }
-                Spacer()
-                Button {
-                    UIPasteboard.general.string = code
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    copied = true
-                    Task {
-                        try? await Task.sleep(for: .milliseconds(1400))
-                        await MainActor.run { copied = false }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(copied ? VelaL10n.r("Copied") : VelaL10n.r("Copy"))
-                            .font(.caption2.weight(.semibold))
-                    }
-                    .foregroundStyle(copied ? colors.live : colors.inkSecondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(colors.surface, in: Capsule())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(copied ? VelaL10n.r("Copied code block") : VelaL10n.r("Copy code block"))
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(colors.surfaceSubtle)
-
-            Divider()
-
+        VelaMonoCodeCardShell(
+            languageLabel: languageLabel,
+            showStreamingSpinner: !isClosed,
+            colors: colors,
+            onCopy: { UIPasteboard.general.string = code }
+        ) {
             ScrollView(.horizontal, showsIndicators: true) {
                 Text(verbatim: displayCode)
                     .font(.system(size: max(11, textSize.pointSize * 0.86), design: .monospaced))
@@ -200,14 +167,7 @@ public struct VelaCodeSegmentView: View {
                     .fixedSize(horizontal: true, vertical: true)
                     .padding(12)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(colors.surface)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(colors.hairline, lineWidth: 0.75)
-        )
     }
 }
 
@@ -224,6 +184,37 @@ private struct VelaMonoCodeBlockStyle: StructuredText.CodeBlockStyle {
 private struct VelaMonoCodeBlockView: View {
     let configuration: StructuredText.CodeBlockStyleConfiguration
     let colors: VelaMonoColors
+
+    var body: some View {
+        VelaMonoCodeCardShell(
+            languageLabel: languageLabel,
+            showStreamingSpinner: false,
+            colors: colors,
+            onCopy: { configuration.codeBlock.copyToPasteboard() }
+        ) {
+            Overflow {
+                configuration.label
+                    .textual.lineSpacing(.fontScaled(0.24))
+                    .textual.fontScale(0.86)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .monospaced()
+                    .padding(12)
+            }
+        }
+    }
+
+    private var languageLabel: String {
+        let trimmed = configuration.languageHint?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? "code" : trimmed.lowercased()
+    }
+}
+
+private struct VelaMonoCodeCardShell<Content: View>: View {
+    let languageLabel: String
+    let showStreamingSpinner: Bool
+    let colors: VelaMonoColors
+    let onCopy: () -> Void
+    @ViewBuilder let content: () -> Content
     @State private var copied = false
 
     var body: some View {
@@ -232,9 +223,12 @@ private struct VelaMonoCodeBlockView: View {
                 Text(verbatim: languageLabel)
                     .font(.caption2.monospaced().weight(.semibold))
                     .foregroundStyle(colors.inkSecondary)
+                if showStreamingSpinner {
+                    VelaStatusMark(state: .working, size: 10)
+                }
                 Spacer()
                 Button {
-                    configuration.codeBlock.copyToPasteboard()
+                    onCopy()
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     copied = true
                     Task {
@@ -262,27 +256,15 @@ private struct VelaMonoCodeBlockView: View {
 
             Divider()
 
-            Overflow {
-                configuration.label
-                    .textual.lineSpacing(.fontScaled(0.24))
-                    .textual.fontScale(0.86)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .monospaced()
-                    .padding(12)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(colors.surface)
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(colors.surface)
         }
         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
                 .stroke(colors.hairline, lineWidth: 0.75)
         )
-    }
-
-    private var languageLabel: String {
-        let trimmed = configuration.languageHint?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? "code" : trimmed.lowercased()
     }
 }
 #endif

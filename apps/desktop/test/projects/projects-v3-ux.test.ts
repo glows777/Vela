@@ -12,6 +12,7 @@ import {
 } from '../../src/renderer/projects/project-messages-store.ts'
 import {
   findRetryableHumanPrompt,
+  isProjectStreamWorking,
   ProjectTurnStatusBar,
 } from '../../src/renderer/projects/project-turn-status-bar.tsx'
 import {
@@ -461,5 +462,158 @@ describe('Projects v3 live turn status, collapsed inter-agent rows & unified com
     )
     expect(freshLiveHtml).toContain('data-project-turn-status="working"')
     expect(freshLiveHtml).not.toContain('10m')
+  })
+
+  test('ProjectMessageStream omits obsolete legacy hint card, stays blank while working with 0 messages, and shows quiet emptyLabel when idle', () => {
+    applyLocalePreference('en', undefined, false)
+
+    const workingThreadHtml = renderToStaticMarkup(
+      createElement(ProjectMessageStream, {
+        projectSlug: 'vela-core',
+        target: 'th-1',
+        messages: [],
+        hasMore: false,
+        loading: false,
+        loadingEarlier: false,
+        loaded: true,
+        error: null,
+        isWorking: true,
+      }),
+    )
+    expect(workingThreadHtml).not.toContain('data-project-legacy-history-hint')
+    expect(workingThreadHtml).not.toContain('data-project-message-empty')
+    expect(workingThreadHtml).not.toContain('No messages in this thread yet.')
+
+    const idleThreadHtml = renderToStaticMarkup(
+      createElement(ProjectMessageStream, {
+        projectSlug: 'vela-core',
+        target: 'th-1',
+        messages: [],
+        hasMore: false,
+        loading: false,
+        loadingEarlier: false,
+        loaded: true,
+        error: null,
+        isWorking: false,
+      }),
+    )
+    expect(idleThreadHtml).not.toContain('data-project-legacy-history-hint')
+    expect(idleThreadHtml).toContain('data-project-message-empty="true"')
+    expect(idleThreadHtml).toContain('No messages in this thread yet.')
+
+    const idleChannelHtml = renderToStaticMarkup(
+      createElement(ProjectMessageStream, {
+        projectSlug: 'vela-core',
+        target: 'channel',
+        messages: [],
+        hasMore: false,
+        loading: false,
+        loadingEarlier: false,
+        loaded: true,
+        error: null,
+        isWorking: false,
+      }),
+    )
+    expect(idleChannelHtml).not.toContain('data-project-legacy-history-hint')
+    expect(idleChannelHtml).toContain('data-project-message-empty="true"')
+    expect(idleChannelHtml).toContain('No channel messages yet.')
+
+    // isProjectStreamWorking covers waking/working/nudging, live working terminals,
+    // fresh working threads, and settled idle/error/blocked states.
+    const idleTermTurn0 = makeLiveTerminal({
+      turn: 0,
+      status: { state: 'idle', app: 'claude' },
+    })
+    const idleTermTurn1 = makeLiveTerminal({
+      turn: 1,
+      status: { state: 'idle', app: 'claude' },
+    })
+    const blockedTerm = makeLiveTerminal({
+      turn: 1,
+      status: { state: 'blocked', app: 'claude' },
+    })
+    const workingTerm = makeLiveTerminal({
+      turn: 1,
+      status: { state: 'working', app: 'claude' },
+    })
+
+    for (const phase of ['waking', 'working', 'nudging'] as const) {
+      expect(
+        isProjectStreamWorking({
+          turnStatus: {
+            projectSlug: 'vela-core',
+            target: 'th-1',
+            phase,
+            updatedAt: 1_000,
+          },
+          terminal: idleTermTurn1,
+          thread: { status: 'ready_for_review' },
+        }),
+      ).toBe(true)
+    }
+    expect(
+      isProjectStreamWorking({
+        turnStatus: null,
+        terminal: workingTerm,
+        thread: { status: 'ready_for_review' },
+      }),
+    ).toBe(true)
+    expect(
+      isProjectStreamWorking({
+        turnStatus: null,
+        terminal: idleTermTurn0,
+        thread: { status: 'working' },
+      }),
+    ).toBe(true)
+    expect(
+      isProjectStreamWorking({
+        turnStatus: null,
+        terminal: undefined,
+        thread: { status: 'working' },
+      }),
+    ).toBe(true)
+    expect(
+      isProjectStreamWorking({
+        turnStatus: null,
+        terminal: idleTermTurn1,
+        thread: { status: 'working' },
+      }),
+    ).toBe(false)
+    expect(
+      isProjectStreamWorking({
+        turnStatus: null,
+        terminal: blockedTerm,
+        thread: { status: 'working' },
+      }),
+    ).toBe(false)
+    for (const phase of ['error', 'silent', 'completed', 'holding'] as const) {
+      expect(
+        isProjectStreamWorking({
+          turnStatus: {
+            projectSlug: 'vela-core',
+            target: 'th-1',
+            phase,
+            updatedAt: 2_000,
+          },
+          terminal: idleTermTurn0,
+          thread: { status: 'working' },
+        }),
+      ).toBe(false)
+    }
+    expect(
+      isProjectStreamWorking({
+        turnStatus: null,
+        terminal: idleTermTurn0,
+        thread: { status: 'ready_for_review' },
+      }),
+    ).toBe(false)
+    expect(
+      isProjectStreamWorking({
+        turnStatus: null,
+        terminal: idleTermTurn0,
+        thread: { status: 'done' },
+        waking: true,
+      }),
+    ).toBe(true)
   })
 })

@@ -680,4 +680,39 @@ struct ProjectsProtocolTests {
             Issue.record("Expected .event(.project(.threadWorktreeCleaned))")
         }
     }
+
+    @Test("Generated BridgeRPCClientHost wrappers typecheck and fail loudly with .notConnected across all scopes")
+    func generatedRpcClientHostBindings() async throws {
+        let client = BridgeClient()
+        await #expect(throws: BridgeClientError.notConnected) {
+            _ = try await client.listProjects(includeArchived: false)
+        }
+        await #expect(throws: BridgeClientError.notConnected) {
+            _ = try await client.projectInfo(slug: "vela-ios")
+        }
+        await #expect(throws: BridgeClientError.notConnected) {
+            _ = try await client.getBridgeInfo()
+        }
+        await #expect(throws: BridgeClientError.notConnected) {
+            _ = try await client.workspaceGitStatus(target: .herdr(address: "t-1"))
+        }
+        await #expect(throws: BridgeClientError.notConnected) {
+            _ = try await client.renameTerminal("t-1", title: "Renamed")
+        }
+        await #expect(throws: BridgeClientError.notConnected) {
+            _ = try await client.getWorktreePrStatus(machine: nil, repoPath: "/tmp/repo", branch: "main")
+        }
+
+        // Generated Projects input DTOs round-trip cleanly alongside generated ProjectsScopeRequest.
+        let updatePatch = ProjectUpdatePatch(name: "Vela", pinned: true, archived: false)
+        let reqData = try JSONEncoder().encode(
+            ProjectsScopeRequest.updateProject(projectSlug: "vela-ios", patch: updatePatch)
+        )
+        let reqObj = try #require(try JSONSerialization.jsonObject(with: reqData) as? [String: Any])
+        #expect(reqObj["method"] as? String == "updateProject")
+        #expect(reqObj["projectSlug"] as? String == "vela-ios")
+        let patchObj = try #require(reqObj["patch"] as? [String: Any])
+        #expect(patchObj["name"] as? String == "Vela")
+        #expect(patchObj["pinned"] as? Bool == true)
+    }
 }

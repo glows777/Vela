@@ -17,23 +17,9 @@ import XCTest
 /// - Minimal 3-section `ProjectSettingsSheet` (`General` Desktop-only delete hint, `Memory` drill-in, `Repositories`)
 /// - Light + OLED Dark rendering across `en` and `zh-Hans` with zero crashes and `leaks=0`.
 @MainActor
-final class SliceF4ProjectsTests: XCTestCase {
+final class ProjectsSessionRuntimeTests: XCTestCase {
     private func connectSession(port: UInt16, token: String) async throws -> BridgeSessionModel {
-        let creds = BridgeCredentials(
-            baseURL: URL(string: "http://127.0.0.1:\(port)")!,
-            token: token,
-            name: "Loopback-F4"
-        )
-        let session = BridgeSessionModel(
-            credentialStore: InMemoryCredentialStore(initial: creds),
-            defaults: UserDefaults(suiteName: "VelaTest.f4.\(UUID().uuidString)")!
-        )
-        let deadline = Date().addingTimeInterval(5.0)
-        while !session.connectionStatus.isConnected && Date() < deadline {
-            try await Task.sleep(for: .milliseconds(30))
-        }
-        XCTAssertTrue(session.connectionStatus.isConnected)
-        return session
+        try await VelaTestHelpers.connectLoopbackSession(port: port, token: token, label: "projects")
     }
 
     private func renderInWindow<V: View>(
@@ -66,11 +52,11 @@ final class SliceF4ProjectsTests: XCTestCase {
         }
     }
 
-    private static func jsonData(_ object: Any) throws -> Data {
+    static func jsonData(_ object: Any) throws -> Data {
         try JSONSerialization.data(withJSONObject: object)
     }
 
-    private static func makeProjectJSON(slug: String = "vela-ios", name: String = "Vela iOS") -> [String: Any] {
+    static func makeProjectJSON(slug: String = "vela-ios", name: String = "Vela iOS") -> [String: Any] {
         [
             "schemaVersion": 1,
             "id": "proj_\(slug)",
@@ -102,7 +88,7 @@ final class SliceF4ProjectsTests: XCTestCase {
         ]
     }
 
-    private static func makeThreadJSON(
+    static func makeThreadJSON(
         id: String,
         title: String,
         address: String,
@@ -263,10 +249,10 @@ final class SliceF4ProjectsTests: XCTestCase {
                 ],
             ],
         ])
-        let todoDeadline = Date().addingTimeInterval(3.0)
-        while session.projects.todoSummary(for: "thr_work") == nil && Date() < todoDeadline {
-            try await Task.sleep(for: .milliseconds(25))
+        let todoLoaded = try await VelaTestHelpers.waitUntil(timeout: .seconds(3)) {
+            session.projects.todoSummary(for: "thr_work") != nil
         }
+        XCTAssertTrue(todoLoaded)
         XCTAssertEqual(session.projects.todoSummary(for: "thr_work")?.completed, 2)
         XCTAssertNil(session.projects.todoSummary(for: "thr_wait"), "Must never fabricate Todo for threads without one")
 
@@ -622,10 +608,10 @@ final class SliceF4ProjectsTests: XCTestCase {
         defer { try? session.unpair() }
 
         await session.projects.refreshProjects()
-        let errDeadline = Date().addingTimeInterval(3.0)
-        while session.projects.summaryRefreshError == nil && Date() < errDeadline {
-            try await Task.sleep(for: .milliseconds(25))
+        let surfacedError = try await VelaTestHelpers.waitUntil(timeout: .seconds(3)) {
+            session.projects.summaryRefreshError != nil
         }
+        XCTAssertTrue(surfacedError)
         XCTAssertTrue(
             session.projects.summaryRefreshErrorsBySlug["vela-ios"]?.contains("Thread index offline") == true,
             "Summary refresh failure must surface loudly instead of silently showing zero waiting threads"

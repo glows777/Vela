@@ -159,7 +159,6 @@ export type SimpleMessageKey =
   | "projects.v3.decisions.openThread" | "projects.v3.decisions.p2pBadge"
   | "projects.v3.decisions.proposalBadge" | "projects.v3.messages.emptyChannel"
   | "projects.v3.messages.emptyThread" | "projects.v3.messages.jumpToBottom"
-  | "projects.v3.messages.legacyMainHint" | "projects.v3.messages.legacyThreadHint"
   | "projects.v3.messages.loadEarlier" | "projects.v3.messages.loading"
   | "projects.v3.messages.openSession" | "projects.v3.messages.quotedReply"
   | "projects.v3.messages.sendAria" | "projects.v3.messages.sendPlaceholderChannel"

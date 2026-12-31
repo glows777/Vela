@@ -389,14 +389,12 @@ public enum SafeMarkdownGuard {
         return ReferenceLinkDefinition(normalizedLabel: normalized, rawLine: String(line))
     }
 
-    private static func extractReferenceLinkDefinitions(from markdown: String) -> [ReferenceLinkDefinition] {
-        guard markdown.contains("]:") else { return [] }
+    private static func forEachNonFencedLine(
+        in markdown: String,
+        _ visit: (Substring) -> Bool
+    ) {
         let lines = markdown.split(separator: "\n", omittingEmptySubsequences: false)
         var activeFence: (marker: Character, count: Int)? = nil
-        var defs: [ReferenceLinkDefinition] = []
-        var seen = Set<String>()
-        var totalBytes = 0
-
         for line in lines {
             if let fence = activeFence {
                 if isClosingFenceLine(line, marker: fence.marker, minCount: fence.count) {
@@ -408,6 +406,17 @@ public enum SafeMarkdownGuard {
                 activeFence = opened
                 continue
             }
+            if !visit(line) { break }
+        }
+    }
+
+    private static func extractReferenceLinkDefinitions(from markdown: String) -> [ReferenceLinkDefinition] {
+        guard markdown.contains("]:") else { return [] }
+        var defs: [ReferenceLinkDefinition] = []
+        var seen = Set<String>()
+        var totalBytes = 0
+
+        forEachNonFencedLine(in: markdown) { line in
             if let def = parseReferenceDefinitionLine(line),
                 seen.insert(def.normalizedLabel).inserted
             {
@@ -415,11 +424,12 @@ public enum SafeMarkdownGuard {
                 if defs.count >= maxCollectedReferenceDefinitions
                     || totalBytes + lineBytes > maxReferenceDefinitionsTotalBytes
                 {
-                    break
+                    return false
                 }
                 defs.append(def)
                 totalBytes += lineBytes
             }
+            return true
         }
         return defs
     }
@@ -450,21 +460,9 @@ public enum SafeMarkdownGuard {
 
         // Collect all bracketed `[...]` spans in the chunk (O(N) linear scan outside fences).
         var referencedLabels = Set<String>()
-        let lines = chunk.split(separator: "\n", omittingEmptySubsequences: false)
-        var activeFence: (marker: Character, count: Int)? = nil
 
-        for line in lines {
-            if let fence = activeFence {
-                if isClosingFenceLine(line, marker: fence.marker, minCount: fence.count) {
-                    activeFence = nil
-                }
-                continue
-            }
-            if let opened = openingFenceLine(line) {
-                activeFence = opened
-                continue
-            }
-            if parseReferenceDefinitionLine(line) != nil { continue }
+        forEachNonFencedLine(in: chunk) { line in
+            if parseReferenceDefinitionLine(line) != nil { return true }
 
             var idx = line.startIndex
             while idx < line.endIndex {
@@ -505,6 +503,7 @@ public enum SafeMarkdownGuard {
                 }
                 idx = line.index(after: idx)
             }
+            return true
         }
 
         guard !referencedLabels.isEmpty else { return chunk }

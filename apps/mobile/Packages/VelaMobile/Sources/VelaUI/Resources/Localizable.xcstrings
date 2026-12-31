@@ -9849,22 +9849,6 @@
         }
       }
     },
-    "Pre-v3 session history is available in Session view. New messages appear here.": {
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Pre-v3 session history is available in Session view. New messages appear here."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "旧版会话历史可在「会话」视图查看，新发送的消息将显示在此处。"
-          }
-        }
-      }
-    },
     "Presentation": {
       "localizations": {
         "en": {

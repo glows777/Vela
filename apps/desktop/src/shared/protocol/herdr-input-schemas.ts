@@ -450,27 +450,29 @@ function mutedListSchema(field: string, validateAddress = false) {
     .optional()
 }
 
-export const HerdrSettingsPatchSchema = z.object({
-  suppressWhenHerdrFrontmost: z
-    .boolean({ error: 'suppressWhenHerdrFrontmost must be a boolean' })
-    .optional(),
-  bypassPermissionsByDefault: z
-    .boolean({ error: 'bypassPermissionsByDefault must be a boolean' })
-    .optional(),
-  injectHostContext: z
-    .boolean({ error: 'injectHostContext must be a boolean' })
-    .optional(),
-  notifyOnTurnComplete: z
-    .boolean({ error: 'notifyOnTurnComplete must be a boolean' })
-    .optional(),
-  autoSleepMinutes: intRange('autoSleepMinutes', 0, 1440).optional(),
-  autoRetryTransport: z
-    .boolean({ error: 'autoRetryTransport must be a boolean' })
-    .optional(),
-  defaultAgent: boundedString('defaultAgent', 128).nullable().optional(),
-  mutedTerminals: mutedListSchema('mutedTerminals', true),
-  mutedSpaces: mutedListSchema('mutedSpaces', false),
-})
+export const HerdrSettingsPatchSchema = z
+  .object({
+    suppressWhenHerdrFrontmost: z
+      .boolean({ error: 'suppressWhenHerdrFrontmost must be a boolean' })
+      .optional(),
+    bypassPermissionsByDefault: z
+      .boolean({ error: 'bypassPermissionsByDefault must be a boolean' })
+      .optional(),
+    injectHostContext: z
+      .boolean({ error: 'injectHostContext must be a boolean' })
+      .optional(),
+    notifyOnTurnComplete: z
+      .boolean({ error: 'notifyOnTurnComplete must be a boolean' })
+      .optional(),
+    autoSleepMinutes: intRange('autoSleepMinutes', 0, 1440).optional(),
+    autoRetryTransport: z
+      .boolean({ error: 'autoRetryTransport must be a boolean' })
+      .optional(),
+    defaultAgent: boundedString('defaultAgent', 128).nullable().optional(),
+    mutedTerminals: mutedListSchema('mutedTerminals', true),
+    mutedSpaces: mutedListSchema('mutedSpaces', false),
+  })
+  .meta({ id: 'HerdrSettingsPatch' })
 
 export const HerdrSideChatAskInputSchema = z
   .object({
@@ -625,6 +627,7 @@ export const HerdrMachineAddInputSchema = z
       })
     }
   })
+  .meta({ id: 'HerdrMachineAddInput' })
 
 export const HerdrMachineRenameInputSchema = z
   .object({
@@ -639,26 +642,29 @@ export const HerdrMachineRenameInputSchema = z
       })
     }
   })
+  .meta({ id: 'HerdrMachineRenameInput' })
 
-export const HerdrSpaceRenameInputSchema = z.object({
-  spaceId: z
-    .string({ error: 'Invalid Herdr space ID' })
-    .transform((raw, ctx) => {
-      const trimmed = raw.trim()
-      if (
-        trimmed.length === 0 ||
-        trimmed.length > MAX_TERMINAL_LENGTH ||
-        PROTOCOL_CONTROL_CHARS_RE.test(trimmed) ||
-        trimmed.startsWith('-') ||
-        trimmed.startsWith('folder:')
-      ) {
-        ctx.addIssue({ code: 'custom', message: 'Invalid Herdr space ID' })
-        return z.NEVER
-      }
-      return trimmed
-    }),
-  name: boundedString('name', MAX_SPACE_NAME_LENGTH),
-})
+export const HerdrSpaceRenameInputSchema = z
+  .object({
+    spaceId: z
+      .string({ error: 'Invalid Herdr space ID' })
+      .transform((raw, ctx) => {
+        const trimmed = raw.trim()
+        if (
+          trimmed.length === 0 ||
+          trimmed.length > MAX_TERMINAL_LENGTH ||
+          PROTOCOL_CONTROL_CHARS_RE.test(trimmed) ||
+          trimmed.startsWith('-') ||
+          trimmed.startsWith('folder:')
+        ) {
+          ctx.addIssue({ code: 'custom', message: 'Invalid Herdr space ID' })
+          return z.NEVER
+        }
+        return trimmed
+      }),
+    name: boundedString('name', MAX_SPACE_NAME_LENGTH),
+  })
+  .meta({ id: 'HerdrSpaceRenameInput' })
 
 function safeTokenString(name: string, maxLen: number) {
   return boundedString(name, maxLen).superRefine((val, ctx) => {

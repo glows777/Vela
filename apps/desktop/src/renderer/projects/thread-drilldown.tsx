@@ -1,14 +1,8 @@
 /**
  * In-place right-panel Thread drill-down (`Threads › <Title>`).
- *
- * Projects v3 (`1A`):
- * - Breadcrumb header remains strictly `Threads › <Title>` + `Pin` / `Resolve` / `⤢` / `×`.
- * - Quiet `[ Messages | Session ]` segmented toggle + active PR/URL Subscription badges
- *   (ZERO `engine · host · branch` or `[Chat | Diff | Terminal]` sub-bar).
- * - Defaults to `Messages`: verbatim Quoted Root Message banner, native Todo card,
- *   pure `Thread Message Log` (`ProjectMessageStream`), unified `Ask` card, and clean
- *   Message Composer wired to `sendMessage`.
- * - `Session` mode: existing `HerdrTranscriptBody` + `Steer` composer.
+ * Defaults to pure `Messages` (`ProjectMessageStream` + Quoted Root + Subscriptions +
+ * `ThreadAskCard` + unified composer); switches via `[ Messages | Session ]` to
+ * `HerdrTranscriptBody` + `Steer` composer.
  */
 
 import { CornerDownLeft, Maximize2, RotateCcw } from 'lucide-react'
@@ -52,6 +46,7 @@ import {
 import { ProjectMessageStream } from './project-message-stream.tsx'
 import { useProjectThreadMessages } from './project-messages-store.ts'
 import { projectStyles as styles } from './project-styles.ts'
+import { isProjectStreamWorking } from './project-turn-status-bar.tsx'
 import { ProjectThreadWorktreeCleanupDialog } from './project-worktree-cleanup-dialog.tsx'
 import {
   reopenProjectThread,
@@ -463,6 +458,12 @@ export function ThreadDrilldown({
   )
 
   const isDone = thread.status === 'done'
+  const isThreadWorking = isProjectStreamWorking({
+    turnStatus: threadMessages.turnStatus,
+    terminal,
+    thread,
+    waking: waking || reopening,
+  })
   const isWorktreeCleaned = isDone && Boolean(thread.worktreeCleanedAt)
   const canCleanupWorktree =
     !isRemote &&
@@ -655,13 +656,7 @@ export function ThreadDrilldown({
                   </div>
                 ) : undefined
               }
-              legacySessionHint={
-                threadMessages.feed.loaded &&
-                threadMessages.feed.messages.length === 0
-                  ? t('projects.v3.messages.legacyThreadHint')
-                  : null
-              }
-              onOpenSession={() => setViewMode('session')}
+              isWorking={isThreadWorking}
               onLoadEarlier={threadMessages.loadEarlier}
               onSendFollowUp={
                 isRemoteOffline ? undefined : handleSendThreadMessage

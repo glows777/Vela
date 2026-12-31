@@ -17,6 +17,12 @@ public typealias WorkspaceFileSearchResult = GeneratedProtocol.WorkspaceFileSear
 public typealias WorkspaceFilePreview = GeneratedProtocol.WorkspaceFilePreview
 public typealias WorkspaceCommitResult = GeneratedProtocol.WorkspaceCommitResult
 public typealias WorkspacePushResult = GeneratedProtocol.WorkspacePushResult
+public typealias WorkspaceDiffOptions = GeneratedProtocol.WorkspaceDiffOptions
+public typealias WorkspaceBranchDiffOptions = GeneratedProtocol.WorkspaceBranchDiffOptions
+public typealias WorkspaceBranchDiffFile = GeneratedProtocol.WorkspaceBranchDiffFile
+public typealias WorkspaceBranchDiff = GeneratedProtocol.WorkspaceBranchDiff
+public typealias WorkspaceStagePaths = GeneratedProtocol.WorkspaceStagePaths
+public typealias WorkspaceScopeRequest = GeneratedProtocol.WorkspaceScopeRequest
 
 extension WorkspaceChangedFile: Identifiable {
     public var id: String { "\(staged ? "S" : "U"):\(path)" }

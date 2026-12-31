@@ -219,8 +219,6 @@ export const projectStyles = {
     'inline-flex items-center h-[17px] px-1.5 rounded-full bg-fill-quiet border border-hairline text-[10px] font-medium text-subtle leading-none select-none',
   systemMessageRow:
     'flex items-center justify-center gap-2 py-1.5 px-3 rounded-[9px] bg-surface-subtle text-[12px] text-muted',
-  legacyHintCard:
-    'flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-[12px] bg-surface-subtle border border-hairline text-[12.5px] text-muted',
   quotedRootBanner:
     'flex flex-col gap-1 px-3 py-2 rounded-r-[10px] rounded-l-[3px] bg-surface-subtle border-l-2 border-l-border-strong',
   quotedRootHead:

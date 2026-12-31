@@ -11,7 +11,6 @@ import { join } from 'node:path'
 import { openDatabase } from '../../../src/db/sqlite.ts'
 import { projectDataDir } from '../../../src/driver/config/paths.ts'
 import { createVelaAgentDriver } from '../../../src/driver/runtime-adapter.ts'
-import { exportSavedSession } from '../../../src/driver/session/export.ts'
 import {
   ProjectStore,
   SessionStoreControl,
@@ -119,17 +118,6 @@ test('single <agentDir>/vela.db isolates multi-project listSessions/searchSessio
     await runtimeA.dispose()
     await runtimeB.dispose()
   }
-
-  const outHtml = join(root, 'exported.html')
-  const written = await exportSavedSession({
-    dataDir: dataDirA,
-    agentDir,
-    sessionId: 'sess-a',
-    outputPath: outHtml,
-    baseCwd: projA,
-  })
-  expect(written).toBe(outHtml)
-  expect(existsSync(outHtml)).toBe(true)
 })
 
 test('Project/Session/ChannelBinding domain CRUD, multi-topic partial unique indexes, and projects.remove disk safety', async () => {

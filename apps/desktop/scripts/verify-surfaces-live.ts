@@ -686,6 +686,38 @@ async function proposalChipsAndSummary(
       'Expected ThreadDrilldown for clicked settled chip "Open Me"',
     )
 
+    // Verify Issue #1445: freshly started working empty Thread renders ZERO legacy hint card,
+    // keeps empty message stream cleanly blank while working, and preserves [Messages | Session] toggle.
+    assert.equal(
+      await drilldown.locator('[data-project-legacy-history-hint]').count(),
+      0,
+      'Expected zero obsolete legacy history hint cards in working empty Thread',
+    )
+    assert.equal(
+      await drilldown.locator('[data-project-message-empty="true"]').count(),
+      0,
+      'Expected cleanly blank stream canvas while newly started Thread is working',
+    )
+    await snapshot('project-thread-empty-working')
+    await drilldown
+      .locator(`[data-project-mode-switch="thread:${firstThreadId}"] label`)
+      .nth(1)
+      .click()
+    await page
+      .locator(
+        `[data-project-thread-drilldown="${firstThreadId}"][data-thread-drilldown-mode="session"]`,
+      )
+      .waitFor({ timeout: 5_000 })
+    await page
+      .locator(`[data-project-mode-switch="thread:${firstThreadId}"] label`)
+      .nth(0)
+      .click()
+    await page
+      .locator(
+        `[data-project-thread-drilldown="${firstThreadId}"][data-thread-drilldown-mode="messages"]`,
+      )
+      .waitFor({ timeout: 5_000 })
+
     // 4. Verify Issue #1440 (1A + 2A + 3A): real human image upload -> Lightbox, bold/bullet inline Thread Pill
     //    optical vertical alignment (`<= 1.5px` delta vs adjacent CJK/`→`), consecutive Coordinator divider,
     //    Silent badge, hover 3A output chip tooltip, and hover MessageActionBar Reply/Quote.
