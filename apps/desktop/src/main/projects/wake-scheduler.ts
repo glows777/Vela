@@ -150,14 +150,14 @@ export class ProjectWakeScheduler {
     return this.turnTracker.get(projectSlug, target)
   }
 
-  recordRecoveryTimeoutError(
+  recordRecoveryFallbackError(
     slug: string,
     target: H.ProjectWakeTarget,
     error: string,
     reason: ProjectWakeReason,
   ): boolean {
     if (this.disposed || this.isTargetBusy(slug, target)) return false
-    return this.turnTracker.recordRecoveryTimeoutError(
+    return this.turnTracker.recordRecoveryFallbackError(
       slug,
       target,
       error,

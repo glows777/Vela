@@ -208,7 +208,7 @@ export class ProjectTurnStatusTracker {
     )
   }
 
-  recordRecoveryTimeoutError(
+  recordRecoveryFallbackError(
     projectSlug: string,
     target: ProjectWakeTarget,
     error: string,
