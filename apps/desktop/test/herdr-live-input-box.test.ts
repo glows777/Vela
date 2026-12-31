@@ -3,11 +3,13 @@ import {
   parseApprovalScreen,
   parseUnreportedApprovalScreen,
 } from '../src/main/herdr/approval-parser.ts'
-import { isScreenDialog } from '../src/main/herdr/approval-prompt-bare.ts'
 import { isClaudeLimitMenuOpen } from '../src/main/herdr/limit-menu.ts'
 import { inputBoxShowsLines } from '../src/main/herdr/live-input-box.ts'
 import { inspectTerminalScreen } from '../src/main/herdr/screen-state/index.ts'
 import { prepareScreen } from '../src/main/herdr/screen-state/prepared.ts'
+
+const isScreenDialog = (screen: string): boolean =>
+  Boolean(screen) && inspectTerminalScreen({ screen }).facts.screenDialog
 
 function inputBoxShows(
   screen: string,

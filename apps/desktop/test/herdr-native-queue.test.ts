@@ -5,20 +5,18 @@ import { join } from 'node:path'
 import {
   agyBoxHolds,
   countAgyTakenIn,
+  enrichClaudeWaitingQueue,
   extractAgyBox,
   HerdrNativeQueueError,
+  isHumanClaudeQueueContent,
   PLAIN_MARK,
   parseAgyQueuedOn,
-  takeAgyNativeQueue,
-} from '../src/main/herdr/native-queue-agy.ts'
-import {
-  enrichClaudeWaitingQueue,
-  isHumanClaudeQueueContent,
   readBoundClaudeSessionQueue,
   replayClaudeQueue,
   restoreClaudeImagePaths,
+  takeAgyNativeQueue,
   takeClaudeNativeQueue,
-} from '../src/main/herdr/native-queue-claude.ts'
+} from '../src/main/herdr/native-queue-engines.ts'
 import {
   AskedRingBuffer,
   PromptGate,

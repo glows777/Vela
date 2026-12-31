@@ -1,71 +1,85 @@
 /**
- * Declarative 5-engine screen rule table (`agy`, `claude`, `codex`, `pi`, `vela`
- * plus `grok`, `shell`, `unknown`), engine-specific sign-in/overlay/composer
- * detectors, and unified blocking-dialog classification on `PreparedScreen`.
+ * Unified cross-engine modal/dialog/choice rules and declarative 5-engine
+ * screen rule table (`agy`, `claude`, `codex`, `pi`, `vela` + `grok`, `shell`,
+ * `unknown`) operating directly on `PreparedScreen`.
  */
 
-import { hasAgySubagentApprovalRow } from '../approval-prompt-helpers.ts'
-import {
-  findCodexComposerRange,
-  inputBoxBelow,
-  inputBoxShowsLines,
-  isInsideLiveInputBox,
-  MAX_INPUT_BOX_SPAN,
-  PI_RULE_ROW_RE,
-  RULE_ROW_RE,
-} from '../live-input-box.ts'
 import {
   type ExtractedComposer,
   extractClaudeBox,
   extractCodexBox,
   extractGrokBox,
   extractPiBoxUnchecked,
+  findCodexComposerOn,
+  inputBoxBelow,
+  inputBoxShowsLines,
+  isInsideLiveInputBox,
+  isRowInsidePiRuleBoxOn,
   type SubmitGuardEngine,
-} from '../submit-composer-extract.ts'
-import type { PreparedScreen } from './prepared.ts'
+  underInputBox,
+} from '../live-input-box.ts'
 import {
-  CODEX_TURN_RUNS_RE,
-  hasConfirmPromptOn,
-  hasCredentialPromptOn,
-  hasNumberedApprovalOn,
-  hasNumberedCursorMenuOn,
-  hasShellContinuationPromptOn,
-  hasUnnumberedChoiceOn,
-  isFolderTrustOn,
-} from './rules.ts'
+  CONFIRM_SUFFIX_RE,
+  MODAL_OVERLAY_RE,
+  type NonEmptyRow,
+  PAREN_RE,
+  PICKER_CLOSE_HINT_RE,
+  type PreparedScreen,
+  QUESTION_HEADER_RE,
+  SPACE_TOGGLE_RE,
+  scanBareChoiceBlock,
+} from './prepared.ts'
 import type {
   BlockingDialogKind,
   DismissibleOverlayKind,
   ScreenEngine,
+  TerminalScreenFacts,
   WorkingSignal,
 } from './types.ts'
 
+const PICKER_EDGE_RE = /^╰─.*╯$/
+const PICKER_KEYS_RE = /^[│\s]*↑\/↓ models\b/
+const PICKER_SET_DEFAULT_RE = /\bto\s+set\s+as\s+default\b/i
+const PICKER_ACT_HINT_RE = /\bto\s+(?:select|cancel)\b/i
+const EXPLICIT_MODEL_PICKER_RE =
+  /\b(?:select\s+(?:a\s+)?(?:model|thinking|reasoning)|switch\s+model\?|search\s+models|filter\s+models)\b/i
+const NUMBERED_OPTION_RE =
+  /^\s*(?:[│|]\s*)?(?:[❯›>]\s*)?(\d+)\.\s+([^\r\n]*?)\s*(?:│[^\r\n]*)?$/
+const NUMBERED_CHOICE_ROW_RE =
+  /^\s*(?:[│|]\s*)?([❯›>→▶]\s*)?((?:\[[ xX✓✔]\]|[☐☑☒])\s*)?(\d{1,2})[.)]\s+((?:\[[ xX✓✔]\]|[☐☑☒])\s*)?\S/u
+const YES_WORD_RE = /^(?:yes|allow|approve|proceed)\b/i
+const NO_WORD_RE = /^(?:no|deny|reject|cancel)\b/i
+const SHELL_EXTRA_CONFIRM_RE =
+  /(?:\[nyae\]\??|\[yes\/no\]|\(yes\/no\))\s*[:?]?$/i
+const PASSWORD_PROMPT_RE =
+  /(?:^|\s)(?:password|passphrase|enter\s+pin|verification\s+code|\[sudo\])[^:\n]*:\s*$/i
+const CONTINUATION_PROMPT_RE =
+  /^(?:dquote|bquote|quote|heredoc|pipe|cmdsubst|subsh|cursh|for|while|if|then|else|elif|case|function|braceparam|math|select|repeat|array|cmdor|cmdand)?\s*>$/i
+const CHOICE_MARK_RE = /^(?:[✓✔☒☑☐]|\[[ xX✓✔]\])\s+/
+const EXTRA_CHOICE_HINT_RE = /\b(?:enter|return)\b\s*(?:to\s+)?accept\b/i
+const FOLDER_TRUST_RE =
+  /(?:do you trust (?:the )?(?:files|contents) (?:in|of) this (?:folder|directory|workspace|project)\b|trust this (?:folder|directory|workspace|project)\??|yes,\s*(?:i\s+)?trust this (?:folder|directory|workspace|project)\b|working with untrusted (?:contents|files)\b)/i
+const CODEX_TURN_RUNS_RE = /\besc to interrupt\b/i
 const CLAUDE_SIGNIN_MENU_RE = /^[ \t]*select login method:[ \t]*$/i
 const CLAUDE_SIGNIN_CODE_RE = /^[ \t]*paste code here if prompted\b/i
 const CLAUDE_PRESS_ENTER_RE =
   /^[ \t]*(?:login successful\.\s+)?press (?:enter|return) to continue(?:…|\.{3})?[ \t]*$/i
-
 const CODEX_SIGNIN_STRONG_RE =
   /(?:choose how you want to use codex\b|sign in with chatgpt\b|log in with chatgpt\b|provide your own api key\b|sign in with (?:an?\s+)?api key\b|finish signing in (?:in|via) your browser\b|open this url in your browser to sign in\b)/i
 const CODEX_WELCOME_RE = /\bwelcome to codex\b/i
 const CODEX_AUTH_CHOICE_RE = /\b(?:chatgpt|api key|sign in|log in)\b/i
-
 const AGY_SIGNIN_RE =
   /(?:sign in with google\b|log in to antigravity\b|select login method:|open this url in your browser to sign in\b)/i
 const PI_VELA_SIGNIN_RE =
   /(?:select a provider to log in\b|no api key found\b|enter your api key\b|paste authorization code\b)/i
-
 const LIMIT_MENU_ROW_RE =
   /^[ \t]*(?:[❯›>][ \t]*)?([0-9]{1,2})[.)][ \t]+stop and wait\b.*\blimit\b/i
 const NEXT_NUMBERED_ROW_RE = /^[ \t]*(?:[❯›>][ \t]*)?[0-9]{1,2}[.)][ \t]+\S/
-
 const GOAL_PROMPT_TITLE_RE = /\bResume paused goal\?[ \t]*$/
 const GOAL_PROMPT_RESUME_RE =
   /^[ \t]*(?:([❯›>])[ \t]*)?1[.)][ \t]+Resume goal\b/
 const GOAL_PROMPT_LEAVE_RE =
   /^[ \t]*(?:([❯›>])[ \t]*)?2[.)][ \t]+Leave paused\b/
-
-const CODEX_FOOT_NON_EMPTY_ROWS = 12
 const HELD_BANNER_LEAD_RE =
   /(?:🔒\s*)?this conversation is open in another (?:app|window|client|session)\b/i
 const HELD_NOTE_RE =
@@ -74,55 +88,168 @@ const HELD_RETRY_FORK_QUIT_RE =
   /\br\s+to\s+retry\b.*?\bf\s+to\s+fork\b.*?\bq\s+to\s+quit\b/i
 const CODEX_INPUT_ROW_RE = /^[ \t]*[❯›>](?:[ \t]|$)/m
 const AGY_MODEL_GO_BACK_RE = /^Keyboard:.*\besc\s+Go Back\b/im
-
 export const PI_SPINNER_ROW_RE = /^\s*(?:[─━]{1,2}\s+)?[⠀-⣿]\s/
 const PI_RETRYING_RE = /^\s*(?:[─━]{1,2}\s+)?[⠀-⣿]\s+Retrying \(\d+\/\d+\)/m
 
-function isRowInsidePiRuleBox(
-  prepared: PreparedScreen,
-  rowIndex: number,
-): boolean {
-  const rows = prepared.ownRows
-  if (rowIndex <= 0 || rowIndex >= rows.length - 1) return false
-  let top = -1
-  for (
-    let i = rowIndex - 1;
-    i >= 0 && rowIndex - i <= MAX_INPUT_BOX_SPAN;
-    i--
-  ) {
-    if (PI_RULE_ROW_RE.test(rows[i]!)) {
-      top = i
-      break
-    }
+const isOverlayActive = (
+  p: PreparedScreen,
+  first: number,
+  last = first,
+  h = last,
+  checkUnder = false,
+) =>
+  (!checkUnder || !underInputBox(p, h)) &&
+  !inputBoxBelow(p, last) &&
+  !isInsideLiveInputBox(p, first, last, h)
+
+const isInComposer = (p: PreparedScreen, idx: number) =>
+  isInsideLiveInputBox(p, idx, idx, -1) || isRowInsidePiRuleBoxOn(p, idx)
+
+const matchesSignInTail = (p: PreparedScreen, re: RegExp, tail: number) =>
+  p.nonEmptyOwn
+    .slice(-tail)
+    .some(
+      (r) =>
+        re.test(r.text) &&
+        !inputBoxBelow(p, r.index) &&
+        !isInComposer(p, r.index),
+    )
+
+const hasCorePickerCue = (rows: readonly NonEmptyRow[]): boolean =>
+  rows.length > 0 &&
+  (rows.slice(-3).some((r) => PICKER_CLOSE_HINT_RE.test(r.text)) ||
+    rows
+      .slice(-6)
+      .some(
+        (r) =>
+          PICKER_SET_DEFAULT_RE.test(r.text) && PICKER_ACT_HINT_RE.test(r.text),
+      ) ||
+    (rows.length >= 2 &&
+      PICKER_EDGE_RE.test(rows.at(-1)!.text.trim()) &&
+      PICKER_KEYS_RE.test(rows.at(-2)!.text)))
+
+function choiceHintRowOn(p: PreparedScreen): number {
+  if (p.hintRowIndex >= 0) return p.hintRowIndex
+  for (let i = p.framedOwnRows.length - 1, seen = 0; i >= 0 && seen < 6; i--) {
+    const t = p.framedOwnRows[i]!
+    if (!t) continue
+    seen++
+    const c = t.replace(PAREN_RE, '')
+    if (SPACE_TOGGLE_RE.test(c) || EXTRA_CHOICE_HINT_RE.test(c)) return i
   }
-  if (top < 0) return false
-  let bottom = -1
-  for (
-    let i = rowIndex + 1;
-    i < rows.length && i - top <= MAX_INPUT_BOX_SPAN;
-    i++
-  ) {
-    if (RULE_ROW_RE.test(rows[i]!)) {
-      bottom = i
-      break
-    }
-  }
-  if (bottom < 0) return false
-  // Ensure the bottom rule sits near the bottom footer of the terminal (not mid-scrollback).
-  let nonEmptyBelow = 0
-  for (let i = bottom + 1; i < rows.length; i++) {
-    if (rows[i]!.trim()) nonEmptyBelow++
-  }
-  return nonEmptyBelow <= 6
+  return -1
 }
 
-function isRowInsideAnyComposer(
-  prepared: PreparedScreen,
-  rowIndex: number,
-): boolean {
+export const isScreenDialogOn = (p: PreparedScreen): boolean =>
+  p.nonEmptyOwn.length > 0 &&
+  (p.agySubagentRowIndex >= 0 ||
+    (p.hintRowIndex >= 0 &&
+      isOverlayActive(p, p.hintRowIndex, p.hintRowIndex, p.hintRowIndex, true)))
+
+export const isPickerOpenOn = (p: PreparedScreen): boolean =>
+  p.nonEmptyOwn.length > 0 &&
+  (hasCorePickerCue(p.nonEmptyOwn) ||
+    p.nonEmptyOwn
+      .slice(-6)
+      .some(
+        (r) =>
+          MODAL_OVERLAY_RE.test(r.text.replace(PAREN_RE, '')) &&
+          !underInputBox(p, r.index) &&
+          isOverlayActive(p, r.index, r.index, -1),
+      ))
+
+export const isPiDismissiblePickerOn = (
+  p: PreparedScreen,
+  pickerOpen: boolean,
+  waits: boolean,
+): boolean =>
+  pickerOpen &&
+  (!waits ||
+    hasCorePickerCue(p.nonEmptyOwn) ||
+    p.nonEmptyOwn
+      .slice(-12)
+      .some(
+        (r) =>
+          EXPLICIT_MODEL_PICKER_RE.test(r.text) && !inputBoxBelow(p, r.index),
+      ))
+
+function hasNumberedApprovalOn(p: PreparedScreen): boolean {
+  const bottom = p.nonEmptyOwn.slice(-30)
+  const yesIdx = bottom.findIndex((r) => {
+    const m = NUMBERED_OPTION_RE.exec(r.text)
+    return Boolean(m && m[1] === '1' && YES_WORD_RE.test(m[2]!))
+  })
+  if (yesIdx < 0) return false
+  for (let i = yesIdx + 1; i < bottom.length; i++) {
+    const m = NUMBERED_OPTION_RE.exec(bottom[i]!.text)
+    if (m && NO_WORD_RE.test(m[2]!))
+      return isOverlayActive(p, bottom[yesIdx]!.index, bottom[i]!.index)
+  }
+  return false
+}
+
+function hasConfirmPromptOn(p: PreparedScreen, shellExtra = false): boolean {
+  const rows = p.nonEmptyOwn
+  for (let i = rows.length - 1; i >= Math.max(0, rows.length - 4); i--) {
+    const t = rows[i]!.text.trim()
+    if (
+      CONFIRM_SUFFIX_RE.test(t) ||
+      (shellExtra && i === rows.length - 1 && SHELL_EXTRA_CONFIRM_RE.test(t))
+    )
+      return isOverlayActive(p, rows[i]!.index)
+  }
+  return false
+}
+
+function hasNumberedCursorMenuOn(p: PreparedScreen): boolean {
+  const bottom = p.nonEmptyOwn.slice(-20)
+  if (bottom.some((r) => CODEX_TURN_RUNS_RE.test(r.text))) return false
+  let [first, last, nextNum] = [-1, -1, 1]
+  let [sawCursor, sawBox, sawQ] = [false, false, false]
+  for (let i = 0; i < bottom.length; i++) {
+    if (QUESTION_HEADER_RE.test(p.framedOwnRows[bottom[i]!.index]!)) sawQ = true
+    const m = NUMBERED_CHOICE_ROW_RE.exec(bottom[i]!.text)
+    if (!m) continue
+    const num = Number(m[3])
+    if (num === 1) {
+      first = last = i
+      nextNum = 2
+      sawCursor = Boolean(m[1])
+      sawBox = Boolean(m[2] || m[4])
+    } else if (first >= 0 && num === nextNum) {
+      last = i
+      nextNum++
+      sawCursor ||= Boolean(m[1])
+      sawBox ||= Boolean(m[2] || m[4])
+    }
+  }
+  const h = choiceHintRowOn(p)
   return (
-    isInsideLiveInputBox(prepared.ownRows, rowIndex, rowIndex, -1) ||
-    isRowInsidePiRuleBox(prepared, rowIndex)
+    first >= 0 &&
+    nextNum >= 3 &&
+    (sawCursor || sawBox) &&
+    (sawBox || sawQ || h >= 0) &&
+    bottom.length - 1 - last <= 4 &&
+    isOverlayActive(
+      p,
+      bottom[first]!.index,
+      bottom[last]!.index,
+      h >= 0 ? h : bottom[last]!.index,
+    )
+  )
+}
+
+function hasUnnumberedChoiceOn(p: PreparedScreen): boolean {
+  const h = choiceHintRowOn(p)
+  if (h < 0 || !isOverlayActive(p, h, h, h, true)) return false
+  const block = scanBareChoiceBlock(p.ownRows, p.framedOwnRows, h, {
+    markRe: CHOICE_MARK_RE,
+    allowIndentedCont: true,
+  })
+  return Boolean(
+    block &&
+      block.rows.length >= 2 &&
+      isOverlayActive(p, block.cur, block.cur, h),
   )
 }
 
@@ -132,100 +259,52 @@ export type EngineScreenRule = {
   readonly usesPiStillnessStartup: boolean
   readonly allowBorderlessCodexBox: boolean
   readonly composerEngine: SubmitGuardEngine | null
-  readonly detectSignIn: (prepared: PreparedScreen) => boolean
-  readonly detectWorkingSignal: (
-    prepared: PreparedScreen,
-  ) => WorkingSignal | null
+  readonly detectSignIn: (p: PreparedScreen) => boolean
+  readonly detectWorkingSignal: (p: PreparedScreen) => WorkingSignal | null
 }
 
-export function isAgyInputBoxOn(prepared: PreparedScreen): boolean {
-  return (
-    prepared.nonEmptyOwn.length > 0 &&
-    inputBoxShowsLines(prepared.ownRows, { allowBorderlessCodex: false })
-  )
-}
+export const isAgyInputBoxOn = (p: PreparedScreen) =>
+  p.nonEmptyOwn.length > 0 &&
+  inputBoxShowsLines(p, { allowBorderlessCodex: false })
 
-export function isAgyModelGoBackOn(prepared: PreparedScreen): boolean {
-  return prepared.nonEmptyOwn.some((row) => AGY_MODEL_GO_BACK_RE.test(row.text))
-}
+export const isAgyModelGoBackOn = (p: PreparedScreen) =>
+  p.nonEmptyOwn.some((r) => AGY_MODEL_GO_BACK_RE.test(r.text))
 
-export function isClaudeSigningInOn(prepared: PreparedScreen): boolean {
-  const rows = prepared.ownRows
-  let seen = 0
-  for (let i = rows.length - 1; i >= 0 && seen < 10; i--) {
-    const row = rows[i]!
-    if (!row.trim()) continue
+export function isClaudeSigningInOn(p: PreparedScreen): boolean {
+  const rows = p.nonEmptyOwn
+  for (let i = rows.length - 1, seen = 0; i >= 0 && seen < 10; i--) {
     seen++
-    if (CLAUDE_PRESS_ENTER_RE.test(row) && seen === 1) return true
-    if (CLAUDE_SIGNIN_MENU_RE.test(row) || CLAUDE_SIGNIN_CODE_RE.test(row)) {
-      return !inputBoxBelow(rows, i) && !isRowInsideAnyComposer(prepared, i)
-    }
+    const { text, index } = rows[i]!
+    if (seen === 1 && CLAUDE_PRESS_ENTER_RE.test(text)) return true
+    if (CLAUDE_SIGNIN_MENU_RE.test(text) || CLAUDE_SIGNIN_CODE_RE.test(text))
+      return !inputBoxBelow(p, index) && !isInComposer(p, index)
   }
   return false
 }
 
-export function isCodexSigningInOn(prepared: PreparedScreen): boolean {
-  if (prepared.nonEmptyOwn.length === 0) return false
-  const bottom = prepared.nonEmptyOwn.slice(-24)
-  if (bottom.some((row) => CODEX_TURN_RUNS_RE.test(row.text))) return false
-  if (findCodexComposerRange(prepared.ownRows, 0) !== null) return false
-  if (inputBoxShowsLines(prepared.ownRows, { allowBorderlessCodex: false })) {
-    return false
-  }
-
-  let welcomeIdx = -1
-  let sawAuthChoice = false
-  for (const row of bottom) {
-    if (isRowInsideAnyComposer(prepared, row.index)) continue
-    if (CODEX_SIGNIN_STRONG_RE.test(row.text)) {
-      return !inputBoxBelow(prepared.ownRows, row.index)
-    }
-    if (welcomeIdx < 0 && CODEX_WELCOME_RE.test(row.text)) {
-      welcomeIdx = row.index
-    } else if (welcomeIdx >= 0 && CODEX_AUTH_CHOICE_RE.test(row.text)) {
-      sawAuthChoice = true
-    }
-  }
-  return (
-    welcomeIdx >= 0 &&
-    sawAuthChoice &&
-    !inputBoxBelow(prepared.ownRows, welcomeIdx)
-  )
-}
-
-function isAgySigningInOn(prepared: PreparedScreen): boolean {
-  if (prepared.nonEmptyOwn.length === 0 || isAgyInputBoxOn(prepared)) {
-    return false
-  }
-  return prepared.nonEmptyOwn
-    .slice(-20)
-    .some(
-      (row) =>
-        AGY_SIGNIN_RE.test(row.text) &&
-        !inputBoxBelow(prepared.ownRows, row.index) &&
-        !isRowInsideAnyComposer(prepared, row.index),
-    )
-}
-
-function isPiOrVelaSigningInOn(prepared: PreparedScreen): boolean {
+export function isCodexSigningInOn(p: PreparedScreen): boolean {
+  const bottom = p.nonEmptyOwn.slice(-24)
   if (
-    prepared.nonEmptyOwn.length === 0 ||
-    extractPiBoxUnchecked(prepared.cleanRows, prepared.rawRows) !== null
-  ) {
+    bottom.length === 0 ||
+    bottom.some((r) => CODEX_TURN_RUNS_RE.test(r.text)) ||
+    findCodexComposerOn(p) !== null ||
+    inputBoxShowsLines(p, { allowBorderlessCodex: false })
+  )
     return false
+  let welcomeIdx = -1
+  let sawAuth = false
+  for (const r of bottom) {
+    if (isInComposer(p, r.index)) continue
+    if (CODEX_SIGNIN_STRONG_RE.test(r.text)) return !inputBoxBelow(p, r.index)
+    if (welcomeIdx < 0 && CODEX_WELCOME_RE.test(r.text)) welcomeIdx = r.index
+    else if (welcomeIdx >= 0 && CODEX_AUTH_CHOICE_RE.test(r.text))
+      sawAuth = true
   }
-  return prepared.nonEmptyOwn
-    .slice(-16)
-    .some(
-      (row) =>
-        PI_VELA_SIGNIN_RE.test(row.text) &&
-        !inputBoxBelow(prepared.ownRows, row.index) &&
-        !isRowInsideAnyComposer(prepared, row.index),
-    )
+  return welcomeIdx >= 0 && sawAuth && !inputBoxBelow(p, welcomeIdx)
 }
 
-export function isCodexGoalPromptOn(prepared: PreparedScreen): boolean {
-  const rows = prepared.ownRows
+export function isCodexGoalPromptOn(p: PreparedScreen): boolean {
+  const rows = p.ownRows
   for (let i = rows.length - 1; i >= 0; i--) {
     const leave = GOAL_PROMPT_LEAVE_RE.exec(rows[i]!)
     if (!leave) continue
@@ -233,77 +312,62 @@ export function isCodexGoalPromptOn(prepared: PreparedScreen): boolean {
       const resume = GOAL_PROMPT_RESUME_RE.exec(rows[j]!)
       if (!resume) continue
       if (Boolean(resume[1]) === Boolean(leave[1])) return false
-      for (let k = j - 1; k >= Math.max(0, j - 16); k--) {
-        if (GOAL_PROMPT_TITLE_RE.test(rows[k]!)) {
-          return !CODEX_TURN_RUNS_RE.test(rows.slice(i).join('\n'))
-        }
-      }
-      return false
+      return (
+        rows
+          .slice(Math.max(0, j - 16), j)
+          .some((r) => GOAL_PROMPT_TITLE_RE.test(r)) &&
+        !CODEX_TURN_RUNS_RE.test(rows.slice(i).join('\n'))
+      )
     }
     return false
   }
   return false
 }
 
-export function hasCodexFootPromptRowOn(prepared: PreparedScreen): boolean {
-  return prepared.nonEmptyOwn
-    .slice(-CODEX_FOOT_NON_EMPTY_ROWS)
-    .some((row) => CODEX_INPUT_ROW_RE.test(row.text))
-}
+export const hasCodexFootPromptRowOn = (p: PreparedScreen) =>
+  p.nonEmptyOwn.slice(-12).some((r) => CODEX_INPUT_ROW_RE.test(r.text))
 
-export function isCodexHeldElsewhereOn(prepared: PreparedScreen): boolean {
-  const foot = prepared.nonEmptyOwn.slice(-CODEX_FOOT_NON_EMPTY_ROWS)
+export function isCodexHeldElsewhereOn(p: PreparedScreen): boolean {
+  const foot = p.nonEmptyOwn.slice(-12)
   for (let i = foot.length - 1; i >= 0; i--) {
-    const rowText = foot[i]!.text
-    if (CODEX_INPUT_ROW_RE.test(rowText)) return false
+    const t = foot[i]!.text
+    if (CODEX_INPUT_ROW_RE.test(t)) return false
     if (
-      rowText.includes('🔒') ||
-      HELD_BANNER_LEAD_RE.test(rowText) ||
-      /\br\s+to\s+retry\b/i.test(rowText)
+      t.includes('🔒') ||
+      HELD_BANNER_LEAD_RE.test(t) ||
+      /\br\s+to\s+retry\b/i.test(t)
     ) {
-      const tail = foot
+      const flat = foot
         .slice(i)
-        .map((row) => row.text)
-        .join('\n')
-      const flat = tail.replace(/\s+/g, ' ')
-      if (HELD_NOTE_RE.test(flat) || HELD_RETRY_FORK_QUIT_RE.test(flat)) {
+        .map((r) => r.text)
+        .join(' ')
+        .replace(/\s+/g, ' ')
+      if (HELD_NOTE_RE.test(flat) || HELD_RETRY_FORK_QUIT_RE.test(flat))
         return true
-      }
     }
   }
   return false
 }
 
-export function isPiRetryingOn(prepared: PreparedScreen): boolean {
-  return prepared.nonEmptyOwn.some((row) => PI_RETRYING_RE.test(row.text))
-}
+export const isPiRetryingOn = (p: PreparedScreen) =>
+  p.nonEmptyOwn.some((r) => PI_RETRYING_RE.test(r.text))
+export const isPiSpinnerOn = (p: PreparedScreen) =>
+  p.nonEmptyOwn.some((r) => PI_SPINNER_ROW_RE.test(r.text))
 
-export function isPiSpinnerOn(prepared: PreparedScreen): boolean {
-  return prepared.nonEmptyOwn.some((row) => PI_SPINNER_ROW_RE.test(row.text))
-}
-
-export function waitsOnPersonOn(
-  prepared: PreparedScreen,
+export const waitsOnPersonOn = (
+  p: PreparedScreen,
   engine: ScreenEngine = 'unknown',
-): boolean {
-  if (prepared.nonEmptyOwn.length === 0) return false
-  const signIn =
-    engine === 'unknown'
-      ? isClaudeSigningInOn(prepared) || isCodexSigningInOn(prepared)
-      : ENGINE_SCREEN_RULES[engine].detectSignIn(prepared)
-  return (
-    hasAgySubagentApprovalRow(prepared.ownRows) >= 0 ||
-    hasNumberedApprovalOn(prepared) ||
-    hasNumberedCursorMenuOn(prepared) ||
-    hasConfirmPromptOn(prepared) ||
-    hasUnnumberedChoiceOn(prepared) ||
-    signIn
-  )
-}
+): boolean =>
+  p.nonEmptyOwn.length > 0 &&
+  (p.agySubagentRowIndex >= 0 ||
+    hasNumberedApprovalOn(p) ||
+    hasNumberedCursorMenuOn(p) ||
+    hasConfirmPromptOn(p) ||
+    hasUnnumberedChoiceOn(p) ||
+    ENGINE_SCREEN_RULES[engine].detectSignIn(p))
 
-export function isClaudeLimitMenuOn(prepared: PreparedScreen): boolean {
-  const lines = prepared.ownRows
-  if (lines.length === 0) return false
+export function isClaudeLimitMenuOn(p: PreparedScreen): boolean {
+  const lines = p.ownRows
   let limitRow = -1
   for (let i = lines.length - 1; i >= Math.max(0, lines.length - 30); i--) {
     if (LIMIT_MENU_ROW_RE.test(lines[i]!)) {
@@ -311,318 +375,206 @@ export function isClaudeLimitMenuOn(prepared: PreparedScreen): boolean {
       break
     }
   }
-  if (limitRow < 0) return false
-  if (inputBoxBelow(lines, limitRow) || inputBoxShowsLines(lines)) return false
-  if (waitsOnPersonOn(prepared)) return true
-  for (let j = limitRow + 1; j < Math.min(lines.length, limitRow + 8); j++) {
-    if (NEXT_NUMBERED_ROW_RE.test(lines[j]!)) return true
-  }
-  return false
+  if (limitRow < 0 || inputBoxBelow(p, limitRow) || inputBoxShowsLines(p))
+    return false
+  return (
+    waitsOnPersonOn(p) ||
+    lines
+      .slice(limitRow + 1, limitRow + 8)
+      .some((l) => NEXT_NUMBERED_ROW_RE.test(l))
+  )
 }
 
 export function extractComposerForPrepared(
-  prepared: PreparedScreen,
+  p: PreparedScreen,
   engine: ScreenEngine,
   blockedOrModal: boolean,
 ): ExtractedComposer | null {
-  const { cleanRows, rawRows } = prepared
+  const { cleanRows, rawRows } = p
   if (engine === 'claude') return extractClaudeBox(cleanRows, rawRows)
-  if (engine === 'codex') return extractCodexBox(cleanRows, rawRows)
+  if (engine === 'codex') return extractCodexBox(p)
   if (engine === 'grok') return extractGrokBox(cleanRows, rawRows)
-  if (engine === 'pi' || engine === 'vela') {
+  if (engine === 'pi' || engine === 'vela')
     return blockedOrModal ? null : extractPiBoxUnchecked(cleanRows, rawRows)
-  }
   if (engine === 'agy' || engine === 'shell') return null
   return (
     extractClaudeBox(cleanRows, rawRows) ??
-    extractCodexBox(cleanRows, rawRows) ??
+    extractCodexBox(p) ??
     extractGrokBox(cleanRows, rawRows) ??
     (blockedOrModal ? null : extractPiBoxUnchecked(cleanRows, rawRows))
   )
 }
 
-export type DismissibleOverlayMatch = {
+type BaseFacts = Omit<
+  TerminalScreenFacts,
+  'blockingDialogKind' | 'blockingReason'
+>
+
+export function detectDismissibleOverlayOn(
+  p: PreparedScreen,
+  engine: ScreenEngine,
+  f: BaseFacts,
+): {
   readonly overlayKind: DismissibleOverlayKind
   readonly dismissKey: 'esc' | 'r'
   readonly reason: string
   readonly effectiveEngine: ScreenEngine
+} | null {
+  const hit = (
+    overlayKind: DismissibleOverlayKind,
+    dismissKey: 'esc' | 'r',
+    fb: ScreenEngine,
+  ) => ({
+    overlayKind,
+    dismissKey,
+    reason: overlayKind,
+    effectiveEngine: engine === 'unknown' ? fb : engine,
+  })
+  if (f.claudeLimitMenuOpen && (engine === 'claude' || engine === 'unknown'))
+    return hit('claude_limit_menu', 'esc', 'claude')
+  if (f.codexHeldElsewhere && (engine === 'codex' || engine === 'unknown'))
+    return hit('codex_open_elsewhere', 'r', 'codex')
+  if (f.codexGoalPromptOpen && (engine === 'codex' || engine === 'unknown'))
+    return hit('codex_goal_prompt', 'esc', 'codex')
+  if (f.agyModelGoBack && (engine === 'agy' || engine === 'unknown'))
+    return hit('agy_model_picker', 'esc', 'agy')
+  return f.piDismissiblePickerOpen &&
+    p.nonEmptyOwn.length > 0 &&
+    (engine === 'pi' || engine === 'vela')
+    ? hit('pi_picker', 'esc', engine)
+    : null
 }
 
-export function detectDismissibleOverlayOn(
-  prepared: PreparedScreen,
+export function detectBlockingDialogOn(
+  p: PreparedScreen,
   engine: ScreenEngine,
-  flags: {
-    claudeLimitMenuOpen: boolean
-    codexHeldElsewhere: boolean
-    codexGoalPromptOpen: boolean
-    agyModelGoBack: boolean
-    piDismissiblePickerOpen: boolean
-  },
-): DismissibleOverlayMatch | null {
-  if (
-    flags.claudeLimitMenuOpen &&
-    (engine === 'claude' || engine === 'unknown')
-  ) {
-    return {
-      overlayKind: 'claude_limit_menu',
-      dismissKey: 'esc',
-      reason: 'claude_limit_menu',
-      effectiveEngine: engine === 'unknown' ? 'claude' : engine,
-    }
-  }
-  if (
-    flags.codexHeldElsewhere &&
-    (engine === 'codex' || engine === 'unknown')
-  ) {
-    return {
-      overlayKind: 'codex_open_elsewhere',
-      dismissKey: 'r',
-      reason: 'codex_open_elsewhere',
-      effectiveEngine: engine === 'unknown' ? 'codex' : engine,
-    }
-  }
-  if (
-    flags.codexGoalPromptOpen &&
-    (engine === 'codex' || engine === 'unknown')
-  ) {
-    return {
-      overlayKind: 'codex_goal_prompt',
-      dismissKey: 'esc',
-      reason: 'codex_goal_prompt',
-      effectiveEngine: engine === 'unknown' ? 'codex' : engine,
-    }
-  }
-  if (flags.agyModelGoBack && (engine === 'agy' || engine === 'unknown')) {
-    return {
-      overlayKind: 'agy_model_picker',
-      dismissKey: 'esc',
-      reason: 'agy_model_picker',
-      effectiveEngine: engine === 'unknown' ? 'agy' : engine,
-    }
-  }
-  if (
-    flags.piDismissiblePickerOpen &&
-    (engine === 'pi' || engine === 'vela') &&
-    prepared.nonEmptyOwn.length > 0
-  ) {
-    return {
-      overlayKind: 'pi_picker',
-      dismissKey: 'esc',
-      reason: 'pi_picker',
-      effectiveEngine: engine,
-    }
-  }
-  return null
-}
-
-export type BlockingDialogMatch = {
+  f: BaseFacts,
+): {
   readonly dialogKind: BlockingDialogKind
   readonly reason: string
   readonly effectiveEngine: ScreenEngine
-}
+} | null {
+  if (p.nonEmptyOwn.length === 0) return null
+  const hit = (
+    dialogKind: BlockingDialogKind,
+    reason: string,
+    effectiveEngine: ScreenEngine = engine,
+  ) => ({ dialogKind, reason, effectiveEngine })
+  const trustOr = (kind: BlockingDialogKind, reason: string) =>
+    p.nonEmptyOwn.slice(-12).some((r) => FOLDER_TRUST_RE.test(r.text))
+      ? hit('folder_trust', 'folder_trust')
+      : hit(kind, reason)
 
-/**
- * Classifies the exact blocking dialog kind and reason for `prepared` under `engine`
- * so startup readiness and the delivery gate always name the actual engine and wait.
- */
-export function detectBlockingDialogOn(
-  prepared: PreparedScreen,
-  engine: ScreenEngine,
-  flags: {
-    claudeSigningIn: boolean
-    codexSigningIn: boolean
-    pickerOpen: boolean
-    screenDialog: boolean
-  },
-): BlockingDialogMatch | null {
-  if (prepared.nonEmptyOwn.length === 0) return null
-  const rule = ENGINE_SCREEN_RULES[engine]
-
-  if (flags.claudeSigningIn && (engine === 'claude' || engine === 'unknown')) {
-    return {
-      dialogKind: 'sign_in',
-      reason: 'claude_sign_in',
-      effectiveEngine: engine === 'unknown' ? 'claude' : engine,
-    }
-  }
-  if (flags.codexSigningIn && (engine === 'codex' || engine === 'unknown')) {
-    return {
-      dialogKind: 'sign_in',
-      reason: 'codex_sign_in',
-      effectiveEngine: engine === 'unknown' ? 'codex' : engine,
-    }
-  }
+  if (f.claudeSigningIn && (engine === 'claude' || engine === 'unknown'))
+    return hit(
+      'sign_in',
+      'claude_sign_in',
+      engine === 'unknown' ? 'claude' : engine,
+    )
+  if (f.codexSigningIn && (engine === 'codex' || engine === 'unknown'))
+    return hit(
+      'sign_in',
+      'codex_sign_in',
+      engine === 'unknown' ? 'codex' : engine,
+    )
   if (
     engine !== 'claude' &&
     engine !== 'codex' &&
-    rule.detectSignIn(prepared)
-  ) {
-    return {
-      dialogKind: 'sign_in',
-      reason: `${engine}_sign_in`,
-      effectiveEngine: engine,
-    }
-  }
-  if (hasAgySubagentApprovalRow(prepared.ownRows) >= 0) {
-    return {
-      dialogKind: 'approval',
-      reason: 'agy_subagent_approval',
-      effectiveEngine: engine === 'unknown' ? 'agy' : engine,
-    }
-  }
-  if (hasNumberedApprovalOn(prepared)) {
-    const trust = isFolderTrustOn(prepared)
-    return {
-      dialogKind: trust ? 'folder_trust' : 'approval',
-      reason: trust ? 'folder_trust' : 'numbered_approval',
-      effectiveEngine: engine,
-    }
-  }
-  if (hasNumberedCursorMenuOn(prepared)) {
-    const trust = isFolderTrustOn(prepared)
-    return {
-      dialogKind: trust ? 'folder_trust' : 'question',
-      reason: trust ? 'folder_trust' : 'numbered_choice_menu',
-      effectiveEngine: engine,
-    }
-  }
-  if (hasConfirmPromptOn(prepared, true)) {
-    const trust = isFolderTrustOn(prepared)
-    return {
-      dialogKind: trust ? 'folder_trust' : 'confirmation',
-      reason: trust ? 'folder_trust' : 'confirmation_prompt',
-      effectiveEngine: engine,
-    }
-  }
-  if (hasCredentialPromptOn(prepared)) {
-    return {
-      dialogKind: 'credential',
-      reason: 'credential_prompt',
-      effectiveEngine: engine,
-    }
-  }
-  if (hasUnnumberedChoiceOn(prepared)) {
-    const trust = isFolderTrustOn(prepared)
-    return {
-      dialogKind: trust ? 'folder_trust' : 'question',
-      reason: trust ? 'folder_trust' : 'unnumbered_choice',
-      effectiveEngine: engine,
-    }
-  }
-  if (engine === 'shell' && hasShellContinuationPromptOn(prepared)) {
-    return {
-      dialogKind: 'continuation',
-      reason: 'continuation_prompt',
-      effectiveEngine: 'shell',
-    }
-  }
-  if (flags.pickerOpen) {
-    return {
-      dialogKind: 'picker',
-      reason: 'picker_open',
-      effectiveEngine: engine,
-    }
-  }
-  if (flags.screenDialog) {
-    const trust = isFolderTrustOn(prepared)
-    return {
-      dialogKind: trust ? 'folder_trust' : 'generic_dialog',
-      reason: trust ? 'folder_trust' : 'screen_dialog',
-      effectiveEngine: engine,
-    }
-  }
-  return null
+    ENGINE_SCREEN_RULES[engine].detectSignIn(p)
+  )
+    return hit('sign_in', `${engine}_sign_in`)
+  if (p.agySubagentRowIndex >= 0)
+    return hit(
+      'approval',
+      'agy_subagent_approval',
+      engine === 'unknown' ? 'agy' : engine,
+    )
+  if (hasNumberedApprovalOn(p)) return trustOr('approval', 'numbered_approval')
+  if (hasNumberedCursorMenuOn(p))
+    return trustOr('question', 'numbered_choice_menu')
+  if (hasConfirmPromptOn(p, true))
+    return trustOr('confirmation', 'confirmation_prompt')
+  const last = p.nonEmptyOwn.at(-1)
+  if (
+    last &&
+    PASSWORD_PROMPT_RE.test(last.text.trim()) &&
+    isOverlayActive(p, last.index)
+  )
+    return hit('credential', 'credential_prompt')
+  if (hasUnnumberedChoiceOn(p)) return trustOr('question', 'unnumbered_choice')
+  if (
+    engine === 'shell' &&
+    last &&
+    CONTINUATION_PROMPT_RE.test(last.text.trim())
+  )
+    return hit('continuation', 'continuation_prompt', 'shell')
+  if (f.pickerOpen) return hit('picker', 'picker_open')
+  return f.screenDialog ? trustOr('generic_dialog', 'screen_dialog') : null
 }
 
-function makePiLikeRule(engine: 'pi' | 'vela'): EngineScreenRule {
-  return {
-    engine,
-    startupGuarded: true,
-    usesPiStillnessStartup: true,
-    allowBorderlessCodexBox: false,
-    composerEngine: 'pi',
-    detectSignIn: isPiOrVelaSigningInOn,
-    detectWorkingSignal: (prepared) => {
-      if (isPiRetryingOn(prepared)) return 'retrying'
-      if (isPiSpinnerOn(prepared)) return 'spinner'
-      return null
-    },
-  }
+const interruptWork =
+  (tail: number) =>
+  (p: PreparedScreen): WorkingSignal | null =>
+    p.nonEmptyOwn.slice(-tail).some((r) => CODEX_TURN_RUNS_RE.test(r.text))
+      ? 'interrupt_hint'
+      : null
+
+const rule = (
+  engine: ScreenEngine,
+  o: Partial<EngineScreenRule> = {},
+): EngineScreenRule => ({
+  engine,
+  startupGuarded: false,
+  usesPiStillnessStartup: false,
+  allowBorderlessCodexBox: false,
+  composerEngine: null,
+  detectSignIn: () => false,
+  detectWorkingSignal: () => null,
+  ...o,
+})
+
+const piRule: Partial<EngineScreenRule> = {
+  startupGuarded: true,
+  usesPiStillnessStartup: true,
+  composerEngine: 'pi',
+  detectSignIn: (p) =>
+    p.nonEmptyOwn.length > 0 &&
+    extractPiBoxUnchecked(p.cleanRows, p.rawRows) === null &&
+    matchesSignInTail(p, PI_VELA_SIGNIN_RE, 16),
+  detectWorkingSignal: (p) =>
+    isPiRetryingOn(p) ? 'retrying' : isPiSpinnerOn(p) ? 'spinner' : null,
 }
 
-/**
- * Exhaustive declarative screen-state rule table covering all 5 primary Vela
- * engines (`agy`, `claude`, `codex`, `pi`, `vela`) plus `grok`, `shell`, and `unknown`.
- */
 export const ENGINE_SCREEN_RULES: Readonly<
   Record<ScreenEngine, EngineScreenRule>
 > = {
-  agy: {
-    engine: 'agy',
+  agy: rule('agy', {
     startupGuarded: true,
-    usesPiStillnessStartup: false,
-    allowBorderlessCodexBox: false,
-    composerEngine: null,
-    detectSignIn: isAgySigningInOn,
-    detectWorkingSignal: () => null,
-  },
-  claude: {
-    engine: 'claude',
+    detectSignIn: (p) =>
+      p.nonEmptyOwn.length > 0 &&
+      !isAgyInputBoxOn(p) &&
+      matchesSignInTail(p, AGY_SIGNIN_RE, 20),
+  }),
+  claude: rule('claude', {
     startupGuarded: true,
-    usesPiStillnessStartup: false,
-    allowBorderlessCodexBox: false,
     composerEngine: 'claude',
     detectSignIn: isClaudeSigningInOn,
-    detectWorkingSignal: (prepared) =>
-      prepared.nonEmptyOwn
-        .slice(-10)
-        .some((r) => CODEX_TURN_RUNS_RE.test(r.text))
-        ? 'interrupt_hint'
-        : null,
-  },
-  codex: {
-    engine: 'codex',
+    detectWorkingSignal: interruptWork(10),
+  }),
+  codex: rule('codex', {
     startupGuarded: true,
-    usesPiStillnessStartup: false,
     allowBorderlessCodexBox: true,
     composerEngine: 'codex',
     detectSignIn: isCodexSigningInOn,
-    detectWorkingSignal: (prepared) =>
-      prepared.nonEmptyOwn
-        .slice(-12)
-        .some((r) => CODEX_TURN_RUNS_RE.test(r.text))
-        ? 'interrupt_hint'
-        : null,
-  },
-  pi: makePiLikeRule('pi'),
-  vela: makePiLikeRule('vela'),
-  grok: {
-    engine: 'grok',
-    startupGuarded: false,
-    usesPiStillnessStartup: false,
-    allowBorderlessCodexBox: false,
-    composerEngine: 'grok',
-    detectSignIn: () => false,
-    detectWorkingSignal: () => null,
-  },
-  shell: {
-    engine: 'shell',
-    startupGuarded: false,
-    usesPiStillnessStartup: false,
-    allowBorderlessCodexBox: false,
-    composerEngine: null,
-    detectSignIn: () => false,
-    detectWorkingSignal: () => null,
-  },
-  unknown: {
-    engine: 'unknown',
-    startupGuarded: false,
-    usesPiStillnessStartup: false,
+    detectWorkingSignal: interruptWork(12),
+  }),
+  pi: rule('pi', piRule),
+  vela: rule('vela', piRule),
+  grok: rule('grok', { composerEngine: 'grok' }),
+  shell: rule('shell'),
+  unknown: rule('unknown', {
     allowBorderlessCodexBox: true,
-    composerEngine: null,
-    detectSignIn: (prepared) =>
-      isClaudeSigningInOn(prepared) || isCodexSigningInOn(prepared),
-    detectWorkingSignal: (prepared) =>
-      isPiRetryingOn(prepared) ? 'retrying' : null,
-  },
+    detectSignIn: (p) => isClaudeSigningInOn(p) || isCodexSigningInOn(p),
+    detectWorkingSignal: (p) => (isPiRetryingOn(p) ? 'retrying' : null),
+  }),
 }

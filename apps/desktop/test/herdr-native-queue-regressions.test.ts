@@ -6,12 +6,10 @@ import { dispatchHerdrCoreRequest } from '../src/main/herdr/dispatch-core.ts'
 import {
   extractAgyBox,
   parseAgyQueuedOn,
-} from '../src/main/herdr/native-queue-agy.ts'
-import {
   replayClaudeQueue,
   restoreClaudeImagePaths,
   takeClaudeNativeQueue,
-} from '../src/main/herdr/native-queue-claude.ts'
+} from '../src/main/herdr/native-queue-engines.ts'
 import {
   type HerdrQueueClient,
   HerdrQueueService,

@@ -1,353 +1,273 @@
 /**
- * Single source of truth for live CLI input-box and screen-footer boundary detection
- * across Antigravity (`agy`), Claude Code (`claude`), Codex (`codex`), `pi` / `vela`,
- * and Grok Build (`grok`).
- *
- * Shared by both approval screen parsing (`approval-parser.ts`, `approval-prompt-bare.ts`,
- * `approval-live-screen.ts`, `chat-busy.ts`) and prompt delivery guards (`screen-state/`,
- * `submit-composer-extract.ts`, `limit-menu.ts`, `native-queue-agy.ts`).
+ * Unified live CLI input-box geometry, footer boundaries, and composer draft/
+ * placeholder extraction across `agy`, `claude`, `codex`, `pi`/`vela`, and `grok`,
+ * operating natively on `PreparedScreen`.
  */
 
+import { PLAIN_MARK } from '../../shared/herdr-plain-prompt.ts'
 import {
-  allIn,
-  hasAgySubagentApprovalRow,
-  hintRow,
+  AGY_WORK_ROW_RE,
+  CODEX_PLACEHOLDER_RE,
+  CONFIRM_SUFFIX_RE,
+  codepointLength,
+  DIALOG_ACTION_HINT_RE,
+  getOrComputePrepared,
+  isBoxEdge,
+  isPromptRow,
+  isRawLineDimmed,
   isRule,
+  MODAL_OVERLAY_RE,
   NUMBERED_ROW_EXT_RE,
   PAREN_RE,
+  PI_RULE_ROW_RE,
+  PI_SPINNER_RULE_RE,
+  PICKER_CLOSE_HINT_RE,
   PROMPT_HINT_RE,
+  type PreparedScreen,
+  preparedForOwnRows,
+  prepareScreen,
   QUESTION_HEADER_RE,
+  RULE_ROW_RE,
+  STANDALONE_DIALOG_HINT_RE,
   stripFrameLeft,
   trimFrame,
-} from './approval-prompt-helpers.ts'
+} from './screen-state/prepared.ts'
 
-export const MAX_INPUT_BOX_SPAN = 32
-const MAX_STACKED_BOTTOM_PANELS = 5
-const MAX_FOOTER_ROWS_ABOVE_HINT = 5
+export { PI_RULE_ROW_RE }
 
-export const RULE_ROW_RE = /^\s*[─━]{3,}/
-const PI_SPINNER_RULE_RE = /^\s*[─━]{1,2} [⠀-⣿] .*[─━]{3,}$/
-export const PI_RULE_ROW_RE = /^\s*(?:[─━]{3,}|[─━]{1,2} [⠀-⣿] .*[─━]{3,}$)/
+const MAX_SPAN = 32
 
-/**
- * Antigravity (`agy`) bottom work-panel rows below the live `>` input box:
- * subagents, swarms, timed background tasks, Braille/symbol spinners, and overflow lines.
- */
-export const AGY_WORK_ROW_RE =
-  /^(?:[\u2800-\u28ff●○◉◌•✳✻✽✶✢·⏳](?:\s|\s*\[\d{1,2}:\d{2}(?::\d{2})?\]\s)|[↑↓]\s+\d+\s+more\b)/u
+export type SubmitGuardEngine = 'claude' | 'codex' | 'pi' | 'grok'
+export type ExtractedComposer = {
+  engine: SubmitGuardEngine
+  text: string
+  dimmed: boolean
+}
+type CodexRange = {
+  top: number
+  bodyEnd: number
+  footerStart: number
+  headText: string
+}
+type ScreenInput = PreparedScreen | readonly string[]
 
 const LIVE_FOOTER_RE =
   /^(?:\? for shortcuts|Press up to edit queued messages|\S.*\s+·\s+(?:none|minimal|extra-low|low|medium|high|xhigh|max)(?:\s+·\s+.*)?$|.*\(shift\+tab to cycle\))/i
-
-const DIALOG_ACTION_HINT_RE =
-  /(?:(?:\b(?:enter|return)\b|⏎|↵)\s*(?:to\s+)?(?:select|confirm|continue|submit|choose|toggle|accept)\b|\bspace\s+(?:to\s+)?toggle\b|↑\/↓\s*(?:to\s+)?navigate|↑↓\s*(?:to\s+)?navigate)/i
-const STANDALONE_DIALOG_HINT_RE =
-  /^(?:↑\/↓\s|↑↓\s|←\/→\s|keyboard:\s|(?:\b(?:enter|return)\b|⏎|↵)\s*(?:to\s+)?(?:select|confirm|continue|submit|choose|toggle|accept)\b|\bspace\s+(?:to\s+)?toggle\b|\besc(?:ape)?\b\s*(?:to\s+)?(?:cancel|go back|back|close|dismiss|exit|skip)\b)/i
-const ESC_CLOSE_FOOTER_RE = /\besc(?:ape)?\b\s*(?:to\s+)?close\b/i
-const PROMPT_CHECKBOX_HEAD_RE = /^[>❯›]\s*(?:\[[ xX✓✔]\]|[☐☑☒])\s+/u
-const CONFIRM_SUFFIX_RE =
-  /(?:\[(?:Y\/n|y\/N|y\/n|Y\/N)\]|\((?:Y\/n|y\/N|y\/n|Y\/N)\))\s*[:?]?\s*$/
-const CHOICE_CURSOR_GUARD_RE = /^(\s*)(?:[❯›→▶▸]|>)\s+\S/u
-const PICKER_CLOSE_HINT_RE = /(?:⎋|\besc)\s+close\b/i
-const MODAL_OVERLAY_GUARD_RE =
-  /(?:↑\/↓\s*(?:to\s+)?navigate|↑↓\s*(?:to\s+)?navigate|\besc(?:ape)?\s+(?:to\s+)?(?:cancel|close|exit|go back|skip)\b|\b(?:enter|return)\s+(?:to\s+)?(?:confirm|select|submit|accept)\b|\bspace\s+(?:to\s+)?toggle\b|\bswitch\s+model\?|\bselect\s+(?:a\s+)?(?:model|reasoning|an?\s+option)\b|\bsearch\s+models\b|\bfilter\s+models\b|\btype\s+to\s+(?:filter|search)\b)/i
-const AGY_PLAN_REVIEW_GUARD_RE =
+const ESC_CLOSE_RE = /\besc(?:ape)?\b\s*(?:to\s+)?close\b/i
+const PROMPT_CHECKBOX_RE = /^[>❯›]\s*(?:\[[ xX✓✔]\]|[☐☑☒])\s+/u
+const CHOICE_GUARD_RE = /^(\s*)(?:[❯›→▶▸]|>)\s+\S/u
+const AGY_PLAN_RE =
   /\b(?:plan\s+review|review(?:ing)?\s+(?:the\s+)?(?:implementation\s+)?plan|implementation_plan\.md|plan\s+ready\s+for\s+review)\b/i
-
-const CODEX_PROMPT_ROW_RE = /^\s*›\s?(.*)$/
-export const CODEX_PLACEHOLDER_RE =
-  /^(?:ask codex\b|explain this codebase|find and fix a bug in @|summarize recent commits|implement \{feature\}|write tests for @|improve documentation in @|use \/skills to\b)/i
+const CODEX_PROMPT_RE = /^\s*›\s?(.*)$/
 const CODEX_MODEL_FOOTER_RE =
   /^[ \t]+[A-Za-z0-9][A-Za-z0-9._:/ -]{0,56}\s*·\s*(?:~(?:\/|\s|$)|\/\S|[A-Za-z]:\\|\d+%(?:\s|$)|context\s+\d+%)/i
-const CODEX_STRONG_STATUS_FOOTER_RE =
+const CODEX_STATUS_FOOTER_RE =
   /^\s*(?:\?\s+for\s+shortcuts\b|←\s+for\s+agents\b|shift\+tab\b|\bplan\s+mode(?:\s*·.*|\s*)$|tab\s+to\s+queue(?:\s+message)?\b|(?:\d+[hdwm]\s+)?\d+%\s+(?:context\s+)?left\b|context\s+\d+%\s+used\b)/i
 const CODEX_AUX_FOOTER_RE = /^\s*(?:[─━]{3,}|⚠\s)/i
-
 const PI_STATUS_FOOTER_RE =
   /^\s*(?:~(?:\/|\s|$)|\/\S|\d+(?:\.\d+)?%\/\d+(?:\.\d+)?[kKmM]\b|↑\d+[kKmM]?\s+↓\d+|.*•\s*(?:off|minimal|low|medium|high|xhigh|max)\s*$)/i
-
-export type CodexComposerRange = {
-  /** Index of the `› ...` composer head row. */
-  top: number
-  /** Exclusive end index of the composer body (first blank/rule/footer row after the draft). */
-  bodyEnd: number
-  /** First non-empty footer row index below the composer (`-1` if placeholder-only EOF). */
-  footerStart: number
-  /** Draft text from the `›` head row (after `›`). */
-  headText: string
+const CLAUDE_PROMPT_RE = /^\s*❯\s?(.*)$/
+const GROK_TOP_RE = /^\s*╭─/
+const GROK_SIDE_RE = /^\s*│/
+const GROK_BOTTOM_RE = /^\s*╰─/
+const GROK_STRIP_RE = /^\s*│ ?|\s*│$/g
+const GROK_FIRST_RE = /^❯\s?(.*)$/
+const PASTED_TAG_RE = /<\/?pasted_content[^>]*>/g
+const PASTED_PH_RE =
+  /\[(?:Image #\d+|Pasted (?:text #\d+|Content(?: \d+ chars)?))/i
+const PI_PASTED_PH_RE = /\[paste #\d+(?: (?:\+\d+ lines|\d+ chars))?\]/
+const PLACEHOLDERS: Readonly<Record<SubmitGuardEngine, RegExp>> = {
+  claude:
+    /^(?:try\s+["'“]|press up to edit queued messages|ask anything\.\.\.|type a message\.\.\.)/i,
+  codex: CODEX_PLACEHOLDER_RE,
+  pi: /^(?:type a message|ask anything|[>❯›]$)/i,
+  grok: /^(?:ask anything|type a message)/i,
 }
 
-function isBoxEdge(trimmed: string): boolean {
-  if (isRule(trimmed)) return true
-  const runes = [...trimmed]
-  if (runes.length < 3) return false
-  const first = runes[0]!
-  const last = runes[runes.length - 1]!
+const toPrepared = (input: ScreenInput): PreparedScreen =>
+  Array.isArray(input)
+    ? (preparedForOwnRows(input) ?? prepareScreen(input.join('\n')))
+    : (input as PreparedScreen)
+
+const stripParens = (s: string) => s.replace(PAREN_RE, '')
+const hasDialogCue = (row: string) => {
+  const c = stripParens(row)
   return (
-    (first === '╭' || first === '╰') &&
-    (last === '╮' || last === '╯') &&
-    allIn(runes.slice(1, -1).join(''), '─━')
+    CONFIRM_SUFFIX_RE.test(row) ||
+    DIALOG_ACTION_HINT_RE.test(c) ||
+    PROMPT_HINT_RE.test(c)
   )
 }
 
-function isPromptRow(trimmed: string): boolean {
-  for (const prefix of ['>', '❯', '›']) {
-    if (!trimmed.startsWith(prefix)) continue
-    const rest = trimmed.slice(prefix.length)
-    return rest === '' || /^\s/u.test(rest)
-  }
-  return false
-}
-
-function ruleCodepointLength(trimmed: string): number {
-  let count = 0
-  for (const _ of trimmed) count++
-  return count
-}
-
-function isLivePromptInputBoxInner(inner: readonly string[]): boolean {
-  if (inner.length === 0) return false
-  const head = inner[0]!
-  if (
-    !isPromptRow(head) ||
-    NUMBERED_ROW_EXT_RE.test(head) ||
-    PROMPT_CHECKBOX_HEAD_RE.test(head) ||
-    AGY_WORK_ROW_RE.test(head)
-  ) {
-    return false
-  }
-  for (let i = 1; i < inner.length; i++) {
-    const cleaned = inner[i]!.replace(PAREN_RE, '')
-    if (
-      STANDALONE_DIALOG_HINT_RE.test(cleaned) ||
-      DIALOG_ACTION_HINT_RE.test(cleaned)
-    ) {
-      return false
-    }
-  }
-  return true
+function isLivePromptInner(inner: readonly string[]): boolean {
+  const head = inner[0]
+  return Boolean(
+    head &&
+      isPromptRow(head) &&
+      !NUMBERED_ROW_EXT_RE.test(head) &&
+      !PROMPT_CHECKBOX_RE.test(head) &&
+      !AGY_WORK_ROW_RE.test(head) &&
+      !inner.slice(1).some((r) => {
+        const c = stripParens(r)
+        return (
+          STANDALONE_DIALOG_HINT_RE.test(c) || DIALOG_ACTION_HINT_RE.test(c)
+        )
+      }),
+  )
 }
 
 function isAgyWorkPanel(inner: readonly string[]): boolean {
-  if (inner.length === 0 || !AGY_WORK_ROW_RE.test(inner[0]!)) return false
-  if (inner[0]!.endsWith('?')) return false
-  for (let i = 1; i < inner.length; i++) {
-    const row = inner[i]!
-    if (AGY_WORK_ROW_RE.test(row)) {
-      if (row.endsWith('?')) return false
-      continue
-    }
-    const cleaned = row.replace(PAREN_RE, '')
-    // Wrapped continuation lines under an active work row must never look like a prompt or dialog.
-    if (
-      isPromptRow(row) ||
-      CHOICE_CURSOR_GUARD_RE.test(row) ||
-      NUMBERED_ROW_EXT_RE.test(row) ||
-      CONFIRM_SUFFIX_RE.test(row) ||
-      DIALOG_ACTION_HINT_RE.test(cleaned) ||
-      PROMPT_HINT_RE.test(cleaned)
-    ) {
-      return false
-    }
-  }
-  return true
+  if (!inner[0] || !AGY_WORK_ROW_RE.test(inner[0]) || inner[0].endsWith('?'))
+    return false
+  return inner
+    .slice(1)
+    .every((row) =>
+      AGY_WORK_ROW_RE.test(row)
+        ? !row.endsWith('?')
+        : !isPromptRow(row) &&
+          !CHOICE_GUARD_RE.test(row) &&
+          !NUMBERED_ROW_EXT_RE.test(row) &&
+          !hasDialogCue(row),
+    )
 }
 
-function hasConsecutiveNumberedPair(inner: readonly string[]): boolean {
-  let prevNum = -1
-  for (const row of inner) {
-    const m = NUMBERED_ROW_EXT_RE.exec(row)
-    if (!m) continue
-    const num = Number.parseInt(m[3]!, 10)
-    if (prevNum >= 1 && num === prevNum + 1) return true
-    prevNum = num
-  }
-  return false
-}
-
-/**
- * True when a matching-width rule-framed panel directly above an `esc to close`
- * footer is a read-only / local dynamic panel (`/context`, `/usage`, `/skills`,
- * `/agents`, `/mcp`, `/status`) rather than an approval, Plan Review, or choice
- * dialog. Caller must still verify a live prompt input box sits immediately above `top`.
- */
-function isAgyDynamicBottomPanel(
-  lines: readonly string[],
+function isAgyDynamicPanel(
+  framed: readonly string[],
   top: number,
   bottom: number,
   inner: readonly string[],
 ): boolean {
-  const topRule = trimFrame(lines[top]!)
-  const bottomRule = trimFrame(lines[bottom]!)
-  if (!isRule(topRule) || !isRule(bottomRule)) return false
-  const topLen = ruleCodepointLength(topRule)
-  if (topLen < 10 || topLen !== ruleCodepointLength(bottomRule)) return false
-  if (hasConsecutiveNumberedPair(inner)) return false
-  let sawQuestion = false
+  const len = codepointLength(framed[top]!)
+  if (
+    !isRule(framed[top]!) ||
+    !isRule(framed[bottom]!) ||
+    len < 10 ||
+    len !== codepointLength(framed[bottom]!)
+  )
+    return false
+  let prevNum = -1
+  let sawQ = false
   for (const row of inner) {
-    const cleaned = row.replace(PAREN_RE, '')
+    const m = NUMBERED_ROW_EXT_RE.exec(row)
+    if (m) {
+      const n = Number(m[3])
+      if (prevNum >= 1 && n === prevNum + 1) return false
+      prevNum = n
+    }
     if (
       QUESTION_HEADER_RE.test(row) ||
-      AGY_PLAN_REVIEW_GUARD_RE.test(row) ||
-      CONFIRM_SUFFIX_RE.test(row) ||
-      DIALOG_ACTION_HINT_RE.test(cleaned) ||
-      PROMPT_HINT_RE.test(cleaned)
-    ) {
+      AGY_PLAN_RE.test(row) ||
+      hasDialogCue(row)
+    )
       return false
-    }
-    if (row.endsWith('?')) sawQuestion = true
-    if (sawQuestion && CHOICE_CURSOR_GUARD_RE.test(row)) return false
+    if (row.endsWith('?')) sawQ = true
+    if (sawQ && CHOICE_GUARD_RE.test(row)) return false
   }
   return true
 }
 
-function classifyCodexFooterLine(
-  row: string,
-): 'model' | 'status' | 'aux' | null {
-  const trimmed = trimFrame(row)
-  if (!trimmed) return null
-  const cleaned = trimmed.replace(PAREN_RE, '')
+function codexFooterKind(row: string, framedRow: string) {
+  if (!framedRow) return null
+  const c = stripParens(framedRow)
   if (
-    PROMPT_HINT_RE.test(cleaned) ||
-    DIALOG_ACTION_HINT_RE.test(cleaned) ||
-    PICKER_CLOSE_HINT_RE.test(cleaned)
-  ) {
+    PROMPT_HINT_RE.test(c) ||
+    DIALOG_ACTION_HINT_RE.test(c) ||
+    PICKER_CLOSE_HINT_RE.test(c)
+  )
     return null
-  }
-  if (CODEX_MODEL_FOOTER_RE.test(row)) return 'model'
-  if (CODEX_STRONG_STATUS_FOOTER_RE.test(row)) return 'status'
-  if (CODEX_AUX_FOOTER_RE.test(row)) return 'aux'
-  return null
+  return CODEX_MODEL_FOOTER_RE.test(row)
+    ? ('model' as const)
+    : CODEX_STATUS_FOOTER_RE.test(row)
+      ? ('status' as const)
+      : CODEX_AUX_FOOTER_RE.test(row)
+        ? ('aux' as const)
+        : null
 }
 
-function isCodexBodyDisqualifyingRow(row: string, isHead: boolean): boolean {
-  const trimmed = trimFrame(row)
-  if (!trimmed) return false
-  const cleaned = trimmed.replace(PAREN_RE, '')
-  if (
-    STANDALONE_DIALOG_HINT_RE.test(cleaned) ||
-    CONFIRM_SUFFIX_RE.test(trimmed)
-  ) {
-    return true
-  }
-  if (!isHead && DIALOG_ACTION_HINT_RE.test(cleaned)) return true
-  return false
+const isCodexBadRow = (t: string, isHead: boolean) => {
+  if (!t) return false
+  const c = stripParens(t)
+  return (
+    STANDALONE_DIALOG_HINT_RE.test(c) ||
+    CONFIRM_SUFFIX_RE.test(t) ||
+    (!isHead && DIALOG_ACTION_HINT_RE.test(c))
+  )
 }
 
-/**
- * Locates Codex CLI's borderless `› ...` live composer at or below `startFrom`,
- * requiring at least one strong Codex model/status footer row underneath (or a bare
- * Codex placeholder at EOF) so Codex choice menus (`› Yes, allow\n  No, cancel\n
- * Enter to confirm`) and non-Codex `› ...` screens above a rule never match.
- */
-export function findCodexComposerRange(
+function findCodexRangeRaw(
   lines: readonly string[],
-  startFrom = 0,
-): CodexComposerRange | null {
-  for (let i = lines.length - 1; i >= startFrom; i--) {
-    const first = CODEX_PROMPT_ROW_RE.exec(lines[i]!)
+  framed: readonly string[],
+): CodexRange | null {
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const first = CODEX_PROMPT_RE.exec(lines[i]!)
     if (!first || NUMBERED_ROW_EXT_RE.test(lines[i]!.trim())) continue
-    if (isCodexBodyDisqualifyingRow(lines[i]!, true)) return null
+    if (isCodexBadRow(framed[i]!, true)) return null
 
-    // Find the contiguous footer block from the bottom first so user-authored draft
-    // continuations (e.g. `  plan mode vs normal mode`) above a blank line stay in body.
-    let footerTailStart = lines.length
-    let tailStrong = 0
-    let sawModelFooter = false
+    let tailStart = lines.length
+    let strong = 0
+    let footerStart = -1
+    let sawModel = false
     for (let j = lines.length - 1; j > i; j--) {
-      const row = lines[j]!
-      if (row.trim() === '') {
-        if (tailStrong > 0) break
-        footerTailStart = j
+      if (!lines[j]!.trim()) {
+        if (strong > 0) break
+        tailStart = j
         continue
       }
-      const cls = classifyCodexFooterLine(row)
-      if (!cls) break
-      if (cls === 'model') {
-        if (sawModelFooter) break
-        sawModelFooter = true
-        tailStrong++
-      } else if (cls === 'status') {
-        tailStrong++
-      }
-      footerTailStart = j
+      const cls = codexFooterKind(lines[j]!, framed[j]!)
+      if (!cls || (cls === 'model' && sawModel)) break
+      if (cls === 'model') sawModel = true
+      if (cls !== 'aux') strong++
+      footerStart = tailStart = j
     }
 
     let bodyEnd = i + 1
     while (
-      bodyEnd < footerTailStart &&
+      bodyEnd < tailStart &&
       lines[bodyEnd]!.trim() !== '' &&
       !RULE_ROW_RE.test(lines[bodyEnd]!)
     ) {
-      if (isCodexBodyDisqualifyingRow(lines[bodyEnd]!, false)) return null
+      if (isCodexBadRow(framed[bodyEnd]!, false)) return null
       bodyEnd++
     }
-    if (bodyEnd - i > MAX_INPUT_BOX_SPAN) return null
+    if (bodyEnd - i > MAX_SPAN) return null
 
-    let validFooter = true
-    let strongFooterCount = 0
-    let footerStart = -1
-    for (let j = bodyEnd; j < lines.length; j++) {
-      const row = lines[j]!
-      if (row.trim() === '') continue
-      const cls = classifyCodexFooterLine(row)
-      if (!cls) {
-        validFooter = false
-        break
-      }
-      if (footerStart < 0) footerStart = j
-      if (cls === 'model' || cls === 'status') strongFooterCount++
+    for (let j = bodyEnd; j < tailStart; j++) {
+      if (!lines[j]!.trim()) continue
+      const cls = codexFooterKind(lines[j]!, framed[j]!)
+      if (!cls) return null
+      if (footerStart < 0 || j < footerStart) footerStart = j
+      if (cls !== 'aux') strong++
     }
-    if (!validFooter) return null
-    if (strongFooterCount === 0) {
-      if (
-        tailStrong === 0 &&
-        footerStart < 0 &&
-        bodyEnd === i + 1 &&
-        CODEX_PLACEHOLDER_RE.test(first[1]!.trim())
-      ) {
-        return {
-          top: i,
-          bodyEnd,
-          footerStart: -1,
-          headText: first[1]!,
-        }
-      }
-      return null
-    }
-    return {
-      top: i,
-      bodyEnd,
-      footerStart,
-      headText: first[1]!,
-    }
+    if (strong > 0) return { top: i, bodyEnd, footerStart, headText: first[1]! }
+    return footerStart < 0 &&
+      bodyEnd === i + 1 &&
+      CODEX_PLACEHOLDER_RE.test(first[1]!.trim())
+      ? { top: i, bodyEnd, footerStart: -1, headText: first[1]! }
+      : null
   }
   return null
 }
 
-function hasPiRuleBoxedComposerBelow(
-  lines: readonly string[],
-  afterIdx: number,
-): boolean {
-  let nonEmptyAfter = 0
-  let footerHasHint = false
-  let footerHasPiCue = false
+export const findCodexComposerOn = (p: PreparedScreen): CodexRange | null =>
+  getOrComputePrepared(p, 'codexComposer', (s) =>
+    findCodexRangeRaw(s.ownRows, s.framedOwnRows),
+  )
+
+function hasPiRuleBoxBelow(p: PreparedScreen, afterIdx: number): boolean {
+  const { ownRows: lines, framedOwnRows: framed } = p
+  let nonEmpty = 0
+  let hasHint = false
+  let hasPiCue = false
   for (let end = lines.length - 1; end > afterIdx + 1; end--) {
-    const endRow = lines[end]!
-    if (!RULE_ROW_RE.test(endRow)) {
-      const cleaned = trimFrame(endRow).replace(PAREN_RE, '')
-      if (cleaned) {
-        nonEmptyAfter += 1
-        if (
-          PROMPT_HINT_RE.test(cleaned) ||
-          MODAL_OVERLAY_GUARD_RE.test(cleaned) ||
-          PICKER_CLOSE_HINT_RE.test(cleaned)
-        ) {
-          footerHasHint = true
-        }
-        if (PI_STATUS_FOOTER_RE.test(endRow)) {
-          footerHasPiCue = true
-        }
+    if (!RULE_ROW_RE.test(lines[end]!)) {
+      const c = stripParens(framed[end]!)
+      if (c) {
+        nonEmpty++
+        hasHint ||=
+          PROMPT_HINT_RE.test(c) ||
+          MODAL_OVERLAY_RE.test(c) ||
+          PICKER_CLOSE_HINT_RE.test(c)
+        hasPiCue ||= PI_STATUS_FOOTER_RE.test(lines[end]!)
       }
       continue
     }
@@ -356,273 +276,363 @@ function hasPiRuleBoxedComposerBelow(
     if (
       start <= afterIdx ||
       end - start < 2 ||
-      end - start > MAX_INPUT_BOX_SPAN
-    ) {
+      end - start > MAX_SPAN ||
+      hasHint ||
+      nonEmpty > 6 ||
+      !(PI_SPINNER_RULE_RE.test(lines[start]!) || hasPiCue)
+    )
       continue
-    }
-    let hasDialogInner = false
-    for (let k = start + 1; k < end; k++) {
-      const line = stripFrameLeft(lines[k]!)
-      const trimmed = trimFrame(lines[k]!)
-      if (!trimmed) continue
-      const cleaned = trimmed.replace(PAREN_RE, '')
-      if (
-        CHOICE_CURSOR_GUARD_RE.test(line) ||
-        NUMBERED_ROW_EXT_RE.test(trimmed) ||
-        AGY_WORK_ROW_RE.test(trimmed) ||
-        PROMPT_HINT_RE.test(cleaned) ||
-        MODAL_OVERLAY_GUARD_RE.test(cleaned)
-      ) {
-        hasDialogInner = true
-      }
-    }
-    const hasPiSpinnerBorder = PI_SPINNER_RULE_RE.test(lines[start]!)
-    if (
-      !hasDialogInner &&
-      !footerHasHint &&
-      nonEmptyAfter <= 6 &&
-      (hasPiSpinnerBorder || footerHasPiCue)
-    ) {
-      return true
-    }
+    const dialogInner = lines.slice(start + 1, end).some((raw, idx) => {
+      const t = framed[start + 1 + idx]!
+      if (!t) return false
+      const c = stripParens(t)
+      return (
+        CHOICE_GUARD_RE.test(stripFrameLeft(raw)) ||
+        NUMBERED_ROW_EXT_RE.test(t) ||
+        AGY_WORK_ROW_RE.test(t) ||
+        PROMPT_HINT_RE.test(c) ||
+        MODAL_OVERLAY_RE.test(c)
+      )
+    })
+    if (!dialogInner) return true
   }
   return false
 }
 
-function liveFooterRow(lines: readonly string[]): number {
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const t = trimFrame(lines[i]!)
-    if (!t) continue
-    return LIVE_FOOTER_RE.test(t) ? i : -1
-  }
-  return -1
-}
-
-/**
- * True when hint/footer row `h` sits beneath the agent's live input box
- * (including stacked `agy` work panels, wrapped continuation lines, escape-close
- * dynamic panels, Claude 3+ line status footers, and Codex borderless composers).
- */
 export function underInputBox(
-  lines: readonly string[],
+  input: ScreenInput,
   h: number,
   options?: { allowBorderlessCodex?: boolean },
 ): boolean {
+  const p = toPrepared(input)
+  const { ownRows: lines, framedOwnRows: framed } = p
   if (h < 0 || h >= lines.length) return false
   if (options?.allowBorderlessCodex !== false) {
-    const codexBox = findCodexComposerRange(lines, 0)
-    if (codexBox && codexBox.bodyEnd <= h) return true
+    const box = findCodexComposerOn(p)
+    if (box && box.bodyEnd <= h) return true
   }
 
-  const ht = trimFrame(lines[h]!)
-  const htClean = ht.replace(PAREN_RE, '')
-  let hasActionHint = DIALOG_ACTION_HINT_RE.test(htClean)
-  const hasEscCloseHint = ESC_CLOSE_FOOTER_RE.test(htClean)
-  const rowIsPromptHint = PROMPT_HINT_RE.test(htClean)
-  let bottom = -1
-  if (isRule(ht)) {
-    bottom = h
-  } else {
-    let seen = 0
-    for (let i = h - 1; i >= 0 && seen < MAX_FOOTER_ROWS_ABOVE_HINT; i--) {
-      const t = trimFrame(lines[i]!)
+  const htClean = stripParens(framed[h]!)
+  let hasAction = DIALOG_ACTION_HINT_RE.test(htClean)
+  const hasEscClose = ESC_CLOSE_RE.test(htClean)
+  const isHintRow = PROMPT_HINT_RE.test(htClean)
+  let bottom = isRule(framed[h]!) ? h : -1
+
+  if (bottom < 0) {
+    for (let i = h - 1, seen = 0; i >= 0 && seen < 5; i--) {
+      const t = framed[i]!
       if (!t) continue
       if (isRule(t)) {
         bottom = i
         break
       }
-      const cleaned = t.replace(PAREN_RE, '')
-      // Never step across real dialog choices or dialog overlays between a footer and a rule above.
+      const c = stripParens(t)
       if (
         NUMBERED_ROW_EXT_RE.test(t) ||
-        CHOICE_CURSOR_GUARD_RE.test(stripFrameLeft(lines[i]!)) ||
+        CHOICE_GUARD_RE.test(stripFrameLeft(lines[i]!)) ||
         CONFIRM_SUFFIX_RE.test(t)
-      ) {
+      )
         return false
-      }
-      if (DIALOG_ACTION_HINT_RE.test(cleaned)) {
-        hasActionHint = true
-      } else if (!rowIsPromptHint && PROMPT_HINT_RE.test(cleaned)) {
-        return false
-      }
+      if (DIALOG_ACTION_HINT_RE.test(c)) hasAction = true
+      else if (!isHintRow && PROMPT_HINT_RE.test(c)) return false
       seen++
     }
   }
 
-  for (
-    let panels = 0;
-    bottom >= 0 && panels < MAX_STACKED_BOTTOM_PANELS;
-    panels++
-  ) {
+  for (let panels = 0; bottom >= 0 && panels < 5; panels++) {
     let top = -1
-    for (let i = bottom - 1; i >= 0 && bottom - i <= MAX_INPUT_BOX_SPAN; i--) {
-      const t = trimFrame(lines[i]!)
-      if (isRule(t) || PI_RULE_ROW_RE.test(lines[i]!)) {
+    for (let i = bottom - 1; i >= 0 && bottom - i <= MAX_SPAN; i--) {
+      if (isRule(framed[i]!) || PI_RULE_ROW_RE.test(lines[i]!)) {
         top = i
         break
       }
     }
     if (top < 0) return false
-    const inner = lines
-      .slice(top + 1, bottom)
-      .map(trimFrame)
-      .filter(Boolean)
+    const inner = framed.slice(top + 1, bottom).filter(Boolean)
     if (inner.length === 0) return false
-
-    if (isLivePromptInputBoxInner(inner)) {
-      if (hasActionHint && (panels > 0 || inner.length > 1)) {
-        return false
-      }
-      return true
-    }
-
-    if (!hasActionHint && isAgyWorkPanel(inner)) {
-      bottom = top
-      continue
-    }
-
+    if (isLivePromptInner(inner))
+      return !(hasAction && (panels > 0 || inner.length > 1))
     if (
-      panels === 0 &&
-      !hasActionHint &&
-      hasEscCloseHint &&
-      isAgyDynamicBottomPanel(lines, top, bottom, inner)
+      !hasAction &&
+      (isAgyWorkPanel(inner) ||
+        (panels === 0 &&
+          hasEscClose &&
+          isAgyDynamicPanel(framed, top, bottom, inner)))
     ) {
       bottom = top
       continue
     }
-
     return false
   }
   return false
 }
 
-/**
- * True when a live agent input box appears strictly below row `end`
- * (covers rule-boxed `agy`/`claude`/`grok`, borderless `codex`, and prefixless `pi`/`vela`).
- */
-export function inputBoxBelow(lines: readonly string[], end: number): boolean {
-  const trimmed = lines.map(trimFrame)
-  for (let i = end + 1; i < trimmed.length; i++) {
-    if (!isBoxEdge(trimmed[i]!)) continue
+export function inputBoxBelow(input: ScreenInput, end: number): boolean {
+  const p = toPrepared(input)
+  const { framedOwnRows: framed } = p
+  for (let i = end + 1; i < framed.length; i++) {
+    if (!isBoxEdge(framed[i]!)) continue
     let j = i + 1
-    while (j < trimmed.length && !trimmed[j]) j++
+    while (j < framed.length && !framed[j]) j++
     if (
-      j >= trimmed.length ||
-      !isPromptRow(trimmed[j]!) ||
-      NUMBERED_ROW_EXT_RE.test(trimmed[j]!) ||
-      PROMPT_CHECKBOX_HEAD_RE.test(trimmed[j]!)
-    ) {
+      j >= framed.length ||
+      !isPromptRow(framed[j]!) ||
+      NUMBERED_ROW_EXT_RE.test(framed[j]!) ||
+      PROMPT_CHECKBOX_RE.test(framed[j]!)
+    )
       continue
-    }
-    for (
-      let k = j + 1;
-      k < trimmed.length && k - i <= MAX_INPUT_BOX_SPAN;
-      k++
-    ) {
-      if (isBoxEdge(trimmed[k]!)) return true
-    }
+    for (let k = j + 1; k < framed.length && k - i <= MAX_SPAN; k++)
+      if (isBoxEdge(framed[k]!)) return true
   }
-  if (findCodexComposerRange(lines, end + 1) !== null) return true
-  return hasPiRuleBoxedComposerBelow(lines, end)
+  const codex = findCodexComposerOn(p)
+  return Boolean(codex && codex.top > end) || hasPiRuleBoxBelow(p, end)
 }
 
-function footerWindowHasActionHint(
-  lines: readonly string[],
+const footerHasAction = (
+  framed: readonly string[],
   afterRow: number,
   hintIdx: number,
-): boolean {
-  const limit = Math.min(
-    lines.length - 1,
-    Math.max(hintIdx, afterRow + MAX_FOOTER_ROWS_ABOVE_HINT),
-  )
-  for (let i = Math.max(0, afterRow + 1); i <= limit; i++) {
-    const cleaned = trimFrame(lines[i]!).replace(PAREN_RE, '')
-    if (cleaned && DIALOG_ACTION_HINT_RE.test(cleaned)) return true
-  }
-  return false
-}
+) =>
+  framed
+    .slice(Math.max(0, afterRow + 1), Math.max(hintIdx, afterRow + 5) + 1)
+    .some((r) => r && DIALOG_ACTION_HINT_RE.test(stripParens(r)))
 
-/**
- * True when candidate choice rows `[first, last]` are actually enclosed inside a
- * live input box (rule-framed `[>❯›]` composer or Codex borderless `› ` composer),
- * so multi-line user drafts inside the composer never parse as bare choice menus.
- */
 export function isInsideLiveInputBox(
-  lines: readonly string[],
+  input: ScreenInput,
   first: number,
   last: number,
   hintIdx: number,
 ): boolean {
+  const p = toPrepared(input)
+  const { ownRows: lines, framedOwnRows: framed } = p
   if (first < 0 || last < first || last >= lines.length) return false
+  const box = findCodexComposerOn(p)
+  if (box && first >= box.top && last < box.bodyEnd)
+    return !footerHasAction(framed, box.bodyEnd - 1, hintIdx)
 
-  const codexBox = findCodexComposerRange(lines, 0)
-  if (codexBox && first >= codexBox.top && last < codexBox.bodyEnd) {
-    return !footerWindowHasActionHint(lines, codexBox.bodyEnd - 1, hintIdx)
+  const scan = (from: number, dir: -1 | 1, limit: number): number => {
+    for (
+      let i = from;
+      i >= 0 && i < lines.length && Math.abs(i - from) < limit;
+      i += dir
+    ) {
+      const t = framed[i]!
+      if (!t) continue
+      if (isBoxEdge(t)) return i
+      const c = stripParens(t)
+      if (
+        NUMBERED_ROW_EXT_RE.test(t) ||
+        STANDALONE_DIALOG_HINT_RE.test(c) ||
+        DIALOG_ACTION_HINT_RE.test(c)
+      )
+        return -1
+    }
+    return -1
   }
+  const top = scan(first - 1, -1, MAX_SPAN)
+  if (top < 0) return false
+  const bottom = scan(last + 1, 1, MAX_SPAN - (last - top))
+  return (
+    bottom >= 0 &&
+    !footerHasAction(framed, bottom, hintIdx) &&
+    isLivePromptInner(framed.slice(top + 1, bottom).filter(Boolean))
+  )
+}
 
+export function isRowInsidePiRuleBoxOn(
+  p: PreparedScreen,
+  rowIndex: number,
+): boolean {
+  const rows = p.ownRows
+  if (rowIndex <= 0 || rowIndex >= rows.length - 1) return false
   let top = -1
-  for (let i = first - 1; i >= 0 && first - i <= MAX_INPUT_BOX_SPAN; i--) {
-    const t = trimFrame(lines[i]!)
-    if (!t) continue
-    if (isBoxEdge(t)) {
+  for (let i = rowIndex - 1; i >= 0 && rowIndex - i <= MAX_SPAN; i--) {
+    if (PI_RULE_ROW_RE.test(rows[i]!)) {
       top = i
       break
     }
-    const cleaned = t.replace(PAREN_RE, '')
-    if (
-      NUMBERED_ROW_EXT_RE.test(t) ||
-      STANDALONE_DIALOG_HINT_RE.test(cleaned) ||
-      DIALOG_ACTION_HINT_RE.test(cleaned)
-    ) {
-      return false
-    }
   }
   if (top < 0) return false
-
-  let bottom = -1
-  for (
-    let i = last + 1;
-    i < lines.length && i - top <= MAX_INPUT_BOX_SPAN;
-    i++
-  ) {
-    const t = trimFrame(lines[i]!)
-    if (!t) continue
-    if (isBoxEdge(t)) {
-      bottom = i
-      break
-    }
-    const cleaned = t.replace(PAREN_RE, '')
-    if (
-      NUMBERED_ROW_EXT_RE.test(t) ||
-      STANDALONE_DIALOG_HINT_RE.test(cleaned) ||
-      DIALOG_ACTION_HINT_RE.test(cleaned)
-    ) {
-      return false
-    }
-  }
-  if (bottom < 0) return false
-  if (footerWindowHasActionHint(lines, bottom, hintIdx)) return false
-
-  const inner = lines
-    .slice(top + 1, bottom)
-    .map(trimFrame)
-    .filter(Boolean)
-  return isLivePromptInputBoxInner(inner)
+  for (let i = rowIndex + 1; i < rows.length && i - top <= MAX_SPAN; i++)
+    if (RULE_ROW_RE.test(rows[i]!))
+      return rows.slice(i + 1).filter((r) => r.trim()).length <= 6
+  return false
 }
 
-/** True when already-prepared `<hc>`-blanked screen lines end with the agent's live input box. */
 export function inputBoxShowsLines(
-  lines: readonly string[],
+  input: ScreenInput,
   options?: { allowBorderlessCodex?: boolean },
 ): boolean {
-  if (lines.length === 0) return false
-  if (hasAgySubagentApprovalRow(lines) >= 0) return false
-  const h = hintRow(lines)
-  if (h >= 0 && underInputBox(lines, h, options)) return true
-  const f = liveFooterRow(lines)
-  if (f >= 0 && f !== h && underInputBox(lines, f, options)) return true
-  if (options?.allowBorderlessCodex !== false) {
-    return findCodexComposerRange(lines, 0) !== null
+  const p = toPrepared(input)
+  const allow = options?.allowBorderlessCodex !== false
+  return getOrComputePrepared(p, allow ? 'boxShows:c' : 'boxShows:b', () => {
+    if (p.ownRows.length === 0 || p.agySubagentRowIndex >= 0) return false
+    if (p.hintRowIndex >= 0 && underInputBox(p, p.hintRowIndex, options))
+      return true
+    for (let i = p.framedOwnRows.length - 1; i >= 0; i--) {
+      if (!p.framedOwnRows[i]) continue
+      if (
+        LIVE_FOOTER_RE.test(p.framedOwnRows[i]!) &&
+        i !== p.hintRowIndex &&
+        underInputBox(p, i, options)
+      )
+        return true
+      break
+    }
+    return allow && findCodexComposerOn(p) !== null
+  })
+}
+
+const isDimAfter = (rawLine: string | undefined, glyph?: string) => {
+  if (!rawLine?.includes('\x1b')) return false
+  const idx = glyph ? rawLine.indexOf(glyph) : -1
+  return isRawLineDimmed(rawLine, idx >= 0 ? idx + glyph!.length : 0)
+}
+
+function buildExtracted(
+  engine: SubmitGuardEngine,
+  head: string,
+  tail: readonly string[],
+  rawRows: readonly string[],
+  headIdx: number,
+  glyph?: string,
+): ExtractedComposer {
+  const text = [head, ...tail.map((l) => l.trim())].join('\n').trim()
+  const allDim = (ls: readonly string[], idx: number) =>
+    ls.every((l, i) => !l.trim() || isDimAfter(rawRows[idx + i]))
+  const dimmed =
+    text !== '' &&
+    (glyph !== undefined
+      ? isDimAfter(rawRows[headIdx], glyph) && allDim(tail, headIdx + 1)
+      : allDim([head, ...tail], headIdx))
+  return { engine, text, dimmed }
+}
+
+function scanRuleBox(
+  rows: readonly string[],
+  bottomRe: RegExp,
+  topRe: RegExp,
+  sideRe?: RegExp,
+  maxSpan?: number,
+): [number, number] | null {
+  for (let end = rows.length - 1; end > 0; end--) {
+    if (!bottomRe.test(rows[end]!)) continue
+    let start = end - 1
+    while (
+      start >= 0 &&
+      (sideRe ? sideRe.test(rows[start]!) : !topRe.test(rows[start]!))
+    )
+      start--
+    if (
+      start < 0 ||
+      (sideRe && !topRe.test(rows[start]!)) ||
+      (maxSpan && end - start > maxSpan)
+    )
+      return null
+    return [start, end]
   }
-  return false
+  return null
+}
+
+export function extractClaudeBox(
+  cleanRows: readonly string[],
+  rawRows: readonly string[],
+): ExtractedComposer | null {
+  for (let end = cleanRows.length - 1; end > 0; end--) {
+    if (!RULE_ROW_RE.test(cleanRows[end]!)) continue
+    let start = end - 1
+    while (start >= 0 && !RULE_ROW_RE.test(cleanRows[start]!)) start--
+    if (start < 0) return null
+    const first = cleanRows[start + 1]
+      ? CLAUDE_PROMPT_RE.exec(cleanRows[start + 1]!)
+      : null
+    if (first)
+      return buildExtracted(
+        'claude',
+        first[1]!,
+        cleanRows.slice(start + 2, end),
+        rawRows,
+        start + 1,
+        '❯',
+      )
+    end = start + 1
+  }
+  return null
+}
+
+export function extractCodexBox(p: PreparedScreen): ExtractedComposer | null {
+  const range =
+    p.cleanRows === p.ownRows
+      ? findCodexComposerOn(p)
+      : findCodexRangeRaw(p.cleanRows, p.cleanRows.map(trimFrame))
+  return range
+    ? buildExtracted(
+        'codex',
+        range.headText,
+        p.cleanRows.slice(range.top + 1, range.bodyEnd),
+        p.rawRows,
+        range.top,
+        '›',
+      )
+    : null
+}
+
+export function extractGrokBox(
+  cleanRows: readonly string[],
+  rawRows: readonly string[],
+): ExtractedComposer | null {
+  const span = scanRuleBox(cleanRows, GROK_BOTTOM_RE, GROK_TOP_RE, GROK_SIDE_RE)
+  if (!span) return null
+  const inner = cleanRows
+    .slice(span[0] + 1, span[1])
+    .map((l) => l.replace(GROK_STRIP_RE, ''))
+  const first = inner[0] ? GROK_FIRST_RE.exec(inner[0]) : null
+  return first
+    ? buildExtracted(
+        'grok',
+        first[1]!,
+        inner.slice(1),
+        rawRows,
+        span[0] + 1,
+        '❯',
+      )
+    : null
+}
+
+export function extractPiBoxUnchecked(
+  cleanRows: readonly string[],
+  rawRows: readonly string[],
+): ExtractedComposer | null {
+  const span = scanRuleBox(
+    cleanRows,
+    PI_RULE_ROW_RE,
+    PI_RULE_ROW_RE,
+    undefined,
+    MAX_SPAN,
+  )
+  if (!span) return null
+  const box = cleanRows.slice(span[0] + 1, span[1])
+  return buildExtracted('pi', box[0] ?? '', box.slice(1), rawRows, span[0] + 1)
+}
+
+export const isPlaceholderForEngine = (
+  text: string,
+  engine: SubmitGuardEngine,
+) => !text.trim() || PLACEHOLDERS[engine].test(text.trim())
+
+export function matchesComposerHeldText(
+  box: ExtractedComposer,
+  sentText: string,
+): boolean {
+  if ((box.engine === 'pi' ? PI_PASTED_PH_RE : PASTED_PH_RE).test(box.text))
+    return true
+  const compact = (v: string) =>
+    v.replace(PASTED_TAG_RE, '').replaceAll(PLAIN_MARK, '').replace(/\s+/g, '')
+  const [held, sent] = [compact(box.text), compact(sentText)]
+  return Boolean(
+    held &&
+      sent &&
+      (held.includes(sent.slice(0, 40)) ||
+        (held.length >= Math.min(sent.length, 12) && sent.includes(held))),
+  )
 }
