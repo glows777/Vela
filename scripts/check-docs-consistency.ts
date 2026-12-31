@@ -289,6 +289,436 @@ function sectionBody(section: string, heading: string): string {
   return section.replace(heading, '').trim()
 }
 
+function unwrapTypeNode(node: ts.TypeNode): ts.TypeNode {
+  let current = node
+  while (ts.isParenthesizedTypeNode(current)) {
+    current = current.type
+  }
+  return current
+}
+
+function unwrapExpression(expr: ts.Expression): ts.Expression {
+  let current = expr
+  while (
+    ts.isParenthesizedExpression(current) ||
+    ts.isAsExpression(current) ||
+    ts.isSatisfiesExpression(current) ||
+    ts.isTypeAssertionExpression(current)
+  ) {
+    current = current.expression
+  }
+  return current
+}
+
+function getPropertyNameText(name: ts.PropertyName): string | null {
+  if (ts.isIdentifier(name) || ts.isStringLiteral(name)) return name.text
+  if (ts.isNoSubstitutionTemplateLiteral(name)) return name.text
+  return null
+}
+
+function getStringLiteralValue(expr: ts.Expression): string | null {
+  const unwrapped = unwrapExpression(expr)
+  if (
+    ts.isStringLiteral(unwrapped) ||
+    ts.isNoSubstitutionTemplateLiteral(unwrapped)
+  ) {
+    return unwrapped.text
+  }
+  return null
+}
+
+function extractObjectLiteralEventType(expr: ts.Expression): string | null {
+  const unwrapped = unwrapExpression(expr)
+  if (!ts.isObjectLiteralExpression(unwrapped)) return null
+  for (const prop of unwrapped.properties) {
+    if (!ts.isPropertyAssignment(prop)) continue
+    if (getPropertyNameText(prop.name) !== 'type') continue
+    return getStringLiteralValue(prop.initializer)
+  }
+  return null
+}
+
+function objectLiteralAssignsProperty(
+  obj: ts.ObjectLiteralExpression,
+  propName: string,
+): boolean {
+  for (const prop of obj.properties) {
+    if (
+      ts.isPropertyAssignment(prop) &&
+      getPropertyNameText(prop.name) === propName
+    ) {
+      return true
+    }
+    if (ts.isShorthandPropertyAssignment(prop) && prop.name.text === propName) {
+      return true
+    }
+    if (ts.isSpreadAssignment(prop)) {
+      let spreadFound = false
+      const visitSpread = (node: ts.Node) => {
+        if (spreadFound) return
+        if (ts.isObjectLiteralExpression(node)) {
+          if (objectLiteralAssignsProperty(node, propName)) {
+            spreadFound = true
+          }
+          return
+        }
+        ts.forEachChild(node, visitSpread)
+      }
+      visitSpread(prop.expression)
+      if (spreadFound) return true
+    }
+  }
+  return false
+}
+
+/**
+ * Extracts every discriminated union `type` string literal from `export type VelaEvent = ...`
+ * in `packages/vela/src/driver/agent/events.ts`.
+ */
+export function extractDeclaredVelaEventTypes(
+  eventsSource: string,
+): Set<string> {
+  const declared = new Set<string>()
+  const sf = ts.createSourceFile(
+    'events.ts',
+    eventsSource,
+    ts.ScriptTarget.Latest,
+    true,
+  )
+  const collectType = (typeNode: ts.TypeNode) => {
+    const unwrapped = unwrapTypeNode(typeNode)
+    if (ts.isUnionTypeNode(unwrapped)) {
+      for (const member of unwrapped.types) collectType(member)
+      return
+    }
+    if (!ts.isTypeLiteralNode(unwrapped)) return
+    for (const member of unwrapped.members) {
+      if (!ts.isPropertySignature(member) || !member.type) continue
+      if (getPropertyNameText(member.name) !== 'type') continue
+      const propType = unwrapTypeNode(member.type)
+      if (
+        ts.isLiteralTypeNode(propType) &&
+        (ts.isStringLiteral(propType.literal) ||
+          ts.isNoSubstitutionTemplateLiteral(propType.literal))
+      ) {
+        declared.add(propType.literal.text)
+      }
+    }
+  }
+  const visit = (node: ts.Node) => {
+    if (ts.isTypeAliasDeclaration(node) && node.name.text === 'VelaEvent') {
+      collectType(node.type)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
+  return declared
+}
+
+function getExtensionEmitterArgIndices(call: ts.CallExpression): number[] {
+  const callee = call.expression
+  if (ts.isIdentifier(callee)) {
+    if (
+      callee.text === 'emit' ||
+      callee.text === 'onEmit' ||
+      callee.text === 'emitEvent' ||
+      callee.text === 'onEvent'
+    ) {
+      return [0]
+    }
+    return []
+  }
+  if (ts.isPropertyAccessExpression(callee)) {
+    const prop = callee.name.text
+    if (prop === 'emit' || prop === 'onEmit' || prop === 'emitEvent') {
+      return [0]
+    }
+    if (prop === 'providerStreamEvent') {
+      return [1, 0]
+    }
+    // `extensionRunner.notify(event, session)` takes 2 arguments; exclude 1-arg UI/OAuth `notify(event)`.
+    if (prop === 'notify' && call.arguments.length >= 2) {
+      return [0]
+    }
+    // `this.onEvent?.(...)` (e.g. ContextManager) emits VelaEvents; `request.onEvent(...)` / `run.onEvent(...)` emit RuntimeEventPayload.
+    if (prop === 'onEvent') {
+      const receiver = callee.expression
+      if (
+        receiver.kind === ts.SyntaxKind.ThisKeyword ||
+        (ts.isPropertyAccessExpression(receiver) &&
+          receiver.expression.kind === ts.SyntaxKind.ThisKeyword &&
+          receiver.name.text === 'deps')
+      ) {
+        return [0]
+      }
+    }
+  }
+  return []
+}
+
+const EXCLUDED_PRODUCER_FILES = new Set([
+  'packages/vela/src/driver/agent/events.ts',
+  'packages/vela/src/driver/extensions/events.ts',
+  'packages/vela/src/runtime/events.ts',
+])
+
+/**
+ * Scans `packages/vela/src/**` (excluding type declarations, comments, `testing/`, and
+ * `RuntimeEvent` bus writers) via TypeScript AST to find every extension notification event
+ * type constructed and emitted to runtime extension handlers.
+ */
+export async function collectEmittedExtensionNotificationEvents(
+  root: string,
+): Promise<Set<string>> {
+  const emitted = new Set<string>()
+  const srcDir = join(root, 'packages/vela/src')
+  if (!existsSync(srcDir)) return emitted
+  for await (const rawRel of new Glob('packages/vela/src/**/*.ts').scan(root)) {
+    const rel = rawRel.replaceAll('\\', '/')
+    if (
+      rel.startsWith('packages/vela/src/testing/') ||
+      EXCLUDED_PRODUCER_FILES.has(rel)
+    ) {
+      continue
+    }
+    const abs = join(root, rel)
+    const text = await readFile(abs, 'utf8')
+    if (!text.includes('type')) continue
+    const sf = ts.createSourceFile(abs, text, ts.ScriptTarget.Latest, true)
+    const scopes: Map<string, string>[] = [new Map()]
+    const lookupVar = (name: string): string | null => {
+      for (let i = scopes.length - 1; i >= 0; i--) {
+        const hit = scopes[i]!.get(name)
+        if (hit !== undefined) return hit
+      }
+      return null
+    }
+    const visit = (node: ts.Node) => {
+      if (
+        ts.isImportDeclaration(node) ||
+        ts.isExportDeclaration(node) ||
+        ts.isTypeNode(node) ||
+        ts.isInterfaceDeclaration(node) ||
+        ts.isTypeAliasDeclaration(node)
+      ) {
+        return
+      }
+      const opensScope =
+        ts.isBlock(node) ||
+        ts.isFunctionLike(node) ||
+        ts.isCaseClause(node) ||
+        ts.isDefaultClause(node)
+      if (opensScope) scopes.push(new Map())
+
+      if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.initializer
+      ) {
+        const eventType = extractObjectLiteralEventType(node.initializer)
+        if (eventType) {
+          scopes[scopes.length - 1]!.set(node.name.text, eventType)
+        }
+      }
+
+      if (ts.isCallExpression(node)) {
+        const argIndices = getExtensionEmitterArgIndices(node)
+        for (const idx of argIndices) {
+          const arg = node.arguments[idx]
+          if (!arg) continue
+          const direct = extractObjectLiteralEventType(arg)
+          if (direct) {
+            emitted.add(direct)
+            continue
+          }
+          const unwrapped = unwrapExpression(arg)
+          if (ts.isIdentifier(unwrapped)) {
+            const bound = lookupVar(unwrapped.text)
+            if (bound) emitted.add(bound)
+          }
+        }
+      }
+
+      ts.forEachChild(node, visit)
+      if (opensScope) scopes.pop()
+    }
+    visit(sf)
+  }
+  return emitted
+}
+
+async function builtInDriverAttachesMessageCommittedUsage(
+  root: string,
+): Promise<boolean | null> {
+  const driverDir = join(root, 'packages/vela/src/driver')
+  if (!existsSync(driverDir)) return null
+  for await (const rawRel of new Glob('packages/vela/src/driver/**/*.ts').scan(
+    root,
+  )) {
+    const rel = rawRel.replaceAll('\\', '/')
+    if (EXCLUDED_PRODUCER_FILES.has(rel)) continue
+    const abs = join(root, rel)
+    const text = await readFile(abs, 'utf8')
+    if (!text.includes('message_committed')) continue
+    const sf = ts.createSourceFile(abs, text, ts.ScriptTarget.Latest, true)
+    let found = false
+    const visit = (node: ts.Node) => {
+      if (found) return
+      if (
+        ts.isTypeNode(node) ||
+        ts.isInterfaceDeclaration(node) ||
+        ts.isTypeAliasDeclaration(node)
+      ) {
+        return
+      }
+      if (
+        ts.isObjectLiteralExpression(node) &&
+        extractObjectLiteralEventType(node) === 'message_committed' &&
+        objectLiteralAssignsProperty(node, 'usage')
+      ) {
+        found = true
+        return
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(sf)
+    if (found) return true
+  }
+  return false
+}
+
+function parseExtensionNotificationSection(extensionsDoc: string): {
+  found: boolean
+  deliveredProse: string
+  deliveredEvents: string[]
+  undeliveredEvents: string[]
+} {
+  const section = extractMarkdownSectionAtLevel(
+    extensionsDoc,
+    '#### Notification events',
+  )
+  if (!section) {
+    return {
+      found: false,
+      deliveredProse: '',
+      deliveredEvents: [],
+      undeliveredEvents: [],
+    }
+  }
+  const deliveredProseLines: string[] = []
+  const deliveredEvents: string[] = []
+  const undeliveredEvents: string[] = []
+  let inFence = false
+  let inUndeliveredSubsection = false
+  for (const line of section.replaceAll('\r\n', '\n').split('\n')) {
+    const trimmed = line.trim()
+    if (/^```/.test(trimmed)) {
+      inFence = !inFence
+      continue
+    }
+    if (inFence) continue
+    const subHeading = /^#{5,6}\s+(.*)$/.exec(trimmed)
+    if (subHeading?.[1]) {
+      inUndeliveredSubsection = /\bnot\s+(?:delivered|emitted)\b/i.test(
+        subHeading[1],
+      )
+      continue
+    }
+    const tableRow = /^\|\s*`([^`]+)`\s*\|/.exec(trimmed)
+    if (tableRow?.[1]) {
+      if (inUndeliveredSubsection) undeliveredEvents.push(tableRow[1])
+      else deliveredEvents.push(tableRow[1])
+      continue
+    }
+    if (!inUndeliveredSubsection) {
+      deliveredProseLines.push(line)
+    }
+  }
+  return {
+    found: true,
+    deliveredProse: deliveredProseLines.join('\n'),
+    deliveredEvents,
+    undeliveredEvents,
+  }
+}
+
+function stripMarkdownInline(text: string): string {
+  return text.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1').replace(/[*`]/g, '')
+}
+
+function checkSessionsMessageCommittedUsage(
+  sessionsDoc: string,
+  builtInIncludesUsage: boolean,
+): string[] {
+  if (builtInIncludesUsage) return []
+  const errors: string[] = []
+  const lines = sessionsDoc.replaceAll('\r\n', '\n').split('\n')
+  const positiveUsageOnCommittedRe =
+    /\bmessage_committed\b[^;\n]*\b(?:include|includes|carry|carries|contain|contains|have|has|attach|attaches|provide|provides|report|reports)\b[^;\n]*\busage\b|\busage\b[^;\n]*\b(?:on|in)\s+message_committed\b/i
+  const negatedRe =
+    /\b(?:do\s+not|does\s+not|don't|doesn't|never|without|omit|omits|not\s+(?:include|carry|contain|attach|provide|report))\b/i
+  const externalOnlyRe =
+    /\bonly\b[^;\n]*\bexternal\b|\bexternal\b[^;\n]*\bonly\b|\bexternal\s+transcript\s+imports?\b/i
+  const builtInPositiveRe =
+    /\bbuilt-in\b[^;\n]*\b(?:include|includes|carry|carries|contain|contains|have|has|attach|attaches|provide|provides|report|reports)\b/i
+
+  const usageSection = extractMarkdownSectionAtLevel(sessionsDoc, '## Usage')
+
+  for (let i = 0; i < lines.length; i++) {
+    const plainLine = stripMarkdownInline(lines[i]!)
+    if (!/\bmessage_committed\b/.test(plainLine)) continue
+    const clauses = plainLine
+      .split(/(?<=[.!?])\s+|;\s*|\s+[—–]\s+/)
+      .filter(Boolean)
+    for (const clause of clauses) {
+      if (!/\bmessage_committed\b/.test(clause) || !/\busage\b/i.test(clause)) {
+        continue
+      }
+      if (negatedRe.test(clause)) {
+        continue
+      }
+      if (!positiveUsageOnCommittedRe.test(clause)) continue
+      if (externalOnlyRe.test(clause) && !builtInPositiveRe.test(clause)) {
+        continue
+      }
+      errors.push(
+        `docs/sessions.md:${i + 1}: claims built-in message_committed events include per-message usage, but built-in drivers do not attach usage to message_committed (#1429)`,
+      )
+    }
+  }
+
+  if (usageSection) {
+    const plainUsage = stripMarkdownInline(usageSection)
+    const usageClauses = plainUsage
+      .split(/\n+|(?<=[.!?])\s+|;\s*|\s+[—–]\s+/)
+      .filter(Boolean)
+    const hasExplicitNegationInUsage = usageClauses.some(
+      (clause) =>
+        /\bmessage_committed\b/.test(clause) &&
+        /\busage\b/i.test(clause) &&
+        negatedRe.test(clause),
+    )
+    if (
+      /\bmessage_committed\b/.test(plainUsage) &&
+      !hasExplicitNegationInUsage
+    ) {
+      errors.push(
+        'docs/sessions.md: "## Usage" mentions message_committed without explicitly stating that built-in runs do not include usage on message_committed (#1429)',
+      )
+    }
+    if (
+      !/\busage_records\b/.test(plainUsage) ||
+      !/\bruntime\.sessions\.inspect\b/.test(plainUsage)
+    ) {
+      errors.push(
+        'docs/sessions.md: "## Usage" must point to working usage sources (usage_records and runtime.sessions.inspect) (#1429)',
+      )
+    }
+  }
+
+  return errors
+}
+
 /**
  * Enforces documentation consistency (#576, #581, #583, #591, #593, #599, #602) against
  * `public-api.txt` and current SQLite / config / Runtime SDK / CLI contracts.
@@ -803,6 +1233,86 @@ export async function checkDocsConsistency(root: string): Promise<string[]> {
       ts.forEachChild(node, visit)
     }
     visit(sf)
+  }
+
+  // #1429: Verify docs/sessions.md does not claim built-in message_committed events include
+  // usage unless a built-in driver actually attaches usage, and verify every event documented
+  // as delivered in docs/extensions.md#notification-events has a real runtime producer.
+  const builtInMessageCommittedUsage =
+    (await builtInDriverAttachesMessageCommittedUsage(root)) ?? false
+  errors.push(
+    ...checkSessionsMessageCommittedUsage(
+      sessionsDoc,
+      builtInMessageCommittedUsage,
+    ),
+  )
+
+  const extensionsDocPath = join(root, 'docs/extensions.md')
+  const driverEventsPath = join(
+    root,
+    'packages/vela/src/driver/agent/events.ts',
+  )
+  if (existsSync(extensionsDocPath) && existsSync(driverEventsPath)) {
+    const [extensionsDoc, driverEventsSource, emittedExtensionEvents] =
+      await Promise.all([
+        readFile(extensionsDocPath, 'utf8'),
+        readFile(driverEventsPath, 'utf8'),
+        collectEmittedExtensionNotificationEvents(root),
+      ])
+    const declaredVelaEvents = extractDeclaredVelaEventTypes(driverEventsSource)
+    const parsedNotifications = parseExtensionNotificationSection(extensionsDoc)
+    if (!parsedNotifications.found) {
+      errors.push(
+        'docs/extensions.md: missing "#### Notification events" section (#1429)',
+      )
+    } else {
+      const unemittedDeclared = [...declaredVelaEvents]
+        .filter((name) => !emittedExtensionEvents.has(name))
+        .sort()
+      const plainDeliveredProse = stripMarkdownInline(
+        parsedNotifications.deliveredProse,
+      )
+      const deliveredSentences = plainDeliveredProse
+        .split(/\n+|(?<=[.!?])\s+/)
+        .filter(Boolean)
+      const claimsEveryVelaEventDelivered = deliveredSentences.some(
+        (sentence) =>
+          /\bevery\b[\s\S]*\bVelaEvent\b[\s\S]*\bdelivered\b/i.test(sentence),
+      )
+      if (claimsEveryVelaEventDelivered && unemittedDeclared.length > 0) {
+        errors.push(
+          `docs/extensions.md: "#### Notification events" claims every VelaEvent is delivered, but built-in runs do not emit ${unemittedDeclared.join(', ')} (#1429)`,
+        )
+      }
+      if (parsedNotifications.deliveredEvents.length === 0) {
+        errors.push(
+          'docs/extensions.md: "#### Notification events" must list runtime-delivered notification events (#1429)',
+        )
+      }
+      const deliveredSet = new Set(parsedNotifications.deliveredEvents)
+      const undeliveredSet = new Set(parsedNotifications.undeliveredEvents)
+      for (const eventName of parsedNotifications.deliveredEvents) {
+        if (!emittedExtensionEvents.has(eventName)) {
+          errors.push(
+            `docs/extensions.md: notification event "${eventName}" is documented as delivered in "#### Notification events" but has no runtime extension-notification emitter in packages/vela/src/ (#1429)`,
+          )
+        }
+      }
+      for (const eventName of parsedNotifications.undeliveredEvents) {
+        if (emittedExtensionEvents.has(eventName)) {
+          errors.push(
+            `docs/extensions.md: notification event "${eventName}" is listed as not delivered in "#### Notification events" but packages/vela/src/ emits it (#1429)`,
+          )
+        }
+      }
+      for (const eventName of [...declaredVelaEvents].sort()) {
+        if (!deliveredSet.has(eventName) && !undeliveredSet.has(eventName)) {
+          errors.push(
+            `docs/extensions.md: declared VelaEvent "${eventName}" is missing from "#### Notification events" (#1429)`,
+          )
+        }
+      }
+    }
   }
 
   return errors
