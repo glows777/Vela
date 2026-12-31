@@ -38,9 +38,7 @@ public struct ProjectMainView: View {
     @State private var hasMainDraft = false
     @State private var channelVisitToken: UInt64?
     @State private var previewLibraryNode: ProjectLibraryNode?
-    @State private var activeProjectSlug = ""
-    @State private var pendingChannelUiSends = ProjectIntelligentUiSendQueue()
-    @State private var isDrainingChannelUiSends = false
+    @State private var channelUiActions = ProjectIntelligentUiActionQueue()
 
     public init(
         session: BridgeSessionModel,
@@ -111,64 +109,11 @@ public struct ProjectMainView: View {
     }
 
     private var inlineHandlers: ProjectInlineActionHandlers {
-        ProjectInlineActionHandlers(
-            liveThreadStatus: { threadId in
-                guard let thread = projectsModel.threads(for: projectSlug).first(where: { $0.id == threadId }) else {
-                    return nil
-                }
-                return ProjectsHelpers.effectiveThreadStatus(for: thread, snapshot: session.snapshot)
-            },
-            liveThreadStatusMark: { threadId in
-                guard let thread = projectsModel.threads(for: projectSlug).first(where: { $0.id == threadId }) else {
-                    return nil
-                }
-                return ProjectsHelpers.threadStatusMark(for: thread, snapshot: session.snapshot)
-            },
-            liveProposal: { proposalId in
-                projectsModel.liveProposal(for: proposalId)
-            },
-            liveP2PApproval: { requestId in
-                projectsModel.liveP2PApproval(for: requestId)
-            },
-            isProposalBusy: { proposalId, itemId in
-                projectsModel.isProposalBusy(proposalId: proposalId, itemId: itemId)
-            },
-            isP2PBusy: { requestId in
-                projectsModel.busyP2PApprovalIds.contains(requestId)
-            },
-            onSelectThread: { threadId in
-                onOpenThread(threadId)
-            },
-            onStartProposedItem: { proposalId, itemId in
-                Task {
-                    await projectsModel.startProposedItem(
-                        slug: projectSlug,
-                        proposalId: proposalId,
-                        itemId: itemId
-                    )
-                }
-            },
-            onDismissProposedItem: { proposalId, itemId in
-                Task {
-                    await projectsModel.dismissProposedItem(slug: projectSlug, proposalId: proposalId, itemId: itemId)
-                }
-            },
-            onStartAllProposed: { proposalId in
-                Task {
-                    await projectsModel.startAllProposed(
-                        slug: projectSlug,
-                        proposalId: proposalId
-                    )
-                }
-            },
-            onResolveP2P: { requestId, decision in
-                Task {
-                    await projectsModel.resolveP2PApproval(approvalId: requestId, decision: decision)
-                }
-            },
-            onInlineCardIdsChange: { ids in
-                sessionInlineCardIds = ids
-            }
+        .live(
+            session: session,
+            projectSlug: projectSlug,
+            onSelectThread: onOpenThread,
+            onInlineCardIdsChange: { sessionInlineCardIds = $0 }
         )
     }
 
@@ -177,11 +122,22 @@ public struct ProjectMainView: View {
 
         VStack(spacing: 0) {
             if let error = projectsModel.activeProjectError ?? projectsModel.lastActionError {
-                inlineErrorBar(error, colors: colors)
+                VelaErrorBanner(
+                    message: error,
+                    layout: .bar,
+                    lineLimit: 2,
+                    onDismiss: {
+                        projectsModel.activeProjectError = nil
+                        projectsModel.lastActionError = nil
+                    }
+                )
             }
 
             if project != nil {
-                conversationModeBar(colors: colors)
+                VelaConversationModeBar(
+                    selection: $conversationMode,
+                    accessibilityId: "projectMainModePicker"
+                )
             }
 
             if !dockPendingProposals.isEmpty || !dockPendingP2P.isEmpty {
@@ -189,13 +145,8 @@ public struct ProjectMainView: View {
             }
 
             if projectsModel.isLoadingActiveProject && project == nil {
-                VStack(spacing: 10) {
-                    ProgressView()
-                    Text(VelaL10n.r("Loading project…", locale: locale))
-                        .font(.subheadline)
-                        .foregroundStyle(colors.inkSecondary)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                VelaLoadingStateRow(message: VelaL10n.r("Loading project…", locale: locale))
+                    .frame(maxHeight: .infinity)
             } else if project == nil, let loadErr = projectsModel.activeProjectError {
                 VStack(spacing: 12) {
                     Text(verbatim: loadErr)
@@ -314,28 +265,19 @@ public struct ProjectMainView: View {
             sessionInlineCardIds = ProjectInlineCardIds()
         }
         .onChange(of: isChannelSending) { _, sending in
-            if !sending {
-                drainChannelIntelligentUiSendsIfReady()
-            }
+            if !sending { drainChannelIntelligentUiSendsIfReady() }
         }
-        .onChange(of: isDrainingChannelUiSends) { _, draining in
-            if !draining {
-                drainChannelIntelligentUiSendsIfReady()
-            }
+        .onChange(of: channelUiActions.isDraining) { _, draining in
+            if !draining { drainChannelIntelligentUiSendsIfReady() }
         }
-        .onChange(of: projectSlug, initial: true) { oldSlug, nextSlug in
-            activeProjectSlug = nextSlug
-            if !oldSlug.isEmpty && oldSlug != nextSlug {
-                pendingChannelUiSends.clear()
-            }
+        .onChange(of: projectSlug, initial: true) { _, nextSlug in
+            channelUiActions.syncScope(nextSlug)
         }
         .onChange(of: session.connectionStatus.isConnected) { _, connected in
-            if !connected {
-                pendingChannelUiSends.clear()
-            }
+            if !connected { channelUiActions.clear() }
         }
         .onDisappear {
-            pendingChannelUiSends.clear()
+            channelUiActions.clear()
             if let token = channelVisitToken {
                 channelVisitToken = nil
                 projectsModel.leaveProjectChannel(slug: projectSlug, token: token)
@@ -377,21 +319,6 @@ public struct ProjectMainView: View {
             )
         }
         .accessibilityIdentifier("projectMainView_\(projectSlug)")
-    }
-
-    private func conversationModeBar(colors: VelaMonoColors) -> some View {
-        VStack(spacing: 0) {
-            Picker(VelaL10n.r("Conversation view", locale: locale), selection: $conversationMode) {
-                Text(VelaL10n.r("Messages", locale: locale)).tag(ProjectConversationMode.messages)
-                Text(VelaL10n.r("Session", locale: locale)).tag(ProjectConversationMode.session)
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 7)
-            .accessibilityIdentifier("projectMainModePicker")
-            Divider()
-        }
-        .background(colors.canvas)
     }
 
     // MARK: - Nav Bar Components
@@ -578,56 +505,15 @@ public struct ProjectMainView: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(verbatim: project?.name ?? projectSlug)
-                            .font(.title3.weight(.bold))
-                            .foregroundStyle(colors.ink)
-                        if let goal = project?.goal, !goal.isEmpty {
-                            Text(verbatim: goal)
-                                .font(.subheadline)
-                                .foregroundStyle(colors.inkSecondary)
-                        }
-                    }
-
-                    if let repos = project?.repos, !repos.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(VelaL10n.tr("Connected Repositories", locale: locale).uppercased())
-                                .font(.caption2.weight(.bold))
-                                .tracking(0.6)
-                                .foregroundStyle(colors.inkTertiary)
-                            ForEach(repos) { repo in
-                                HStack(spacing: 8) {
-                                    Image(systemName: "folder")
-                                        .font(.caption)
-                                        .foregroundStyle(colors.inkSecondary)
-                                    Text(verbatim: repo.path)
-                                        .font(.caption.monospaced())
-                                        .foregroundStyle(colors.ink)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    Spacer()
-                                    Text(verbatim: repo.machine.map { "ssh · \($0)" } ?? VelaL10n.tr("local", locale: locale))
-                                        .font(.caption2.monospaced())
-                                        .foregroundStyle(colors.inkTertiary)
-                                }
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 9)
-                                .background(colors.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                        .stroke(colors.hairline, lineWidth: 0.75)
-                                )
-                            }
-                        }
-                    }
+                    ProjectStarterHeaderView(
+                        project: project,
+                        fallbackSlug: projectSlug,
+                        showReposSectionTitle: true,
+                        rowVerticalPadding: 9
+                    )
 
                     if let launchError {
-                        Text(verbatim: launchError)
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(colors.blocked)
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        VelaErrorBanner(message: launchError, layout: .compactCard, showDot: false)
                     }
                 }
                 .padding(16)
@@ -635,67 +521,21 @@ public struct ProjectMainView: View {
 
             Divider()
 
-            HStack(alignment: .bottom, spacing: 8) {
-                TextField(
-                    VelaL10n.r("Describe what you want this project to accomplish…", locale: locale),
-                    text: $initialGoalDraft,
-                    axis: .vertical
-                )
-                .font(.callout)
-                .lineLimit(1...4)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(colors.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .stroke(colors.hairlineStrong, lineWidth: 0.75)
-                )
-                .accessibilityIdentifier("projectStarterPromptInput")
-
-                Button {
-                    Task { await launchMainCoordinator() }
-                } label: {
-                    Group {
-                        if isLaunchingMain {
-                            ProgressView().controlSize(.mini).tint(colors.onProminent)
-                        } else {
-                            Image(systemName: "arrow.up")
-                                .font(.footnote.weight(.bold))
-                                .foregroundStyle(colors.onProminent)
-                        }
-                    }
-                    .frame(width: 36, height: 36)
-                    .background(colors.prominentFill, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .disabled(isLaunchingMain || !session.connectionStatus.isConnected)
-                .accessibilityLabel(VelaL10n.r("Start Main Coordinator", locale: locale))
-                .accessibilityIdentifier("projectLaunchMainButton")
-            }
+            VelaInlinePromptComposer(
+                draft: $initialGoalDraft,
+                placeholder: VelaL10n.r("Describe what you want this project to accomplish…", locale: locale),
+                isSubmitting: isLaunchingMain,
+                isDisabled: !session.connectionStatus.isConnected,
+                allowEmptySubmit: true,
+                inputAccessibilityId: "projectStarterPromptInput",
+                sendAccessibilityLabel: VelaL10n.r("Start Main Coordinator", locale: locale),
+                sendAccessibilityId: "projectLaunchMainButton",
+                onSend: { Task { await launchMainCoordinator() } }
+            )
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
             .background(colors.canvas)
         }
-    }
-
-    private func inlineErrorBar(_ message: String, colors: VelaMonoColors) -> some View {
-        HStack(spacing: 8) {
-            VelaStatusDot(state: .blocked, size: 7)
-            Text(verbatim: message)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(colors.blocked)
-                .lineLimit(2)
-            Spacer(minLength: 4)
-            Button(VelaL10n.r("Dismiss", locale: locale)) {
-                projectsModel.activeProjectError = nil
-                projectsModel.lastActionError = nil
-            }
-            .font(.caption2.weight(.bold))
-            .foregroundStyle(colors.ink)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(colors.blockedSoft)
     }
 
     private func launchMainCoordinator() async {
@@ -716,55 +556,41 @@ public struct ProjectMainView: View {
     }
 
     private func enqueueChannelIntelligentUiMessage(_ text: String) {
-        guard session.connectionStatus.isConnected else { return }
-        switch pendingChannelUiSends.enqueue(text, maxBytes: VelaUiLimits.maxActionTextBytes) {
-        case .enqueued:
-            drainChannelIntelligentUiSendsIfReady()
-        case .droppedFull:
-            projectsModel.lastActionError = VelaL10n.tr(
-                "Too many pending actions; wait for the current send to finish.",
-                locale: locale
-            )
-            UINotificationFeedbackGenerator().notificationOccurred(.warning)
-        case .ignoredEmpty, .rejectedTooLarge:
-            break
-        }
+        channelUiActions.enqueue(
+            text,
+            canSend: session.connectionStatus.isConnected,
+            onOverflow: {
+                projectsModel.lastActionError = VelaL10n.tr(
+                    "Too many pending actions; wait for the current send to finish.",
+                    locale: locale
+                )
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            },
+            onEnqueued: { drainChannelIntelligentUiSendsIfReady() }
+        )
     }
 
     private func drainChannelIntelligentUiSendsIfReady() {
-        guard !isDrainingChannelUiSends,
-            !isChannelSending,
-            session.connectionStatus.isConnected,
-            !pendingChannelUiSends.isEmpty
-        else { return }
-        isDrainingChannelUiSends = true
         let expectedSlug = projectSlug
-        activeProjectSlug = expectedSlug
-        Task {
-            defer { isDrainingChannelUiSends = false }
-            while activeProjectSlug == expectedSlug,
-                session.connectionStatus.isConnected,
-                !projectsModel.isSendingMessage(for: expectedSlug, target: ProjectsMessagesHelpers.channelTarget),
-                let next = pendingChannelUiSends.popNext()
-            {
+        channelUiActions.drainIfReady(
+            scopeKey: expectedSlug,
+            canSend: { session.connectionStatus.isConnected },
+            isBusy: { projectsModel.isSendingMessage(for: expectedSlug, target: ProjectsMessagesHelpers.channelTarget) },
+            perform: { next in
                 projectsModel.lastActionError = nil
-                do {
-                    _ = try await projectsModel.sendMessage(
-                        slug: expectedSlug,
-                        target: ProjectsMessagesHelpers.channelTarget,
-                        content: next
-                    )
-                    UINotificationFeedbackGenerator().notificationOccurred(.success)
-                } catch {
-                    if activeProjectSlug == expectedSlug {
-                        pendingChannelUiSends.clear()
-                        projectsModel.lastActionError = error.localizedDescription
-                        UINotificationFeedbackGenerator().notificationOccurred(.error)
-                    }
-                    return
-                }
+                _ = try await projectsModel.sendMessage(
+                    slug: expectedSlug,
+                    target: ProjectsMessagesHelpers.channelTarget,
+                    content: next
+                )
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                return true
+            },
+            onError: { error in
+                projectsModel.lastActionError = error.localizedDescription
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
             }
-        }
+        )
     }
 }
 #endif

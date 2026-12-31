@@ -258,7 +258,13 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
 
         VStack(spacing: 0) {
             if let errorText {
-                errorBanner(errorText, colors: colors)
+                VelaErrorBanner(
+                    message: errorText,
+                    layout: .bar,
+                    lineLimit: 2,
+                    actionTitle: VelaL10n.r("Retry", locale: locale),
+                    onAction: { Task { await projectsModel.loadMessages(slug: projectSlug, target: target) } }
+                )
             }
 
             messagesScrollView(colors: colors)
@@ -492,8 +498,7 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(colors.surface, in: Capsule())
-                .overlay(Capsule().stroke(colors.hairlineStrong, lineWidth: 0.75))
+                .velaCapsulePill(fill: colors.surface, border: colors.hairlineStrong)
             }
             .buttonStyle(.plain)
             .disabled(isLoadingEarlier)
@@ -506,57 +511,15 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
     private func emptyOrLoadingView(colors: VelaMonoColors) -> some View {
         switch emptyPresentation {
         case .loading:
-            HStack(spacing: 10) {
-                ProgressView()
-                Text(VelaL10n.r("Loading messages…", locale: locale))
-                    .font(.subheadline)
-                    .foregroundStyle(colors.inkSecondary)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 40)
+            VelaLoadingStateRow(
+                message: VelaL10n.r("Loading messages…", locale: locale),
+                verticalPadding: 40
+            )
         case .workingBlank:
             EmptyView()
         case .freshChannelStarter:
-            VStack(alignment: .leading, spacing: 10) {
-                Text(verbatim: project?.name ?? projectSlug)
-                    .font(.title3.weight(.bold))
-                    .foregroundStyle(colors.ink)
-                if let goal = project?.goal, !goal.isEmpty {
-                    Text(verbatim: goal)
-                        .font(.subheadline)
-                        .foregroundStyle(colors.inkSecondary)
-                }
-                if let repos = project?.repos, !repos.isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        ForEach(repos) { repo in
-                            HStack(spacing: 8) {
-                                Image(systemName: "folder")
-                                    .font(.caption)
-                                    .foregroundStyle(colors.inkSecondary)
-                                Text(verbatim: repo.path)
-                                    .font(.caption.monospaced())
-                                    .foregroundStyle(colors.ink)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Spacer()
-                                Text(verbatim: repo.machine.map { "ssh · \($0)" } ?? VelaL10n.tr("local", locale: locale))
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(colors.inkTertiary)
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(colors.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .stroke(colors.hairline, lineWidth: 0.75)
-                            )
-                        }
-                    }
-                    .padding(.top, 4)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 8)
+            ProjectStarterHeaderView(project: project, fallbackSlug: projectSlug)
+                .padding(.top, 8)
         case .quietEmptyChannel:
             Text(VelaL10n.r("No channel messages yet.", locale: locale))
                 .font(.subheadline)
@@ -575,25 +538,6 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
             .padding(.vertical, 24)
             .accessibilityIdentifier("projectMessageEmptyLabel")
         }
-    }
-
-    private func errorBanner(_ message: String, colors: VelaMonoColors) -> some View {
-        HStack(spacing: 8) {
-            VelaStatusDot(state: .blocked, size: 7)
-            Text(verbatim: message)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(colors.blocked)
-                .lineLimit(2)
-            Spacer(minLength: 4)
-            Button(VelaL10n.r("Retry", locale: locale)) {
-                Task { await projectsModel.loadMessages(slug: projectSlug, target: target) }
-            }
-            .font(.caption2.weight(.bold))
-            .foregroundStyle(colors.ink)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(colors.blockedSoft)
     }
 
     // MARK: - Composer Dock (Unified `ChatComposerView`)

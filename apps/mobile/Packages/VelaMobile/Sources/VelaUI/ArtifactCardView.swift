@@ -16,7 +16,6 @@ public struct ArtifactCardView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
     @State private var showInspector = false
-    @State private var copied = false
 
     public init(
         card: CanonicalArtifactCard,
@@ -97,15 +96,7 @@ public struct ArtifactCardView: View {
                 Divider()
                     .frame(height: 28)
 
-                Button {
-                    UIPasteboard.general.string = payload
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    copied = true
-                    Task {
-                        try? await Task.sleep(for: .milliseconds(1400))
-                        await MainActor.run { copied = false }
-                    }
-                } label: {
+                VelaCopyFeedbackButton(text: payload) { copied in
                     VStack(spacing: 2) {
                         Image(systemName: copied ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 12, weight: .semibold))
@@ -116,19 +107,14 @@ public struct ArtifactCardView: View {
                     .frame(minWidth: 48, maxHeight: .infinity)
                     .padding(.horizontal, 6)
                     .contentShape(Rectangle())
+                    .accessibilityLabel(copyAccessibilityLabel(copied: copied))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(copyAccessibilityLabel)
                 .accessibilityIdentifier("artifactCopy_\(card.artifactId)")
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(colors.hairlineStrong, lineWidth: 0.75)
-        )
+        .velaMonoCard(colors: colors, cornerRadius: 14, border: colors.hairlineStrong, clipped: true)
         .accessibilityElement(children: .contain)
         .sheet(isPresented: $showInspector) {
             ArtifactDetailSheetView(
@@ -201,7 +187,7 @@ public struct ArtifactCardView: View {
         return "\(kindLabel) · \(VelaL10n.tr("Tap to inspect", locale: locale))"
     }
 
-    private var copyAccessibilityLabel: LocalizedStringResource {
+    private func copyAccessibilityLabel(copied: Bool) -> LocalizedStringResource {
         if card.source != nil {
             return copied ? VelaL10n.r("Copied code block") : VelaL10n.r("Copy code block")
         }

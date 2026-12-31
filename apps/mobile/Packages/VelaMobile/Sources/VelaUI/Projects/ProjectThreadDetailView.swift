@@ -28,10 +28,8 @@ public struct ProjectThreadDetailView: View {
     @State private var loadedThread: ProjectThreadRef?
     @State private var readGeneration: UInt64 = 0
     @State private var activeThreadKey: String = ""
-    @State private var pendingThreadMessageUiSends = ProjectIntelligentUiSendQueue()
-    @State private var isDrainingThreadMessageUiSends = false
-    @State private var pendingThreadSteerUiSends = ProjectIntelligentUiSendQueue()
-    @State private var isDrainingThreadSteerUiSends = false
+    @State private var threadMessageUiActions = ProjectIntelligentUiActionQueue()
+    @State private var threadSteerUiActions = ProjectIntelligentUiActionQueue()
     @State private var approval: ProjectThreadApproval?
     @State private var isResolvingApproval = false
     @State private var approvalError: String?
@@ -45,10 +43,8 @@ public struct ProjectThreadDetailView: View {
     @State private var showTasksSheet = false
     @State private var threadVisitToken: UInt64?
     @State private var previewLibraryNode: ProjectLibraryNode?
-    @State private var scrollPhase: ScrollPhase = .idle
     @State private var hasUserScrolled = false
     @State private var isPinnedToBottom = true
-    @State private var lastDistanceFromBottom: CGFloat = 0
 
     public init(
         session: BridgeSessionModel,
@@ -124,14 +120,8 @@ public struct ProjectThreadDetailView: View {
     }
 
     private var activeLivePreview: HerdrLivePreview? {
-        guard let terminal,
-            let preview = chatController.livePreview,
-            preview.terminal == terminal.address,
-            preview.displaySegments?.isEmpty == false
-                || preview.text?.isEmpty == false
-                || preview.thinking?.isEmpty == false
-        else { return nil }
-        return preview
+        guard let terminal else { return nil }
+        return chatController.activeLivePreview(for: terminal.address)
     }
 
     private var isWorking: Bool {
@@ -152,23 +142,19 @@ public struct ProjectThreadDetailView: View {
 
         VStack(spacing: 0) {
             if let steerError {
-                ProjectThreadActionErrorBarView(message: steerError) {
-                    self.steerError = nil
-                }
+                VelaErrorBanner(
+                    message: steerError,
+                    layout: .bar,
+                    lineLimit: 2,
+                    onDismiss: { self.steerError = nil }
+                )
+                .accessibilityIdentifier("threadActionErrorBanner")
             }
 
-            VStack(spacing: 0) {
-                Picker(VelaL10n.r("Conversation view", locale: locale), selection: $conversationMode) {
-                    Text(VelaL10n.r("Messages", locale: locale)).tag(ProjectConversationMode.messages)
-                    Text(VelaL10n.r("Session", locale: locale)).tag(ProjectConversationMode.session)
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 7)
-                .accessibilityIdentifier("projectThreadModePicker")
-                Divider()
-            }
-            .background(colors.canvas)
+            VelaConversationModeBar(
+                selection: $conversationMode,
+                accessibilityId: "projectThreadModePicker"
+            )
 
             if conversationMode == .messages {
                 ProjectMessageStreamView(
@@ -231,9 +217,9 @@ public struct ProjectThreadDetailView: View {
         .onChange(of: currentThreadKey, initial: true) { oldKey, nextKey in
             activeThreadKey = nextKey
             readGeneration &+= 1
+            threadMessageUiActions.syncScope(nextKey)
+            threadSteerUiActions.syncScope(nextKey)
             guard !oldKey.isEmpty, oldKey != nextKey else { return }
-            pendingThreadMessageUiSends.clear()
-            pendingThreadSteerUiSends.clear()
             fallbackMessages = []
             fallbackMessagesThreadId = nil
             loadedThread = nil
@@ -245,19 +231,19 @@ public struct ProjectThreadDetailView: View {
         .onChange(of: isThreadMessageSending) { _, sending in
             if !sending { drainThreadMessageUiSendsIfReady() }
         }
-        .onChange(of: isDrainingThreadMessageUiSends) { _, draining in
+        .onChange(of: threadMessageUiActions.isDraining) { _, draining in
             if !draining { drainThreadMessageUiSendsIfReady() }
         }
         .onChange(of: isSteering) { _, steering in
             if !steering { drainThreadSteerUiSendsIfReady() }
         }
-        .onChange(of: isDrainingThreadSteerUiSends) { _, draining in
+        .onChange(of: threadSteerUiActions.isDraining) { _, draining in
             if !draining { drainThreadSteerUiSendsIfReady() }
         }
         .onChange(of: session.connectionStatus.isConnected) { _, connected in
             if !connected {
-                pendingThreadMessageUiSends.clear()
-                pendingThreadSteerUiSends.clear()
+                threadMessageUiActions.clear()
+                threadSteerUiActions.clear()
             }
         }
         .task(id: "\(projectSlug)::\(threadId)::\(session.connectionStatus.isConnected ? 1 : 0)") {
@@ -298,8 +284,8 @@ public struct ProjectThreadDetailView: View {
             }
         }
         .onDisappear {
-            pendingThreadMessageUiSends.clear()
-            pendingThreadSteerUiSends.clear()
+            threadMessageUiActions.clear()
+            threadSteerUiActions.clear()
             if let token = threadVisitToken {
                 threadVisitToken = nil
                 projectsModel.leaveProjectThread(slug: projectSlug, token: token)
@@ -360,11 +346,13 @@ public struct ProjectThreadDetailView: View {
                         }
 
                         if let transcriptError = chatController.transcriptError, let terminal {
-                            ChatInlineErrorBanner(message: transcriptError) {
-                                Task {
-                                    await chatController.loadTranscriptSnapshot(terminal: terminal, session: session)
-                                }
-                            }
+                            VelaErrorBanner(
+                                message: transcriptError,
+                                layout: .compactCard,
+                                showDot: false,
+                                actionTitle: VelaL10n.r("Retry", locale: locale),
+                                onAction: { Task { await chatController.loadTranscriptSnapshot(terminal: terminal, session: session) } }
+                            )
                         }
 
                         if let todo = todoSummary, let pillText = ProjectsHelpers.todoPillLabel(for: todo) {
@@ -436,26 +424,14 @@ public struct ProjectThreadDetailView: View {
                     .padding(.horizontal, 16)
                     .padding(.vertical, 12)
                 }
-                .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .scrollDismissesKeyboard(.interactively)
-                .scrollEdgeEffectStyle(.soft, for: .all)
-                .onScrollPhaseChange { oldPhase, newPhase in
-                    scrollPhase = newPhase
-                    if newPhase == .tracking || newPhase == .interacting {
-                        hasUserScrolled = true
-                    }
-                    if newPhase == .idle && oldPhase != .idle && !chatController.isLoadingEarlier {
-                        isPinnedToBottom = lastDistanceFromBottom <= 64
-                    }
-                }
-                .onScrollGeometryChange(for: CGFloat.self) { geo in
-                    max(0, (geo.contentSize.height + geo.contentInsets.bottom) - geo.visibleRect.maxY)
-                } action: { _, distance in
-                    lastDistanceFromBottom = distance
-                    if scrollPhase == .tracking || scrollPhase == .interacting || scrollPhase == .decelerating {
-                        isPinnedToBottom = distance <= 64
-                    }
-                }
+                .preserveBottomAnchor(
+                    anchorId: "thread-bottom",
+                    proxy: proxy,
+                    resetKey: currentThreadKey,
+                    isLoadingEarlier: chatController.isLoadingEarlier,
+                    isPinnedToBottom: $isPinnedToBottom,
+                    onUserScroll: { hasUserScrolled = true }
+                )
                 .refreshable {
                     await refreshThreadState()
                 }
@@ -633,27 +609,26 @@ public struct ProjectThreadDetailView: View {
     }
 
     private func enqueueThreadUiAction(
-        into queue: inout ProjectIntelligentUiSendQueue,
+        into queue: ProjectIntelligentUiActionQueue,
         text: String,
         drain: () -> Void
     ) {
-        guard canSendToActiveThread else { return }
-        switch queue.enqueue(text, maxBytes: VelaUiLimits.maxActionTextBytes) {
-        case .enqueued:
-            drain()
-        case .droppedFull:
-            steerError = VelaL10n.tr(
-                "Too many pending actions; wait for the current send to finish.",
-                locale: locale
-            )
-            UINotificationFeedbackGenerator().notificationOccurred(.warning)
-        case .ignoredEmpty, .rejectedTooLarge:
-            break
-        }
+        queue.enqueue(
+            text,
+            canSend: canSendToActiveThread,
+            onOverflow: {
+                steerError = VelaL10n.tr(
+                    "Too many pending actions; wait for the current send to finish.",
+                    locale: locale
+                )
+                UINotificationFeedbackGenerator().notificationOccurred(.warning)
+            },
+            onEnqueued: drain
+        )
     }
 
     private func enqueueSessionSteerFromIntelligentUi(_ text: String) {
-        enqueueThreadUiAction(into: &pendingThreadSteerUiSends, text: text) {
+        enqueueThreadUiAction(into: threadSteerUiActions, text: text) {
             drainThreadSteerUiSendsIfReady()
         }
     }
@@ -666,24 +641,14 @@ public struct ProjectThreadDetailView: View {
     }
 
     private func drainThreadSteerUiSendsIfReady() {
-        guard !isDrainingThreadSteerUiSends, !isSteering, canSendToActiveThread, !pendingThreadSteerUiSends.isEmpty else {
-            return
-        }
-        isDrainingThreadSteerUiSends = true
         let expectedKey = currentThreadKey
         activeThreadKey = expectedKey
-        Task {
-            defer { isDrainingThreadSteerUiSends = false }
-            while isCurrentThread(expectedKey), canSendToActiveThread, !isSteering,
-                let next = pendingThreadSteerUiSends.popNext()
-            {
-                let succeeded = await sendSteerText(next, clearDraft: false)
-                if !succeeded {
-                    if isCurrentThread(expectedKey) { pendingThreadSteerUiSends.clear() }
-                    return
-                }
-            }
-        }
+        threadSteerUiActions.drainIfReady(
+            scopeKey: expectedKey,
+            canSend: { isCurrentThread(expectedKey) && canSendToActiveThread },
+            isBusy: { isSteering },
+            perform: { next in await sendSteerText(next, clearDraft: false) }
+        )
     }
 
     @discardableResult
@@ -732,41 +697,31 @@ public struct ProjectThreadDetailView: View {
     }
 
     private func enqueueThreadMessageFromIntelligentUi(_ text: String) {
-        enqueueThreadUiAction(into: &pendingThreadMessageUiSends, text: text) {
+        enqueueThreadUiAction(into: threadMessageUiActions, text: text) {
             drainThreadMessageUiSendsIfReady()
         }
     }
 
     private func drainThreadMessageUiSendsIfReady() {
-        guard !isDrainingThreadMessageUiSends, !isThreadMessageSending, canSendToActiveThread,
-            !pendingThreadMessageUiSends.isEmpty
-        else { return }
-        isDrainingThreadMessageUiSends = true
         let expectedKey = currentThreadKey
         let slug = projectSlug
         let targetThreadId = threadId
         activeThreadKey = expectedKey
-        Task {
-            defer { isDrainingThreadMessageUiSends = false }
-            while isCurrentThread(expectedKey),
-                canSendToActiveThread,
-                !projectsModel.isSendingMessage(for: slug, target: targetThreadId),
-                let next = pendingThreadMessageUiSends.popNext()
-            {
+        threadMessageUiActions.drainIfReady(
+            scopeKey: expectedKey,
+            canSend: { isCurrentThread(expectedKey) && canSendToActiveThread },
+            isBusy: { projectsModel.isSendingMessage(for: slug, target: targetThreadId) },
+            perform: { next in
                 steerError = nil
-                do {
-                    _ = try await projectsModel.sendMessage(slug: slug, target: targetThreadId, content: next)
-                    UINotificationFeedbackGenerator().notificationOccurred(.success)
-                } catch {
-                    if isCurrentThread(expectedKey) {
-                        pendingThreadMessageUiSends.clear()
-                        steerError = error.localizedDescription
-                        UINotificationFeedbackGenerator().notificationOccurred(.error)
-                    }
-                    return
-                }
+                _ = try await projectsModel.sendMessage(slug: slug, target: targetThreadId, content: next)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                return true
+            },
+            onError: { error in
+                steerError = error.localizedDescription
+                UINotificationFeedbackGenerator().notificationOccurred(.error)
             }
-        }
+        )
     }
 
     private func resolveThread() async {

@@ -245,11 +245,7 @@ public struct AgentsTabView: View {
                         }
                     }
                 }
-                .background(colors.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 22, style: .continuous)
-                        .stroke(colors.hairline, lineWidth: 0.75)
-                )
+                .velaMonoCard(colors: colors, cornerRadius: 22)
             }
         }
     }
@@ -368,12 +364,7 @@ public struct AgentsTabView: View {
                 }
             }
         }
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(colors.hairline, lineWidth: 0.75)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .velaMonoCard(colors: colors, cornerRadius: 22, clipped: true)
     }
 
     // MARK: - Time & Status Flat Sections
@@ -404,17 +395,7 @@ public struct AgentsTabView: View {
         colors: VelaMonoColors
     ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(title.uppercased())
-                    .font(.caption.weight(.bold))
-                    .tracking(0.7)
-                    .foregroundStyle(colors.inkTertiary)
-                Spacer()
-                Text(verbatim: "\(entries.count)")
-                    .font(.caption.monospaced().weight(.semibold))
-                    .foregroundStyle(colors.inkTertiary)
-            }
-            .padding(.horizontal, 6)
+            VelaSectionHeader(title: title, trailing: "\(entries.count)", trailingMonospaced: true)
 
             VStack(spacing: 0) {
                 ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
@@ -426,11 +407,7 @@ public struct AgentsTabView: View {
                     }
                 }
             }
-            .background(colors.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .stroke(colors.hairline, lineWidth: 0.75)
-            )
+            .velaMonoCard(colors: colors, cornerRadius: 22)
         }
     }
 
@@ -461,17 +438,7 @@ public struct AgentsTabView: View {
                 EngineIcon(engine: item.engineTag, size: 19)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 5) {
-                        if item.pinned {
-                            Image(systemName: "pin.fill")
-                                .font(.system(size: 9))
-                                .foregroundStyle(colors.inkTertiary)
-                        }
-                        Text(item.title)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(colors.ink)
-                            .lineLimit(1)
-                    }
+                    VelaPinnedRowTitle(title: item.title, pinned: item.pinned)
                     if let spaceSubtitle {
                         Text(spaceSubtitle)
                             .font(.caption)
@@ -492,48 +459,17 @@ public struct AgentsTabView: View {
 
                 Spacer(minLength: 6)
 
-                HStack(spacing: 7) {
-                    if let ongoing = session.ongoingState(for: item.terminal.address), ongoing.blocksAutoSleep {
-                        VelaOngoingRowBadge(ongoing: ongoing)
-                    }
-                    if session.isTerminalSleeping(item.terminal.address)
-                        && session.snoozeState(for: item.terminal.address) == nil {
-                        Image(systemName: "moon.zzz")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(colors.inkTertiary)
-                            .accessibilityLabel(VelaL10n.r("Sleeping"))
-                    }
-                    if session.scheduledSend(for: item.terminal.address) != nil {
-                        Image(systemName: "clock")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(colors.live)
-                            .accessibilityLabel(VelaL10n.r("Scheduled send"))
-                    }
-                    if let paneIndex, panes.count > 1 {
-                        Text(verbatim: "P\(paneIndex)")
-                            .font(.caption2.monospaced().weight(.bold))
-                            .foregroundStyle(colors.inkSecondary)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(colors.surfaceSubtle, in: Capsule())
-                    }
-                    if session.snoozeState(for: item.terminal.address) != nil {
-                        Image(systemName: "moon")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(colors.inkTertiary)
-                            .accessibilityLabel(VelaL10n.r("Snoozed"))
-                    } else if disconnected != nil {
-                        Image(systemName: "bolt.slash")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(colors.blocked)
-                            .accessibilityLabel(VelaL10n.r("Exited to shell"))
-                    } else if let mark = item.statusMark {
-                        VelaStatusMark(state: mark.statusMarkState, size: 14)
-                    }
-                    Text(relTime)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(colors.inkTertiary)
-                }
+                VelaAgentTrailingStatus(
+                    isSleeping: session.isTerminalSleeping(item.terminal.address)
+                        && session.snoozeState(for: item.terminal.address) == nil,
+                    hasScheduledSend: session.scheduledSend(for: item.terminal.address) != nil,
+                    statusMark: item.statusMark?.statusMarkState,
+                    relativeTime: relTime,
+                    ongoing: session.ongoingState(for: item.terminal.address).flatMap { $0.blocksAutoSleep ? $0 : nil },
+                    paneBadge: panes.count > 1 ? paneIndex.map { "P\($0)" } : nil,
+                    isSnoozed: session.snoozeState(for: item.terminal.address) != nil,
+                    isDisconnected: disconnected != nil
+                )
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 11)
@@ -594,16 +530,12 @@ public struct AgentsTabView: View {
     }
 
     private func emptyAgentsCard(colors: VelaMonoColors) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(session.connectionStatus.isConnected ? VelaL10n.r("No Live Agents") : VelaL10n.r("Host Bridge Offline"))
-                .font(.headline)
-            Text(
-                session.connectionStatus.isConnected
-                    ? VelaL10n.r("Local and remote Herdr spaces appear automatically once an agent or shell starts.")
-                    : VelaL10n.r("Reconnect to your Host Bridge over Tailscale to browse machines and spaces.")
-            )
-            .font(.subheadline)
-            .foregroundStyle(colors.inkSecondary)
+        VelaEmptyStateCard(
+            title: session.connectionStatus.isConnected ? VelaL10n.r("No Live Agents") : VelaL10n.r("Host Bridge Offline"),
+            message: session.connectionStatus.isConnected
+                ? VelaL10n.r("Local and remote Herdr spaces appear automatically once an agent or shell starts.")
+                : VelaL10n.r("Reconnect to your Host Bridge over Tailscale to browse machines and spaces.")
+        ) {
             Button {
                 if session.connectionStatus.isConnected {
                     onTapNewAgent(nil)
@@ -617,13 +549,6 @@ public struct AgentsTabView: View {
             .buttonStyle(.glassProminent)
             .tint(colors.prominentFill)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(colors.hairline, lineWidth: 0.75)
-        )
     }
 }
 
@@ -643,6 +568,67 @@ private struct LNestGuide: View {
             .stroke(color, style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// Shared pinned indicator + single-line bold row title (`AgentsTabView`, `InboxTabView`).
+struct VelaPinnedRowTitle: View {
+    let title: String
+    let pinned: Bool
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let colors = VelaMonoColors.palette(for: colorScheme)
+        HStack(spacing: 5) {
+            if pinned {
+                Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(colors.inkTertiary)
+            }
+            Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(colors.ink).lineLimit(1)
+        }
+    }
+}
+
+/// Shared trailing agent row metadata (ongoing badge, sleep/schedule/pane/snooze/disconnected/status, relative time).
+struct VelaAgentTrailingStatus: View {
+    let isSleeping: Bool
+    let hasScheduledSend: Bool
+    let statusMark: HerdrStatusMarkState?
+    let relativeTime: String
+    var ongoing: HerdrOngoingState? = nil
+    var paneBadge: String? = nil
+    var isSnoozed: Bool = false
+    var isDisconnected: Bool = false
+    var spacing: CGFloat = 7
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let colors = VelaMonoColors.palette(for: colorScheme)
+        HStack(spacing: spacing) {
+            if let ongoing { VelaOngoingRowBadge(ongoing: ongoing) }
+            if isSleeping {
+                Image(systemName: "moon.zzz").font(.caption2.weight(.semibold))
+                    .foregroundStyle(colors.inkTertiary).accessibilityLabel(VelaL10n.r("Sleeping"))
+            }
+            if hasScheduledSend {
+                Image(systemName: "clock").font(.caption2.weight(.semibold))
+                    .foregroundStyle(colors.live).accessibilityLabel(VelaL10n.r("Scheduled send"))
+            }
+            if let paneBadge {
+                Text(verbatim: paneBadge).font(.caption2.monospaced().weight(.bold))
+                    .foregroundStyle(colors.inkSecondary).padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(colors.surfaceSubtle, in: Capsule())
+            }
+            if isSnoozed {
+                Image(systemName: "moon").font(.caption2.weight(.semibold))
+                    .foregroundStyle(colors.inkTertiary).accessibilityLabel(VelaL10n.r("Snoozed"))
+            } else if isDisconnected {
+                Image(systemName: "bolt.slash").font(.caption2.weight(.semibold))
+                    .foregroundStyle(colors.blocked).accessibilityLabel(VelaL10n.r("Exited to shell"))
+            } else if let statusMark {
+                VelaStatusMark(state: statusMark, size: 14)
+            }
+            Text(relativeTime).font(.caption2.monospaced()).foregroundStyle(colors.inkTertiary)
+        }
     }
 }
 #endif

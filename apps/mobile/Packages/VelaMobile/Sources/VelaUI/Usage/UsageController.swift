@@ -153,30 +153,18 @@ public final class UsageController {
         isLoading = periodStats == nil
         errorMessage = nil
 
-        let period = filters.period
-        let engine = filters.selectedEngine
-        let host = filters.selectedHost
-        let model = filters.selectedModel
-
-        async let statsDone: Void = fetchInitialStats(
-            period: period,
-            engine: engine,
-            host: host,
-            model: model,
-            token: sToken
-        )
+        async let statsDone: Void = fetchStats(token: sToken)
         async let quotasDone: Void = fetchQuotas(force: false, token: qToken)
         async let prefsDone: Void = fetchPreferences(token: pToken)
         _ = await (statsDone, quotasDone, prefsDone)
     }
 
-    private func fetchInitialStats(
-        period: UsagePeriod,
-        engine: UsageEngine?,
-        host: String?,
-        model: String?,
-        token: GenerationGuard.Token
-    ) async {
+    private func fetchStats(token: GenerationGuard.Token) async {
+        let period = filters.period
+        let engine = filters.selectedEngine
+        let host = filters.selectedHost
+        let model = filters.selectedModel
+        defer { if statsGuard.isCurrent(token) { isLoading = false } }
         do {
             let loaded = try await transport.usageGetStats(
                 period: period,
@@ -186,15 +174,13 @@ public final class UsageController {
                 model: model
             )
             guard statsGuard.isCurrentAndActive(token) else { return }
-            isLoading = false
             periodStats = loaded
             errorMessage = nil
             pruneInvalidSelectedDate()
         } catch is CancellationError {
-            if statsGuard.isCurrent(token) { isLoading = false }
+            return
         } catch {
             guard statsGuard.isCurrent(token) else { return }
-            isLoading = false
             errorMessage = error.localizedDescription
         }
     }
@@ -264,33 +250,7 @@ public final class UsageController {
         dayDrillStats = nil
         if periodStats == nil { isLoading = true }
         errorMessage = nil
-
-        let period = filters.period
-        let engine = filters.selectedEngine
-        let host = filters.selectedHost
-        let model = filters.selectedModel
-
-        do {
-            let loaded = try await transport.usageGetStats(
-                period: period,
-                date: nil,
-                engine: engine,
-                host: host,
-                model: model
-            )
-            guard statsGuard.isCurrentAndActive(token) else { return }
-            periodStats = loaded
-            errorMessage = nil
-            pruneInvalidSelectedDate()
-        } catch is CancellationError {
-            return
-        } catch {
-            guard statsGuard.isCurrent(token) else { return }
-            errorMessage = error.localizedDescription
-        }
-        if statsGuard.isCurrent(token) {
-            isLoading = false
-        }
+        await fetchStats(token: token)
     }
 
     public func selectPeriod(_ period: UsagePeriod) async {
@@ -428,23 +388,23 @@ public final class UsageController {
             refreshError = nil
         }
 
-        let inspectedDay = filters.selectedDate
-        await reloadStats()
-
-        if let inspectedDay, filters.selectedDate == inspectedDay {
-            if let col = chartColumns.first(where: { $0.date == inspectedDay }) {
-                if !col.isMonthBucket {
-                    await loadDayDrill(isoDay: inspectedDay)
-                }
-            } else {
-                cancelDayDrill()
-                filters.clearSelectedDay()
-                dayDrillStats = nil
-            }
-        }
+        await reloadStatsPreservingInspectedDay()
 
         if errorMessage == nil, let refreshError {
             errorMessage = refreshError
+        }
+    }
+
+    private func reloadStatsPreservingInspectedDay() async {
+        let inspectedDay = filters.selectedDate
+        await reloadStats()
+        guard let inspectedDay, filters.selectedDate == inspectedDay else { return }
+        if let col = chartColumns.first(where: { $0.date == inspectedDay }) {
+            if !col.isMonthBucket { await loadDayDrill(isoDay: inspectedDay) }
+        } else {
+            cancelDayDrill()
+            filters.clearSelectedDay()
+            dayDrillStats = nil
         }
     }
 
@@ -472,15 +432,7 @@ public final class UsageController {
             guard prefsGuard.isCurrentAndActive(token) else { return }
             preferences = saved
             isUpdatingPreferences = false
-            let inspectedDay = filters.selectedDate
-            await reloadStats()
-            if let inspectedDay,
-                filters.selectedDate == inspectedDay,
-                let col = chartColumns.first(where: { $0.date == inspectedDay }),
-                !col.isMonthBucket
-            {
-                await loadDayDrill(isoDay: inspectedDay)
-            }
+            await reloadStatsPreservingInspectedDay()
         } catch is CancellationError {
             if prefsGuard.isCurrent(token) {
                 preferences = confirmedPreferences

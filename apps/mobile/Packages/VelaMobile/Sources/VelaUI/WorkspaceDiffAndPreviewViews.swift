@@ -62,7 +62,7 @@ struct WorkspaceDiffView: View {
                             }
                         } content: {
                             ForEach(rows) { row in
-                                diffRowView(row, colors: colors)
+                                VelaDiffLineRow(entry: .from(row), style: .unifiedNumbered)
                             }
                         }
                     }
@@ -103,51 +103,6 @@ struct WorkspaceDiffView: View {
             errorMessage = error.localizedDescription
         }
     }
-
-    private func diffRowView(_ row: WorkspaceParsedDiffRow, colors: VelaMonoColors) -> some View {
-        let bg: Color = switch row.kind {
-        case .add: colors.liveSoft
-        case .del: colors.blockedSoft
-        case .hunk: colors.surfaceSubtle
-        case .meta, .ctx: Color.clear
-        }
-        let fg: Color = switch row.kind {
-        case .add: colors.live
-        case .del: colors.blocked
-        case .hunk: colors.inkSecondary
-        case .meta: colors.inkTertiary
-        case .ctx: colors.ink
-        }
-
-        return HStack(alignment: .firstTextBaseline, spacing: 0) {
-            if row.kind == .meta || row.kind == .hunk {
-                Text(row.text.isEmpty ? " " : row.text)
-                    .font(.system(size: 11.5, weight: row.kind == .hunk ? .semibold : .regular, design: .monospaced))
-                    .foregroundStyle(fg)
-                    .fixedSize(horizontal: true, vertical: false)
-            } else {
-                Text(row.oldLine.map(String.init) ?? "")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(colors.inkTertiary)
-                    .frame(width: 28, alignment: .trailing)
-                    .padding(.trailing, 5)
-                Text(row.newLine.map(String.init) ?? "")
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(colors.inkTertiary)
-                    .frame(width: 28, alignment: .trailing)
-                    .padding(.trailing, 8)
-                Text(row.text.isEmpty ? " " : row.text)
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(fg)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            Spacer(minLength: 16)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 2.5)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(bg)
-    }
 }
 
 /// Commit detail view showing full message, copyable SHA, and changed files jumping to per-file diffs.
@@ -161,7 +116,6 @@ struct WorkspaceCommitDetailView: View {
     @State private var detail: WorkspaceCommitDetail?
     @State private var isLoading = true
     @State private var errorMessage: String?
-    @State private var copiedSha = false
 
     var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
@@ -200,20 +154,12 @@ struct WorkspaceCommitDetailView: View {
 
                         Spacer()
 
-                        Button {
-                            UIPasteboard.general.string = activeCommit.sha
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            copiedSha = true
-                            Task {
-                                try? await Task.sleep(for: .seconds(1.5))
-                                copiedSha = false
-                            }
-                        } label: {
+                        VelaCopyFeedbackButton(text: activeCommit.sha, resetDelayMs: 1_500) { copiedSha in
                             Label(
                                 copiedSha ? VelaL10n.r("Copied") : VelaL10n.r("Copy SHA"),
                                 systemImage: copiedSha ? "checkmark" : "doc.on.doc"
                             )
-                                .font(.caption.weight(.semibold))
+                            .font(.caption.weight(.semibold))
                         }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
@@ -418,27 +364,9 @@ struct DiffStatLabel: View {
     let additions: Int?
     let deletions: Int?
     let binary: Bool
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let colors = VelaMonoColors.palette(for: colorScheme)
-        if binary {
-            Text(verbatim: "BIN")
-                .font(.caption2.monospaced().weight(.semibold))
-                .foregroundStyle(colors.inkTertiary)
-        } else {
-            HStack(spacing: 4) {
-                if let additions, additions > 0 {
-                    Text(verbatim: "+\(additions)")
-                        .foregroundStyle(colors.live)
-                }
-                if let deletions, deletions > 0 {
-                    Text(verbatim: "-\(deletions)")
-                        .foregroundStyle(colors.blocked)
-                }
-            }
-            .font(.caption2.monospaced().weight(.semibold))
-        }
+        VelaDiffStatBadge(additions: additions, deletions: deletions, binary: binary)
     }
 }
 

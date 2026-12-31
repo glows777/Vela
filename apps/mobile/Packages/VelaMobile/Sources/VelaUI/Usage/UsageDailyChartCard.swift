@@ -245,8 +245,7 @@ struct UsageDailyChartCard: View {
                     .foregroundStyle(colors.inkSecondary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .background(colors.surface, in: Capsule())
-                    .overlay(Capsule().stroke(colors.hairline, lineWidth: 0.75))
+                    .velaCapsulePill(fill: colors.surface, border: colors.hairline)
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("usageClearDayButton")
@@ -277,11 +276,7 @@ struct UsageDailyChartCard: View {
         }
         .padding(11)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(colors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(colors.hairline, lineWidth: 0.75)
-        )
+        .velaMonoCard(colors: colors, cornerRadius: 14, fill: colors.surfaceSubtle)
         .accessibilityIdentifier("usageDayInspectorBanner")
     }
 

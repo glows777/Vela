@@ -35,23 +35,14 @@ struct BindTranscriptSheetView: View {
                     .accessibilityIdentifier("bindSheetOpenTerminal")
 
                     if let errorMessage, !errorMessage.isEmpty {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(colors.blocked)
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        VelaErrorBanner(message: errorMessage, showDot: false, showRing: false)
                     }
 
                     if isLoading {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text(VelaL10n.r("Searching transcript candidates…"))
-                                .font(.subheadline)
-                                .foregroundStyle(colors.inkSecondary)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.vertical, 24)
+                        VelaLoadingStateRow(
+                            message: VelaL10n.r("Searching transcript candidates…"),
+                            verticalPadding: 24
+                        )
                     } else if candidates.isEmpty {
                         ContentUnavailableView(
                             VelaL10n.r("No Transcripts Found"),
@@ -99,11 +90,7 @@ struct BindTranscriptSheetView: View {
                                 }
                             }
                         }
-                        .background(colors.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                                .stroke(colors.hairline, lineWidth: 0.75)
-                        )
+                        .velaMonoCard(colors: colors, cornerRadius: 20)
                     }
                 }
                 .padding(.horizontal, 16)

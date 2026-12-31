@@ -116,28 +116,12 @@ struct VelaUiDiffView: View {
     }
 
     private var lineDiffView: some View {
-        let segments = IntelligentUIDiffEngine.diffLines(before: beforeText, after: afterText)
+        let entries = IntelligentUIDiffEngine.diffLines(before: beforeText, after: afterText)
+            .enumerated()
+            .map { VelaDiffLineEntry.from($0.element, index: $0.offset) }
         return VStack(alignment: .leading, spacing: 2) {
-            ForEach(Array(segments.enumerated()), id: \.offset) { _, seg in
-                let (prefix, text, fg, bg): (String, String, Color, Color) = switch seg {
-                case .equal(let s): (" ", s, palette.colors.inkSecondary, Color.clear)
-                case .delete(let s): ("-", s, palette.colors.blocked, palette.colors.blockedSoft)
-                case .insert(let s): ("+", s, palette.colors.live, palette.colors.liveSoft)
-                }
-                HStack(alignment: .top, spacing: 6) {
-                    Text(prefix)
-                        .font(.system(size: max(11, textSize.pointSize - 2), weight: .bold, design: .monospaced))
-                        .foregroundStyle(fg)
-                    Text(text)
-                        .font(.system(size: max(11, textSize.pointSize - 2), design: .monospaced))
-                        .foregroundStyle(fg)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(bg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            ForEach(entries) { entry in
+                VelaDiffLineRow(entry: entry, style: .wrappedPill(fontSize: max(11, textSize.pointSize - 2)))
             }
         }
     }

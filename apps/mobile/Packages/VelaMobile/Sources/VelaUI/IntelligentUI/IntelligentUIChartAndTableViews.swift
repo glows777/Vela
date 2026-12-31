@@ -131,11 +131,7 @@ struct VelaUiTableView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
                         .frame(maxWidth: 168)
-                        .background(palette.colors.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                                .stroke(palette.colors.hairlineStrong, lineWidth: 0.5)
-                        )
+                        .velaMonoCard(colors: palette.colors, cornerRadius: 8, border: palette.colors.hairlineStrong, lineWidth: 0.5)
                     }
                 }
                 .padding(.horizontal, 12)
@@ -202,12 +198,7 @@ struct VelaUiTableView: View {
                 }
             }
         }
-        .background(palette.colors.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(palette.colors.hairlineStrong, lineWidth: 0.75)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .velaMonoCard(colors: palette.colors, cornerRadius: 12, border: palette.colors.hairlineStrong, clipped: true)
     }
 
     @ViewBuilder

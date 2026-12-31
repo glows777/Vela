@@ -102,10 +102,12 @@ public struct PairingView: View {
                                 }
 
                             if let infoMessage, !isVerified {
-                                statusBanner(message: infoMessage, tint: colors.live, background: colors.liveSoft)
+                                VelaErrorBanner(message: infoMessage, isError: false, layout: .card, showRing: false)
+                                    .accessibilityElement(children: .combine)
                             }
                             if let activeError = displayedErrorMessage {
-                                statusBanner(message: activeError, tint: colors.blocked, background: colors.blockedSoft)
+                                VelaErrorBanner(message: activeError, isError: true, layout: .card, showRing: false)
+                                    .accessibilityElement(children: .combine)
                                     .accessibilityIdentifier("pairingError")
                             }
                         }
@@ -327,15 +329,7 @@ public struct PairingView: View {
                         .stroke(colors.hairline, lineWidth: 0.75)
                 )
         } else {
-            content
-                .background(
-                    colors.surface,
-                    in: RoundedRectangle(cornerRadius: 24, style: .continuous)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 24, style: .continuous)
-                        .stroke(colors.hairlineStrong, lineWidth: 0.75)
-                )
+            content.velaMonoCard(colors: colors, cornerRadius: 24, border: colors.hairlineStrong)
         }
     }
 
@@ -386,23 +380,6 @@ public struct PairingView: View {
             .disabled(!canSubmit)
             .accessibilityIdentifier("connectBridge")
         }
-    }
-
-    private func statusBanner(message: String, tint: Color, background: Color) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            Circle()
-                .fill(tint)
-                .frame(width: 7, height: 7)
-                .padding(.top, 5)
-            Text(message)
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(tint)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(12)
-        .background(background, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .accessibilityElement(children: .combine)
     }
 
     private func seedInitialFields() {

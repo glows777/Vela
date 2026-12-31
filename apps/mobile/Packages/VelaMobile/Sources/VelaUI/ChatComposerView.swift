@@ -86,13 +86,7 @@ struct ChatComposerView: View {
             }
 
             if let composerError, !composerError.isEmpty {
-                Text(composerError)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(colors.blocked)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                VelaErrorBanner(message: composerError, layout: .compactCard, showDot: false)
             }
 
             VStack(spacing: 8) {
@@ -179,12 +173,7 @@ struct ChatComposerView: View {
                         if isWorking, let onSteer, canSend {
                             Button {
                                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                                UIApplication.shared.sendAction(
-                                    #selector(UIResponder.resignFirstResponder),
-                                    to: nil,
-                                    from: nil,
-                                    for: nil
-                                )
+                                UIApplication.dismissKeyboard()
                                 onSteer()
                             } label: {
                                 Text(VelaL10n.r("Steer"))
@@ -192,10 +181,7 @@ struct ChatComposerView: View {
                                     .foregroundStyle(colors.ink)
                                     .padding(.horizontal, 10)
                                     .frame(height: 36)
-                                    .background(colors.surfaceSubtle, in: Capsule())
-                                    .overlay(
-                                        Capsule().stroke(colors.hairlineStrong, lineWidth: 0.75)
-                                    )
+                                    .velaCapsulePill(fill: colors.surfaceSubtle, border: colors.hairlineStrong)
                             }
                             .buttonStyle(.plain)
                             .accessibilityIdentifier("composerSteerButton")
@@ -203,12 +189,7 @@ struct ChatComposerView: View {
 
                         Button {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            UIApplication.shared.sendAction(
-                                #selector(UIResponder.resignFirstResponder),
-                                to: nil,
-                                from: nil,
-                                for: nil
-                            )
+                            UIApplication.dismissKeyboard()
                             onSend()
                         } label: {
                             Group {
@@ -233,11 +214,7 @@ struct ChatComposerView: View {
                 }
             }
             .padding(10)
-            .background(colors.surface, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 26, style: .continuous)
-                    .stroke(colors.hairlineStrong, lineWidth: 0.75)
-            )
+            .velaMonoCard(colors: colors, cornerRadius: 26, border: colors.hairlineStrong)
             .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.4 : 0.07), radius: 12, y: 4)
         }
         .photosPicker(
@@ -316,11 +293,7 @@ struct ChatComposerView: View {
             }
         }
         .frame(maxHeight: 220)
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .stroke(colors.hairlineStrong, lineWidth: 0.75)
-        )
+        .velaMonoCard(colors: colors, cornerRadius: 20, border: colors.hairlineStrong)
         .accessibilityIdentifier("slashCommandPopover")
     }
 

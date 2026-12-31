@@ -98,18 +98,7 @@ public struct TerminalStageView: View {
             }
 
             if let shellError {
-                HStack(spacing: 8) {
-                    Text(shellError)
-                        .font(.caption)
-                        .foregroundStyle(colors.blocked)
-                        .lineLimit(2)
-                    Spacer()
-                    Button(VelaL10n.r("Dismiss")) { self.shellError = nil }
-                        .font(.caption.weight(.semibold))
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .background(colors.blockedSoft)
+                VelaErrorBanner(message: shellError, layout: .bar, showDot: false, lineLimit: 2, onDismiss: { self.shellError = nil })
             }
 
             ZStack(alignment: .top) {

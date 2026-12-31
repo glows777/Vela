@@ -203,13 +203,11 @@ struct VelaUiNodeView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(paddingVal)
-        .background(
-            palette.softBackground(for: tone),
-            in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(palette.borderColor(for: tone), lineWidth: 0.75)
+        .velaMonoCard(
+            colors: palette.colors,
+            cornerRadius: 14,
+            fill: palette.softBackground(for: tone),
+            border: palette.borderColor(for: tone)
         )
         .animation(VelaUiMotion.revealAnimation(enabled: streamingReveal), value: entries.map(\.id))
     }
@@ -277,11 +275,7 @@ struct VelaUiNodeView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 12)
         .padding(.vertical, 10)
-        .background(palette.colors.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(palette.colors.hairlineStrong, lineWidth: 0.75)
-        )
+        .velaMonoCard(colors: palette.colors, cornerRadius: 12, border: palette.colors.hairlineStrong)
     }
 
     private var badgeView: some View {
@@ -347,8 +341,7 @@ struct VelaUiNodeView: View {
                     .foregroundStyle(palette.colors.ink)
                     .padding(.horizontal, 13)
                     .padding(.vertical, 7)
-                    .background(palette.colors.surfaceSubtle, in: Capsule())
-                    .overlay(Capsule().stroke(palette.colors.hairlineStrong, lineWidth: 0.75))
+                    .velaCapsulePill(fill: palette.colors.surfaceSubtle, border: palette.colors.hairlineStrong)
             }
             .buttonStyle(.plain)
             .disabled(disabled || clickHandler == nil)

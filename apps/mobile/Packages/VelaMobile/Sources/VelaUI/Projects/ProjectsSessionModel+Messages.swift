@@ -56,13 +56,6 @@ extension ProjectsSessionModel {
         liveState.hasMoreMessages(for: slug, target: target)
     }
 
-    public func hasLoadedMessages(
-        for slug: String,
-        target: String = ProjectsMessagesHelpers.channelTarget
-    ) -> Bool {
-        messagesState.loadedKeys.contains(ProjectsMessagesHelpers.streamKey(slug: slug, target: target))
-    }
-
     public func isLoadingMessages(
         for slug: String,
         target: String = ProjectsMessagesHelpers.channelTarget
@@ -89,15 +82,6 @@ extension ProjectsSessionModel {
         target: String = ProjectsMessagesHelpers.channelTarget
     ) -> String? {
         messagesState.errorsByKey[ProjectsMessagesHelpers.streamKey(slug: slug, target: target)]
-    }
-
-    public func clearMessagesError(
-        for slug: String,
-        target: String = ProjectsMessagesHelpers.channelTarget
-    ) {
-        messagesState.errorsByKey.removeValue(
-            forKey: ProjectsMessagesHelpers.streamKey(slug: slug, target: target)
-        )
     }
 
     public func messageDraft(

@@ -141,18 +141,9 @@ public enum HerdrApprovalHelpers {
         now: Date = Date()
     ) -> Bool {
         guard terminal.isLive else { return false }
-        if !terminal.isBlocked {
-            return approvalSnapshot != nil
-        }
-        if sendRefusedBlocked || approvalSnapshot != nil {
-            return true
-        }
-        if isBlockedBoxSuppressed(
-            terminal: terminal,
-            approvalSnapshot: approvalSnapshot,
-            approvalCheckedKey: approvalCheckedKey,
-            approvalError: approvalError
-        ) {
+        if !terminal.isBlocked { return approvalSnapshot != nil }
+        if sendRefusedBlocked || approvalSnapshot != nil { return true }
+        if isBlockedBoxSuppressed(terminal: terminal, approvalSnapshot: approvalSnapshot, approvalCheckedKey: approvalCheckedKey, approvalError: approvalError) {
             return false
         }
         return !isChatBusy(messages: messages, now: now)
@@ -170,21 +161,12 @@ public enum HerdrApprovalHelpers {
         now: Date = Date()
     ) -> Bool {
         guard terminal.isLive else { return false }
-        if terminal.status?.state == "working" {
-            return true
-        }
-        guard terminal.isBlocked, !sendRefusedBlocked, approvalSnapshot == nil else {
-            return false
-        }
-        guard !isBlockedBoxSuppressed(
-            terminal: terminal,
-            approvalSnapshot: approvalSnapshot,
-            approvalCheckedKey: approvalCheckedKey,
-            approvalError: approvalError
-        ) else {
-            return false
-        }
-        return isChatBusy(messages: messages, now: now)
+        if terminal.status?.state == "working" { return true }
+        return terminal.isBlocked
+            && !sendRefusedBlocked
+            && approvalSnapshot == nil
+            && !isBlockedBoxSuppressed(terminal: terminal, approvalSnapshot: approvalSnapshot, approvalCheckedKey: approvalCheckedKey, approvalError: approvalError)
+            && isChatBusy(messages: messages, now: now)
     }
 
     /// Returns a stable key for an approval option row.

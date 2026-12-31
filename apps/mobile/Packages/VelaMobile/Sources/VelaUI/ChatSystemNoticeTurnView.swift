@@ -13,7 +13,6 @@ struct ChatSystemNoticeTurnView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
     @State private var compactedExpanded = false
-    @State private var copied = false
 
     var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
@@ -78,8 +77,7 @@ struct ChatSystemNoticeTurnView: View {
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 4)
-                        .background(colors.surface, in: Capsule())
-                        .overlay(Capsule().stroke(colors.hairline, lineWidth: 0.75))
+                        .velaCapsulePill(fill: colors.surface, border: colors.hairline)
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("compactedDividerToggle_\(notice.id)")
@@ -93,11 +91,7 @@ struct ChatSystemNoticeTurnView: View {
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(12)
-                        .background(colors.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .stroke(colors.hairline, lineWidth: 0.75)
-                        )
+                        .velaMonoCard(colors: colors, cornerRadius: 14)
                         .accessibilityIdentifier("compactedSummary_\(notice.id)")
                 }
             }
@@ -125,14 +119,7 @@ struct ChatSystemNoticeTurnView: View {
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if !echo.output.isEmpty {
-                    Button {
-                        UIPasteboard.general.string = echo.output
-                        copied = true
-                        Task { @MainActor in
-                            try? await Task.sleep(for: .milliseconds(1500))
-                            copied = false
-                        }
-                    } label: {
+                    VelaCopyFeedbackButton(text: echo.output, resetDelayMs: 1_500) { copied in
                         Text(copied ? VelaL10n.r("Copied", locale: locale) : VelaL10n.r("Copy", locale: locale))
                             .font(.caption2.weight(.medium))
                             .foregroundStyle(colors.inkSecondary)
@@ -168,12 +155,7 @@ struct ChatSystemNoticeTurnView: View {
                     .padding(12)
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(colors.hairline, lineWidth: 0.75)
-        )
+        .velaMonoCard(colors: colors, cornerRadius: 14, clipped: true)
         .accessibilityIdentifier("commandEchoCard_\(echo.id)")
     }
 }
@@ -233,11 +215,7 @@ struct ChatAskQuestionCardView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(colors.hairlineStrong, lineWidth: 0.75)
-        )
+        .velaMonoCard(colors: colors, cornerRadius: 16, border: colors.hairlineStrong)
         .accessibilityIdentifier("askQuestionCard_\(card.id)")
     }
 
@@ -356,13 +334,11 @@ struct ChatAskQuestionCardView: View {
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)
-                        .background(
-                            isSelected ? colors.liveSoft : colors.surfaceSubtle.opacity(isWaiting ? 0.85 : 0.55),
-                            in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .stroke(isSelected ? colors.live.opacity(0.45) : colors.hairline.opacity(isWaiting ? 0.8 : 0.35), lineWidth: 0.75)
+                        .velaMonoCard(
+                            colors: colors,
+                            cornerRadius: 10,
+                            fill: isSelected ? colors.liveSoft : colors.surfaceSubtle.opacity(isWaiting ? 0.85 : 0.55),
+                            border: isSelected ? colors.live.opacity(0.45) : colors.hairline.opacity(isWaiting ? 0.8 : 0.35)
                         )
                     }
                 }
@@ -389,11 +365,7 @@ struct ChatAskQuestionCardView: View {
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
-                .background(colors.liveSoft, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(colors.live.opacity(0.45), lineWidth: 0.75)
-                )
+                .velaMonoCard(colors: colors, cornerRadius: 10, fill: colors.liveSoft, border: colors.live.opacity(0.45))
             }
         }
     }

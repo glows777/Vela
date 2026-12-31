@@ -67,12 +67,7 @@ struct SnoozedShelfCard: View {
                     }
                 }
             }
-            .background(colors.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .stroke(colors.hairline, lineWidth: 0.75)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .velaMonoCard(colors: colors, cornerRadius: 22, clipped: true)
             .accessibilityIdentifier("snoozedShelfCard")
         }
     }
@@ -205,8 +200,7 @@ struct OngoingHeaderPill: View {
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 5)
-                    .background(colors.surfaceSubtle, in: Capsule())
-                    .overlay(Capsule().stroke(colors.hairline, lineWidth: 0.75))
+                    .velaCapsulePill(fill: colors.surfaceSubtle, border: colors.hairline)
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("ongoingHeaderPill")

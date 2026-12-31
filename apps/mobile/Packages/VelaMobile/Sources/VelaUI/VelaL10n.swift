@@ -379,31 +379,6 @@ public enum VelaL10n {
         return tr("+\(hours)h", locale: locale, bundle: bundle)
     }
 
-    public static func projectProposalStatusLabel(
-        _ status: CanonicalProjectProposalStatus,
-        locale: Locale = .current,
-        bundle: Bundle = VelaL10n.resourceBundle
-    ) -> String {
-        switch status {
-        case .pending: return tr("Pending", locale: locale, bundle: bundle)
-        case .started: return tr("Started", locale: locale, bundle: bundle)
-        case .dismissed: return tr("Dismissed", locale: locale, bundle: bundle)
-        case .partial: return tr("Partial", locale: locale, bundle: bundle)
-        }
-    }
-
-    public static func projectProposalItemStatusLabel(
-        _ status: CanonicalProjectThreadProposalItemStatus,
-        locale: Locale = .current,
-        bundle: Bundle = VelaL10n.resourceBundle
-    ) -> String {
-        switch status {
-        case .pending: return tr("Pending", locale: locale, bundle: bundle)
-        case .started: return tr("Started", locale: locale, bundle: bundle)
-        case .dismissed: return tr("Dismissed", locale: locale, bundle: bundle)
-        }
-    }
-
     public static func projectP2PModeLabel(
         _ mode: CanonicalProjectP2PMode,
         locale: Locale = .current,
@@ -483,18 +458,6 @@ public enum VelaL10n {
         case .name: return tr("Name", locale: locale, bundle: bundle)
         case .modifiedAt: return tr("Date modified", locale: locale, bundle: bundle)
         case .size: return tr("Size", locale: locale, bundle: bundle)
-        }
-    }
-
-    public static func projectRoutineStatusLabel(
-        _ status: ProjectRoutineRunStatus,
-        locale: Locale = .current,
-        bundle: Bundle = VelaL10n.resourceBundle
-    ) -> String {
-        switch status {
-        case .ok: return tr("Completed", locale: locale, bundle: bundle)
-        case .noOutput: return tr("(no output)", locale: locale, bundle: bundle)
-        case .error: return tr("Error", locale: locale, bundle: bundle)
         }
     }
 

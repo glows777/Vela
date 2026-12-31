@@ -138,11 +138,6 @@ public struct VelaCodeSegmentView: View {
         self.textSize = textSize
     }
 
-    private var languageLabel: String {
-        let trimmed = lang.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "code" : trimmed.lowercased()
-    }
-
     public var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
         let slice = ArtifactSourcePreviewSlice.slice(
@@ -153,10 +148,9 @@ public struct VelaCodeSegmentView: View {
         )
         let displayCode = slice.lines.joined(separator: "\n")
 
-        VelaMonoCodeCardShell(
-            languageLabel: languageLabel,
+        VelaMonoCodeCardView(
+            languageHint: lang,
             showStreamingSpinner: !isClosed,
-            colors: colors,
             onCopy: { UIPasteboard.general.string = code }
         ) {
             ScrollView(.horizontal, showsIndicators: true) {
@@ -171,25 +165,14 @@ public struct VelaCodeSegmentView: View {
     }
 }
 
-/// Mono code card with subtle language badge, horizontal scroll overflow, and one-tap Copy.
+/// Mono code card style for `Textual` `StructuredText` fenced code blocks.
 private struct VelaMonoCodeBlockStyle: StructuredText.CodeBlockStyle {
     let colors: VelaMonoColors
 
     func makeBody(configuration: Configuration) -> some View {
-        VelaMonoCodeBlockView(configuration: configuration, colors: colors)
-            .textual.blockSpacing(.init(top: 6, bottom: 10))
-    }
-}
-
-private struct VelaMonoCodeBlockView: View {
-    let configuration: StructuredText.CodeBlockStyleConfiguration
-    let colors: VelaMonoColors
-
-    var body: some View {
-        VelaMonoCodeCardShell(
-            languageLabel: languageLabel,
+        VelaMonoCodeCardView(
+            languageHint: configuration.languageHint,
             showStreamingSpinner: false,
-            colors: colors,
             onCopy: { configuration.codeBlock.copyToPasteboard() }
         ) {
             Overflow {
@@ -201,23 +184,35 @@ private struct VelaMonoCodeBlockView: View {
                     .padding(12)
             }
         }
-    }
-
-    private var languageLabel: String {
-        let trimmed = configuration.languageHint?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? "code" : trimmed.lowercased()
+        .textual.blockSpacing(.init(top: 6, bottom: 10))
     }
 }
 
-private struct VelaMonoCodeCardShell<Content: View>: View {
-    let languageLabel: String
-    let showStreamingSpinner: Bool
-    let colors: VelaMonoColors
-    let onCopy: () -> Void
-    @ViewBuilder let content: () -> Content
-    @State private var copied = false
+/// Unified Mono code card shared by host-projected `.code` segments (`VelaCodeSegmentView`)
+/// and `Textual` Markdown fenced code blocks (`VelaMonoCodeBlockStyle`).
+public struct VelaMonoCodeCardView<Content: View>: View {
+    public let languageLabel: String
+    public let showStreamingSpinner: Bool
+    public let onCopy: () -> Void
+    @ViewBuilder public let content: () -> Content
 
-    var body: some View {
+    @Environment(\.colorScheme) private var colorScheme
+
+    public init(
+        languageHint: String?,
+        showStreamingSpinner: Bool = false,
+        onCopy: @escaping () -> Void,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        let trimmed = languageHint?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.languageLabel = trimmed.isEmpty ? "code" : trimmed.lowercased()
+        self.showStreamingSpinner = showStreamingSpinner
+        self.onCopy = onCopy
+        self.content = content
+    }
+
+    public var body: some View {
+        let colors = VelaMonoColors.palette(for: colorScheme)
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text(verbatim: languageLabel)
@@ -227,15 +222,7 @@ private struct VelaMonoCodeCardShell<Content: View>: View {
                     VelaStatusMark(state: .working, size: 10)
                 }
                 Spacer()
-                Button {
-                    onCopy()
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    copied = true
-                    Task {
-                        try? await Task.sleep(for: .milliseconds(1400))
-                        await MainActor.run { copied = false }
-                    }
-                } label: {
+                VelaCopyFeedbackButton(onCopy: onCopy) { copied in
                     HStack(spacing: 4) {
                         Image(systemName: copied ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 10, weight: .semibold))
@@ -246,9 +233,9 @@ private struct VelaMonoCodeCardShell<Content: View>: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(colors.surface, in: Capsule())
+                    .accessibilityLabel(copied ? VelaL10n.r("Copied code block") : VelaL10n.r("Copy code block"))
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(copied ? VelaL10n.r("Copied code block") : VelaL10n.r("Copy code block"))
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
@@ -260,11 +247,7 @@ private struct VelaMonoCodeCardShell<Content: View>: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(colors.surface)
         }
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(colors.hairline, lineWidth: 0.75)
-        )
+        .velaMonoCard(colors: colors, cornerRadius: 14, clipped: true)
     }
 }
 #endif

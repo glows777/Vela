@@ -233,9 +233,9 @@ public struct WorkspaceInspectorSheetView: View {
             }
 
             if controller.gitStatus != nil, let error = controller.statusError {
-                inlineBanner(error, isError: true, colors: colors)
+                VelaErrorBanner(message: error, isError: true, layout: .bar, leadingSystemImage: "exclamationmark.circle.fill", lineLimit: 2)
             } else if let feedback = controller.commitFeedback {
-                inlineBanner(feedback, isError: false, colors: colors)
+                VelaErrorBanner(message: feedback, isError: false, layout: .bar, leadingSystemImage: "checkmark.circle.fill", lineLimit: 2)
             }
 
             if controller.isLoadingStatus && controller.gitStatus == nil {
@@ -452,14 +452,7 @@ public struct WorkspaceInspectorSheetView: View {
                         .foregroundStyle(canStageAllAndCommit ? colors.ink : colors.inkTertiary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
-                        .background(
-                            colors.surfaceSubtle,
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(canStageAllAndCommit ? colors.hairlineStrong : colors.hairline, lineWidth: 0.75)
-                        )
+                        .velaMonoCard(colors: colors, cornerRadius: 12, fill: colors.surfaceSubtle, border: canStageAllAndCommit ? colors.hairlineStrong : colors.hairline)
                 }
                 .buttonStyle(.plain)
                 .disabled(!canStageAllAndCommit)

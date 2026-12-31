@@ -40,9 +40,9 @@ extension WorkspaceInspectorSheetView {
             }
 
             if let pushError = controller.pushError {
-                inlineBanner(pushError, isError: true, colors: colors)
+                VelaErrorBanner(message: pushError, isError: true, layout: .bar, leadingSystemImage: "exclamationmark.circle.fill", lineLimit: 2)
             } else if let pushFeedback = controller.pushFeedback {
-                inlineBanner(pushFeedback, isError: false, colors: colors)
+                VelaErrorBanner(message: pushFeedback, isError: false, layout: .bar, leadingSystemImage: "checkmark.circle.fill", lineLimit: 2)
             }
 
             if controller.isLoadingLog && controller.commitLog == nil {
@@ -170,7 +170,7 @@ extension WorkspaceInspectorSheetView {
             }
 
             if let filesError = controller.filesError {
-                inlineBanner(filesError, isError: true, colors: colors)
+                VelaErrorBanner(message: filesError, isError: true, layout: .bar, leadingSystemImage: "exclamationmark.circle.fill", lineLimit: 2)
             }
 
             if controller.isLoadingFiles && entries.isEmpty {
@@ -280,21 +280,6 @@ extension WorkspaceInspectorSheetView {
         .overlay(alignment: .bottom) {
             Rectangle().fill(colors.hairline).frame(height: 0.5)
         }
-    }
-
-    func inlineBanner(_ text: String, isError: Bool, colors: VelaMonoColors) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: isError ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
-                .font(.caption)
-            Text(text)
-                .font(.caption.weight(.medium))
-                .lineLimit(2)
-            Spacer()
-        }
-        .foregroundStyle(isError ? colors.blocked : colors.live)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
-        .background(isError ? colors.blockedSoft : colors.liveSoft)
     }
 
     func triggerMention(_ relPath: String) {

@@ -28,31 +28,19 @@ struct ChatModelSheetView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if let errorMessage, !errorMessage.isEmpty {
-                        HStack(alignment: .top, spacing: 8) {
-                            VelaStatusDot(state: .blocked, size: 7)
-                                .padding(.top, 5)
-                            Text(errorMessage)
-                                .font(.footnote.weight(.medium))
-                                .foregroundStyle(colors.blocked)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer()
-                            Button(VelaL10n.r("Retry"), action: onRefresh)
-                                .font(.footnote.weight(.bold))
-                                .foregroundStyle(colors.ink)
-                        }
-                        .padding(12)
-                        .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        VelaErrorBanner(
+                            message: errorMessage,
+                            showRing: false,
+                            actionTitle: VelaL10n.r("Retry"),
+                            onAction: onRefresh
+                        )
                     }
 
                     if isLoading && modelState == nil {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text(VelaL10n.r("Loading model controls…"))
-                                .font(.subheadline)
-                                .foregroundStyle(colors.inkSecondary)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.vertical, 28)
+                        VelaLoadingStateRow(
+                            message: VelaL10n.r("Loading model controls…"),
+                            verticalPadding: 28
+                        )
                     } else if let state = modelState {
                         if let hint = state.terminalHint, !hint.isEmpty {
                             terminalHintCard(hint: hint, colors: colors)
@@ -150,59 +138,19 @@ struct ChatModelSheetView: View {
                     .autocorrectionDisabled()
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
-                    .background(colors.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(colors.hairline, lineWidth: 0.75)
-                    )
+                    .velaMonoCard(colors: colors, cornerRadius: 14)
             }
 
-            VStack(spacing: 0) {
-                ForEach(Array(filtered.enumerated()), id: \.element.id) { idx, choice in
-                    let selected = currentModel == choice.id
-                    Button {
-                        guard writable, !isApplying, !selected else { return }
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        onApply(.model(choice.id))
-                    } label: {
-                        HStack(spacing: 10) {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(choice.label)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(colors.ink)
-                                    .lineLimit(1)
-                                if choice.label != choice.id {
-                                    Text(choice.id)
-                                        .font(.caption2.monospaced())
-                                        .foregroundStyle(colors.inkTertiary)
-                                        .lineLimit(1)
-                                }
-                            }
-                            Spacer()
-                            if selected {
-                                Image(systemName: "checkmark")
-                                    .font(.footnote.weight(.bold))
-                                    .foregroundStyle(colors.live)
-                            }
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 11)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!writable || isApplying)
-                    .opacity(writable ? 1.0 : 0.65)
-                    .accessibilityIdentifier("modelChoice_\(choice.id)")
-
-                    if idx < filtered.count - 1 {
-                        Divider().padding(.leading, 14)
-                    }
-                }
-            }
-            .background(colors.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .stroke(colors.hairline, lineWidth: 0.75)
+            selectableOptionCard(
+                items: filtered,
+                writable: writable,
+                colors: colors,
+                idPrefix: "modelChoice_",
+                title: { $0.label },
+                subtitle: { $0.label != $0.id ? $0.id : nil },
+                isSelected: { currentModel == $0.id },
+                dimWhenReadOnly: true,
+                onSelect: { onApply(.model($0.id)) }
             )
         }
     }
@@ -243,47 +191,76 @@ struct ChatModelSheetView: View {
     }
 
     private func modesSection(state: HerdrModelState, colors: VelaMonoColors) -> some View {
-        let writable = state.capabilities.mode == .live
-        return VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 8) {
             sectionCaption(VelaL10n.tr("Execution Mode"), capability: state.capabilities.mode, colors: colors)
-            VStack(spacing: 0) {
-                ForEach(Array(state.modes.enumerated()), id: \.element.id) { idx, mode in
-                    let selected = currentMode == mode.id
-                    Button {
-                        guard writable, !isApplying, !selected else { return }
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        onApply(.mode(mode.id))
-                    } label: {
-                        HStack {
-                            Text(VelaL10n.modeLabel(id: mode.id, fallback: mode.label))
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(colors.ink)
-                            Spacer()
-                            if selected {
-                                Image(systemName: "checkmark")
-                                    .font(.footnote.weight(.bold))
-                                    .foregroundStyle(colors.live)
-                            }
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 11)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!writable || isApplying)
-                    .accessibilityIdentifier("modeChoice_\(mode.id)")
-
-                    if idx < state.modes.count - 1 {
-                        Divider().padding(.leading, 14)
-                    }
-                }
-            }
-            .background(colors.surface, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .stroke(colors.hairline, lineWidth: 0.75)
+            selectableOptionCard(
+                items: state.modes,
+                writable: state.capabilities.mode == .live,
+                colors: colors,
+                idPrefix: "modeChoice_",
+                title: { VelaL10n.modeLabel(id: $0.id, fallback: $0.label) },
+                subtitle: { _ in nil },
+                isSelected: { currentMode == $0.id },
+                dimWhenReadOnly: false,
+                onSelect: { onApply(.mode($0.id)) }
             )
         }
+    }
+
+    private func selectableOptionCard<Item: Identifiable>(
+        items: [Item],
+        writable: Bool,
+        colors: VelaMonoColors,
+        idPrefix: String,
+        title: @escaping (Item) -> String,
+        subtitle: @escaping (Item) -> String?,
+        isSelected: @escaping (Item) -> Bool,
+        dimWhenReadOnly: Bool,
+        onSelect: @escaping (Item) -> Void
+    ) -> some View where Item.ID == String {
+        VStack(spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
+                let selected = isSelected(item)
+                Button {
+                    guard writable, !isApplying, !selected else { return }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onSelect(item)
+                } label: {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(title(item))
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(colors.ink)
+                                .lineLimit(1)
+                            if let sub = subtitle(item) {
+                                Text(sub)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(colors.inkTertiary)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer()
+                        if selected {
+                            Image(systemName: "checkmark")
+                                .font(.footnote.weight(.bold))
+                                .foregroundStyle(colors.live)
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 11)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!writable || isApplying)
+                .opacity(dimWhenReadOnly && !writable ? 0.65 : 1.0)
+                .accessibilityIdentifier("\(idPrefix)\(item.id)")
+
+                if idx < items.count - 1 {
+                    Divider().padding(.leading, 14)
+                }
+            }
+        }
+        .velaMonoCard(colors: colors, cornerRadius: 20)
     }
 
     private func terminalHintCard(hint: String, colors: VelaMonoColors) -> some View {
@@ -297,11 +274,7 @@ struct ChatModelSheetView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(colors.hairline, lineWidth: 0.75)
-        )
+        .velaMonoCard(colors: colors, cornerRadius: 16)
     }
 
     private func sectionCaption(

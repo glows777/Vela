@@ -345,31 +345,20 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
         recentlyCreatedTerminals.removeValue(forKey: address)
     }
 
+    private func sendDetachedHerdrVoid(_ payload: HerdrScopeRequest) async {
+        // Run inside an unstructured Task so SwiftUI `.task(id:)` cancellation does not abort
+        // lifecycle teardown RPCs via `Task.checkCancellation()`.
+        let client = self.client
+        await Task { try? await client.sendVoidRequest(scope: .herdr, payload: payload) }.value
+    }
+
     public func setActiveTerminal(_ address: String?) async {
         guard connectionStatus.isConnected else { return }
-        let client = self.client
-        // Run inside an unstructured Task so cancellation from `.task(id:)` teardown
-        // or backgrounding still transmits `setActiveTerminal(nil)` to unblock push alerts.
-        let rpc = Task {
-            try? await client.sendVoidRequest(
-                scope: .herdr,
-                payload: HerdrScopeRequest.setActiveTerminal(terminal: address)
-            )
-        }
-        await rpc.value
+        await sendDetachedHerdrVoid(.setActiveTerminal(terminal: address))
     }
 
     public func detachTerminal(streamId: String) async {
-        let client = self.client
-        // Run inside an unstructured Task so SwiftUI `.task(id:)` cancellation does not abort
-        // `herdr.detach` via `Task.checkCancellation()` inside `BridgeClient.sendRawRequest`.
-        let rpc = Task {
-            try? await client.sendVoidRequest(
-                scope: .herdr,
-                payload: HerdrScopeRequest.detach(streamId: streamId)
-            )
-        }
-        await rpc.value
+        await sendDetachedHerdrVoid(.detach(streamId: streamId))
     }
 
     public func sendAttachControl(_ control: HerdrAttachControl) async throws {
@@ -482,25 +471,11 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
     public static let sideChatRPCTimeoutSeconds: Double = 160
 
     public func cancelSideChat(requestId: String) async {
-        let client = self.client
-        let rpc = Task {
-            try? await client.sendVoidRequest(
-                scope: .herdr,
-                payload: HerdrScopeRequest.cancelSideChat(input: HerdrSideChatCancelInput(requestId: requestId))
-            )
-        }
-        await rpc.value
+        await sendDetachedHerdrVoid(.cancelSideChat(input: HerdrSideChatCancelInput(requestId: requestId)))
     }
 
     public func closeSideChat(thread: String) async {
-        let client = self.client
-        let rpc = Task {
-            try? await client.sendVoidRequest(
-                scope: .herdr,
-                payload: HerdrScopeRequest.closeSideChat(input: HerdrSideChatCloseInput(thread: thread))
-            )
-        }
-        await rpc.value
+        await sendDetachedHerdrVoid(.closeSideChat(input: HerdrSideChatCloseInput(thread: thread)))
     }
 
     private func beginOnboardingToMainTransition(hostName: String, reduceMotion: Bool) {

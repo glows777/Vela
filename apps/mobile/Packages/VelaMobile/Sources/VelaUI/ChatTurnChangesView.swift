@@ -30,18 +30,12 @@ struct ChatTurnChangesPillView: View {
                         .monospacedDigit()
                         .foregroundStyle(colors.inkSecondary)
 
-                    if summary.totalAdded > 0 {
-                        Text(verbatim: "+\(summary.totalAdded)")
-                            .font(.caption2.monospaced().weight(.semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(colors.live)
-                    }
-                    if summary.totalRemoved > 0 {
-                        Text(verbatim: "−\(summary.totalRemoved)")
-                            .font(.caption2.monospaced().weight(.semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(colors.blocked)
-                    }
+                    VelaDiffStatBadge(
+                        additions: summary.totalAdded,
+                        deletions: summary.totalRemoved,
+                        useUnicodeMinus: true,
+                        spacing: 6
+                    )
 
                     Image(systemName: "chevron.right")
                         .font(.system(size: 9, weight: .bold))
@@ -87,24 +81,38 @@ struct ChatTurnChangesSheetView: View {
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(colors.ink)
                         Spacer()
-                        if summary.totalAdded > 0 {
-                            Text(verbatim: "+\(summary.totalAdded)")
-                                .font(.caption.monospaced().weight(.bold))
-                                .monospacedDigit()
-                                .foregroundStyle(colors.live)
-                        }
-                        if summary.totalRemoved > 0 {
-                            Text(verbatim: "−\(summary.totalRemoved)")
-                                .font(.caption.monospaced().weight(.bold))
-                                .monospacedDigit()
-                                .foregroundStyle(colors.blocked)
-                        }
+                        VelaDiffStatBadge(
+                            additions: summary.totalAdded,
+                            deletions: summary.totalRemoved,
+                            useUnicodeMinus: true,
+                            font: .caption.monospaced().weight(.bold),
+                            spacing: 8
+                        )
                     }
                     .padding(.horizontal, 4)
 
                     LazyVStack(spacing: 8) {
                         ForEach(summary.files) { file in
-                            fileDiffCard(file, colors: colors)
+                            let parts = HerdrTurnChangesExtractor.relativeDisplayPath(file.path, workspaceRoot: workspaceRoot)
+                            let isExpanded = expandedPaths.contains(file.path)
+                            VelaExpandableFileDiffCard(
+                                title: parts.base,
+                                subtitle: parts.dir.isEmpty ? nil : parts.dir,
+                                additions: file.added,
+                                deletions: file.removed,
+                                isExpanded: isExpanded,
+                                hunkGroups: file.hunks.map { hunk in
+                                    HerdrTurnChangesExtractor.previewLines(for: hunk).map(VelaDiffLineEntry.from)
+                                },
+                                cornerRadius: 16,
+                                fillCanvas: false,
+                                compactHeader: false
+                            ) {
+                                withAnimation(.easeInOut(duration: 0.16)) {
+                                    if isExpanded { expandedPaths.remove(file.path) }
+                                    else { expandedPaths.insert(file.path) }
+                                }
+                            }
                         }
                     }
                 }
@@ -139,88 +147,6 @@ struct ChatTurnChangesSheetView: View {
             }
         }
         .accessibilityIdentifier("turnChangesSheet")
-    }
-
-    private func fileDiffCard(_ file: TurnChangedFile, colors: VelaMonoColors) -> some View {
-        let parts = HerdrTurnChangesExtractor.relativeDisplayPath(file.path, workspaceRoot: workspaceRoot)
-        let isExpanded = expandedPaths.contains(file.path)
-
-        return VStack(alignment: .leading, spacing: 0) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
-                    if isExpanded { expandedPaths.remove(file.path) }
-                    else { expandedPaths.insert(file.path) }
-                }
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(colors.inkTertiary)
-
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(verbatim: parts.base)
-                            .font(.footnote.monospaced().weight(.semibold))
-                            .foregroundStyle(colors.ink)
-                            .lineLimit(1)
-                        if !parts.dir.isEmpty {
-                            Text(verbatim: parts.dir)
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(colors.inkTertiary)
-                                .lineLimit(1)
-                                .truncationMode(.head)
-                        }
-                    }
-
-                    Spacer(minLength: 6)
-
-                    HStack(spacing: 5) {
-                        if file.added > 0 {
-                            Text(verbatim: "+\(file.added)")
-                                .font(.caption2.monospaced().weight(.semibold))
-                                .foregroundStyle(colors.live)
-                        }
-                        if file.removed > 0 {
-                            Text(verbatim: "−\(file.removed)")
-                                .font(.caption2.monospaced().weight(.semibold))
-                                .foregroundStyle(colors.blocked)
-                        }
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-
-            if isExpanded {
-                Divider()
-                VStack(alignment: .leading, spacing: 6) {
-                    ForEach(file.hunks) { hunk in
-                        let lines = HerdrTurnChangesExtractor.previewLines(for: hunk)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            VStack(alignment: .leading, spacing: 1) {
-                                ForEach(lines) { line in
-                                    let prefix = line.kind == .add ? "+" : (line.kind == .remove ? "-" : " ")
-                                    let fg = line.kind == .add ? colors.live : (line.kind == .remove ? colors.blocked : colors.inkSecondary)
-                                    Text(verbatim: "\(prefix)\(line.text)")
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundStyle(fg)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                }
-                            }
-                            .padding(8)
-                        }
-                        .background(colors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    }
-                }
-                .padding(10)
-            }
-        }
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(colors.hairline, lineWidth: 0.75)
-        )
     }
 }
 #endif

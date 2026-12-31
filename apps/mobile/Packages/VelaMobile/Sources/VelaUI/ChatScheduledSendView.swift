@@ -52,49 +52,19 @@ struct ChatScheduledSendBanner: View {
             .buttonStyle(.plain)
             .disabled(isBusy)
 
-            Button {
-                guard !isBusy else { return }
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                onSendNow()
-            } label: {
-                HStack(spacing: 4) {
-                    if isBusy {
-                        ProgressView().controlSize(.mini)
-                    }
-                    Text(VelaL10n.r("Send now"))
-                        .font(.caption2.weight(.semibold))
-                }
-                .foregroundStyle(colors.ink)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5)
-                .background(colors.surfaceSubtle, in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .disabled(isBusy)
-            .accessibilityIdentifier("scheduledSendNowButton")
+            VelaSendNowPillButton(isBusy: isBusy, verticalPadding: 5, action: onSendNow)
+                .accessibilityIdentifier("scheduledSendNowButton")
 
-            Button {
-                guard !isBusy else { return }
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                onCancel()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(colors.inkSecondary)
-                    .frame(width: 24, height: 24)
-                    .background(colors.surfaceSubtle, in: Circle())
-            }
-            .buttonStyle(.plain)
-            .disabled(isBusy)
-            .accessibilityLabel(VelaL10n.r("Cancel scheduled send"))
-            .accessibilityIdentifier("scheduledSendCancelButton")
+            VelaCircleIconButton(systemImage: "xmark", disabled: isBusy, action: onCancel)
+                .accessibilityLabel(VelaL10n.r("Cancel scheduled send"))
+                .accessibilityIdentifier("scheduledSendCancelButton")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(hasError ? colors.blockedRing : colors.hairlineStrong, lineWidth: 0.75)
+        .velaMonoCard(
+            colors: colors,
+            cornerRadius: 16,
+            border: hasError ? colors.blockedRing : colors.hairlineStrong
         )
         .accessibilityIdentifier("chatScheduledSendBanner")
     }
@@ -153,77 +123,56 @@ struct ChatScheduledSendSheetView: View {
     var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
 
-        NavigationStack {
-            Form {
-                Section(VelaL10n.r("Message")) {
-                    TextField(VelaL10n.r("Message to send later…"), text: $promptText, axis: .vertical)
-                        .lineLimit(3...8)
-                        .accessibilityIdentifier("scheduledPromptInput")
-                }
-
-                Section(VelaL10n.r("Send Time")) {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
-                            ForEach(Self.quickOffsetMinutes, id: \.self) { mins in
-                                Button {
-                                    sendDate = Date().addingTimeInterval(Double(mins) * 60)
-                                    errorMessage = nil
-                                } label: {
-                                    Text(verbatim: VelaL10n.scheduleOffsetLabel(minutes: mins, locale: locale))
-                                        .font(.caption.monospaced().weight(.semibold))
-                                        .foregroundStyle(colors.ink)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 6)
-                                        .background(colors.surfaceSubtle, in: Capsule())
-                                }
-                                .buttonStyle(.plain)
-                                .accessibilityIdentifier("scheduleOffset_\(mins)")
-                            }
-                        }
-                        .padding(.vertical, 2)
-                    }
-
-                    DatePicker(
-                        VelaL10n.r("Deliver at"),
-                        selection: $sendDate,
-                        in: Date().addingTimeInterval(30)...,
-                        displayedComponents: [.date, .hourAndMinute]
-                    )
-                }
-
-                if let errorMessage {
-                    Section {
-                        Text(verbatim: errorMessage)
-                            .font(.caption)
-                            .foregroundStyle(colors.blocked)
-                    }
-                }
+        VelaFormSheetScaffold(
+            title: VelaL10n.r("Schedule Send"),
+            submitTitle: VelaL10n.r("Schedule"),
+            isSubmitting: isSaving,
+            submitDisabled: !VelaFormSheetPolicy.canSubmit(
+                isSubmitting: isSaving,
+                requiredFields: [promptText]
+            ),
+            disableCancelWhileSubmitting: true,
+            submitAccessibilityId: "scheduledSaveButton",
+            errorMessage: errorMessage,
+            onCancel: { dismiss() },
+            onSubmit: { Task { await saveSchedule() } }
+        ) {
+            Section(VelaL10n.r("Message")) {
+                TextField(VelaL10n.r("Message to send later…"), text: $promptText, axis: .vertical)
+                    .lineLimit(3...8)
+                    .accessibilityIdentifier("scheduledPromptInput")
             }
-            .navigationTitle(VelaL10n.r("Schedule Send"))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(VelaL10n.r("Cancel")) { dismiss() }
-                        .disabled(isSaving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        Task { await saveSchedule() }
-                    } label: {
-                        if isSaving {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Text(VelaL10n.r("Schedule"))
-                                .fontWeight(.semibold)
+
+            Section(VelaL10n.r("Send Time")) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(Self.quickOffsetMinutes, id: \.self) { mins in
+                            Button {
+                                sendDate = Date().addingTimeInterval(Double(mins) * 60)
+                                errorMessage = nil
+                            } label: {
+                                Text(verbatim: VelaL10n.scheduleOffsetLabel(minutes: mins, locale: locale))
+                                    .font(.caption.monospaced().weight(.semibold))
+                                    .foregroundStyle(colors.ink)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(colors.surfaceSubtle, in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("scheduleOffset_\(mins)")
                         }
                     }
-                    .disabled(isSaving || promptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityIdentifier("scheduledSaveButton")
+                    .padding(.vertical, 2)
                 }
+
+                DatePicker(
+                    VelaL10n.r("Deliver at"),
+                    selection: $sendDate,
+                    in: Date().addingTimeInterval(30)...,
+                    displayedComponents: [.date, .hourAndMinute]
+                )
             }
         }
-        .presentationDetents([.medium, .large])
-        .presentationCornerRadius(36)
         .accessibilityIdentifier("chatScheduledSendSheet")
     }
 

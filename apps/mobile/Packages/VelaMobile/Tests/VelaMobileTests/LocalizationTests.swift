@@ -242,16 +242,9 @@ struct LocalizationTests {
             #expect(VelaL10n.tr("\(2) dependent child sessions", locale: en, bundle: bundle) == "2 dependent child sessions")
             #expect(VelaL10n.tr("\(2) dependent child sessions", locale: zh, bundle: bundle) == "2 个关联子会话")
 
-            // Slice 3 Projects selective Main wake policy strings & plurals
-            #expect(VelaL10n.tr("Report to Main when done", locale: en, bundle: bundle) == "Report to Main when done")
-            #expect(VelaL10n.tr("Report to Main when done", locale: zh, bundle: bundle) == "完成后向主对话汇报")
-            #expect(VelaL10n.tr("\(1) thread updates ready", locale: en, bundle: bundle) == "1 thread update ready")
-            #expect(VelaL10n.tr("\(3) thread updates ready", locale: en, bundle: bundle) == "3 thread updates ready")
-            #expect(VelaL10n.tr("\(3) thread updates ready", locale: zh, bundle: bundle) == "3 条线程更新待同步")
-            #expect(VelaL10n.tr("Summarize in Main", locale: zh, bundle: bundle) == "汇总到主对话")
+            // Slice 3 Projects routine targeting strings
             #expect(VelaL10n.tr("Run in", locale: zh, bundle: bundle) == "运行位置")
             #expect(VelaL10n.tr("Main", locale: zh, bundle: bundle) == "主对话")
-            #expect(VelaL10n.tr("Notify Main on output", locale: zh, bundle: bundle) == "有输出时通知 Main")
             #expect(
                 VelaL10n.tr("Thread requires at least one connected repository.", locale: zh, bundle: bundle)
                     == "Thread 模式需要项目至少连接一个仓库。"
@@ -294,7 +287,6 @@ struct LocalizationTests {
             #expect(VelaL10n.tr("Rewind & Branch", locale: en, bundle: bundle) == "Rewind & Branch")
             #expect(VelaL10n.tr("Rewind & Branch", locale: zh, bundle: bundle) == "回退与分支")
             #expect(VelaL10n.tr("Schedule Send", locale: zh, bundle: bundle) == "定时发送")
-            #expect(VelaL10n.tr("Archived Chats", locale: zh, bundle: bundle) == "已归档对话")
             #expect(VelaL10n.tr("Turn Changes", locale: zh, bundle: bundle) == "本轮文件变更")
             #expect(VelaL10n.tr("Subagents", locale: zh, bundle: bundle) == "子代理")
             #expect(VelaL10n.tr("\(1) files", locale: en, bundle: bundle) == "1 file")
@@ -318,8 +310,8 @@ struct LocalizationTests {
             #expect(VelaL10n.tr("Start \(3) threads", locale: en, bundle: bundle) == "Start 3 threads")
             #expect(VelaL10n.tr("Start \(3) threads", locale: zh, bundle: bundle) == "启动 3 个线程")
             #expect(VelaL10n.projectThreadStatusGroupLabel(.waitingHuman, locale: zh, bundle: bundle) == "待你处理")
-            #expect(VelaL10n.projectRoutineStatusLabel(.noOutput, locale: en, bundle: bundle) == "(no output)")
-            #expect(VelaL10n.projectRoutineStatusLabel(.noOutput, locale: zh, bundle: bundle) == "（无输出）")
+            #expect(VelaL10n.tr("(no output)", locale: en, bundle: bundle) == "(no output)")
+            #expect(VelaL10n.tr("(no output)", locale: zh, bundle: bundle) == "（无输出）")
 
             // Issue #1296 Projects folded forwarded messages in en + zh-Hans
             let sampleCrossProject = try #require(

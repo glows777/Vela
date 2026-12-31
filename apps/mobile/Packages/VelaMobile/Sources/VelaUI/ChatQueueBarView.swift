@@ -51,26 +51,9 @@ struct ChatQueueBarView: View {
                 Spacer(minLength: 4)
 
                 if queue.paused {
-                    Button {
-                        guard !isBusy, !isBlocked else { return }
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    VelaSendNowPillButton(isBusy: isBusy, disabled: isBlocked, prominent: true) {
                         onSendNow(nil)
-                    } label: {
-                        HStack(spacing: 4) {
-                            if isBusy {
-                                ProgressView().controlSize(.mini)
-                            }
-                            Text(VelaL10n.r("Send now"))
-                                .font(.caption2.weight(.semibold))
-                        }
-                        .foregroundStyle(colors.onProminent)
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(colors.prominentFill, in: Capsule())
                     }
-                    .buttonStyle(.plain)
-                    .disabled(isBusy || isBlocked)
-                    .opacity(isBusy || isBlocked ? 0.45 : 1)
                     .accessibilityIdentifier("queueHeaderSendNowButton")
                 }
 
@@ -113,11 +96,11 @@ struct ChatQueueBarView: View {
                 }
             }
         }
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(isAlert ? colors.blockedRing : colors.hairlineStrong, lineWidth: 0.75)
+        .velaMonoCard(
+            colors: colors,
+            cornerRadius: 16,
+            border: isAlert ? colors.blockedRing : colors.hairlineStrong,
+            clipped: true
         )
         .accessibilityIdentifier("chatQueueBar")
     }
@@ -187,38 +170,23 @@ struct ChatQueueBarView: View {
             .opacity(canSend ? 1 : 0.45)
             .accessibilityIdentifier("queueItemSendNow-\(item.id)")
 
-            Button {
-                guard canEdit else { return }
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                onEdit(item.id)
-            } label: {
-                Image(systemName: "pencil")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(colors.inkSecondary)
-                    .frame(width: 24, height: 24)
-                    .background(colors.surfaceSubtle, in: Circle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!canEdit)
-            .opacity(canEdit ? 1 : 0.4)
+            VelaCircleIconButton(
+                systemImage: "pencil",
+                fontWeight: .semibold,
+                disabled: !canEdit,
+                dimmedOpacity: 0.4,
+                action: { onEdit(item.id) }
+            )
             .accessibilityLabel(VelaL10n.r("Edit queued message"))
             .accessibilityIdentifier("queueItemEdit-\(item.id)")
 
             if !isNative {
-                Button {
-                    guard !isBusy else { return }
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    onRemove(item.id)
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(colors.inkSecondary)
-                        .frame(width: 24, height: 24)
-                        .background(colors.surfaceSubtle, in: Circle())
-                }
-                .buttonStyle(.plain)
-                .disabled(isBusy)
-                .opacity(isBusy ? 0.4 : 1)
+                VelaCircleIconButton(
+                    systemImage: "xmark",
+                    disabled: isBusy,
+                    dimmedOpacity: 0.4,
+                    action: { onRemove(item.id) }
+                )
                 .accessibilityLabel(VelaL10n.r("Remove queued message"))
                 .accessibilityIdentifier("queueItemRemove-\(item.id)")
             }

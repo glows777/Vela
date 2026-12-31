@@ -90,22 +90,13 @@ public struct ProjectPendingDecisionsSection: View {
                                 }
                             }
                         }
-                        .background(colors.canvas, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .stroke(colors.blockedRing, lineWidth: 0.75)
-                        )
+                        .velaMonoCard(colors: colors, cornerRadius: 12, fill: colors.canvas, border: colors.blockedRing)
                     }
                 }
                 .padding(10)
             }
         }
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(hasBlocking ? colors.blockedRing : colors.hairlineStrong, lineWidth: 0.75)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .velaMonoCard(colors: colors, cornerRadius: 16, border: hasBlocking ? colors.blockedRing : colors.hairlineStrong, clipped: true)
         .accessibilityIdentifier("overviewPendingDecisionsSection")
     }
 

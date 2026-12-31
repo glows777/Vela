@@ -84,27 +84,9 @@ public struct ProjectSettingsSheet: View {
                 Divider()
 
                 if let errorMessage {
-                    HStack(spacing: 8) {
-                        VelaStatusDot(state: .blocked, size: 6)
-                        Text(verbatim: errorMessage)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(colors.blocked)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(colors.blockedSoft)
+                    VelaErrorBanner(message: errorMessage, isError: true, layout: .bar)
                 } else if let feedbackMessage {
-                    HStack(spacing: 8) {
-                        VelaStatusDot(state: .live, size: 6)
-                        Text(verbatim: feedbackMessage)
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(colors.live)
-                        Spacer()
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(colors.liveSoft)
+                    VelaErrorBanner(message: feedbackMessage, isError: false, layout: .bar)
                 }
 
                 ScrollView {
@@ -294,8 +276,7 @@ public struct ProjectSettingsSheet: View {
                         .foregroundStyle(colors.ink)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
-                        .background(colors.canvas, in: Capsule())
-                        .overlay(Capsule().stroke(colors.hairlineStrong, lineWidth: 0.75))
+                        .velaCapsulePill(fill: colors.canvas, border: colors.hairlineStrong)
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("projectSettingsArchiveButton")
@@ -565,147 +546,121 @@ public struct ProjectSettingsSheet: View {
         }
     }
 
-    private func saveGeneralChanges() async {
-        let trimmedName = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedName.isEmpty else { return }
-        isSaving = true
+    private func runMutation(
+        trackSaving: Bool = false,
+        clearFeedback: Bool = false,
+        successFeedback: String? = nil,
+        onError: (() -> Void)? = nil,
+        operation: () async throws -> Void
+    ) async {
+        if trackSaving { isSaving = true }
         errorMessage = nil
-        feedbackMessage = nil
-        defer { isSaving = false }
-        let coordTarget = ProjectEngineTarget(
-            engine: coordEngine,
-            model: nonEmptyTrimmed(coordModel),
-            effort: nonEmptyTrimmed(coordEffort)
-        )
-        let threadTarget = ProjectEngineTarget(
-            engine: threadEngine,
-            model: nonEmptyTrimmed(threadModel),
-            effort: nonEmptyTrimmed(threadEffort)
-        )
+        if clearFeedback { feedbackMessage = nil }
+        defer { if trackSaving { isSaving = false } }
         do {
-            _ = try await projectsModel.updateProject(
-                slug: projectSlug,
-                patch: ProjectUpdatePatch(
-                    name: trimmedName,
-                    goal: goalDraft,
-                    engineDefaults: ProjectEngineDefaultsPatch(
-                        coordinator: coordTarget,
-                        defaultThread: threadTarget
-                    )
+            try await operation()
+            if let successFeedback { feedbackMessage = successFeedback }
+        } catch {
+            onError?()
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func saveGeneralChanges() async {
+        guard let trimmedName = VelaFormSheetPolicy.trimmedNonEmpty(nameDraft) else { return }
+        let patch = ProjectUpdatePatch(
+            name: trimmedName,
+            goal: goalDraft,
+            engineDefaults: ProjectEngineDefaultsPatch(
+                coordinator: ProjectEngineTarget(
+                    engine: coordEngine,
+                    model: VelaFormSheetPolicy.trimmedNonEmpty(coordModel),
+                    effort: VelaFormSheetPolicy.trimmedNonEmpty(coordEffort)
+                ),
+                defaultThread: ProjectEngineTarget(
+                    engine: threadEngine,
+                    model: VelaFormSheetPolicy.trimmedNonEmpty(threadModel),
+                    effort: VelaFormSheetPolicy.trimmedNonEmpty(threadEffort)
                 )
             )
-            feedbackMessage = VelaL10n.tr("Saved settings.", locale: locale)
-        } catch {
-            errorMessage = error.localizedDescription
+        )
+        await runMutation(trackSaving: true, clearFeedback: true, successFeedback: VelaL10n.tr("Saved settings.", locale: locale)) {
+            _ = try await projectsModel.updateProject(slug: projectSlug, patch: patch)
         }
     }
 
     private func updateP2PEnabled(_ next: Bool) async {
-        errorMessage = nil
-        do {
+        await runMutation(onError: { p2pEnabled = !next }) {
             _ = try await projectsModel.updateProject(slug: projectSlug, patch: ProjectUpdatePatch(p2pEnabled: next))
             await projectsModel.refreshProjectInfo(slug: projectSlug)
-        } catch {
-            p2pEnabled = !next
-            errorMessage = error.localizedDescription
         }
     }
 
     private func revokeGrant(peerSlug: String) async {
-        errorMessage = nil
-        do {
+        await runMutation(successFeedback: VelaL10n.tr("Revoked cross-project grant.", locale: locale)) {
             try await projectsModel.revokeP2PGrant(slugA: projectSlug, slugB: peerSlug)
-            feedbackMessage = VelaL10n.tr("Revoked cross-project grant.", locale: locale)
-        } catch {
-            errorMessage = error.localizedDescription
         }
     }
 
     private func toggleArchive(currentlyArchived: Bool) async {
-        errorMessage = nil
-        do {
+        await runMutation {
             if currentlyArchived {
                 _ = try await projectsModel.unarchiveProject(slug: projectSlug)
             } else {
                 _ = try await projectsModel.archiveProject(slug: projectSlug)
             }
             dismiss()
-        } catch {
-            errorMessage = error.localizedDescription
         }
     }
 
     private func addRepository() async {
-        guard let project else { return }
-        let path = newRepoPath.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !path.isEmpty else { return }
-        let branch = newRepoBranch.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let project, let path = VelaFormSheetPolicy.trimmedNonEmpty(newRepoPath) else { return }
         let repo = ProjectRepo(
             id: "repo_\(UUID().uuidString.prefix(8).lowercased())",
             path: path,
             machine: newRepoMachine == HerdrSpaceSelection.localMachineValue ? nil : newRepoMachine,
-            defaultBranch: branch.isEmpty ? "main" : branch,
-            label: nonEmptyTrimmed(HerdrPathHelpers.pathBasename(path))
+            defaultBranch: VelaFormSheetPolicy.trimmedNonEmpty(newRepoBranch) ?? "main",
+            label: VelaFormSheetPolicy.trimmedNonEmpty(HerdrPathHelpers.pathBasename(path))
         )
-        do {
+        await runMutation {
             _ = try await projectsModel.updateProject(
                 slug: projectSlug,
                 patch: ProjectUpdatePatch(repos: project.repos + [repo])
             )
             newRepoPath = ""
             showAddRepoRow = false
-        } catch {
-            errorMessage = error.localizedDescription
         }
     }
 
     private func removeRepository(id: String) async {
         guard let project else { return }
-        let updated = project.repos.filter { $0.id != id }
-        do {
+        await runMutation {
             _ = try await projectsModel.updateProject(
                 slug: projectSlug,
-                patch: ProjectUpdatePatch(repos: updated)
+                patch: ProjectUpdatePatch(repos: project.repos.filter { $0.id != id })
             )
-        } catch {
-            errorMessage = error.localizedDescription
         }
     }
 
     private func saveSetupScript() async {
-        errorMessage = nil
-        feedbackMessage = nil
-        do {
+        let trimmed = setupScriptDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        await runMutation(clearFeedback: true, successFeedback: VelaL10n.tr("Saved settings.", locale: locale)) {
             _ = try await projectsModel.updateProject(
                 slug: projectSlug,
-                patch: ProjectUpdatePatch(
-                    worktreeSetupScript: setupScriptDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                )
+                patch: ProjectUpdatePatch(worktreeSetupScript: trimmed)
             )
-            feedbackMessage = VelaL10n.tr("Saved settings.", locale: locale)
-        } catch {
-            errorMessage = error.localizedDescription
         }
     }
 
     private func saveAutoSleep(_ next: Bool, rollbackTo previous: Bool) async {
-        errorMessage = nil
-        feedbackMessage = nil
-        do {
+        await runMutation(clearFeedback: true, successFeedback: VelaL10n.tr("Saved settings.", locale: locale), onError: {
+            autoSleepIdleThreads = previous
+        }) {
             _ = try await projectsModel.updateProject(
                 slug: projectSlug,
                 patch: ProjectUpdatePatch(autoSleepIdleThreads: next)
             )
-            feedbackMessage = VelaL10n.tr("Saved settings.", locale: locale)
-        } catch {
-            autoSleepIdleThreads = previous
-            errorMessage = error.localizedDescription
         }
-    }
-
-    private func nonEmptyTrimmed(_ text: String) -> String? {
-        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
     }
 }
 #endif

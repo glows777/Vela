@@ -208,6 +208,16 @@ public final class ChatStageController {
         Task { await session.unwatchTranscript(terminal: address) }
     }
 
+    public func activeLivePreview(for address: String) -> HerdrLivePreview? {
+        guard let preview = livePreview,
+            preview.terminal == address,
+            preview.displaySegments?.isEmpty == false
+                || preview.text?.isEmpty == false
+                || preview.thinking?.isEmpty == false
+        else { return nil }
+        return preview
+    }
+
     func beginOperation(for address: String, session: BridgeSessionModel) -> GenerationGuard.Token {
         syncActiveTerminal(to: address, session: session)
         return terminalGuard.current
@@ -215,6 +225,32 @@ public final class ChatStageController {
 
     func isCurrent(generation: GenerationGuard.Token, address: String) -> Bool {
         terminalGuard.isCurrent(generation) && activeTerminalAddress == address
+    }
+
+    /// Runs a generation-guarded async operation for `terminal`, automatically swallowing
+    /// `CancellationError`, discarding stale terminal completions, and toggling an optional busy flag.
+    func runGuarded(
+        for address: String,
+        session: BridgeSessionModel,
+        busyKeyPath: ReferenceWritableKeyPath<ChatStageController, Bool>? = nil,
+        onError: ((Error) -> Void)? = nil,
+        operation: (GenerationGuard.Token) async throws -> Void
+    ) async {
+        let generation = beginOperation(for: address, session: session)
+        if let busyKeyPath { self[keyPath: busyKeyPath] = true }
+        defer {
+            if let busyKeyPath, isCurrent(generation: generation, address: address) {
+                self[keyPath: busyKeyPath] = false
+            }
+        }
+        do {
+            try await operation(generation)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard isCurrent(generation: generation, address: address) else { return }
+            onError?(error)
+        }
     }
 
     // MARK: - Transcript Watch & Pagination
@@ -274,19 +310,13 @@ public final class ChatStageController {
         session: BridgeSessionModel
     ) async {
         let address = terminal.address
-        let generation = beginOperation(for: address, session: session)
-        isLoadingTranscript = true
-        defer {
-            if isCurrent(generation: generation, address: address) {
-                isLoadingTranscript = false
-            }
-        }
-        do {
-            let effectiveWatchToken = watchToken ?? activeWatchToken
+        await runGuarded(for: address, session: session, busyKeyPath: \.isLoadingTranscript, onError: {
+            self.transcriptError = $0.localizedDescription
+        }) { generation in
             let state = try await session.getTranscript(
                 terminal: address,
                 watch: terminal.isLive,
-                watchToken: effectiveWatchToken
+                watchToken: watchToken ?? activeWatchToken
             )
             guard isCurrent(generation: generation, address: address) else { return }
             transcriptState = state
@@ -294,11 +324,6 @@ public final class ChatStageController {
             consecutiveEmptyAutoloads = 0
             pruneConfirmedOptimistic(against: state.messages)
             transcriptError = state.error
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent(generation: generation, address: address) else { return }
-            transcriptError = error.localizedDescription
         }
     }
 
@@ -351,23 +376,13 @@ public final class ChatStageController {
 
     public func loadCandidates(terminal: HerdrTerminal, session: BridgeSessionModel) async {
         let address = terminal.address
-        let generation = beginOperation(for: address, session: session)
-        isLoadingCandidates = true
         candidatesError = nil
-        defer {
-            if isCurrent(generation: generation, address: address) {
-                isLoadingCandidates = false
-            }
-        }
-        do {
+        await runGuarded(for: address, session: session, busyKeyPath: \.isLoadingCandidates, onError: {
+            self.candidatesError = $0.localizedDescription
+        }) { generation in
             let list = try await session.listTranscriptCandidates(terminal: address)
             guard isCurrent(generation: generation, address: address) else { return }
             candidates = list
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent(generation: generation, address: address) else { return }
-            candidatesError = error.localizedDescription
         }
     }
 
@@ -377,8 +392,9 @@ public final class ChatStageController {
         session: BridgeSessionModel
     ) async {
         let address = terminal.address
-        let generation = beginOperation(for: address, session: session)
-        do {
+        await runGuarded(for: address, session: session, onError: {
+            self.transcriptError = $0.localizedDescription
+        }) { generation in
             let bound = try await session.bindTranscript(
                 terminal: address,
                 sessionId: candidate.sessionId,
@@ -389,11 +405,6 @@ public final class ChatStageController {
             hydrateStepSummaries(from: bound)
             consecutiveEmptyAutoloads = 0
             transcriptError = bound.error
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent(generation: generation, address: address) else { return }
-            transcriptError = error.localizedDescription
         }
     }
 
@@ -507,26 +518,19 @@ public final class ChatStageController {
         session: BridgeSessionModel
     ) async {
         let address = terminal.address
-        let generation = beginOperation(for: address, session: session)
-        guard HerdrChatHelpers.detectModelVia(terminal) != nil else { return }
-        isLoadingModel = true
-        defer {
-            if isCurrent(generation: generation, address: address) {
-                isLoadingModel = false
-            }
+        guard HerdrChatHelpers.detectModelVia(terminal) != nil else {
+            _ = beginOperation(for: address, session: session)
+            return
         }
-        do {
+        await runGuarded(for: address, session: session, busyKeyPath: \.isLoadingModel, onError: {
+            self.modelError = $0.localizedDescription
+        }) { generation in
             let next = try await session.getModelControl(terminal: address, refresh: refresh)
             guard isCurrent(generation: generation, address: address) else { return }
             modelState = next
             if !preserveError || next?.error != nil {
                 modelError = next?.error
             }
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent(generation: generation, address: address) else { return }
-            modelError = error.localizedDescription
         }
     }
 
@@ -591,18 +595,14 @@ public final class ChatStageController {
 
     public func loadSlashCommands(terminal: HerdrTerminal, session: BridgeSessionModel) async {
         let address = terminal.address
-        let generation = beginOperation(for: address, session: session)
-        do {
+        await runGuarded(for: address, session: session, onError: { _ in
+            self.slashCommands = []
+            self.commandsLoaded = false
+        }) { generation in
             let commands = try await session.listCommands(terminal: address)
             guard isCurrent(generation: generation, address: address) else { return }
             slashCommands = commands
             commandsLoaded = !commands.isEmpty
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent(generation: generation, address: address) else { return }
-            slashCommands = []
-            commandsLoaded = false
         }
     }
 
@@ -681,83 +681,25 @@ public final class ChatStageController {
         draft = ""
         attachments = []
 
-        var uploadedPaths: [String] = []
-        var optimisticId: String?
-        var relaunchedAddress: String?
-        do {
-            // Wake first without triggering UI navigation yet: calling `onTerminalRelaunched`
-            // mid-submission would invoke `syncActiveTerminal` and invalidate `generation`
-            // before `putAttachment` / `sendMessage` finish.
-            let targetAddress = try await wakeTerminalIfSleeping(
-                address: address,
-                generation: generation,
-                session: session
-            )
-            guard isCurrent(generation: generation, address: address) else { return }
-            if targetAddress != address {
-                relaunchedAddress = targetAddress
+        await dispatchTerminalMessage(
+            bodyText: trimmed,
+            outgoingAttachments: outgoingAttachments,
+            terminal: terminal,
+            generation: generation,
+            session: session,
+            removeOptimisticOnCancel: false,
+            onSwitchToTerminal: onSwitchToTerminal,
+            onTerminalRelaunched: onTerminalRelaunched,
+            restoreStateForError: {
+                let restoredDraft = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? submittedDraft
+                    : draft
+                let restoredAttachments = outgoingAttachments.isEmpty
+                    ? attachments
+                    : (outgoingAttachments + attachments)
+                return (restoredDraft, restoredAttachments)
             }
-
-            for att in outgoingAttachments {
-                let putRes = try await session.putAttachment(
-                    terminal: targetAddress,
-                    name: HerdrChatHelpers.sanitizePutFilename(att.name),
-                    data: att.data
-                )
-                guard isCurrent(generation: generation, address: address) else { return }
-                uploadedPaths.append(putRes.path)
-            }
-
-            let finalText = HerdrChatHelpers.joinMessageLines(body: trimmed, extras: uploadedPaths)
-            let engine = resolvedEngine(for: terminal)
-            let isTui = HerdrSlashCommandHelper.isTuiCommand(
-                text: finalText,
-                engine: engine,
-                loaded: commandsLoaded,
-                tuiCommandNames: tuiCommandNames
-            )
-            let skipOptimistic = HerdrSlashCommandHelper.shouldSkipOptimisticBubble(
-                text: finalText,
-                engine: engine
-            )
-
-            if !isTui && !skipOptimistic {
-                optimisticId = enqueueOptimisticMessage(text: finalText, sessionId: targetAddress)
-            }
-
-            _ = try await session.sendMessage(terminal: targetAddress, text: finalText)
-            guard isCurrent(generation: generation, address: address) else { return }
-            completeSentMessageTransition(
-                isTui: isTui,
-                relaunchedAddress: relaunchedAddress,
-                onTerminalRelaunched: onTerminalRelaunched,
-                onSwitchToTerminal: onSwitchToTerminal
-            )
-        } catch is CancellationError {
-            return
-        } catch {
-            guard isCurrent(generation: generation, address: address) else { return }
-            let restoredDraft = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? submittedDraft : draft
-            let restoredAttachments = outgoingAttachments.isEmpty ? attachments : (outgoingAttachments + attachments)
-            let errorText = error.localizedDescription
-            noteBlockedSendRefusalIfNeeded(errorText)
-            if let optimisticId {
-                removeOptimisticMessage(id: optimisticId)
-            }
-            if let nextAddress = relaunchedAddress {
-                stageCarryoverForTerminalSwitch(
-                    targetAddress: nextAddress,
-                    draft: restoredDraft,
-                    attachments: restoredAttachments,
-                    composerError: errorText
-                )
-                onTerminalRelaunched?(nextAddress)
-            } else {
-                composerError = errorText
-                draft = restoredDraft
-                attachments = restoredAttachments
-            }
-        }
+        )
     }
 }
 #endif

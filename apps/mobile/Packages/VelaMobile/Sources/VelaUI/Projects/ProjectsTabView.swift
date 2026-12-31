@@ -47,36 +47,38 @@ public struct ProjectsTabView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     if let error = projectsModel.projectsError ?? projectsModel.summaryRefreshError {
-                        errorBanner(error, colors: colors)
+                        VelaErrorBanner(
+                            message: error,
+                            actionTitle: VelaL10n.r("Retry", locale: locale),
+                            onAction: {
+                                Task {
+                                    if projectsModel.projectsError != nil {
+                                        await projectsModel.refreshProjects()
+                                    } else {
+                                        await projectsModel.refreshProjectSummaries()
+                                    }
+                                }
+                            }
+                        )
+                        .accessibilityIdentifier("projectsErrorBanner")
                     }
 
                     if rows.isEmpty {
                         if projectsModel.isLoadingProjects {
-                            HStack(spacing: 10) {
-                                ProgressView()
-                                Text(VelaL10n.r("Loading projects…", locale: locale))
-                                    .font(.subheadline)
-                                    .foregroundStyle(colors.inkSecondary)
-                            }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 44)
+                            VelaLoadingStateRow(
+                                message: VelaL10n.r("Loading projects…", locale: locale),
+                                verticalPadding: 44
+                            )
                         } else {
                             emptyProjectsCard(colors: colors)
                         }
                     } else {
                         VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Text(VelaL10n.tr("Projects", locale: locale).uppercased())
-                                    .font(.caption.weight(.bold))
-                                    .tracking(0.7)
-                                    .foregroundStyle(colors.inkTertiary)
-                                Spacer()
-                                Text(verbatim: "\(rows.count)")
-                                    .font(.caption.monospaced().weight(.semibold))
-                                    .monospacedDigit()
-                                    .foregroundStyle(colors.inkTertiary)
-                            }
-                            .padding(.horizontal, 6)
+                            VelaSectionHeader(
+                                title: VelaL10n.tr("Projects", locale: locale),
+                                trailing: "\(rows.count)",
+                                trailingMonospaced: true
+                            )
 
                             VStack(spacing: 0) {
                                 ForEach(Array(rows.enumerated()), id: \.element.id) { index, project in
@@ -99,11 +101,7 @@ public struct ProjectsTabView: View {
                                     }
                                 }
                             }
-                            .background(colors.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                                    .stroke(colors.hairline, lineWidth: 0.75)
-                            )
+                            .velaMonoCard(colors: colors, cornerRadius: 22)
                         }
                     }
                 }
@@ -277,54 +275,15 @@ public struct ProjectsTabView: View {
         }
     }
 
-    private func errorBanner(_ message: String, colors: VelaMonoColors) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            VelaStatusDot(state: .blocked, size: 7)
-                .padding(.top, 5)
-            Text(verbatim: message)
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(colors.blocked)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 6)
-            Button(VelaL10n.r("Retry", locale: locale)) {
-                Task {
-                    if projectsModel.projectsError != nil {
-                        await projectsModel.refreshProjects()
-                    } else {
-                        await projectsModel.refreshProjectSummaries()
-                    }
-                }
-            }
-            .font(.caption.weight(.bold))
-            .foregroundStyle(colors.ink)
-        }
-        .padding(12)
-        .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(colors.blockedRing, lineWidth: 0.75)
-        )
-        .accessibilityIdentifier("projectsErrorBanner")
-    }
-
     private func emptyProjectsCard(colors: VelaMonoColors) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(
-                session.connectionStatus.isConnected
-                    ? VelaL10n.r("No Projects Yet", locale: locale)
-                    : VelaL10n.r("Host Bridge Offline", locale: locale)
-            )
-            .font(.headline)
-            .foregroundStyle(colors.ink)
-
-            Text(
-                session.connectionStatus.isConnected
-                    ? VelaL10n.r("Create a Project to coordinate parallel worktree threads, shared memory, and library files across your repos.", locale: locale)
-                    : VelaL10n.r("Reconnect to your Host Bridge over Tailscale to access Projects.", locale: locale)
-            )
-            .font(.subheadline)
-            .foregroundStyle(colors.inkSecondary)
-
+        VelaEmptyStateCard(
+            title: session.connectionStatus.isConnected
+                ? VelaL10n.r("No Projects Yet", locale: locale)
+                : VelaL10n.r("Host Bridge Offline", locale: locale),
+            message: session.connectionStatus.isConnected
+                ? VelaL10n.r("Create a Project to coordinate parallel worktree threads, shared memory, and library files across your repos.", locale: locale)
+                : VelaL10n.r("Reconnect to your Host Bridge over Tailscale to access Projects.", locale: locale)
+        ) {
             Button {
                 if session.connectionStatus.isConnected {
                     showCreateSheet = true
@@ -342,13 +301,6 @@ public struct ProjectsTabView: View {
             .buttonStyle(.glassProminent)
             .tint(colors.prominentFill)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(colors.hairline, lineWidth: 0.75)
-        )
     }
 }
 

@@ -45,13 +45,7 @@ struct ArchivedChatPreviewView: View {
             actionHeader(colors: colors)
 
             if let errorMessage {
-                Text(verbatim: errorMessage)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(colors.blocked)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(colors.blockedSoft)
+                VelaErrorBanner(message: errorMessage, layout: .bar, showDot: false)
             }
 
             if isLoading {
@@ -162,8 +156,7 @@ struct ArchivedChatPreviewView: View {
                     .foregroundStyle(colors.inkSecondary)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
-                    .background(colors.surfaceSubtle, in: Capsule())
-                    .overlay(Capsule().stroke(colors.hairline, lineWidth: 0.5))
+                    .velaCapsulePill(fill: colors.surfaceSubtle, border: colors.hairline, lineWidth: 0.5)
                     .accessibilityIdentifier("archivedPreviewPastBadge")
             }
 
@@ -217,8 +210,7 @@ struct ArchivedChatPreviewView: View {
                     .foregroundStyle(colors.inkSecondary)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
-                    .background(colors.surfaceSubtle, in: Capsule())
-                    .overlay(Capsule().stroke(colors.hairline, lineWidth: 0.75))
+                    .velaCapsulePill(fill: colors.surfaceSubtle, border: colors.hairline)
                 }
                 .buttonStyle(.plain)
                 .disabled(isReopening || isRemoving)

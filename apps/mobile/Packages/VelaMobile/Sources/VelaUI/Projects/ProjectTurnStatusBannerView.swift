@@ -244,8 +244,7 @@ struct ProjectTurnStatusBannerView: View {
                                 .foregroundStyle(colors.ink)
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 5)
-                                .background(colors.surface, in: Capsule())
-                                .overlay(Capsule().stroke(colors.hairlineStrong, lineWidth: 0.75))
+                                .velaCapsulePill(fill: colors.surface, border: colors.hairlineStrong)
                         }
                         .buttonStyle(.plain)
                         .accessibilityIdentifier("projectTurnRetryButton")
@@ -267,11 +266,7 @@ struct ProjectTurnStatusBannerView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(colors.blockedSoft, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(colors.blockedRing, lineWidth: 0.75)
-        )
+        .velaMonoCard(colors: colors, cornerRadius: 12, fill: colors.blockedSoft, border: colors.blockedRing)
         .accessibilityIdentifier("projectTurnStatus_error")
     }
 

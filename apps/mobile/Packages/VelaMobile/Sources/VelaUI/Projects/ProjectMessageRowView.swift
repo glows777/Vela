@@ -129,11 +129,7 @@ public struct ProjectMessageRowView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
-                        .background(colors.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .stroke(colors.hairlineStrong, lineWidth: 0.75)
-                        )
+                        .velaMonoCard(colors: colors, cornerRadius: 18, border: colors.hairlineStrong)
                 }
             }
 
@@ -241,11 +237,7 @@ public struct ProjectMessageRowView: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(colors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(colors.hairline, lineWidth: 0.5)
-                )
+                .velaMonoCard(colors: colors, cornerRadius: 10, fill: colors.surfaceSubtle, lineWidth: 0.5)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -307,8 +299,7 @@ public struct ProjectMessageRowView: View {
                         .foregroundStyle(colors.inkTertiary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1.5)
-                        .background(colors.surfaceSubtle, in: Capsule())
-                        .overlay(Capsule().stroke(colors.hairline, lineWidth: 0.5))
+                        .velaCapsulePill(fill: colors.surfaceSubtle, border: colors.hairline, lineWidth: 0.5)
                 }
 
                 Spacer(minLength: 4)
@@ -393,118 +384,65 @@ public struct ProjectMessageRowView: View {
 
     @ViewBuilder
     private func messageContentBody(colors: VelaMonoColors) -> some View {
-        if let rawSegments = ProjectsMessagesHelpers.hostRenderSegments(for: message) {
-            let coalesced = ProjectsMessagesHelpers.coalesceInlineThreadPillSegmentsWithTokens(rawSegments) { threadId, explicitLabel, fallbackStatus in
+        let resolved: (segments: [CanonicalTurnRenderSegment], isHostProjected: Bool, spacing: CGFloat)? = {
+            if let rawSegments = ProjectsMessagesHelpers.hostRenderSegments(for: message) {
+                return (rawSegments, true, 10)
+            }
+            guard !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                return nil
+            }
+            let synthSegments: [CanonicalTurnRenderSegment] = ProjectsMessagesHelpers
+                .parseThreadPillBlocks(message.content)
+                .enumerated()
+                .map { idx, block in
+                    switch block {
+                    case .markdown(let chunk):
+                        .prose(id: "pmsg_\(message.id)_\(idx)", markdown: chunk, hasMath: nil)
+                    case .threadPill(let threadId, let explicitLabel):
+                        .projectInline(
+                            id: "pmsg_\(message.id)_pill_\(idx)",
+                            inline: .threadPill(threadId: threadId, label: explicitLabel, status: nil, raw: "")
+                        )
+                    }
+                }
+            return (synthSegments, false, 8)
+        }()
+
+        if let resolved {
+            let coalesced = ProjectsMessagesHelpers.coalesceInlineThreadPillSegmentsWithTokens(
+                resolved.segments
+            ) { threadId, explicitLabel, fallbackStatus in
                 let label = resolvedThreadPillLabel(threadId: threadId, explicitLabel: explicitLabel)
                 let mark = resolvedThreadPillMark(threadId: threadId, fallbackStatus: fallbackStatus)
                 return (label: label, glyph: inlinePillGlyph(for: mark))
             }
-            VStack(alignment: .leading, spacing: 10) {
-                ForEach(coalesced.segments) { segment in
-                    switch segment {
-                    case .prose(let segId, let text, let hasMath):
-                        VelaMarkdownView(
-                            markdown: text,
-                            textSize: textSize,
-                            baseId: segId,
-                            isHostProjectedProse: true,
-                            hostHasMath: hasMath,
-                            terminalAddress: terminalAddress,
-                            session: session,
-                            allowedThreadPillTokens: coalesced.allowedThreadPillTokens.isEmpty
-                                ? nil
-                                : coalesced.allowedThreadPillTokens,
-                            onOpenProjectThread: onOpenThread
-                        )
-                    case .code(_, let lang, let code, let isClosed):
-                        VelaCodeSegmentView(
-                            lang: lang,
-                            code: code,
-                            isClosed: isClosed,
-                            textSize: textSize
-                        )
-                    case .artifactCard(_, let card):
-                        ArtifactCardView(
-                            card: card,
-                            terminalAddress: terminalAddress,
-                            workspaceRoot: workspaceRoot,
-                            session: session
-                        )
-                    case .projectInline(_, let inline):
-                        if case .threadPill(let threadId, let explicitLabel, let status, _) = inline {
+            VStack(alignment: .leading, spacing: resolved.spacing) {
+                CanonicalRenderSegmentsView(
+                    segments: coalesced.segments,
+                    textSize: textSize,
+                    isHostProjectedProse: resolved.isHostProjected,
+                    terminalAddress: terminalAddress,
+                    workspaceRoot: workspaceRoot,
+                    session: session,
+                    intelligentUiContext: .projectMessage(messageId: message.id),
+                    renderSteps: false,
+                    allowedThreadPillTokens: coalesced.allowedThreadPillTokens.isEmpty
+                        ? nil
+                        : coalesced.allowedThreadPillTokens,
+                    onSendToAgent: onSendToAgent,
+                    onSelectProjectThread: onOpenThread,
+                    projectInlineHandlers: projectInlineHandlers,
+                    customThreadPill: { threadId, explicitLabel, status in
+                        AnyView(
                             threadPillButton(
                                 threadId: threadId,
                                 explicitLabel: explicitLabel,
                                 fallbackStatus: status,
                                 colors: colors
                             )
-                        } else {
-                            ProjectInlineSegmentView(
-                                inline: inline,
-                                onSelectThread: onOpenThread,
-                                handlers: projectInlineHandlers
-                            )
-                        }
-                    case .intelligentUi(let id, let source, let isClosed, let mode):
-                        IntelligentUIBlockView(
-                            blockId: ProjectsMessagesHelpers.scopedIntelligentUiBlockId(
-                                segmentId: id,
-                                messageId: message.id
-                            ),
-                            source: source,
-                            isClosed: isClosed,
-                            isLiveStreaming: false,
-                            mode: mode,
-                            ptySoftWrap: false,
-                            handoffRole: .none,
-                            session: session,
-                            textSize: textSize,
-                            onSendToAgent: onSendToAgent
                         )
-                    case .steps, .image:
-                        EmptyView()
                     }
-                }
-            }
-        } else if !message.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let blocks = ProjectsMessagesHelpers.parseThreadPillBlocks(message.content)
-            let synthSegments: [CanonicalTurnRenderSegment] = blocks.enumerated().map { idx, block in
-                switch block {
-                case .markdown(let chunk):
-                    .prose(id: "pmsg_\(message.id)_\(idx)", markdown: chunk, hasMath: nil)
-                case .threadPill(let threadId, let explicitLabel):
-                    .projectInline(
-                        id: "pmsg_\(message.id)_pill_\(idx)",
-                        inline: .threadPill(threadId: threadId, label: explicitLabel, status: nil, raw: "")
-                    )
-                }
-            }
-            let coalesced = ProjectsMessagesHelpers.coalesceInlineThreadPillSegmentsWithTokens(synthSegments) { threadId, explicitLabel, fallbackStatus in
-                let label = resolvedThreadPillLabel(threadId: threadId, explicitLabel: explicitLabel)
-                let mark = resolvedThreadPillMark(threadId: threadId, fallbackStatus: fallbackStatus)
-                return (label: label, glyph: inlinePillGlyph(for: mark))
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                ForEach(coalesced.segments) { seg in
-                    switch seg {
-                    case .prose(let segId, let chunk, _):
-                        VelaMarkdownView(
-                            markdown: chunk,
-                            textSize: textSize,
-                            baseId: segId,
-                            terminalAddress: terminalAddress,
-                            session: session,
-                            allowedThreadPillTokens: coalesced.allowedThreadPillTokens.isEmpty
-                                ? nil
-                                : coalesced.allowedThreadPillTokens,
-                            onOpenProjectThread: onOpenThread
-                        )
-                    case .projectInline(_, .threadPill(let threadId, let explicitLabel, _, _)):
-                        threadPillButton(threadId: threadId, explicitLabel: explicitLabel, colors: colors)
-                    default:
-                        EmptyView()
-                    }
-                }
+                )
             }
         }
     }

@@ -93,31 +93,39 @@ public final class NotificationSettingsController {
         )
     }
 
-    public func saveBridgeSettings(
+    private func runBridgeSave(
         session: BridgeSessionModel,
-        onSummaryChanged: (BridgeNotificationSettings) -> Void = { _ in }
+        onSummaryChanged: (BridgeNotificationSettings) -> Void,
+        setBusy: (Bool) -> Void,
+        afterSave: (GenerationGuard.Token) async throws -> Void
     ) async {
-        guard canWriteBridgeSettings(isConnected: session.connectionStatus.isConnected), !isSavingBridge else { return }
         let token = loadGuard.current
-        isSavingBridge = true
+        setBusy(true)
         bridgeStatusBanner = nil
-        defer {
-            if loadGuard.isCurrent(token) {
-                isSavingBridge = false
-            }
-        }
+        defer { if loadGuard.isCurrent(token) { setBusy(false) } }
         do {
             let saved = try await session.saveNotificationSettings(buildPatch())
             guard loadGuard.isCurrent(token) else { return }
             applyBridgeSettings(saved)
             onSummaryChanged(saved)
-            bridgeStatusBanner = (VelaL10n.tr("Notification settings saved."), false)
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            try await afterSave(token)
         } catch is CancellationError {
             return
         } catch {
             guard loadGuard.isCurrent(token) else { return }
             bridgeStatusBanner = (error.localizedDescription, true)
+            UINotificationFeedbackGenerator().notificationOccurred(.error)
+        }
+    }
+
+    public func saveBridgeSettings(
+        session: BridgeSessionModel,
+        onSummaryChanged: (BridgeNotificationSettings) -> Void = { _ in }
+    ) async {
+        guard canWriteBridgeSettings(isConnected: session.connectionStatus.isConnected), !isSavingBridge else { return }
+        await runBridgeSave(session: session, onSummaryChanged: onSummaryChanged, setBusy: { isSavingBridge = $0 }) { _ in
+            bridgeStatusBanner = (VelaL10n.tr("Notification settings saved."), false)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
         }
     }
 
@@ -126,19 +134,7 @@ public final class NotificationSettingsController {
         onSummaryChanged: (BridgeNotificationSettings) -> Void = { _ in }
     ) async {
         guard canWriteBridgeSettings(isConnected: session.connectionStatus.isConnected), !isTestingBridge else { return }
-        let token = loadGuard.current
-        isTestingBridge = true
-        bridgeStatusBanner = nil
-        defer {
-            if loadGuard.isCurrent(token) {
-                isTestingBridge = false
-            }
-        }
-        do {
-            let saved = try await session.saveNotificationSettings(buildPatch())
-            guard loadGuard.isCurrent(token) else { return }
-            applyBridgeSettings(saved)
-            onSummaryChanged(saved)
+        await runBridgeSave(session: session, onSummaryChanged: onSummaryChanged, setBusy: { isTestingBridge = $0 }) { token in
             let result = try await session.testNotification(channel: .all)
             guard loadGuard.isCurrent(token) else { return }
             if result.ok {
@@ -152,12 +148,6 @@ public final class NotificationSettingsController {
                 bridgeStatusBanner = (detail.isEmpty ? VelaL10n.tr("No notification channel enabled.") : detail, true)
                 UINotificationFeedbackGenerator().notificationOccurred(.error)
             }
-        } catch is CancellationError {
-            return
-        } catch {
-            guard loadGuard.isCurrent(token) else { return }
-            bridgeStatusBanner = (error.localizedDescription, true)
-            UINotificationFeedbackGenerator().notificationOccurred(.error)
         }
     }
 
@@ -371,72 +361,42 @@ struct SettingsNotificationsView: View {
                 Text(VelaL10n.r("Herdr Agent Defaults"))
             }
 
-            Section(VelaL10n.r("Muted Agents (\(herdrSettings.mutedTerminals.count))")) {
-                if herdrSettings.mutedTerminals.isEmpty {
-                    Text(VelaL10n.r("No muted agents."))
-                        .font(.footnote)
-                        .foregroundStyle(colors.inkSecondary)
-                } else {
-                    ForEach(herdrSettings.mutedTerminals, id: \.self) { address in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(terminalLabel(for: address))
-                                    .font(.subheadline.weight(.medium))
-                                Text(address)
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(colors.inkTertiary)
-                            }
-                            Spacer()
-                            Button(VelaL10n.r("Unmute")) {
-                                let previous = herdrSettings
-                                let updated = herdrSettings.mutedTerminals.filter { $0 != address }
-                                herdrSettings.mutedTerminals = updated
-                                Task {
-                                    await updateHerdrSettings(
-                                        HerdrSettingsPatch(mutedTerminals: updated),
-                                        rollbackTo: previous
-                                    )
-                                }
-                            }
-                            .font(.caption.weight(.semibold))
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .accessibilityIdentifier("unmuteTerminal_\(address)")
-                        }
+            mutedListSection(
+                header: VelaL10n.r("Muted Agents (\(herdrSettings.mutedTerminals.count))"),
+                emptyText: VelaL10n.r("No muted agents."),
+                items: herdrSettings.mutedTerminals,
+                accessibilityPrefix: "unmuteTerminal_",
+                label: { address in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(terminalLabel(for: address)).font(.subheadline.weight(.medium))
+                        Text(address).font(.caption2.monospaced()).foregroundStyle(colors.inkTertiary)
                     }
-                }
-            }
+                },
+                onUnmute: { address in
+                    let previous = herdrSettings
+                    let updated = herdrSettings.mutedTerminals.filter { $0 != address }
+                    herdrSettings.mutedTerminals = updated
+                    Task { await updateHerdrSettings(HerdrSettingsPatch(mutedTerminals: updated), rollbackTo: previous) }
+                },
+                colors: colors
+            )
 
-            Section(VelaL10n.r("Muted Spaces (\(herdrSettings.mutedSpaces.count))")) {
-                if herdrSettings.mutedSpaces.isEmpty {
-                    Text(VelaL10n.r("No muted spaces."))
-                        .font(.footnote)
-                        .foregroundStyle(colors.inkSecondary)
-                } else {
-                    ForEach(herdrSettings.mutedSpaces, id: \.self) { spaceKey in
-                        HStack {
-                            Text(spaceLabel(for: spaceKey))
-                                .font(.subheadline.weight(.medium))
-                            Spacer()
-                            Button(VelaL10n.r("Unmute")) {
-                                let previous = herdrSettings
-                                let updated = herdrSettings.mutedSpaces.filter { $0 != spaceKey }
-                                herdrSettings.mutedSpaces = updated
-                                Task {
-                                    await updateHerdrSettings(
-                                        HerdrSettingsPatch(mutedSpaces: updated),
-                                        rollbackTo: previous
-                                    )
-                                }
-                            }
-                            .font(.caption.weight(.semibold))
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .accessibilityIdentifier("unmuteSpace_\(spaceKey)")
-                        }
-                    }
-                }
-            }
+            mutedListSection(
+                header: VelaL10n.r("Muted Spaces (\(herdrSettings.mutedSpaces.count))"),
+                emptyText: VelaL10n.r("No muted spaces."),
+                items: herdrSettings.mutedSpaces,
+                accessibilityPrefix: "unmuteSpace_",
+                label: { spaceKey in
+                    Text(spaceLabel(for: spaceKey)).font(.subheadline.weight(.medium))
+                },
+                onUnmute: { spaceKey in
+                    let previous = herdrSettings
+                    let updated = herdrSettings.mutedSpaces.filter { $0 != spaceKey }
+                    herdrSettings.mutedSpaces = updated
+                    Task { await updateHerdrSettings(HerdrSettingsPatch(mutedSpaces: updated), rollbackTo: previous) }
+                },
+                colors: colors
+            )
         }
         .navigationTitle(VelaL10n.r("Notifications & Herdr"))
         .navigationBarTitleDisplayMode(.inline)
@@ -447,6 +407,34 @@ struct SettingsNotificationsView: View {
                 await controller.loadBridgeSettings(session: session, onSummaryChanged: onSummaryChanged)
             }
             await loadHerdrSettings()
+        }
+    }
+
+    private func mutedListSection<RowLabel: View>(
+        header: LocalizedStringResource,
+        emptyText: LocalizedStringResource,
+        items: [String],
+        accessibilityPrefix: String,
+        @ViewBuilder label: @escaping (String) -> RowLabel,
+        onUnmute: @escaping (String) -> Void,
+        colors: VelaMonoColors
+    ) -> some View {
+        Section(header) {
+            if items.isEmpty {
+                Text(emptyText).font(.footnote).foregroundStyle(colors.inkSecondary)
+            } else {
+                ForEach(items, id: \.self) { item in
+                    HStack {
+                        label(item)
+                        Spacer()
+                        Button(VelaL10n.r("Unmute")) { onUnmute(item) }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .accessibilityIdentifier("\(accessibilityPrefix)\(item)")
+                    }
+                }
+            }
         }
     }
 

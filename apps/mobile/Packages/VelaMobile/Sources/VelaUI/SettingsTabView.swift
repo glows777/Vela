@@ -19,7 +19,6 @@ public struct SettingsTabView: View {
     @State private var notificationSummary: BridgeNotificationSettings?
     @State private var machineError: String?
     @State private var connectingMachine: String?
-    @State private var copiedHintId: String?
     @State private var showAddMachine = false
     @State private var renameMachineTarget: HerdrMachine?
     @State private var confirmRemoveMachine: HerdrMachine?
@@ -205,7 +204,7 @@ public struct SettingsTabView: View {
         Section(VelaL10n.r("Host Bridge (Tailscale)")) {
             if let creds = session.credentials {
                 HStack(spacing: 12) {
-                    VelaStatusDot(state: signalState(for: session.connectionStatus))
+                    VelaStatusDot(state: session.connectionStatus.signalState)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(creds.name)
                             .font(.body.weight(.semibold))
@@ -216,7 +215,7 @@ public struct SettingsTabView: View {
                             .truncationMode(.middle)
                     }
                     Spacer()
-                    Text(connectionBadgeLabel)
+                    Text(session.connectionStatus.shortBadgeLabel)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(session.connectionStatus.isConnected ? colors.live : colors.inkSecondary)
                 }
@@ -332,21 +331,11 @@ public struct SettingsTabView: View {
             }
 
             if needsLogin {
-                diagnosticCopyChip(
-                    id: "login:\(machine.name)",
-                    label: VelaL10n.tr("Login required:"),
-                    command: cmds.loginCmd,
-                    colors: colors
-                )
+                diagnosticCopyChip(label: VelaL10n.tr("Login required:"), command: cmds.loginCmd, colors: colors)
             }
 
             if needsLinger {
-                diagnosticCopyChip(
-                    id: "linger:\(machine.name)",
-                    label: VelaL10n.tr("Keep running after logout:"),
-                    command: cmds.lingerCmd,
-                    colors: colors
-                )
+                diagnosticCopyChip(label: VelaL10n.tr("Keep running after logout:"), command: cmds.lingerCmd, colors: colors)
             }
 
             HStack(spacing: 8) {
@@ -387,36 +376,17 @@ public struct SettingsTabView: View {
         .padding(.vertical, 4)
     }
 
-    private func diagnosticCopyChip(
-        id: String,
-        label: String,
-        command: String,
-        colors: VelaMonoColors
-    ) -> some View {
-        Button {
-            UIPasteboard.general.string = command
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            copiedHintId = id
-            Task {
-                try? await Task.sleep(for: .seconds(1.5))
-                if copiedHintId == id { copiedHintId = nil }
-            }
-        } label: {
+    private func diagnosticCopyChip(label: String, command: String, colors: VelaMonoColors) -> some View {
+        VelaCopyFeedbackButton(text: command, resetDelayMs: 1_500) { copied in
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(label)
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(colors.inkSecondary)
-                    Text(command)
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(colors.ink)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    Text(label).font(.caption2.weight(.semibold)).foregroundStyle(colors.inkSecondary)
+                    Text(command).font(.caption2.monospaced()).foregroundStyle(colors.ink).lineLimit(1).truncationMode(.middle)
                 }
                 Spacer()
-                Image(systemName: copiedHintId == id ? "checkmark" : "doc.on.doc")
+                Image(systemName: copied ? "checkmark" : "doc.on.doc")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(copiedHintId == id ? colors.live : colors.inkSecondary)
+                    .foregroundStyle(copied ? colors.live : colors.inkSecondary)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
@@ -468,42 +438,21 @@ public struct SettingsTabView: View {
 
     private func reconnectMachine(_ name: String) async {
         connectingMachine = name
-        machineError = nil
         defer { connectingMachine = nil }
-        do {
-            try await session.machineConnect(name)
-            UINotificationFeedbackGenerator().notificationOccurred(.success)
-        } catch {
-            machineError = error.localizedDescription
-        }
+        await runMachineMutation { try await session.machineConnect(name) }
     }
 
     private func removeMachine(_ name: String) async {
+        await runMachineMutation { try await session.machineRm(name) }
+    }
+
+    private func runMachineMutation(_ operation: () async throws -> Void) async {
         machineError = nil
         do {
-            try await session.machineRm(name)
+            try await operation()
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch {
             machineError = error.localizedDescription
-        }
-    }
-
-    private func signalState(for status: BridgeConnectionStatus) -> VelaSignalState {
-        switch status {
-        case .connected: .live
-        case .connecting, .reconnecting: .running
-        case .failed: .blocked
-        case .disconnected: .idle
-        }
-    }
-
-    private var connectionBadgeLabel: String {
-        switch session.connectionStatus {
-        case .connected: VelaL10n.tr("Live")
-        case .connecting: VelaL10n.tr("Connecting")
-        case .reconnecting(let attempt, _, _): VelaL10n.tr("Retry #\(attempt)")
-        case .failed: VelaL10n.tr("Error")
-        case .disconnected: VelaL10n.tr("Offline")
         }
     }
 

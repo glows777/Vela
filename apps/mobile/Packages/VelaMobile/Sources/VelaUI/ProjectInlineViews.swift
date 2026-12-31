@@ -48,6 +48,83 @@ public struct ProjectInlineActionHandlers {
         self.onResolveP2P = onResolveP2P
         self.onInlineCardIdsChange = onInlineCardIdsChange
     }
+
+    /// Standard live Projects v3 action handlers shared by `ProjectMainView` and `ProjectOverviewSheet`.
+    @MainActor
+    public static func live(
+        session: BridgeSessionModel,
+        projectSlug: String,
+        onSelectThread: @escaping (String) -> Void,
+        onInlineCardIdsChange: ((ProjectInlineCardIds) -> Void)? = nil
+    ) -> ProjectInlineActionHandlers {
+        let projectsModel = session.projects
+        return ProjectInlineActionHandlers(
+            liveThreadStatus: { threadId in
+                guard let thread = projectsModel.threads(for: projectSlug).first(where: { $0.id == threadId }) else {
+                    return nil
+                }
+                return ProjectsHelpers.effectiveThreadStatus(for: thread, snapshot: session.snapshot)
+            },
+            liveThreadStatusMark: { threadId in
+                guard let thread = projectsModel.threads(for: projectSlug).first(where: { $0.id == threadId }) else {
+                    return nil
+                }
+                return ProjectsHelpers.threadStatusMark(for: thread, snapshot: session.snapshot)
+            },
+            liveProposal: { projectsModel.liveProposal(for: $0) },
+            liveP2PApproval: { projectsModel.liveP2PApproval(for: $0) },
+            isProposalBusy: { projectsModel.isProposalBusy(proposalId: $0, itemId: $1) },
+            isP2PBusy: { projectsModel.busyP2PApprovalIds.contains($0) },
+            onSelectThread: onSelectThread,
+            onStartProposedItem: { proposalId, itemId in
+                Task { await projectsModel.startProposedItem(slug: projectSlug, proposalId: proposalId, itemId: itemId) }
+            },
+            onDismissProposedItem: { proposalId, itemId in
+                Task { await projectsModel.dismissProposedItem(slug: projectSlug, proposalId: proposalId, itemId: itemId) }
+            },
+            onStartAllProposed: { proposalId in
+                Task { await projectsModel.startAllProposed(slug: projectSlug, proposalId: proposalId) }
+            },
+            onResolveP2P: { requestId, decision in
+                Task { await projectsModel.resolveP2PApproval(approvalId: requestId, decision: decision) }
+            },
+            onInlineCardIdsChange: onInlineCardIdsChange
+        )
+    }
+}
+
+/// Shared connected-repositories list card used by `ProjectMainView` and `ProjectMessageStreamView`.
+struct ProjectReposListView: View {
+    let repos: [ProjectRepo]
+    var rowVerticalPadding: CGFloat = 8
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        let colors = VelaMonoColors.palette(for: colorScheme)
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(repos) { repo in
+                HStack(spacing: 8) {
+                    Image(systemName: "folder")
+                        .font(.caption)
+                        .foregroundStyle(colors.inkSecondary)
+                    Text(verbatim: repo.path)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(colors.ink)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer()
+                    Text(verbatim: repo.machine.map { "ssh · \($0)" } ?? VelaL10n.tr("local", locale: locale))
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(colors.inkTertiary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, rowVerticalPadding)
+                .velaMonoCard(colors: colors, cornerRadius: 12)
+            }
+        }
+    }
 }
 
 /// Renders host-projected `CanonicalProjectInline` segments (`thread_pill`, `propose_threads_card`,
@@ -321,8 +398,7 @@ public struct ProjectP2PApprovalCardView: View {
                             .font(.caption.weight(.semibold))
                             .foregroundStyle(colors.ink)
                             .frame(maxWidth: .infinity, minHeight: 34)
-                            .background(colors.surfaceSubtle, in: Capsule())
-                            .overlay(Capsule().stroke(colors.hairlineStrong, lineWidth: 0.75))
+                            .velaCapsulePill(fill: colors.surfaceSubtle, border: colors.hairlineStrong)
                     }
                     .buttonStyle(.plain)
                     .disabled(isBusy)
@@ -351,8 +427,7 @@ public struct ProjectP2PApprovalCardView: View {
                             .foregroundStyle(colors.blocked)
                             .padding(.horizontal, 12)
                             .frame(minHeight: 34)
-                            .background(colors.blockedSoft, in: Capsule())
-                            .overlay(Capsule().stroke(colors.blockedRing, lineWidth: 0.75))
+                            .velaCapsulePill(fill: colors.blockedSoft, border: colors.blockedRing)
                     }
                     .buttonStyle(.plain)
                     .disabled(isBusy)
@@ -362,10 +437,11 @@ public struct ProjectP2PApprovalCardView: View {
         }
         .padding(13)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(colors.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .stroke(isPending ? colors.blockedRing : colors.hairline, lineWidth: isPending ? 1 : 0.75)
+        .velaMonoCard(
+            colors: colors,
+            cornerRadius: 16,
+            border: isPending ? colors.blockedRing : colors.hairline,
+            lineWidth: isPending ? 1 : 0.75
         )
         .accessibilityIdentifier("projectP2PCard_\(requestId)")
     }
@@ -377,6 +453,48 @@ public struct ProjectP2PApprovalCardView: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 2.5)
             .background(fill, in: Capsule())
+    }
+}
+
+/// Shared Project starter header (name + optional goal + connected repositories) used in
+/// `ProjectMainView` and `ProjectMessageStreamView`.
+struct ProjectStarterHeaderView: View {
+    let project: ProjectRecord?
+    let fallbackSlug: String
+    var showReposSectionTitle: Bool = false
+    var rowVerticalPadding: CGFloat = 8
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
+
+    var body: some View {
+        let colors = VelaMonoColors.palette(for: colorScheme)
+        VStack(alignment: .leading, spacing: showReposSectionTitle ? 16 : 10) {
+            VStack(alignment: .leading, spacing: showReposSectionTitle ? 6 : 10) {
+                Text(verbatim: project?.name ?? fallbackSlug)
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(colors.ink)
+                if let goal = project?.goal, !goal.isEmpty {
+                    Text(verbatim: goal)
+                        .font(.subheadline)
+                        .foregroundStyle(colors.inkSecondary)
+                }
+            }
+            if let repos = project?.repos, !repos.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    if showReposSectionTitle {
+                        VelaSectionHeader(
+                            title: VelaL10n.tr("Connected Repositories", locale: locale),
+                            tracking: 0.6,
+                            horizontalPadding: 0
+                        )
+                    }
+                    ProjectReposListView(repos: repos, rowVerticalPadding: rowVerticalPadding)
+                }
+                .padding(.top, showReposSectionTitle ? 0 : 4)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 #endif
