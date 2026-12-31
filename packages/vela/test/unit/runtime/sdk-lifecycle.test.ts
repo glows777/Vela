@@ -89,7 +89,6 @@ test('createRuntime() ephemeral mode runs prompts, streams events/deltas, manage
     expect(deltas.length).toBeGreaterThan(0)
     const listed = await runtime.events.list({ sessionId: chat.id })
     expect(listed.length).toBeGreaterThan(0)
-    expect((await runtime.sessions.getLiveState(chat.id)).liveTurn).toBeNull()
     expect(await runtime.recover()).toEqual({
       interruptedJobs: [],
       recoveredRuns: [],
@@ -104,7 +103,7 @@ test('createRuntime() ephemeral mode runs prompts, streams events/deltas, manage
   }
 })
 
-test('createRuntime() persistent <agentDir>/vela.db covers projects, sessions, pagination, approvals, steer/stop, timers, subscriptions, bindings, channels', async () => {
+test('createRuntime() persistent <agentDir>/vela.db covers projects, sessions, pagination, approvals, steer/stop, timers, bindings, channels', async () => {
   const root = tempRoot('vela-s3c2-runtime-')
   const agentDir = join(root, 'agent')
   const projectDir = join(root, 'workspace')
@@ -256,17 +255,6 @@ test('createRuntime() persistent <agentDir>/vela.db covers projects, sessions, p
       (await runtime.timers.update(routine.id, { enabled: false }))?.enabled,
     ).toBe(false)
     expect(await runtime.timers.delete(followup.id)).toBe(true)
-
-    const sub = await runtime.subscriptions.create({
-      source: 'github',
-      eventKey: 'pr:opened',
-      projectId: proj.id,
-      sessionId: sess.id,
-    })
-    expect(
-      await runtime.subscriptions.list({ sessionId: sess.id }),
-    ).toHaveLength(1)
-    expect(await runtime.subscriptions.remove(sub.id)).toBe(true)
 
     const binding = await runtime.bindings.upsert({
       channel: 'mockchan',

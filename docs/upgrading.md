@@ -1,5 +1,14 @@
 # Upgrading Vela
 
+## Retired Core worktrees, webhooks, subscriptions, and legacy host glue
+
+Legacy Core managed worktrees, GitHub/generic HTTP webhook receivers & event subscriptions, and unused Core Desktop glue were retired from `@glows777/vela` (`v0.15.0` Wave 2 · Slice 2.1):
+
+- Remove any retired top-level keys from `~/.vela/config.json` and project `.vela/config.json`: `baseRef`, `worktreeBasePath`, `sharedDirectories`, `worktreeSetup`, `worktreeSetupApprovals`, `webhooks`, and `eventDefaultTarget`.
+- CLI `vela setup github` is removed. For isolated Git worktrees across local and remote SSH coding agents, use Vela Desktop's Herdr worktrees (`docs/desktop.md`).
+- Existing `~/.vela/vela.db` databases remain at `SCHEMA_VERSION = 4` in this slice and open without migration while Core stops reading/writing the retired `worktrees`, `subscriptions`, and FTS5 tables (`vela_search_visible` remains active for CLI `/fork` `branchInfo()` and `sessions.activity()`).
+- SDK consumers should remove usage of `runtime.worktrees.*`, `runtime.subscriptions.*`, `RuntimeWebhookReceiver`, `runtime.ingestWebhookEvent()`, `runtime.getWebhookConfig()`, `runtime.channels.submit()`, `runtime.sessions.{diff,forkPreview,getLiveState,subscribeLiveState,searchMessages,setDriver,setMode}`, and `thread_updated` events. CLI `/fork`, `/tree`, `vela --fork <id>`, and Lark scheduled routine `announce()` deliveries remain intact.
+
 ## Retired headless external drivers
 
 Legacy headless external drivers (`claude-code`, `codex`, and `pi`) were retired from `@glows777/vela`:
@@ -72,7 +81,7 @@ New daemons default to `vela-ipc.sock` (a private hashed socket on long paths or
 
 ## Workspace history
 
-Protocol v11 introduced `sessions.activity`, and protocol v12 added run-targeted external steering and live reasoning activity. Protocol v13 added backward message pagination (`before` / `prevCursor` on `sessions.messages`) and server-side `types` filtering and `order` selection on `events.list`. Upgrade clients and the daemon together for protocol v14, which adds `sessions.getLiveState` and `sessions.subscribeLiveState` for the live turn with revision-ordered `LiveTurnPatchEvent` (`live_turn_patch`) updates. The SQLite schema remains at version 4. Reading history leaves existing conversation names untouched.
+Protocol v11 introduced `sessions.activity`, and protocol v12 added run-targeted external steering and live reasoning activity. Protocol v13 added backward message pagination (`before` / `prevCursor` on `sessions.messages`) and server-side `types` filtering and `order` selection on `events.list`. Protocol v14 remains current while retiring `sessions.getLiveState` and `sessions.subscribeLiveState` alongside legacy Desktop Core glue. The SQLite schema remains at version 4. Reading history leaves existing conversation names untouched.
 
 ## Schema 4 message search
 

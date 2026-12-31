@@ -5,7 +5,7 @@ Standalone Desktop, CLI and SDK chats start with `read`, `bash`, `edit` and `wri
 | Built-in | Adds |
 |---|---|
 | `search` | `ls`, `grep`, `find` |
-| `automation` | `timers`, `subscriptions` |
+| `automation` | `timers` |
 | `collaboration` | `send_file`, `wait_for_input` outside Project Hubs, `skip_reply` for channel sessions and Hubs, `session_list`, `session_read` and `session_message` for Projects, `session_start` and `session_forward` for Hubs |
 | `background` | Long-running commands whose result arrives on its own: `bash` with `run_in_background`, plus `background_output` and `background_stop` |
 | `memory` | Cross-session memory: the `memory` tool, a memory index sent as a message, `/memory` and `/dream` |
@@ -28,7 +28,7 @@ To turn one off, add `-builtin:<name>` to `extensions` in `config.json` (or `cre
 
 ## Configuration
 
-In `vela daemon` and the CLI, each built-in reads its top-level section (`web`, `memory`, `lark`, `mcpServers`, `webhooks`) from [settings](settings.md) (`config.json`). String values support `$VAR` and `${VAR}`. When a key is not set in settings, the CLI falls back to an environment variable such as `TAVILY_API_KEY`; [CLI](cli.md#environment-variables) lists each variable and the key it fills. An empty string counts as unset. `memory` supports `dream` (`true` by default).
+In `vela daemon` and the CLI, each built-in reads its top-level section (`web`, `memory`, `lark`, `mcpServers`) from [settings](settings.md) (`config.json`). String values support `$VAR` and `${VAR}`. When a key is not set in settings, the CLI falls back to an environment variable such as `TAVILY_API_KEY`; [CLI](cli.md#environment-variables) lists each variable and the key it fills. An empty string counts as unset. `memory` supports `dream` (`true` by default).
 
 ```json
 {

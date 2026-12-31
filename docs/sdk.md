@@ -37,7 +37,7 @@ try {
 }
 ```
 
-`createRuntime()` assembles a single SQLite-backed Runtime (`<agentDir>/vela.db`, or `:memory:` when `ephemeral: true`). One Runtime manages projects, concurrent sessions, extensions, models, timers, subscriptions, and channel adapters through the same asynchronous `VelaRuntime` contract that `connectRuntime()` exposes over `<agentDir>/vela-ipc.sock` (or Windows named pipe).
+`createRuntime()` assembles a single SQLite-backed Runtime (`<agentDir>/vela.db`, or `:memory:` when `ephemeral: true`). One Runtime manages projects, concurrent sessions, extensions, models, timers, and channel adapters through the same asynchronous `VelaRuntime` contract that `connectRuntime()` exposes over `<agentDir>/vela-ipc.sock` (or Windows named pipe).
 
 When `ephemeral` is `false` or omitted, `createRuntime()` loads `<agentDir>/config.json` and `<agentDir>/auth.json`, with `hostEnv` defaulting to `{}` (pass `hostEnv: process.env` explicitly if you want ambient API-key env vars or `VELA_DIR`). When `ephemeral: true`, it isolates completely from on-disk `config.json`, `auth.json`, and user MCP configuration unless explicitly passed.
 
@@ -49,7 +49,7 @@ Vela publishes a single npm package, `@glows777/vela`, with explicit export-map 
 
 | Entry | Public contract |
 |---|---|
-| `@glows777/vela` | Root Runtime & Daemon SDK (`createRuntime`, `connectRuntime`, `getDaemonStatus`, `startDaemon`, `stopDaemon`, `startDaemonServer`, `DaemonAlreadyRunningError`, `EnvironmentRegistry`, `RuntimeWebhookReceiver`, `createLarkChannelAdapter`, `LarkChannelAdapter`, `larkConfig`, `loadConfig`, `loadModels`, `fileCredentialStore`, `memoryCredentialStore`, `createLocalExecutionEnv`, `silentLogger`) and the `vela` CLI/TUI |
+| `@glows777/vela` | Root Runtime & Daemon SDK (`createRuntime`, `connectRuntime`, `getDaemonStatus`, `startDaemon`, `stopDaemon`, `startDaemonServer`, `DaemonAlreadyRunningError`, `EnvironmentRegistry`, `createLarkChannelAdapter`, `LarkChannelAdapter`, `larkConfig`, `loadConfig`, `loadModels`, `fileCredentialStore`, `memoryCredentialStore`, `createLocalExecutionEnv`, `silentLogger`) and the `vela` CLI/TUI |
 | `@glows777/vela/extension-api` | Extension authoring types (`ExtensionAPI`, `VelaExtension`, hook event/result types) and helpers (`createJsonSchema`, `defineJsonSchemaTool`, `ToolExecutionResult`, `SpilledToolOutput`, `configString`, `configStrings`, `customMessageIfChanged`, `customMessageMissing`, `lastCustomMessage`, `messageText`, `silentLogger`) |
 | `@glows777/vela/testing` | Offline faux model, test harness (`createTestVela`), and scenario recording/replay |
 
@@ -104,23 +104,22 @@ Key `VelaRuntime` namespaces and methods:
 |---|---|
 | Lifecycle | `agentDir`, `ready()`, `extensionErrors()`, `reloadConfig()`, `recover()`, `dispose()` |
 | Projects & Trust | `projects.{list,get,ensureHub,getByCwd,create,update,remove,getInstructions,saveInstructions,usage}`, `trust.{check,approve}`, `oauthRegistrations.{get,set,delete}` |
-| Git worktrees | `worktrees.{list,get,create,archive,restore,remove,status}` |
 | Owner configuration | `memory.{list,get,save,delete,lint}`, `environments.{list,save,delete,restart,catalog}` |
-| Sessions | `sessions.{list,listSummaries,activity,searchMessages,get,create,setArchived,rename,delete,reset,status,messages,configure,setDriver,setModel,setThinkingLevel,setMode,compact,tree,navigateTree,setLabel,fork,clone,inspect,execBash,abortBash,runCommand,clearQueue,export}` |
+| Sessions | `sessions.{list,listSummaries,activity,get,create,setArchived,rename,delete,reset,status,messages,configure,setModel,setThinkingLevel,compact,branchInfo,tree,navigateTree,setLabel,fork,clone,inspect,execBash,abortBash,runCommand,clearQueue,export}` |
 | Turns & Approvals | `prompt(sessionId, input)`, `steer(sessionId, text, images?, options?)`, `stop(sessionId, reason?, options?)`, `waitForIdle(sessionId?)`, `jobs.{list,stop,promoteForeground}`, `approvals.list(sessionId?)`, `approvals.resolve({ approvalId, decision, optionId?, reason?, decidedBy? })` |
-| Automation & Channels | `timers`, `subscriptions`, `bindings`, `channels.{list,setEnabled,chats,submit,subscribe}` |
+| Automation & Channels | `timers`, `bindings`, `channels.{list,setEnabled,chats,subscribe}` |
 | Settings, Blobs & Events | `settings.{get,saveModel,saveLark,discoverLarkGroup,confirmLarkGroup,cancelLarkSetup}`, `blobs.{get,list,read,storeInbound}`, `events.{list,bufferedDeltas,subscribe,subscribeDeltas}` |
 | Models & Auth | `models({ all?, channel?, env? })`, `loginProviders()`, `login(provider, method, interaction, options?)`, `logout(provider, { signal?, forget? })` |
 
-`LocalVelaRuntime` (returned by `createRuntime()`) additionally provides host-local methods not sent over daemon IPC: `registerChannel(adapter)`, `unregisterChannel(name)`, `registerDriver(driver)`, `ingestWebhookEvent(event, defaultTarget?)`, `getWebhookConfig()`, and `getLarkConfig()`.
+`LocalVelaRuntime` (returned by `createRuntime()`) additionally provides host-local methods not sent over daemon IPC: `registerChannel(adapter)`, `unregisterChannel(name)`, `registerDriver(driver)`, and `getLarkConfig()`.
 
 ### Custom drivers
 
 Built-in headless external drivers (`claude-code`, `codex`, and `pi`) were retired from `@glows777/vela` (use Vela Desktop / Herdr for interactive external CLIs). Existing `~/.vela/vela.db` rows for those drivers remain readable via `sessions.list()`, `sessions.get()`, `sessions.messages()`, and `sessions.branchInfo()`, while attempting to create sessions or run turns for an unregistered retired driver fails loudly with an actionable error.
 
-To host a custom execution engine in process, pass `AgentDriver` implementations to `createRuntime({ drivers })` or call `registerDriver(driver)`. Project defaults and new sessions accept any registered driver. Main sessions use project `defaultDriver`, `defaultModel` and `defaultThinkingLevel`; worker threads use `config.threadDriver`, `threadModel` and `threadThinkingLevel`, with legacy `topicModel` and `topicThinkingLevel` as fallbacks when the worker uses the Main engine. `sessions.setDriver(id, driver, { model?, thinkingLevel? })` changes a blank session before its first turn and clears prior engine-specific choices on a driver change. Drivers declaring `capabilities.executionEnv: 'self'` require a `local` execution environment and refuse Docker-bound projects or sessions.
+To host a custom execution engine in process, pass `AgentDriver` implementations to `createRuntime({ drivers })` or call `registerDriver(driver)`. Project defaults and new sessions accept any registered driver. Main sessions use project `defaultDriver`, `defaultModel` and `defaultThinkingLevel`; worker threads use `config.threadDriver`, `threadModel` and `threadThinkingLevel`, with legacy `topicModel` and `topicThinkingLevel` as fallbacks when the worker uses the Main engine. Drivers declaring `capabilities.executionEnv: 'self'` require a `local` execution environment and refuse Docker-bound projects or sessions.
 
-`sessions.messages({ sessionId, recent: true, limit: 32 })` returns the most recent persisted branch rows in chronological order, without contacting a channel or engine. On Lark, a host can pass `newTopic.engine` with `driver`, `model` and `thinkingLevel` to `channels.submit` when starting the destination topic.
+`sessions.messages({ sessionId, recent: true, limit: 32 })` returns the most recent persisted branch rows in chronological order, without contacting a channel or engine.
 
 ### Owner configuration and inspection
 
@@ -146,7 +145,7 @@ await runtime.memory.save({ ...note, name: 'Tagging policy' }, { projectId, targ
 
 - `getDaemonStatus(options?)`, `startDaemon(options?)`, `stopDaemon(options?)`: inspect, start, and stop the background daemon programmatically. With no reachable endpoint, `getDaemonStatus()` rejects if ownership records indicate a live process or cannot be verified. For an absent daemon it returns `running: false`. Use the original socket override for a custom endpoint.
 - `startDaemonServer(options?)` & `DaemonAlreadyRunningError`: host the single-writer daemon server directly inside a host process (used by CLI and Electron Desktop).
-- `EnvironmentRegistry` & `RuntimeWebhookReceiver`: manage Docker execution environments and authenticated GitHub/generic webhook ingestion.
+- `EnvironmentRegistry`: manage Docker execution environments.
 
 ### Multiple sessions & prompting
 
@@ -178,41 +177,19 @@ To answer in your own words, call `runtime.prompt(sessionId, { text })`. Ordinar
 
 Use `await runtime.projects.ensureHub(id)` when opening a project. It returns the project (or `undefined` for an unknown ID) and links a coordinator for an eligible legacy Local Project. Archived, channel-bound, implicit CLI and opted-out projects retain their current configuration. The `list`, `get` and `getByCwd` reads never create a hub.
 
-## Git worktrees
-
-A standalone Git workspace can opt into a checkout on first send with `runtime.prompt(id, { text, worktree: true })`. The checkout and prompt are attached to the same session. `worktrees.get(id).workspaceCwd` records its original workspace, including a pinned subdirectory, and survives checkout restoration. Older records can use `repoRoot` as a fallback. `worktrees.status(id)` reports `changedPaths`, `atRiskLocalFiles` and `mergeState` against the local base ref. Removal independently verifies whether the branch can be deleted.
-
-`runtime.sessions.diff(sessionId, { scope: 'working' })` lists net staged, unstaged and untracked changes in a local Git session or an active managed checkout. In a managed checkout, `scope: 'branch'` compares the merge base of its recorded base ref and `HEAD` against the current files. Both scopes use the checkout's execution environment and omit intact registered shared links. Pass a repository-relative `path` from `files` to receive its unified `patch`. Binary files have null line counts and an empty patch with `binary: true`. Text patches retain up to 64 KiB and 1,000 lines, with `truncated: true` when more content exists.
-
-`SessionRecord.worktreeId` identifies the checkout attached to a managed session. To create a checkout independently of a session, supply a `projectId` or an absolute `location` with `environment` and `cwd`. Read `notice` on the creation result for offline fallback or pending setup approval.
-
-```ts
-const tree = await runtime.worktrees.create({ projectId, branch: 'docs-update' })
-const { changedPaths } = await runtime.worktrees.status(tree.id)
-await runtime.worktrees.archive(tree.id)
-const restored = await runtime.worktrees.restore(tree.id)
-await runtime.worktrees.remove(restored.id)
-```
-
-`list({ projectId, includeArchived })` and `get(id)` read checkout metadata. `branch` is the managed branch. On active local checkouts `currentBranch` and `head` report the observed Git state. A detached HEAD has a null `currentBranch`. Unavailable metadata is null. Call `status(id)` to run Git status in the checkout's environment and get changed paths. Archive and removal also check private files.
-
-`archive` keeps an attached session and its history. After it returns, you can immediately call `create` with the same branch. Vela finishes pending cleanup for that branch before checking it out again. `restore` returns the new checkout ID and path and updates that session. `remove` retires the checkout, archives any attached session and resets its location to the main checkout. It returns `false` for an unknown or retired ID. `{ force: true }` discards uncommitted changes after writer and ownership checks. See [managed worktree settings](settings.md#managed-worktree-settings).
-
 ## Sessions
 
 Use `runtime.sessions.*` to create, inspect, list, rename, delete, reset, pause/resume (`waitForIdle`), configure (`model`, `thinkingLevel`, `tools`, `cwd`), and export sessions backed by `vela.db`.
 
-Resolve a thread with `await runtime.sessions.setArchived(id, true)` and reopen it with `false`. Resolving preserves history. For a managed checkout, an active writer must finish before archive. A fresh, accepted, non-passive wake also reopens the thread, including a forward from its coordinator. To archive a whole project, use `projects.update(projectId, { archived: true })`.
+Resolve a thread with `await runtime.sessions.setArchived(id, true)` and reopen it with `false`. Resolving preserves history. A fresh, accepted, non-passive wake also reopens the thread, including a forward from its coordinator. To archive a whole project, use `projects.update(projectId, { archived: true })`.
 
 Use `sessions.list({ projectId, includeArchived: true })` for all project threads. `sessions.listSummaries` accepts the same options and returns sessions with saved messages. Its optional `lastMessage` previews up to 160 characters of the latest visible user or assistant text on the active branch.
 
-Use `await runtime.sessions.searchMessages({ query: 'release notes' })` to search persisted visible conversation text. Optional fields are `projectId`, `includeArchived`, `limit` and `sessionIds`. Each result includes `sessionId`, nullable `projectId`, `sessionTitle`, `archived`, `messageId`, `seq`, `role`, a plain-text `snippet` and `createdAt`. Results default to 30 active-session matches, with a maximum of 100. Project scope, archive status, and an optional allowlist of session IDs apply before the limit. Results are ordered newest first with stable tie breaks. Whitespace-only queries return an empty array. Punctuation and wildcard characters are literal. One- and two-code-point queries use SQLite substring matching, including short CJK strings.
-
-Pass a hit to `runtime.sessions.messages({ sessionId: hit.sessionId, aroundMessageId: hit.messageId, limit: 51 })` to read a chronological window around it. The limit defaults to 100 and caps at 500. At either edge, the window fills from the other side. An anchor belongs to one session and must remain on its active branch. A missing anchor or a request combining an anchor with `recent` or `cursor` raises an error. Continue forward by passing the returned `nextCursor` to the same session. Both anchor and continuation read persisted history, including for channel-backed sessions.
+Pass a message ID (such as one from `sessions.activity(...)`) to `runtime.sessions.messages({ sessionId, aroundMessageId, limit: 51 })` to read a chronological window around it. The limit defaults to 100 and caps at 500. At either edge, the window fills from the other side. An anchor belongs to one session and must remain on its active branch. A missing anchor or a request combining an anchor with `recent` or `cursor` raises an error. Continue forward by passing the returned `nextCursor` to the same session. Both anchor and continuation read persisted history, including for channel-backed sessions.
 
 Read a session's messages with `await runtime.sessions.messages({ sessionId, limit: 20 })`. Pass the returned `nextCursor` as `cursor` to fetch the next page. Pass `recent: true` for the latest persisted active-branch rows in chronological order, and pass the returned `prevCursor` (present when older visible active-branch rows exist) as `before` to page backward in chronological order without contacting a channel. `before` must be a numeric sequence cursor and cannot be combined with `cursor`, `recent`, or `aroundMessageId`.
 
-Each committed user message may carry `clientMessageIds`, the correlation tokens passed as `clientMessageId` to `runtime.prompt(...)`, built-in `runtime.steer(..., { clientMessageId })` or a channel host submission. Batched inputs keep all distinct tokens in input order. They survive reconnect and restart. Use a fresh token per send to match a pending row. Identify committed rows by message ID because different messages can share a token. A delivered assistant message may carry `delivery` with the channel receipt (`channel`, `externalChatId`, `externalMessageId`, `outboxId`, `sentAt`). The receipt's optional `messageId` names the persisted assistant message the delivery belongs to; it is filled at write time and on connected channel history rows, so a client can link an external row to its internal message without comparing text. Receipts written before the field existed parse unchanged without it.
+Each committed user message may carry `clientMessageIds`, the correlation tokens passed as `clientMessageId` to `runtime.prompt(...)` or built-in `runtime.steer(..., { clientMessageId })`. Batched inputs keep all distinct tokens in input order. They survive reconnect and restart. Use a fresh token per send to match a pending row. Identify committed rows by message ID because different messages can share a token. A delivered assistant message may carry `delivery` with the channel receipt (`channel`, `externalChatId`, `externalMessageId`, `outboxId`, `sentAt`). The receipt's optional `messageId` names the persisted assistant message the delivery belongs to; it is filled at write time so a client can link an external row to its internal message without comparing text. Receipts written before the field existed parse unchanged without it.
 
 ### Session tree
 
@@ -222,7 +199,7 @@ Session transcripts form an append-only tree persisted in SQLite (`vela_messages
 
 `runtime.events.subscribe(listener)` receives durable state events persisted in SQLite `events(seq)` (`RuntimeEvent`), and `runtime.events.subscribeDeltas(listener)` receives live high-frequency streaming frames (`StreamDeltaEvent`):
 
-- **`RuntimeEvent` payloads**: `run_started`, `message_committed`, `tool_started`, `tool_finished`, `approval_requested`, `approval_resolved`, `auto_retry_start`, `auto_retry_end`, `compaction_started`, `compaction_finished`, `compaction_failed`, `notify`, `audit`, `run_finished`, `session_reset`, `thread_updated`.
+- **`RuntimeEvent` payloads**: `run_started`, `message_committed`, `tool_started`, `tool_finished`, `approval_requested`, `approval_resolved`, `auto_retry_start`, `auto_retry_end`, `compaction_started`, `compaction_finished`, `compaction_failed`, `notify`, `audit`, `run_finished`, `session_reset`.
 - **`StreamDeltaEvent` frames**: `text_delta`, `thinking_delta`, `reasoning_state`, `toolcall_end`, `tool_output_delta`, `bash_output_delta`. Every frame carries a per-session monotonic `seq`, the same cursor order as `events.bufferedDeltas(sessionId, afterSeq?)`.
 
 The delta cursor is in-memory and process-local. It survives a completed run clearing its buffer and keeps increasing across consecutive turns in one daemon process, but it is **not** the durable `events.seq`: a restarted daemon starts again at `1`. On reconnect to a new daemon instance, discard any stored delta cursor before replay; `afterSeq` only refers to the current process.
@@ -231,7 +208,7 @@ A `reasoning_state` frame carries `sessionId`, `runId` and an `active` boolean. 
 
 To attach to a running session without drawing text twice, subscribe to deltas first, then read `events.bufferedDeltas(sessionId)`. Drop captured live frames whose `seq` is at or below the buffer's last `seq`; the replay and the live stream then share one cursor and never overlap.
 
-A `thread_updated` event belongs to the coordinator (`sessionId`) and identifies the child in `threadSessionId`. Its reason is `created`, `renamed`, `archived`, `reopened`, `deleted` or `state_changed`. Refresh the session projection on these events. On reconnect, replay `events.list({ sessionId: hubId, afterSeq })` or filter by `projectId`, including after a child was deleted. Pass optional `types` (a list of non-empty event type strings; `[]` returns `[]`) to filter rows in SQLite before deserializing payloads, and `order: 'asc' | 'desc'` (default `'asc'`) to control sequence order.
+On reconnect, replay `events.list({ sessionId, afterSeq })` or filter by `projectId`. Pass optional `types` (a list of non-empty event type strings; `[]` returns `[]`) to filter rows in SQLite before deserializing payloads, and `order: 'asc' | 'desc'` (default `'asc'`) to control sequence order.
 
 See [02-events.ts](../examples/sdk/02-events.ts) and [JSON mode](json.md). For in-process extension hook events (`vela.on(...)` / `VelaEvent` from `@glows777/vela/extension-api`), see [Extensions](extensions.md#notification-events).
 
@@ -298,7 +275,7 @@ Built-in capabilities (`background`, `memory`, `todo`, `web`, `mcp`) are enabled
 
 ### Branch operations
 
-Use `sessions.branchInfo(id)` for ordered visible entries, parent and tip IDs, the active leaf, and verified fork positions. Native `navigateTree(id, entryId, { exact: true, expectedLeafId })` selects the entry itself. A guarded `prompt` checks `expectedLeafId` again, including `null` at the root. `sessions.forkPreview(id)` returns the managed checkout snapshot or `null`. Pass it as `expectedCheckout` to `fork` or `clone` when confirming through a UI. Callers that omit it fork at the current HEAD. A `branch_changed` event signals a navigation or bookmark update. Daemon protocol 14 requires a matching client.
+Use `sessions.branchInfo(id)` for ordered visible entries, parent and tip IDs, the active leaf, and verified fork positions. Native `navigateTree(id, entryId, { exact: true, expectedLeafId })` selects the entry itself. A guarded `prompt` checks `expectedLeafId` again, including `null` at the root. A `branch_changed` event signals a navigation or bookmark update. Daemon protocol 14 requires a matching client.
 
 Use `sessions.activity({ sessionIds, query? })` for a bounded message preview and anchor per local calendar day and conversation. It uses the active branch of each non-archived session. Only visible user and assistant messages count. A literal search narrows the matching dates. Use `firstUserOnly: true` for the earliest matching user message per session. Pass the resulting `messageId` to `sessions.messages({ sessionId, aroundMessageId })` to revisit that exchange.
 

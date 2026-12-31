@@ -19,7 +19,6 @@ import type {
 } from '../runtime/index.ts'
 import type { MemoryStore } from '../runtime/memory/index.ts'
 import { MAX_HANDOFF_DEPTH } from '../runtime/run-state.ts'
-import type { SubscriptionManager } from '../runtime/subscriptions.ts'
 import type { TimerScheduler } from '../runtime/timers.ts'
 import {
   type WaitForInput,
@@ -33,6 +32,7 @@ import { createMemoryTool } from './extensions/memory/tool.ts'
 import { createTodoTool } from './extensions/todo/tool.ts'
 import { preserveRuntimeControlTools } from './runtime-prompt.ts'
 import { createRuntimeWebTools } from './runtime-resources.ts'
+import type { ActiveRunMeta } from './runtime-types.ts'
 import { createBinaryResolver } from './tools/binaries.ts'
 import { createCoreTools, createSearchTools } from './tools/index.ts'
 import {
@@ -44,40 +44,14 @@ import { createToolSearchTool } from './tools/tool-search.ts'
 
 export interface RuntimeToolDeps {
   isProjectHub?: boolean
-  createChild?: import('../runtime/worktrees/sessions.ts').CreateChildSession
   db: VelaDatabase
   blobs: BlobStore
   eventBus: RuntimeEventBus
   timers: TimerScheduler
-  subscriptions: SubscriptionManager
   scheduleSession: (sessionId: string) => void
   flushOutbox?: () => void
   getChannelTimezone?: (channel: string) => string | undefined
-  getRunContext: (sessionId: string) =>
-    | {
-        runId: string
-        projectId: string | null
-        replyToMessageId?: string
-        handoffDepth?: number
-        channelTarget?: {
-          channel: string
-          externalChatId: string
-          threadId?: string
-        }
-        humanProvenance?: {
-          inboxEventId: string
-          senderId?: string
-          senderName?: string
-        }
-        attachments?: Array<{
-          blobId: string
-          name: string
-          mimeType?: string
-          inlineOnly?: boolean
-        }>
-        markSilent: () => void
-      }
-    | undefined
+  getRunContext: (sessionId: string) => ActiveRunMeta | undefined
 }
 
 const recurringSchema = z
@@ -112,15 +86,6 @@ const timersToolSchema = z
   })
   .strict()
 
-const subscriptionsToolSchema = z
-  .object({
-    action: z.enum(['create', 'list', 'remove']),
-    source: z.string().trim().min(1).max(512).optional(),
-    key: z.string().trim().min(1).max(512).optional(),
-    id: z.string().trim().min(1).max(512).optional(),
-  })
-  .strict()
-
 function requireRun(deps: RuntimeToolDeps, ctx?: ToolContext) {
   const sessionId = ctx?.sessionId
   if (!sessionId) throw new Error('Runtime tool requires an active session')
@@ -131,11 +96,10 @@ function requireRun(deps: RuntimeToolDeps, ctx?: ToolContext) {
 
 /**
  * Creates the platform-agnostic Runtime control-plane tools (`session_*`, `timers`,
- * `subscriptions`, `wait_for_input`, `send_file`) plus `skip_reply` for channel sessions and project hubs.
+ * `wait_for_input`, `send_file`) plus `skip_reply` for channel sessions and project hubs.
  */
-export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
+function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
   const controlCtx = {
-    createChild: deps.createChild,
     db: deps.db,
     blobs: deps.blobs,
     eventBus: deps.eventBus,
@@ -166,26 +130,18 @@ export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
             .optional()
             .describe('Model ID for the selected driver.'),
           thinkingLevel: z.string().trim().min(1).optional(),
-          worktree: z
-            .boolean()
-            .optional()
-            .describe(
-              'Keep the default (true or omitted) for code, branch, and test tasks so the child session runs in its own managed worktree. Set false only for read-only inspection or status tasks that share the project checkout; never pass false and run git worktree add manually, which leaves the child session cwd outside the worktree.',
-            ),
         })
         .strict(),
       execute: async (
         {
           title,
           brief,
-          worktree,
           driver,
           model,
           thinkingLevel,
         }: {
           title: string
           brief: string
-          worktree?: boolean
           driver?: string
           model?: string
           thinkingLevel?: string
@@ -198,7 +154,6 @@ export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
           callerRunId: run.runId,
           title,
           brief,
-          worktree,
           driver,
           model,
           thinkingLevel,
@@ -484,67 +439,11 @@ export function createRuntimeTools(deps: RuntimeToolDeps): ToolDefinition[] {
       },
     },
     {
-      name: 'subscriptions',
-      promptSnippet: 'Subscribe to external events and manage subscriptions',
-      executionMode: 'sequential',
-      description:
-        'Create, list, or remove external-event subscriptions for this session. Final events automatically remove matching subscriptions after enqueue.',
-      inputSchema: subscriptionsToolSchema,
-      execute: async (input: z.infer<typeof subscriptionsToolSchema>, ctx) => {
-        const run = requireRun(deps, ctx)
-        const ownsSub = (sub: {
-          projectId: string | null
-          sessionId: string
-        }) =>
-          run.projectId
-            ? sub.projectId === run.projectId
-            : sub.sessionId === run.sessionId
-
-        if (input.action === 'list') {
-          return {
-            subscriptions: deps.subscriptions.list(
-              run.projectId
-                ? { projectId: run.projectId }
-                : { sessionId: run.sessionId },
-            ),
-          }
-        }
-        if (input.action === 'remove') {
-          if (!input.id) {
-            throw new Error('id is required to remove a subscription')
-          }
-          const existing = deps.subscriptions
-            .list(
-              run.projectId
-                ? { projectId: run.projectId }
-                : { sessionId: run.sessionId },
-            )
-            .find((sub) => sub.id === input.id && ownsSub(sub))
-          if (!existing) return { id: input.id, removed: false }
-          return {
-            id: input.id,
-            removed: deps.subscriptions.remove(input.id),
-          }
-        }
-        if (!input.source || !input.key) {
-          throw new Error(
-            'source and key are required to create a subscription',
-          )
-        }
-        return deps.subscriptions.create({
-          source: input.source,
-          eventKey: input.key,
-          projectId: run.projectId,
-          sessionId: run.sessionId,
-        })
-      },
-    },
-    {
       name: 'wait_for_input',
       promptSnippet: 'Wait for a human reply or choice in this thread',
       executionMode: 'sequential',
       description:
-        'Use only for a direct human reply or choice in the current chat or Desktop thread. Ask one clear question, include meaningful choices with distinct IDs and readable labels when useful, and end the turn. For GitHub issues, PR reviews, CI, or other external events, set up subscriptions and end the turn normally.',
+        'Use only for a direct human reply or choice in the current chat or Desktop thread. Ask one clear question, include meaningful choices with distinct IDs and readable labels when useful, and end the turn.',
       inputSchema: waitForInputSchema,
       execute: async (input: WaitForInput, ctx) => {
         const run = requireRun(deps, ctx)
@@ -663,7 +562,7 @@ export function createRuntimeSessionToolRegistry(options: {
   group('web', createRuntimeWebTools(options))
   if (options.runtimeToolDeps) {
     for (const tool of createRuntimeTools(options.runtimeToolDeps)) {
-      if (tool.name === 'timers' || tool.name === 'subscriptions') {
+      if (tool.name === 'timers') {
         group('automation', [tool])
       } else {
         group('collaboration', [tool])

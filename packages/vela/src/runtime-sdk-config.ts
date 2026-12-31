@@ -19,7 +19,6 @@ import {
 import { loadModels } from './providers/models-config.ts'
 import {
   EnvironmentRegistry,
-  extractGithubRepositories,
   updateEnvironmentRegistryConfig,
 } from './runtime/index.ts'
 import {
@@ -132,13 +131,6 @@ export function createRuntimeConfigController(params: {
   let lastConfigSig = initial.configSig
   let lastAuthSig = initial.authSig
   let defaultDriver = initial.ownerConfig.defaultDriver ?? 'vela'
-  let currentWebhookConfig: {
-    webhooks?: Record<string, unknown>
-    eventDefaultTarget?: { channel: string; chatId: string }
-  } = {
-    webhooks: initial.ownerConfig.webhooks,
-    eventDefaultTarget: initial.ownerConfig.eventDefaultTarget,
-  }
   let currentLarkConfig: {
     lark?: Record<string, unknown>
     larkError?: string
@@ -192,10 +184,6 @@ export function createRuntimeConfigController(params: {
           )
         }
         defaultDriver = updated.ownerConfig.defaultDriver ?? 'vela'
-        currentWebhookConfig = {
-          webhooks: updated.ownerConfig.webhooks,
-          eventDefaultTarget: updated.ownerConfig.eventDefaultTarget,
-        }
         currentLarkConfig = {
           lark: updated.ownerConfig.lark,
           ...(updated.larkError ? { larkError: updated.larkError } : {}),
@@ -217,15 +205,11 @@ export function createRuntimeConfigController(params: {
           extensions: updated.ownerConfig.extensions,
           hostSkillDirs: updated.hostSkillDirs,
           enabledModels: updated.ownerConfig.enabledModels,
-          githubRepositories: extractGithubRepositories(
-            updated.ownerConfig.webhooks,
-          ),
           dreamEnabled: updated.dreamEnabled,
           autoCompaction: updated.ownerConfig.autoCompaction,
           offline: options.offline,
         })
         if (isDisposing()) return
-        await options.onConfigReloaded?.(currentWebhookConfig)
         await options.onLarkConfigReloaded?.(currentLarkConfig)
         lastConfigSig = nextConfigSig
         lastAuthSig = nextAuthSig
@@ -309,7 +293,6 @@ export function createRuntimeConfigController(params: {
 
   return {
     getDefaultDriver: () => defaultDriver,
-    getWebhookConfig: () => ({ ...currentWebhookConfig }),
     getLarkConfig: () => ({ ...currentLarkConfig }),
     getLatestLarkSection: (channel?: string) =>
       !isEphemeral &&

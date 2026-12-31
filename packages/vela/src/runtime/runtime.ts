@@ -17,7 +17,6 @@ import {
   type ChannelStatusTracker,
   createChannelStatusTracker,
   getChannelToolsForSessionInDb,
-  ingestWebhookEventInRuntime,
   isChannelAdapterReady,
   isChannelEnabledInDb,
   listChannelStatusesInRuntime,
@@ -25,15 +24,12 @@ import {
   registerChannelInRuntime,
   setChannelEnabledInDb,
   steerSessionInRuntime,
-  submitChannelHostMessageInRuntime,
 } from './channel-control.ts'
 import { notifyChannelRecoveryComplete } from './channel-state.ts'
 import type {
   ChannelAdapter,
   ChannelBinding,
   ChannelChatInfo,
-  ChannelHostSubmitInput,
-  ChannelHostSubmitResult,
   ChannelStatusInfo,
   ChannelToolSpec,
 } from './channels.ts'
@@ -63,16 +59,11 @@ import {
 } from './event-bus.ts'
 import type { RuntimeEvent } from './events.ts'
 import { type InboxEventRecord, listDeferredWakeSessionIds } from './inbox.ts'
-import type {
-  LiveTurnPatchListener,
-  LiveTurnState,
-} from './live-turn-projector.ts'
 import { restartSessionInRuntime } from './main-reset.ts'
 import { OutboxDispatcher } from './outbox.ts'
 import { isSessionInChannels, scheduleRuntimeWakeTimer } from './recovery.ts'
 import type { ActiveWorker, VelaRuntimeEngineOptions } from './runtime-types.ts'
 import { type ControlShortcut, executeRuntimeShortcut } from './shortcuts.ts'
-import { SubscriptionManager } from './subscriptions.ts'
 import { TimerScheduler } from './timers.ts'
 import { TurnAdmission } from './turn-admission.ts'
 import { executeRuntimeClaimedTurn } from './turn-runner.ts'
@@ -83,7 +74,6 @@ import {
   recoverRuntimeState,
   stopSessionInRuntime,
 } from './worker.ts'
-import { WorktreeManager } from './worktrees/manager.ts'
 
 export type { VelaRuntimeEngineOptions }
 
@@ -92,14 +82,12 @@ export class VelaRuntimeEngine {
   readonly agentDir: string
   readonly blobs: BlobStore
   readonly environments: EnvironmentRegistry
-  readonly worktrees: WorktreeManager
   readonly projects: ProjectStore
   readonly sessions: SessionStoreControl
   readonly bindings: ChannelBindingStore
   readonly eventBus: RuntimeEventBus
   readonly outbox: OutboxDispatcher
   readonly timers: TimerScheduler
-  readonly subscriptions: SubscriptionManager
   readonly backgroundJobs: BackgroundJobManager
 
   private readonly logger: VelaLogger
@@ -136,10 +124,6 @@ export class VelaRuntimeEngine {
       options.environments ??
       new EnvironmentRegistry({ dataDir: this.agentDir })
     this.environments.setSkillAgentDir(this.agentDir)
-    this.worktrees = new WorktreeManager(this.db, undefined, {
-      settings: options.ownerWorktreeSettings,
-      trustScope: this.environments.dataDir,
-    })
     const storeArgs = [
       this.db,
       () => this.syncWakeTimer(),
@@ -172,9 +156,6 @@ export class VelaRuntimeEngine {
       () => this.syncWakeTimer(),
       this.sessions,
     )
-    this.subscriptions = new SubscriptionManager(this.db, (sessionId) =>
-      this.scheduleSession(sessionId),
-    )
     this.backgroundJobs = new BackgroundJobManager(this.db, (sessionId) =>
       this.scheduleSession(sessionId),
     )
@@ -205,7 +186,6 @@ export class VelaRuntimeEngine {
         bindings: this.bindings,
         eventBus: this.eventBus,
         inFlightDeliveries: this.inFlightDeliveries,
-        createChild: this.options.createChild,
         adapter,
         resolveApproval: (input) => this.resolveApproval(input),
         executeShortcut: (s) => this.executeShortcut(s),
@@ -283,18 +263,6 @@ export class VelaRuntimeEngine {
     return this.readyChannel(channel)?.listChats?.() ?? Promise.resolve([])
   }
 
-  submitChannelHostMessage(
-    channel: string,
-    input: ChannelHostSubmitInput,
-  ): Promise<ChannelHostSubmitResult> {
-    return submitChannelHostMessageInRuntime(
-      this.db,
-      this.channels,
-      channel,
-      input,
-    )
-  }
-
   getChannelToolsForSession(
     sessionId: string,
     runId?: string,
@@ -309,24 +277,6 @@ export class VelaRuntimeEngine {
       sessionId,
       runId,
     )
-  }
-
-  ingestWebhookEvent(
-    event: import('./webhooks/github-events.ts').RuntimeWebhookEvent,
-    defaultTarget?: { channel: string; chatId: string },
-  ) {
-    return ingestWebhookEventInRuntime({
-      db: this.db,
-      projects: this.projects,
-      sessions: this.sessions,
-      bindings: this.bindings,
-      subscriptions: this.subscriptions,
-      channels: this.channels,
-      scheduleSession: (sid) => this.scheduleSession(sid),
-      logger: this.logger,
-      event,
-      defaultTarget,
-    })
   }
 
   /** Submits a user prompt (or queued steering/handoff/note) into `inbox_events` and wakes the worker. */
@@ -461,13 +411,6 @@ export class VelaRuntimeEngine {
 
   listEvents(options: ListEventsOptions = {}): RuntimeEvent[] {
     return this.eventBus.list(options)
-  }
-
-  getLiveState(sessionId: string): LiveTurnState {
-    return this.eventBus.getLiveState(sessionId)
-  }
-  subscribeLiveState(listener: LiveTurnPatchListener): () => void {
-    return this.eventBus.subscribeLiveState(listener)
   }
 
   isSessionBusy(sessionId: string): boolean {
@@ -655,7 +598,6 @@ export class VelaRuntimeEngine {
       )
     }
     try {
-      this.eventBus.dispose()
       await disposeRuntimeResources({
         channels,
         workerPromises: [...this.activeWorkers.values()].map((w) => w.promise),
@@ -695,8 +637,6 @@ export class VelaRuntimeEngine {
   ): Promise<void> {
     while (!this.disposed && !worker.controller.signal.aborted) {
       if (this.admission.deferWake(sessionId)) break
-      if (this.sessions.get(sessionId)?.archived)
-        await this.options.ensureWorktreeWake?.(sessionId)
       if (
         worker.controller.signal.aborted ||
         this.admission.isStopping(sessionId)
@@ -764,12 +704,6 @@ export class VelaRuntimeEngine {
       } finally {
         unregisterLiveOwner(claimed.ownerToken)
         this.activeOwners.delete(claimed.ownerToken)
-        const parked =
-          outcome &&
-          !outcome.lostOwnership &&
-          this.db.open &&
-          this.sessions.get(sessionId)?.state === 'waiting_human'
-        if (!parked) this.eventBus.clearDeltas(sessionId)
         stopWaitResolve?.()
       }
       if (outcome.lostOwnership) break

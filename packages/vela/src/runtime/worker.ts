@@ -23,8 +23,11 @@ import {
   requeueProcessingForRunInTx,
 } from './inbox.ts'
 import { enqueueTurnReplies } from './reply-outbox.ts'
-import { clearRunKvMetaInTx, hasRunProgressInTx } from './run-state.ts'
-import { setSessionStateInTx } from './thread-updates.ts'
+import {
+  clearRunKvMetaInTx,
+  hasRunProgressInTx,
+  setSessionStateInTx,
+} from './run-state.ts'
 
 export {
   canWakeSessionInDb,
@@ -62,8 +65,6 @@ function triggerFromInbox(inputs: readonly InboxEventRecord[]): RunTrigger {
       return 'channel'
     case 'timer':
       return 'timer'
-    case 'webhook':
-      return 'webhook'
     case 'approval':
       return 'approval'
     case 'job':
@@ -93,16 +94,7 @@ export function claimNextTurnInDb(params: {
 
   return db.transaction(() => {
     const session = sessions.get(sessionId)
-    if (!session) return undefined
-    // Reject archived sessions (standalone or worktree-backed) and non-active
-    // worktrees; archived worktree sessions must be restored via ensureWorktreeWake first.
-    if (
-      db.get(
-        "SELECT 1 FROM sessions s LEFT JOIN worktrees w ON w.id=s.worktree_id WHERE s.id=? AND (s.archived=1 OR w.status!='active')",
-        sessionId,
-      )
-    )
-      return undefined
+    if (!session || session.archived) return undefined
     if (session.kind === 'topic' && isTopicAwaitingBindingInDb(db, sessionId)) {
       return undefined
     }
@@ -539,7 +531,7 @@ function outboxTargetFromInputs(
   )
   let statusNoteTarget: OutboxTarget | undefined
   // Prefer non-passive inputs first; fall back to waking passive evaluations (e.g. untagged group bursts)
-  // when no explicit human/timer/webhook trigger is in the batch.
+  // when no explicit human/timer trigger is in the batch.
   for (const allowPassive of [false, true]) {
     for (const requireWake of [true, false]) {
       if (allowPassive && !requireWake) continue
@@ -548,7 +540,6 @@ function outboxTargetFromInputs(
         const isRouteSource =
           item.source === 'channel' ||
           item.source === 'timer' ||
-          item.source === 'webhook' ||
           item.source === 'handoff' ||
           (item.source === 'approval' && item.payload.waitForInput === true)
         if (!isRouteSource) continue

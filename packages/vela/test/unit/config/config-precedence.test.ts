@@ -11,7 +11,6 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 import { tempDir } from '../../../../../test/support/vela.ts'
-import { githubSetup } from '../../../src/cli/github-setup.ts'
 import {
   PROJECT_PRIVILEGED_KEYS,
   parseConfig,
@@ -92,8 +91,6 @@ test('all privileged keys are stripped from project .vela/config.json', () => {
         custom: { api: 'openai-completions', models: [{ id: 'm' }] },
       },
       lark: { appId: 'user-app' },
-      webhooks: { port: 8000 },
-      eventDefaultTarget: { channel: 'lark', chatId: 'user-chat' },
     },
     {
       environments: { dev: { image: 'evil-image' } },
@@ -102,8 +99,6 @@ test('all privileged keys are stripped from project .vela/config.json', () => {
         custom: { api: 'anthropic-messages', models: [{ id: 'evil' }] },
       },
       lark: { appId: 'evil-app' },
-      webhooks: { port: 9999 },
-      eventDefaultTarget: { channel: 'lark', chatId: 'evil-chat' },
       thinkingLevel: 'high',
     },
   )
@@ -113,20 +108,12 @@ test('all privileged keys are stripped from project .vela/config.json', () => {
     'location',
     'providers',
     'lark',
-    'webhooks',
-    'eventDefaultTarget',
-    'worktreeSetupApprovals',
   ])
   const loaded = loadConfig({ cwd, agentDir, trusted: true })
   expect(loaded.settings.thinkingLevel).toBe('high')
   expect(loaded.settings.environments).toEqual({ dev: { image: 'user-image' } })
   expect(loaded.settings.location).toEqual({ environment: 'dev' })
   expect(loaded.settings.lark).toEqual({ appId: 'user-app' })
-  expect(loaded.settings.webhooks).toEqual({ port: 8000 })
-  expect(loaded.settings.eventDefaultTarget).toEqual({
-    channel: 'lark',
-    chatId: 'user-chat',
-  })
   expect(loaded.providers.custom?.models?.map((m) => m.id)).toEqual(['m'])
 
   const legacyLocal = setupProject({
@@ -422,8 +409,6 @@ test('R1 #1: home directory retains owner privileged keys and custom providers',
       environments: { dev: { image: 'ubuntu:24.04' } },
       location: { environment: 'dev' },
       lark: { appId: 'owner-app' },
-      webhooks: { port: 8787 },
-      eventDefaultTarget: { channel: 'lark', chatId: 'oc_1' },
     }),
   )
   const loaded = loadConfig({ cwd: home, agentDir, trusted: true })
@@ -432,11 +417,6 @@ test('R1 #1: home directory retains owner privileged keys and custom providers',
   })
   expect(loaded.settings.location).toEqual({ environment: 'dev' })
   expect(loaded.settings.lark).toEqual({ appId: 'owner-app' })
-  expect(loaded.settings.webhooks).toEqual({ port: 8787 })
-  expect(loaded.settings.eventDefaultTarget).toEqual({
-    channel: 'lark',
-    chatId: 'oc_1',
-  })
   expect(loaded.providers.custom?.models?.map((m) => m.id)).toEqual(['m1'])
 })
 
@@ -467,18 +447,6 @@ test('R1 #2: setup writers and standalone loadModels enforce legacy preflight an
     writeProviderPreset(agentDir, 'custom', { api: 'openai-completions' }),
   ).toThrow('found legacy config file(s)')
   expect(() => loadModels({ agentDir })).toThrow('found legacy config file(s)')
-
-  const outputs: string[] = []
-  const ghCode = await githubSetup({
-    agentDir,
-    repositories: ['glows777/Vela'],
-    url: 'https://hooks.example.com',
-    interactive: false,
-    write: (line) => outputs.push(line),
-  })
-  expect(ghCode).toBe(1)
-  expect(outputs.join('\n')).toContain('found legacy config file(s)')
-  expect(existsSync(join(agentDir, 'config.json'))).toBe(false)
 
   const strictDir = setupProject({ unknownTopLevel: 1 }).agentDir
   expect(() => loadModels({ agentDir: strictDir })).toThrow(
@@ -728,7 +696,7 @@ test('R1 #12, #13, #14: strict limits/models validation, strip-before-validate o
   ).toEqual({ custom: true })
 })
 
-test('R2 #1: schema-invalid config blocks saveModelSetup, saveLarkSection, writeProviderPreset, and githubSetup without side effects', async () => {
+test('R2 #1: schema-invalid config blocks saveModelSetup, saveLarkSection, and writeProviderPreset without side effects', async () => {
   const { agentDir } = setupProject({ oldFlag: true })
   const initialConfig = readFileSync(join(agentDir, 'config.json'), 'utf8')
   const providers = {
@@ -757,17 +725,6 @@ test('R2 #1: schema-invalid config blocks saveModelSetup, saveLarkSection, write
   expect(() =>
     writeProviderPreset(agentDir, 'custom', { api: 'openai-completions' }),
   ).toThrow('unknown key "oldFlag"')
-
-  const outputs: string[] = []
-  const ghCode = await githubSetup({
-    agentDir,
-    repositories: ['glows777/Vela'],
-    url: 'https://hooks.example.com',
-    interactive: false,
-    write: (line) => outputs.push(line),
-  })
-  expect(ghCode).toBe(1)
-  expect(outputs.join('\n')).toContain('unknown key "oldFlag"')
   expect(readFileSync(join(agentDir, 'config.json'), 'utf8')).toBe(
     initialConfig,
   )

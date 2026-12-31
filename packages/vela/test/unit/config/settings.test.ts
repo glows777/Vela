@@ -35,66 +35,6 @@ function setup(files: Record<string, string> = {}) {
 
 const json = (value: unknown) => JSON.stringify(value)
 
-test('channel receiver config reuses config interpolation and ignores project webhooks override', () => {
-  const options = setup({
-    'home/config.json': json({
-      webhooks: {
-        port: 8787,
-        github: {
-          secret: '$WEBHOOK_FIXTURE_SECRET',
-          repositories: ['owner/repo'],
-        },
-      },
-    }),
-    'project/.vela/config.json': json({
-      webhooks: { port: 9999 },
-    }),
-  })
-  expect(
-    loadConfig({ ...options, env: { WEBHOOK_FIXTURE_SECRET: 'fixture' } })
-      .extensionConfig.channel,
-  ).toEqual({
-    eventReceiver: {
-      port: 8787,
-      github: { secret: 'fixture', repositories: ['owner/repo'] },
-    },
-  })
-  expect(
-    loadConfig({
-      ...options,
-      trusted: true,
-      env: { WEBHOOK_FIXTURE_SECRET: 'fixture' },
-    }).extensionConfig.channel?.eventReceiver,
-  ).toMatchObject({ port: 8787 })
-})
-
-test('event default target stays in top-level config and validates an explicit existing-chat address', () => {
-  const target = { channel: 'lark', chatId: 'oc_group' }
-  expect(
-    loadConfig(
-      setup({ 'home/config.json': json({ eventDefaultTarget: target }) }),
-    ).settings.eventDefaultTarget,
-  ).toEqual(target)
-  expect(
-    loadConfig(
-      setup({
-        'home/config.json': json({
-          eventDefaultTarget: { channel: ' lark ', chatId: ' oc_group ' },
-        }),
-      }),
-    ).settings.eventDefaultTarget,
-  ).toEqual(target)
-  for (const eventDefaultTarget of [
-    'oc_group',
-    { channel: 'lark' },
-    { ...target, sessionId: 'other' },
-  ]) {
-    expect(() =>
-      loadConfig(setup({ 'home/config.json': json({ eventDefaultTarget }) })),
-    ).toThrow(/eventDefaultTarget/)
-  }
-})
-
 test('project settings override user settings: objects merge deeply, resource lists concatenate', () => {
   const { agentDir, cwd } = setup({
     'home/config.json': json({
@@ -279,7 +219,7 @@ test('mistakes in config.json are reported with the file name and strict schema 
     })
     expect(() => loadConfig(unknownKey)).toThrow(`unknown key "${key}"`)
   }
-  for (const reserved of ['lark', 'web', 'mcp', 'memory', 'channel']) {
+  for (const reserved of ['lark', 'web', 'mcp', 'memory']) {
     const nestedBuiltin = setup({
       'home/config.json': json({ extensionConfig: { [reserved]: {} } }),
     })
@@ -293,7 +233,7 @@ test('mistakes in config.json are reported with the file name and strict schema 
   expect(() => loadConfig(removedLocal)).toThrow(
     'top-level "local" channel was removed in v0.9',
   )
-  for (const reservedNoSection of ['background', 'todo']) {
+  for (const reservedNoSection of ['background', 'todo', 'channel']) {
     const nestedNoSection = setup({
       'home/config.json': json({
         extensionConfig: { [reservedNoSection]: {} },

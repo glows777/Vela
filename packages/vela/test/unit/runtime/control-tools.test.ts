@@ -27,49 +27,6 @@ const tempRoot = (prefix: string) => tracker.tempDir(prefix)
 
 afterEach(() => tracker.run())
 
-test('subscriptions auto-remove final matches and ignore non-final cleanup', () => {
-  const root = tempRoot('vela-s3c-subs-')
-  const db = openDatabase({ path: join(root, 'vela.db') })
-  const runtime = new VelaRuntimeEngine({ db, agentDir: root })
-  try {
-    const project = runtime.projects.create({ name: 'p', cwd: root })
-    const s1 = runtime.sessions.create({ projectId: project.id, kind: 'work' })
-    const sub = runtime.subscriptions.create({
-      source: 'github',
-      eventKey: 'pr:42',
-      projectId: project.id,
-      sessionId: s1.id,
-    })
-    expect(runtime.subscriptions.list({ sessionId: s1.id })).toHaveLength(1)
-
-    const hit1 = runtime.subscriptions.dispatchEvent({
-      source: 'github',
-      eventKey: 'pr:42',
-      dedupeKey: 'ev-1',
-      summary: 'CI running',
-      final: false,
-    })
-    expect(hit1.matchedSessionIds).toEqual([s1.id])
-    expect(runtime.subscriptions.list({ sessionId: s1.id })).toHaveLength(1)
-
-    const hit2 = runtime.subscriptions.dispatchEvent({
-      source: 'github',
-      eventKey: 'pr:42',
-      dedupeKey: 'ev-2',
-      summary: 'CI passed',
-      final: true,
-    })
-    expect(hit2.matchedSessionIds).toEqual([s1.id])
-    expect(runtime.subscriptions.list({ sessionId: s1.id })).toHaveLength(0)
-    expect(
-      db.get('SELECT 1 FROM subscriptions WHERE id = ?', sub.id),
-    ).toBeUndefined()
-  } finally {
-    void runtime.dispose()
-    db.close()
-  }
-})
-
 test('a completed topic wakes its hub, which can inspect the result and reply to the group', async () => {
   const root = tempRoot('vela-s3c-sessions-')
   const delivered: ChannelOutboundMessage[] = []
@@ -275,8 +232,8 @@ test('session_message accepts the fifth handoff and rejects the sixth', async ()
   }
 })
 
-test('timers and subscriptions tools create, list, edit, and cancel/remove scoped records', async () => {
-  const root = tempRoot('vela-s3c-timers-subs-')
+test('timers tool creates and lists scoped records', async () => {
+  const root = tempRoot('vela-s3c-timers-')
   const { db, runtime, model } = createRuntimeWithDriver({
     root,
     responses: [
@@ -288,12 +245,6 @@ test('timers and subscriptions tools create, list, edit, and cancel/remove scope
         timezone: 'UTC',
       }),
       fauxToolCall('timers', { action: 'list' }),
-      fauxToolCall('subscriptions', {
-        action: 'create',
-        source: 'github',
-        key: 'repo:vela#99',
-      }),
-      fauxToolCall('subscriptions', { action: 'list' }),
       fauxText('All configured'),
     ],
   })
@@ -302,21 +253,19 @@ test('timers and subscriptions tools create, list, edit, and cancel/remove scope
     const s = runtime.sessions.get(project.hubSessionId!)!
     runtime.submitPrompt({
       sessionId: s.id,
-      text: 'Set timer and subscription',
+      text: 'Set timer',
     })
     await runtime.waitForIdle(s.id)
 
     expect(runtime.timers.list({ projectId: project.id })).toHaveLength(1)
-    expect(runtime.subscriptions.list({ projectId: project.id })).toHaveLength(
-      1,
-    )
-    const subList = model.calls
+    const timerList = model.calls
       .flatMap((c) => c.toolResults)
       .find(
         (r) =>
-          r.toolName === 'subscriptions' && r.output.includes('repo:vela#99'),
+          r.toolName === 'timers' &&
+          r.output.includes('Daily standup reminder'),
       )
-    expect(subList).toBeDefined()
+    expect(timerList).toBeDefined()
   } finally {
     await runtime.dispose()
     db.close()
@@ -494,7 +443,6 @@ test('skip_reply silences channel runs and is unavailable to standalone local ch
         'background_output',
         'background_stop',
         'timers',
-        'subscriptions',
         'wait_for_input',
         'send_file',
         'skip_reply',
@@ -811,7 +759,6 @@ test('VelaAgentDriver gates workspace resources by trusted_paths, attaches MCP p
     blobs: runtime.blobs,
     environments: runtime.environments,
     timers: runtime.timers,
-    subscriptions: runtime.subscriptions,
     eventBus: runtime.eventBus,
     defaultModel: model,
     mcp,
@@ -908,7 +855,6 @@ test('multi-room session_start routes topic to invoking room, clones attachments
       blobs: runtime.blobs,
       environments: runtime.environments,
       timers: runtime.timers,
-      subscriptions: runtime.subscriptions,
       eventBus: runtime.eventBus,
       defaultModel: model,
       offline: true,

@@ -1,8 +1,4 @@
 import type { VelaDatabase } from '../db/index.ts'
-import {
-  legacyWorktreeDisplay,
-  worktreeTurnText,
-} from '../shared/managed-worktree-message.ts'
 import type {
   ChannelRuntimeEvent,
   RuntimeEvent,
@@ -10,11 +6,6 @@ import type {
   StreamDeltaEvent,
   StreamDeltaFrame,
 } from './events.ts'
-import {
-  type LiveTurnPatchListener,
-  LiveTurnProjector,
-  type LiveTurnState,
-} from './live-turn-projector.ts'
 
 export type RuntimeEventListener = (event: RuntimeEvent) => void
 export type StreamDeltaListener = (delta: StreamDeltaEvent) => void
@@ -39,24 +30,8 @@ interface EventRow {
   created_at: string
 }
 
-function rowToEvent(db: VelaDatabase, row: EventRow): RuntimeEvent {
+function rowToEvent(row: EventRow): RuntimeEvent {
   const payload = JSON.parse(row.payload_json) as RuntimeEventPayload
-  if (
-    payload.type === 'message_committed' &&
-    !payload.customType &&
-    worktreeTurnText(payload.message)
-  ) {
-    const source = db.get<{ details_json: string | null }>(
-      'SELECT details_json FROM vela_messages WHERE session_id = ? AND id = ?',
-      row.session_id,
-      payload.messageId,
-    )
-    if (source?.details_json)
-      payload.message = legacyWorktreeDisplay(
-        payload.message,
-        JSON.parse(source.details_json),
-      )
-  }
   return {
     ...payload,
     seq: row.seq,
@@ -75,6 +50,23 @@ interface EventInput {
 
 // Stores and ingress handlers write through the same connection as the event bus.
 const durableListeners = new WeakMap<VelaDatabase, Set<RuntimeEventListener>>()
+
+function notifyListeners<T>(
+  listeners: Iterable<(event: T) => void>,
+  event: T,
+): void {
+  for (const listener of listeners) {
+    try {
+      const maybePromise = listener(event) as unknown
+      if (
+        maybePromise &&
+        typeof (maybePromise as PromiseLike<unknown>).then === 'function'
+      ) {
+        Promise.resolve(maybePromise).catch(() => {})
+      }
+    } catch {}
+  }
+}
 
 export function appendDurableEvent(
   db: VelaDatabase,
@@ -107,17 +99,7 @@ export function appendDurableEvent(
   }
   db.afterCommit(() => {
     beforePublish?.(event)
-    for (const listener of [...(durableListeners.get(db) ?? [])]) {
-      try {
-        const maybePromise = listener(event) as unknown
-        if (
-          maybePromise &&
-          typeof (maybePromise as PromiseLike<unknown>).then === 'function'
-        ) {
-          Promise.resolve(maybePromise).catch(() => {})
-        }
-      } catch {}
-    }
+    notifyListeners([...(durableListeners.get(db) ?? [])], event)
   })
   return event
 }
@@ -130,24 +112,12 @@ export function appendDurableEvent(
 export class RuntimeEventBus {
   private readonly deltaListeners = new Set<StreamDeltaListener>()
   private readonly channelListeners = new Set<ChannelRuntimeEventListener>()
-  readonly liveTurnProjector: LiveTurnProjector
   private readonly deltaSeqBySession = new Map<string, number>()
 
-  constructor(private readonly db: VelaDatabase) {
-    this.liveTurnProjector = new LiveTurnProjector(db)
-  }
+  constructor(private readonly db: VelaDatabase) {}
 
   append(input: EventInput): RuntimeEvent {
-    const { payload, sessionId } = input
-    return appendDurableEvent(this.db, input, (event) => {
-      this.liveTurnProjector.onDurableEvent(event)
-      if (
-        payload.type === 'session_reset' ||
-        (payload.type === 'branch_changed' && payload.navigation)
-      ) {
-        this.clearDeltas(sessionId)
-      }
-    })
+    return appendDurableEvent(this.db, input)
   }
 
   list(options: ListEventsOptions = {}): RuntimeEvent[] {
@@ -212,43 +182,15 @@ export class RuntimeEventBus {
       sql,
       ...params,
     ) as unknown as EventRow[]
-    return rows.map((row) => rowToEvent(this.db, row))
+    return rows.map((row) => rowToEvent(row))
   }
 
   emitDelta(delta: StreamDeltaFrame): StreamDeltaEvent {
     const seq = (this.deltaSeqBySession.get(delta.sessionId) ?? 0) + 1
     this.deltaSeqBySession.set(delta.sessionId, seq)
     const event: StreamDeltaEvent = { ...delta, seq }
-    this.liveTurnProjector.onDelta(delta)
-    for (const listener of this.deltaListeners) {
-      try {
-        const maybePromise = listener(event) as unknown
-        if (
-          maybePromise &&
-          typeof (maybePromise as PromiseLike<unknown>).then === 'function'
-        ) {
-          Promise.resolve(maybePromise).catch(() => {})
-        }
-      } catch {}
-    }
+    notifyListeners(this.deltaListeners, event)
     return event
-  }
-
-  /** Clears transient live projection state for a session while retaining per-session delta seq. */
-  clearDeltas(sessionId: string): void {
-    this.liveTurnProjector.clear(sessionId)
-  }
-
-  getLiveState(sessionId: string): LiveTurnState {
-    return this.liveTurnProjector.getLiveState(sessionId)
-  }
-
-  subscribeLiveState(listener: LiveTurnPatchListener): () => void {
-    return this.liveTurnProjector.subscribe(listener)
-  }
-
-  dispose(): void {
-    this.liveTurnProjector.dispose()
   }
 
   subscribeEvents(listener: RuntimeEventListener): () => void {
@@ -267,17 +209,7 @@ export class RuntimeEventBus {
   }
 
   emitChannelEvent(event: ChannelRuntimeEvent): void {
-    for (const listener of [...this.channelListeners]) {
-      try {
-        const maybePromise = listener(event) as unknown
-        if (
-          maybePromise &&
-          typeof (maybePromise as PromiseLike<unknown>).then === 'function'
-        ) {
-          Promise.resolve(maybePromise).catch(() => {})
-        }
-      } catch {}
-    }
+    notifyListeners([...this.channelListeners], event)
   }
 
   subscribeChannelEvents(listener: ChannelRuntimeEventListener): () => void {

@@ -5,8 +5,6 @@ export const suites = {
     files: {
       [image]: [
         'runs the built adapter, survives reopen and isolates environments',
-        'managed worktree keeps its Git admin pointers and private copy across container recreation',
-        'managed worktree RPCs inspect a Docker checkout on demand and preserve its environment',
         'SDK owner env reaches guest commands and a changed host value refuses reuse',
         'removing a stopped sandbox after exec disconnects interrupts its job without a failure wake',
         'the installed adapter starts credential mediation and offers only a guest placeholder',

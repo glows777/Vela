@@ -11,12 +11,9 @@ import {
   isBindingActive,
   resolveSessionChannelBinding,
 } from './channel-history.ts'
-import { resolveHostSubmitAttachmentsInRuntime } from './channel-host-attachments.ts'
 import {
-  getHostPostAuthorInDb,
   ingestChannelMessageInRuntime,
   isChannelEnabledInDb,
-  persistHostPostAuthorInTx,
   setChannelEnabledInDb,
 } from './channel-ingress.ts'
 import {
@@ -28,8 +25,6 @@ import type {
   ChannelAdapterContext,
   ChannelBinding,
   ChannelConnectionState,
-  ChannelHostSubmitInput,
-  ChannelHostSubmitResult,
   ChannelStatusInfo,
   ChannelToolSpec,
 } from './channels.ts'
@@ -222,7 +217,6 @@ async function steerInboxEventInRuntime(params: {
 }
 
 export function createChannelAdapterContext(params: {
-  createChild?: import('./worktrees/sessions.ts').CreateChildSession
   db: VelaDatabase
   blobs: import('./blobs.ts').BlobStore
   projects: ProjectStore
@@ -269,7 +263,6 @@ export function createChannelAdapterContext(params: {
       bindings: params.bindings,
       eventBus: params.eventBus,
       inFlightDeliveries: params.inFlightDeliveries,
-      createChild: params.createChild,
       adapter: params.adapter,
       msg: message,
       executeShortcut: params.executeShortcut,
@@ -322,22 +315,6 @@ export function createChannelAdapterContext(params: {
     listBindings: (filter) => params.bindings.list(filter),
     getSession: (id) => params.sessions.get(id),
     getProject: (id) => params.projects.get(id),
-    recordHostPostAuthor: (externalMessageId, authorName) =>
-      persistHostPostAuthorInTx(
-        params.db,
-        params.adapter.name,
-        externalMessageId,
-        authorName,
-      ),
-    getHostPostAuthor: (externalMessageId) =>
-      getHostPostAuthorInDb(params.db, params.adapter.name, externalMessageId),
-    resolveHostSubmitAttachments: (attachments, options) =>
-      resolveHostSubmitAttachmentsInRuntime({
-        db: params.db,
-        blobs: params.blobs,
-        attachments,
-        ...(options.sessionId ? { sessionId: options.sessionId } : {}),
-      }),
     ...(params.reportStatus ? { reportStatus: params.reportStatus } : {}),
   }
   attachChannelAdapterStateStore(ctx, params.db, params.adapter.name)
@@ -692,25 +669,6 @@ export function listChannelStatusesInRuntime(
   return rows
 }
 
-export function submitChannelHostMessageInRuntime(
-  db: VelaDatabase,
-  channels: ReadonlyMap<string, ChannelAdapter>,
-  channel: string,
-  input: ChannelHostSubmitInput,
-): Promise<ChannelHostSubmitResult> {
-  if (!isChannelEnabledInDb(db, channel)) {
-    return Promise.resolve({
-      outcome: 'not-sent',
-      error: `Channel "${channel}" is disabled`,
-    })
-  }
-  const adapter = channels.get(channel)
-  if (!isChannelAdapterReady(adapter) || !adapter.submitFromHost) {
-    throw new Error(`Channel "${channel}" does not support host submission`)
-  }
-  return adapter.submitFromHost(input)
-}
-
 export function getChannelToolsForSessionInDb(
   db: VelaDatabase,
   sessions: SessionStoreControl,
@@ -760,8 +718,3 @@ export function getChannelToolsForSessionInDb(
   const tools = adapter.getTools(binding)
   return tools.length > 0 ? { binding, tools } : undefined
 }
-
-export {
-  ingestWebhookEventInRuntime,
-  prepareTurnAnnouncement,
-} from './channel-webhooks.ts'

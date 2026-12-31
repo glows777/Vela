@@ -1,21 +1,25 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { loadOwnerRuntimeConfig } from './config/index.ts'
+import { isDeepStrictEqual } from 'node:util'
 import { registerCliRecovery } from './daemon/cli-recovery.ts'
+import { cliAdmission } from './daemon/cli-sessions.ts'
 import { registerRuntimeSettingsHooksResolver } from './daemon/settings-discovery.ts'
 import { openDatabase } from './db/index.ts'
 import { savedTrust, saveTrust } from './db/trust.ts'
 import { defaultAgentDir } from './driver/config/paths.ts'
+import { createLocalExecutionEnv } from './driver/execution/local.ts'
 import { createVelaAgentDriver } from './driver/runtime-adapter.ts'
+import type { ForkSessionHost } from './driver/runtime-control-tree.ts'
 import {
   fileCredentialStore,
   memoryCredentialStore,
 } from './providers/auth/store.ts'
 import { ModelRegistry } from './providers/models/index.ts'
+import { hasLiveSessionJobs } from './runtime/background-jobs.ts'
+import { assertSafePathSegment, isOwnerLive } from './runtime/driver.ts'
 import {
   EnvironmentRegistry,
-  extractGithubRepositories,
   hasChannelEnabledInDb,
   isChannelEnabledInDb,
   SqliteOAuthRegistrationStore,
@@ -24,6 +28,10 @@ import {
 } from './runtime/index.ts'
 import { MemoryRegistry } from './runtime/memory/index.ts'
 import { updateControls } from './runtime/update-admission.ts'
+import {
+  assertEditableSession,
+  branchBusy,
+} from './runtime-sdk-branch-guards.ts'
 import { sessionBranchControls } from './runtime-sdk-branching.ts'
 import {
   computeRuntimeConfigState,
@@ -47,23 +55,15 @@ import { createSessionQueries } from './runtime-sdk-session-queries.ts'
 import type {
   CreateRuntimeOptions,
   LocalVelaRuntime,
+  RuntimePromptInput,
   VelaRuntime,
 } from './runtime-sdk-types.ts'
-import { createWorktreeSessionControl } from './runtime-sdk-worktree-sessions.ts'
 import { defaultDocsPaths } from './shared/docs-paths.ts'
+import type { ExecutionLocation } from './shared/execution.ts'
 import { silentLogger } from './shared/logger.ts'
 
 export type {
   CreateRuntimeOptions,
-  LiveReplyBlock,
-  LiveToolSnapshot,
-  LiveTurnDeltaOp,
-  LiveTurnPatch,
-  LiveTurnPatchEvent,
-  LiveTurnPatchListener,
-  LiveTurnSnapshot,
-  LiveTurnState,
-  LiveTurnStatus,
   LocalVelaRuntime,
   RuntimeLarkDiscoveryGroup,
   RuntimeLarkSetupInput,
@@ -159,10 +159,6 @@ export function createRuntime(
       db,
       agentDir,
       environments,
-      ownerWorktreeSettings: () =>
-        isEphemeral ? {} : loadOwnerRuntimeConfig(agentDir, hostEnv).settings,
-      createChild: (input, publish) => worktreeSessions.create(input, publish),
-      ensureWorktreeWake: (id) => worktreeSessions.ensureWake(id),
       drivers: options.drivers,
       resolveDriver: (selected = configController.getDefaultDriver()) =>
         resolveRegisteredDriver(engine, selected),
@@ -192,28 +188,93 @@ export function createRuntime(
       })
     }
 
-    const {
-      sessions: worktreeSessions,
-      forkWorkspaces,
-      prompt: worktreePrompt,
-      diff,
-      worktrees,
-      removeProject,
-    } = createWorktreeSessionControl(engine, logger)
+    const reservedForkIds = new Set<string>()
+    const resolveForkEnv = async (
+      sessionId: string,
+      location: ExecutionLocation,
+    ) => {
+      if (location.environment === 'local')
+        return createLocalExecutionEnv({ cwd: location.cwd })
+      const env = await engine.environments.resolve({ sessionId, location })
+      if (!env) throw Error(`Unavailable environment ${location.environment}`)
+      return env
+    }
+    const forkHost: ForkSessionHost = {
+      async run(sourceId, childId, body) {
+        assertSafePathSegment(childId, 'sessionId')
+        if (engine.sessions.get(childId) || reservedForkIds.has(childId))
+          throw Error(`Session ${childId} already has saved history`)
+        const source = engine.sessions.get(sourceId)
+        if (!source || source.archived)
+          throw Error('The source session is unavailable')
+        reservedForkIds.add(childId)
+        const cleanup: Array<() => Promise<void>> = []
+        const validateSource = () => {
+          const now = engine.sessions.get(sourceId)
+          if (
+            !now ||
+            now.archived ||
+            now.driver !== source.driver ||
+            now.externalSessionId !== source.externalSessionId ||
+            now.leafMessageId !== source.leafMessageId ||
+            !isDeepStrictEqual(now.location, source.location)
+          )
+            throw Error('The source session changed during the fork.')
+        }
+        try {
+          return await body({
+            sourceEnv: (location) => resolveForkEnv(sourceId, location),
+            revalidate: async () => {
+              validateSource()
+            },
+            onFailure: (clean) => {
+              cleanup.push(clean)
+            },
+            publish: (input) => {
+              validateSource()
+              if (engine.sessions.get(childId))
+                throw Error(`Session ${childId} already has saved history`)
+              engine.sessions.create({
+                ...input,
+                id: childId,
+                location: input.location ?? source.location ?? undefined,
+                parentSessionId: sourceId,
+              })
+            },
+          })
+        } catch (cause) {
+          const errors: unknown[] = []
+          for (const clean of cleanup.reverse()) {
+            try {
+              await clean()
+            } catch (error) {
+              errors.push(error)
+            }
+          }
+          if (errors.length) {
+            throw Error(
+              `Fork failed: ${cause}. Could not clean child resources: ${errors.join(', ')}`,
+              { cause },
+            )
+          }
+          throw cause
+        } finally {
+          reservedForkIds.delete(childId)
+        }
+      },
+    }
+
     const memoryRegistry = new MemoryRegistry(logger)
     const projectSettings = createProjectSettings(engine, memoryRegistry)
     const explicitExtensions = options.extensions
     const velaDriver = createVelaAgentDriver(
       {
         memoryRegistry,
-        worktreeMetadata: (id) => worktrees.get(id),
-        createChild: worktreeSessions.create,
         db,
         agentDir,
         blobs: engine.blobs,
         environments: engine.environments,
         timers: engine.timers,
-        subscriptions: engine.subscriptions,
         eventBus: engine.eventBus,
         wakeSession: (sid) => engine.scheduleSession(sid),
         flushOutbox: () => {
@@ -241,9 +302,6 @@ export function createRuntime(
           ? explicitExtensions
           : undefined,
         enabledModels: initial.ownerConfig.enabledModels,
-        githubRepositories: extractGithubRepositories(
-          initial.ownerConfig.webhooks,
-        ),
         getChannelTools: (sid, runId) =>
           engine.getChannelToolsForSession(sid, runId),
         getChannelTimezone: (channel) =>
@@ -268,7 +326,7 @@ export function createRuntime(
         onBeforeExtensionImport,
         logger,
       },
-      forkWorkspaces,
+      forkHost,
     )
     engine.registerDriver(velaDriver)
     closeDriverSession = async (sid) => {
@@ -334,7 +392,6 @@ export function createRuntime(
       reloadConfig: () => configController.reloadConfig(true),
       environments: createEnvironmentSettings(engine, memoryRegistry, options),
       memory: projectSettings.memory,
-      worktrees,
       projects: {
         ...projectSettings.projects,
         list: async (opts) => engine.projects.list(opts),
@@ -346,7 +403,47 @@ export function createRuntime(
           (id, patch) => engine.projects.update(id, patch),
           true,
         ),
-        remove: removeProject,
+        remove: async (id, removeOptions) => {
+          const children = engine.sessions.list({
+            projectId: id,
+            includeArchived: true,
+          })
+          for (const child of children) {
+            const runs = engine.db.all<{ owner_token: string | null }>(
+              "SELECT owner_token FROM runs WHERE session_id=? AND status IN ('queued','running')",
+              child.id,
+            )
+            if (
+              runs.some((run) => isOwnerLive(run.owner_token)) ||
+              hasLiveSessionJobs(engine.db, child.id)
+            )
+              throw Error(
+                `Cannot delete session ${child.id} while a run or background job is actively executing; stop it first`,
+              )
+          }
+          if (removeOptions?.deleteSessions) {
+            for (const child of children) {
+              await engine
+                .stopSession(child.id, 'project_removed')
+                .catch(() => {})
+            }
+          }
+          const removed = engine.projects.remove(id, removeOptions)
+          if (removed) {
+            for (const child of children) {
+              if (removeOptions?.deleteSessions) {
+                await engine
+                  .getDriver(child.driver)
+                  ?.control?.closeSession?.(child.id)
+              } else {
+                engine
+                  .getDriver(child.driver)
+                  ?.control?.invalidateSessionResources?.(child.id)
+              }
+            }
+          }
+          return removed
+        },
       },
       trust: {
         check: async (location) =>
@@ -362,24 +459,27 @@ export function createRuntime(
       },
       sessions: {
         ...createSessionQueries(engine),
-        diff,
         list: async (opts) => engine.sessions.list(opts),
         get: async (id) => engine.sessions.get(id),
         create: withRefresh(
-          (input) =>
-            worktreeSessions.create(input ?? {}, (child, id) =>
-              engine.sessions.create(child, id),
-            ),
+          (input) => engine.sessions.create(input ?? {}),
           true,
         ),
         setArchived: async (id, archived) =>
-          worktreeSessions.setArchived(id, archived),
+          engine.sessions.setArchived(id, archived),
         rename: async (id, name) => engine.sessions.rename(id, name),
-        delete: (id, opts) => worktreeSessions.remove(id, opts?.force),
+        delete: async (id) => {
+          const existing = engine.sessions.get(id)
+          if (existing) {
+            await engine
+              .getDriver(existing.driver)
+              ?.control?.closeSession?.(id)
+              .catch(() => {})
+          }
+          return engine.sessions.delete(id)
+        },
         reset: (id) => engine.restartSession(id),
         status: async (id) => engine.sessions.status(id),
-        getLiveState: async (sessionId) => engine.getLiveState(sessionId),
-        subscribeLiveState: (listener) => engine.subscribeLiveState(listener),
         configure: async (sessionId, override) => {
           const isClearing = !override || Object.keys(override).length === 0
           if (!isClearing) await maybeRefreshConfig()
@@ -388,7 +488,6 @@ export function createRuntime(
         ...sessionBranchControls(
           engine,
           velaDriver.control,
-          forkWorkspaces,
           maybeRefreshConfig,
         ),
         compact: withRefresh((sessionId, instructions) =>
@@ -399,9 +498,7 @@ export function createRuntime(
         ),
         execBash: withRefresh((sessionId, command, opts) => {
           engine.admission.assertNotBranching(sessionId)
-          return worktreeSessions.withShell(sessionId, () =>
-            velaDriver.control.execBash(sessionId, command, opts),
-          )
+          return velaDriver.control.execBash(sessionId, command, opts)
         }),
         abortBash: async (sessionId) => velaDriver.control.abortBash(sessionId),
         runCommand: withRefresh((sessionId, input) =>
@@ -417,7 +514,30 @@ export function createRuntime(
             baseCwd,
           ),
       },
-      prompt: withRefresh((id, input) => worktreePrompt(id, input)),
+      prompt: withRefresh(
+        (
+          id: string,
+          {
+            [cliAdmission]: checkCliSession,
+            ...input
+          }: RuntimePromptInput & { [cliAdmission]?: () => void },
+        ) => {
+          if (input.expectedLeafId !== undefined) {
+            assertEditableSession(engine, id)
+            if (branchBusy(engine, id))
+              throw Error(
+                'This session has pending work. Wait before resending.',
+              )
+            if (engine.sessions.get(id)?.leafMessageId !== input.expectedLeafId)
+              throw Error(
+                'The active branch changed. Refresh before resending.',
+              )
+          }
+          checkCliSession?.()
+          const result = engine.submitPrompt({ ...input, sessionId: id })
+          return { eventId: result.event.id, inserted: result.inserted }
+        },
+      ),
       steer: async (id, text, images, opts) => {
         const token = opts?.clientMessageId
         await engine.steerSession(id, text, images, false, token)
@@ -475,11 +595,6 @@ export function createRuntime(
         update: async (id, patch) => engine.timers.update(id, patch),
         delete: async (id, filter) => engine.timers.delete(id, filter),
       },
-      subscriptions: {
-        list: async (filter) => engine.subscriptions.list(filter),
-        create: async (input) => engine.subscriptions.create(input),
-        remove: async (id) => engine.subscriptions.remove(id),
-      },
       bindings: {
         list: async (filter) =>
           enrichLarkBindingsWithTimezone(
@@ -512,8 +627,6 @@ export function createRuntime(
           )
         },
         chats: (channel) => engine.listChannelChats(channel),
-        submit: (channel, input) =>
-          engine.submitChannelHostMessage(channel, input),
         subscribe: (listener) => engine.subscribeChannelEvents(listener),
       },
       settings: {
@@ -545,16 +658,10 @@ export function createRuntime(
       loginProviders: configController.loginProviders,
       login: configController.login,
       logout: configController.logout,
-      recover: async () => {
-        await worktreeSessions.recover()
-        return engine.recover()
-      },
+      recover: () => engine.recover(),
       registerChannel: (adapter) => engine.registerChannel(adapter),
       unregisterChannel: (name) => engine.unregisterChannel(name),
       registerDriver: (driver) => engine.registerDriver(driver),
-      ingestWebhookEvent: async (event, defaultTarget) =>
-        engine.ingestWebhookEvent(event, defaultTarget),
-      getWebhookConfig: configController.getWebhookConfig,
       getLarkConfig: configController.getLarkConfig,
       reconcileProjectSessions: async (
         projectId: string,
@@ -576,7 +683,6 @@ export function createRuntime(
             .catch(() => {})
           try {
             await configController.waitForReload()
-            await worktreeSessions.drain()
             await engine.dispose()
           } finally {
             if (ownsDb && db.open) db.close()

@@ -400,7 +400,6 @@ test('inbox acceptance, archive transition and hub notification commit together 
       'user',
       'channel',
       'timer',
-      'webhook',
       'job',
       'approval',
       'session',
@@ -410,10 +409,6 @@ test('inbox acceptance, archive transition and hub notification commit together 
       const input = { sessionId, source, id: source, payload: {} }
       expect(enqueueInboxEvent(db, input).inserted).toBe(true)
       expect(runtime.sessions.get(sessionId)?.archived).toBe(false)
-      expect(events().at(-1)).toMatchObject({
-        type: 'thread_updated',
-        reason: 'reopened',
-      })
       runtime.sessions.setArchived(sessionId, true)
       expect(enqueueInboxEvent(db, input).inserted).toBe(false)
       expect(runtime.sessions.get(sessionId)?.archived).toBe(true)
@@ -460,22 +455,31 @@ test('a durable listener registered during dispatch starts with the next event',
   })
   try {
     const project = runtime.projects.create({ name: 'Local' })
+    const child = runtime.sessions.create({
+      projectId: project.id,
+      kind: 'work',
+    })
     const received: string[] = []
     runtime.subscribeEvents((event) => {
-      if (event.type === 'thread_updated' && event.reason === 'created') {
+      if (event.type === 'notify' && event.message === 'first') {
         runtime.subscribeEvents((next) => {
-          if (next.type === 'thread_updated') received.push(next.reason)
+          if (next.type === 'notify') received.push(next.message)
         })
       }
     })
     db.transaction(() => {
-      const child = runtime.sessions.create({
+      runtime.eventBus.append({
+        sessionId: child.id,
         projectId: project.id,
-        kind: 'work',
+        payload: { type: 'notify', level: 'info', message: 'first' },
       })
-      runtime.sessions.rename(child.id, 'Renamed')
+      runtime.eventBus.append({
+        sessionId: child.id,
+        projectId: project.id,
+        payload: { type: 'notify', level: 'info', message: 'second' },
+      })
     })
-    expect(received).toEqual(['renamed'])
+    expect(received).toEqual(['second'])
   } finally {
     await runtime.dispose()
     db.close()
@@ -641,40 +645,6 @@ test('archived standalone sessions stay asleep on leftover pending wakes, drop p
     )
     const claimed = claim(archivedViaApi.id)
     expect(claimed?.inputs.map((item) => item.id)).toEqual([fresh.id])
-
-    // 2. Worktree-backed archived sessions retain pending rows across setArchived(true) and stay wake-eligible
-    // (but unclaimed until restored) so ensureWorktreeWake can restore them before claiming.
-    const wtSession = runtime.sessions.create({ kind: 'work' })
-    db.run(
-      `INSERT INTO worktrees (id, repo_root, environment, path, branch, base_ref, status, created_at, updated_at)
-       VALUES ('wt-1', '/repo', 'local', '/repo-wt', 'vela/wt-1', 'main', 'active', ?, ?)`,
-      now,
-      now,
-    )
-    db.run(
-      `UPDATE sessions SET worktree_id = 'wt-1' WHERE id = ?`,
-      wtSession.id,
-    )
-    const { event: wtEvent } = enqueueInboxEvent(db, {
-      sessionId: wtSession.id,
-      source: 'user',
-      dedupeKey: 'wt-pending',
-      wake: true,
-      passive: false,
-      payload: { type: 'user', text: 'restore me' },
-    })
-    runtime.sessions.setArchived(wtSession.id, true)
-    db.run(`UPDATE worktrees SET status = 'archived' WHERE id = 'wt-1'`)
-    expect(
-      db.get<{ status: string }>(
-        'SELECT status FROM inbox_events WHERE id = ?',
-        wtEvent.id,
-      )?.status,
-    ).toBe('pending')
-    expect(listSessionsWithPendingWake(db)).toContain(wtSession.id)
-    expect(listDeferredWakeSessionIds(db)).toContain(wtSession.id)
-    expect(canWakeSessionInDb(db, runtime.sessions, wtSession.id)).toBe(true)
-    expect(claim(wtSession.id)).toBeUndefined()
   } finally {
     await runtime.dispose()
     db.close()
@@ -730,7 +700,6 @@ test('wake discovery, eligibility, recovery, and claiming block archived standal
     ).toBe(false)
     expect(runtime.sessions.get(leftoverSession.id)).toMatchObject({
       archived: true,
-      worktreeId: null,
       state: 'idle',
     })
     expect({

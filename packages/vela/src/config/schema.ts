@@ -56,30 +56,12 @@ export interface VelaSettings {
   shellPath?: string
   /** Project data directory, relative to cwd; default `<agentDir>/projects/<encoded cwd>` */
   dataDir?: string
-  /** Parent for local managed Git worktrees. */
-  worktreeBasePath?: string
-  /** Git base for new worktree branches. Defaults to origin/main. */
-  baseRef?: string
-  /** Ignored main checkout directories to link into managed worktrees. */
-  sharedDirectories?: string[]
-  /** Shell source for post-hydration setup. Execution requires owner approval of the exact bytes. */
-  worktreeSetup?: string
-  /** Owner-only approvals scoped to an execution environment and canonical main checkout. */
-  worktreeSetupApprovals?: {
-    environment: string
-    repoRoot: string
-    sha256: string
-  }[]
   /** Extra skill directories or files (relative to this config file) */
   skills?: string[]
   /** Extra prompt template directories or files (relative to this config file) */
   prompts?: string[]
   /** Extension files or directories (relative to this config file), plus `builtin:<name>` / `+builtin:<name>` / `-builtin:<name>` */
   extensions?: string[]
-  /** Transitional HTTP webhook receiver settings (used by `vela daemon`). */
-  webhooks?: Record<string, unknown>
-  /** Unmatched external events fallback target (`{ channel, chatId }`). */
-  eventDefaultTarget?: { channel: string; chatId: string }
   /** Third-party custom extension sections keyed by extension name; strings support `$VAR` / `${VAR}`. */
   extensionConfig?: Record<string, Record<string, unknown>>
 }
@@ -93,9 +75,6 @@ export const PROJECT_PRIVILEGED_KEYS = [
   'location',
   'providers',
   'lark',
-  'webhooks',
-  'eventDefaultTarget',
-  'worktreeSetupApprovals',
 ] as const
 
 const RESERVED_EXTENSION_SECTIONS = new Map<string, string | null>([
@@ -103,7 +82,7 @@ const RESERVED_EXTENSION_SECTIONS = new Map<string, string | null>([
   ['web', 'web'],
   ['mcp', 'mcpServers'],
   ['memory', 'memory'],
-  ['channel', 'webhooks'],
+  ['channel', null],
   ['background', null],
   ['todo', null],
 ])
@@ -112,7 +91,6 @@ const INTERPOLATED_SECTIONS = [
   'lark',
   'web',
   'memory',
-  'webhooks',
   'extensionConfig',
 ] as const
 
@@ -311,24 +289,9 @@ const configObjectSchema = z.strictObject({
   autoCompaction: z.boolean().optional(),
   shellPath: z.string().optional(),
   dataDir: z.string().optional(),
-  worktreeBasePath: z.string().min(1).optional(),
-  baseRef: z.string().min(1).optional(),
-  sharedDirectories: z.array(z.string().min(1)).optional(),
-  worktreeSetup: z.string().optional(),
-  worktreeSetupApprovals: z
-    .array(
-      z.strictObject({
-        environment: z.string().min(1),
-        repoRoot: z.string().min(1),
-        sha256: z.string().regex(/^[a-f0-9]{64}$/),
-      }),
-    )
-    .optional(),
   skills: z.array(z.string()).optional(),
   prompts: z.array(z.string()).optional(),
   extensions: z.array(z.string()).optional(),
-  webhooks: z.record(z.string(), z.unknown()).optional(),
-  eventDefaultTarget: z.unknown().optional(),
   extensionConfig: z.record(z.string(), z.unknown()).optional(),
 })
 
@@ -396,7 +359,6 @@ export function parseConfig(
     'memory',
     'mcpServers',
     'environments',
-    'webhooks',
     'extensionConfig',
   ] as const) {
     if (raw[key] !== undefined && !isPlainObject(raw[key]))
@@ -457,27 +419,6 @@ export function parseConfig(
     ? getRetiredToolError(settings.tools)
     : undefined
   if (retiredTool) throw new Error(`${file}: ${retiredTool}`)
-
-  const target = raw.eventDefaultTarget
-  if (target !== undefined) {
-    if (
-      !isPlainObject(target) ||
-      Object.keys(target).some(
-        (key) => key !== 'channel' && key !== 'chatId',
-      ) ||
-      typeof target.channel !== 'string' ||
-      !target.channel.trim() ||
-      typeof target.chatId !== 'string' ||
-      !target.chatId.trim()
-    )
-      throw new Error(
-        `${file}: eventDefaultTarget must be { channel, chatId } with nonempty strings`,
-      )
-    settings.eventDefaultTarget = {
-      channel: target.channel.trim(),
-      chatId: target.chatId.trim(),
-    }
-  }
 
   if (settings.extensionConfig !== undefined) {
     for (const [name, section] of Object.entries(settings.extensionConfig)) {
@@ -575,7 +516,5 @@ export function toExtensionConfigView(
   if (settings.lark) view.lark = { ...settings.lark }
   if (settings.web) view.web = { ...settings.web }
   if (settings.memory) view.memory = { ...settings.memory }
-  if (isPlainObject(settings.webhooks))
-    view.channel = { ...(view.channel ?? {}), eventReceiver: settings.webhooks }
   return view
 }

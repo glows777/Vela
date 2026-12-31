@@ -15,9 +15,9 @@ This page describes what Vela protects and what it does not. To report a vulnera
 | Members of an enabled Lark chat | Yes, all members | Full access: bash, files, memory and extension tools |
 | Model output, tool results, file contents, web pages | No | Can steer the model (prompt injection) |
 
-**The trust boundary is the whole Vela instance, not an individual chat or session.** Every enabled chat and accepted webhook input reaches the same Vela daemon, extensions, and shared memory store. Unless a chat's sessions are bound to an isolated Docker execution environment (`environments` in `config.json`), members of chat A can also use local file and shell tools to read chat B's sessions, workspaces, and `~/.vela/auth.json` on the host; even with Docker tool isolation, extensions, global memory notes, and daemon host operations remain shared on the host. Separate transcripts, memory scopes and working directories organize data; they do not provide multi-tenant host isolation on their own.
+**The trust boundary is the whole Vela instance, not an individual chat or session.** Every enabled chat reaches the same Vela daemon, extensions, and shared memory store. Unless a chat's sessions are bound to an isolated Docker execution environment (`environments` in `config.json`), members of chat A can also use local file and shell tools to read chat B's sessions, workspaces, and `~/.vela/auth.json` on the host; even with Docker tool isolation, extensions, global memory notes, and daemon host operations remain shared on the host. Separate transcripts, memory scopes and working directories organize data; they do not provide multi-tenant host isolation on their own.
 
-Lark enforces a chat allowlist before invoking the model. Enabling a chat trusts every current and future member with this instance-wide access. Webhook authentication and local daemon socket ownership checks control admission, not what admitted input can make the agent access. Use separate OS users, containers or virtual machines when callers must not share trust.
+Lark enforces a chat allowlist before invoking the model. Enabling a chat trusts every current and future member with this instance-wide access. Local daemon socket ownership checks control admission, not what admitted input can make the agent access. Use separate OS users, containers or virtual machines when callers must not share trust.
 
 ## Tools run as you (unless bound to a Docker environment)
 
@@ -45,10 +45,9 @@ Interactive mode asks once per project and saves the answer in `~/.vela/vela.db`
 
 Project trust only controls what loads at startup. It does not limit what tools can do afterwards, and it does not make a project's files safe to read: a README or source comment can still try to steer the model.
 
-## Docker boundary valve, worktree setup & custom drivers
+## Docker boundary valve & custom drivers
 
 - **Docker `environments.<name>` boundary valve**: Non-local Docker environments do not inherit host `~/.vela/skills`, `~/.vela/AGENTS.md`, or workspace `.vela/config.json` MCP definitions. Every host resource crossing into a container (`env`, `credentials`, `skills`, `mcp`, `prompts`, and Linux `network: "restricted"` `allow` hosts) must be explicitly allowlisted in the owner's `~/.vela/config.json`. Secrets declared under `credentials` never enter the container: the guest receives opaque placeholders and routes authorized HTTPS origins through a host proxy. See [Docker execution environment](docker.md).
-- **Managed worktree setup scripts**: `worktreeSetup` shell source is never executed automatically from a repository config. Running it requires a matching owner-only `worktreeSetupApprovals` entry (`{ environment, repoRoot, sha256 }`) in `~/.vela/config.json`. Changing the script or repo path invalidates the approval. See [Managed worktree settings](settings.md#managed-worktree-settings).
 - **Self-managed custom drivers (`executionEnv: 'self'`)**: Built-in headless external drivers (`claude-code`, `codex`, `pi`) were retired from `@glows777/vela`. Custom SDK `AgentDriver` implementations that manage their own host tools (`executionEnv: 'self'`) remain mutually excluded from Docker environments and refuse to run for any project or session bound to a Docker environment.
 
 ## Channels and instance access

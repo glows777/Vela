@@ -63,7 +63,12 @@ async function terminal(
 
 test('reconnect checks the replacement session before restoring CLI overrides', async () => {
   const initial = await socket()
-  const next = await socket()
+  const next = createRuntime({
+    ephemeral: true,
+    defaultModel: createFauxModel({ responses: [fauxHang('working')] }),
+  })
+  runtimes.push(next)
+  await next.ready()
   const client = new CliSessionClient(initial, id)
   try {
     await client.configure({ model: 'mock' })
@@ -79,7 +84,7 @@ test('reconnect checks the replacement session before restoring CLI overrides', 
         return { status: 'completed' }
       },
     })
-    await next.sessions.setDriver(id, 'custom-other')
+    await next.sessions.create({ id, driver: 'custom-other' })
     const configure = spyOn(next.sessions, 'configure')
     await expect(client.reattach(next)).rejects.toThrow(
       'unavailable in the CLI',

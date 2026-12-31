@@ -43,7 +43,6 @@ async function open(agentDir: string, mode: string): Promise<VelaRuntime> {
     agentDir,
     hostEnv,
     registerSignalHandlers: false,
-    enableWebhooks: false,
     enableLark: false,
   })
   cleanups.push(() => server.close())

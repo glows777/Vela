@@ -28,7 +28,6 @@ import {
   type DaemonServerHandle,
   startDaemonServer,
 } from '../../../src/daemon/server.ts'
-import { DaemonWebhooksHost } from '../../../src/daemon/webhooks-host.ts'
 import { updateControls } from '../../../src/runtime/update-admission.ts'
 import type { LocalVelaRuntime } from '../../../src/runtime-sdk-types.ts'
 
@@ -53,7 +52,6 @@ test('daemon shutdown rejects late connections arriving during drain and force-e
   const handle = await startDaemonServer({
     agentDir,
     hostEnv: {},
-    enableWebhooks: false,
     enableLark: false,
     registerSignalHandlers: false,
   })
@@ -135,7 +133,6 @@ test('launcher discovers, reports and explicitly stops a live daemon still using
     agentDir: longDir,
     socketPath: legacySock,
     hostEnv: {},
-    enableWebhooks: false,
     enableLark: false,
     registerSignalHandlers: false,
   })
@@ -174,7 +171,6 @@ for (const fallback of ['private', 'public']) {
       agentDir: longDir,
       socketPath: legacySock,
       hostEnv: {},
-      enableWebhooks: false,
       enableLark: false,
       registerSignalHandlers: false,
     })
@@ -236,7 +232,6 @@ test('empty configure and disconnect survive invalid config and workers reject i
           agentDir: ${JSON.stringify(makeShortTempDir('vd-wk-agent-'))},
           socketPath: ${JSON.stringify(join(sharedDir, 'vela.sock'))},
           hostEnv: {},
-          enableWebhooks: false,
           enableLark: false,
           registerSignalHandlers: false,
         }))
@@ -261,7 +256,6 @@ test('startDaemonServer honors ambient VELA_DAEMON_SOCKET like connectRuntime', 
   process.env.VELA_DAEMON_SOCKET = customSock
   try {
     const handle = await startDaemonServer({
-      enableWebhooks: false,
       enableLark: false,
       registerSignalHandlers: false,
     })
@@ -535,6 +529,9 @@ test('failed startup destroys connected IPC clients, blocks RPCs during cleanup,
     'sync',
   ).mockImplementation(function (this: DaemonLarkHost) {
     capturedRuntime = (this as unknown as { runtime: LocalVelaRuntime }).runtime
+    capturedRuntime.recover = async () => {
+      throw startupError
+    }
     larkEntered.resolve()
     return larkGate.promise
   })
@@ -543,19 +540,6 @@ test('failed startup destroys connected IPC clients, blocks RPCs during cleanup,
     'stop',
   ).mockImplementation(async () => {
     order.push('lark:stop')
-  })
-  const webhookSyncSpy = spyOn(
-    DaemonWebhooksHost.prototype,
-    'sync',
-  ).mockImplementation(async () => {
-    throw startupError
-  })
-  const webhookStopSpy = spyOn(
-    DaemonWebhooksHost.prototype,
-    'stop',
-  ).mockImplementation(async () => {
-    order.push('webhooks:stop')
-    throw new Error('webhooks stop failed')
   })
   const origServerClose = Server.prototype.close
   const serverCloseSpy = spyOn(Server.prototype, 'close').mockImplementation(
@@ -573,8 +557,6 @@ test('failed startup destroys connected IPC clients, blocks RPCs during cleanup,
   cleanupTasks.push(() => {
     larkSyncSpy.mockRestore()
     larkStopSpy.mockRestore()
-    webhookSyncSpy.mockRestore()
-    webhookStopSpy.mockRestore()
     serverCloseSpy.mockRestore()
   })
 
@@ -736,7 +718,6 @@ test('failed startup bounds hung host stop, preserves single-writer ownership un
   const releaseHungStop = deferred()
   const disposeDone = deferred()
   let capturedRuntime: LocalVelaRuntime | undefined
-  let webhooksStopCalled = false
   let client: ReturnType<typeof connect> | undefined
 
   const larkSyncSpy = spyOn(
@@ -744,6 +725,9 @@ test('failed startup bounds hung host stop, preserves single-writer ownership un
     'sync',
   ).mockImplementation(async function (this: DaemonLarkHost) {
     capturedRuntime = (this as unknown as { runtime: LocalVelaRuntime }).runtime
+    capturedRuntime.recover = async () => {
+      throw startupError
+    }
     const origDispose = capturedRuntime.dispose.bind(capturedRuntime)
     capturedRuntime.dispose = async () => {
       try {
@@ -762,23 +746,9 @@ test('failed startup bounds hung host stop, preserves single-writer ownership un
     larkStopEntered.resolve()
     return releaseHungStop.promise
   })
-  const webhookSyncSpy = spyOn(
-    DaemonWebhooksHost.prototype,
-    'sync',
-  ).mockImplementation(async () => {
-    throw startupError
-  })
-  const webhookStopSpy = spyOn(
-    DaemonWebhooksHost.prototype,
-    'stop',
-  ).mockImplementation(async () => {
-    webhooksStopCalled = true
-  })
   const restoreSpies = () => {
     larkSyncSpy.mockRestore()
     larkStopSpy.mockRestore()
-    webhookSyncSpy.mockRestore()
-    webhookStopSpy.mockRestore()
   }
   const startPromise = startDaemonServer({
     agentDir,
@@ -828,9 +798,8 @@ test('failed startup bounds hung host stop, preserves single-writer ownership un
   await withTimeout(larkStopEntered.promise, 1000, 'lark stop entry')
   await withTimeout(clientClosed.promise, 2000, 'hung-stop client close')
 
-  // (a) Original error rejects promptly at the deadline; sibling host stop ran.
+  // (a) Original error rejects promptly at the deadline.
   expect(caught).toBe(startupError)
-  expect(webhooksStopCalled).toBe(true)
   expect(client.destroyed).toBe(true)
 
   // (b) Ownership stays held while runtime.dispose() is still blocked.
@@ -841,7 +810,6 @@ test('failed startup bounds hung host stop, preserves single-writer ownership un
       agentDir,
       hostEnv: {},
       enableLark: false,
-      enableWebhooks: false,
       registerSignalHandlers: false,
     }),
   ).rejects.toBeInstanceOf(DaemonAlreadyRunningError)
@@ -868,7 +836,6 @@ test('failed startup bounds hung host stop, preserves single-writer ownership un
     agentDir,
     hostEnv: {},
     enableLark: false,
-    enableWebhooks: false,
     registerSignalHandlers: false,
   })
   cleanupTasks.push(() => replacement.close('test-cleanup').catch(() => {}))
@@ -886,7 +853,6 @@ test('close preserves update exemption from job reaping and shutdown deadline', 
     agentDir,
     hostEnv: {},
     enableLark: false,
-    enableWebhooks: false,
     registerSignalHandlers: false,
     shutdownDeadlineMs: 40,
     onClosed: (reason) => closedReasons.push(reason),
@@ -934,7 +900,6 @@ test('close preserves update exemption from job reaping and shutdown deadline', 
     agentDir: timeoutDir,
     hostEnv: {},
     enableLark: false,
-    enableWebhooks: false,
     registerSignalHandlers: false,
     shutdownDeadlineMs: 40,
     onClosed: (reason) => timeoutReasons.push(reason),

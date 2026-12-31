@@ -3,14 +3,11 @@ import type { Socket } from 'node:net'
 import { dirname, join } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import { fileURLToPath } from 'node:url'
-import { z } from 'zod'
 import type { AuthEvent, AuthPrompt } from '../providers/auth/types.ts'
 import type {
   ChannelRuntimeEvent,
   ChannelStatusInfo,
-  LiveTurnPatchEvent,
   RuntimeEvent,
-  RuntimeWebhookStatus,
   StreamDeltaEvent,
 } from '../runtime/index.ts'
 
@@ -44,7 +41,6 @@ export interface DaemonStatus {
   startedAt?: string
   uptimeMs?: number
   channels?: ChannelStatusInfo[]
-  webhooks?: RuntimeWebhookStatus
 }
 
 export interface SerializedError {
@@ -68,7 +64,6 @@ type DaemonResponse =
 type DaemonPushMessage =
   | { type: 'event'; event: RuntimeEvent }
   | { type: 'delta'; delta: StreamDeltaEvent }
-  | LiveTurnPatchEvent
   | { type: 'channel_event'; event: ChannelRuntimeEvent }
   | { type: 'auth_event'; loginId: number; event: AuthEvent }
   | {
@@ -384,63 +379,6 @@ export function parseChannelChatsParams(p: unknown): { channel: string } {
     )
   }
   return { channel: obj.channel.trim() }
-}
-
-const channelSubmitAttachmentSchema = z
-  .object({
-    blobId: z.string().trim().min(1),
-    name: z.string().min(1),
-    mimeType: z.string().min(1).optional(),
-    inlineOnly: z.boolean().optional(),
-  })
-  .strict()
-
-const channelSubmitSchema = z
-  .object({
-    channel: z.string().trim().min(1),
-    input: z
-      .object({
-        chatId: z.string().trim().min(1),
-        sessionId: z.string().trim().min(1).optional(),
-        newTopic: z
-          .object({
-            title: z.string().trim().min(1),
-            engine: z
-              .object({
-                driver: z.string().trim().min(1).optional(),
-                model: z.string().trim().min(1).optional(),
-                thinkingLevel: z.string().trim().min(1).optional(),
-              })
-              .strict()
-              .optional(),
-          })
-          .strict()
-          .optional(),
-        text: z.string(),
-        author: z
-          .object({
-            id: z.string().min(1),
-            name: z.string().min(1),
-          })
-          .strict(),
-        clientMessageId: z.string().trim().min(1).optional(),
-        attachments: z.array(channelSubmitAttachmentSchema).optional(),
-      })
-      .strict(),
-  })
-  .strict()
-
-export function parseChannelSubmitParams(p: unknown): {
-  channel: string
-  input: import('../runtime/channels.ts').ChannelHostSubmitInput
-} {
-  const parsed = channelSubmitSchema.safeParse(p)
-  if (!parsed.success) {
-    throw new Error(
-      `Invalid channels.submit params: ${parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ')}`,
-    )
-  }
-  return parsed.data
 }
 
 const MAX_CLIENT_BUFFER_BYTES = 256 * 1024 * 1024

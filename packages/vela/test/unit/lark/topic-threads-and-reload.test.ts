@@ -171,19 +171,6 @@ test('R1 #1,#2,#14: topic rootId persists across restart, thread replies & host 
   })
   expect(threadOnly.threadId).toBe('omt_restart')
 
-  // Host submit to existing topic ALSO uses startTopic(rootId, signed), never reply(omt_restart)
-  const submitted = await adapter2.submitFromHost({
-    chatId: 'oc_group',
-    sessionId: topicBinding!.sessionId!,
-    author: { id: 'liam', name: 'Liam' },
-    text: 'Check restart',
-  })
-  expect(submitted.outcome).toBe('posted')
-  expect(fake2.topicStarts[1]).toMatchObject({
-    messageId: 'om_root_real',
-    title: 'Liam: Check restart',
-  })
-
   // Distinct per-step idempotency UUIDs for unanchored topic_start & forward
   await adapter2.deliver({
     outboxId: 'ob-new-topic',
@@ -211,7 +198,7 @@ test('R1 #1,#2,#14: topic rootId persists across restart, thread replies & host 
   })
 })
 
-test('R1 #697: a webhook-triggered session_forward without a source message ID posts its text into the Lark topic', async () => {
+test('R1 #697: a prompt-triggered session_forward without a source message ID posts its text into the Lark topic', async () => {
   const dir = makeTempDir()
   const db = openDatabase({ path: join(dir, 'vela.db') })
   const fake = createProbeTransport()
@@ -285,20 +272,10 @@ test('R1 #697: a webhook-triggered session_forward without a source message ID p
     }),
   )
 
-  // A GitHub webhook wakes the hub without any Lark source message ID.
-  await runtime.subscriptions.create({
-    source: 'github',
-    eventKey: 'github:glows777/Vela#pr/697',
-    projectId: project.id,
-    sessionId: hub.id,
+  // A direct prompt wakes the hub without any Lark source message ID.
+  await runtime.prompt(hub.id, {
+    text: 'Review approved — forward finding to child topic',
   })
-  const dispatch = await runtime.ingestWebhookEvent({
-    source: 'github',
-    key: 'github:glows777/Vela#pr/697',
-    deliveryId: 'review-697',
-    summary: 'Review approved',
-  })
-  expect(dispatch.matchedSessionIds).toEqual([hub.id])
   await runtime.waitForIdle()
 
   // The forwarded text woke the child session through inbox_events.
@@ -536,16 +513,9 @@ test('R1 #3,#4,#5,#6,#8,#32: reload preserves DB disable & SDK bindings, enforce
   expect(hubAfter?.model).toBe('eval/m2')
   expect(topicAfter?.model).toBe('eval/topic-m2')
 
-  // #4: Disabled root binding blocks submitFromHost & channels.chats()
+  // #4: Disabled root binding excludes disabled chat from channels.chats()
   const activeChats = await client.channels.chats('lark')
   expect(activeChats.map((c) => c.chatId)).toEqual(['oc_sdk_only'])
-  const blockedSubmit = await client.channels.submit('lark', {
-    chatId: 'oc_chat_1',
-    sessionId: proj.hubSessionId!,
-    author: { id: 'liam', name: 'Liam' },
-    text: 'Should not send',
-  })
-  expect(blockedSubmit.outcome).toBe('not-sent')
   expect(fake.sends).toHaveLength(0)
 
   // #8: Malformed top-level `"lark": []` does not crash reload and surfaces error in channels.list()

@@ -1,3 +1,4 @@
+import { savedTrust } from '../db/trust.ts'
 import { clampThinkingLevel } from '../providers/models/catalog.ts'
 import type { ResolvedModel, ThinkingLevel } from '../providers/models/index.ts'
 import {
@@ -52,7 +53,6 @@ import {
   bindHostedTools,
   loadTrustedRuntimeResources,
   resolveRuntimeMemoryStores,
-  sessionTrust,
   sessionTrustOverride,
   type TrustedRuntimeResources,
 } from './runtime-resources.ts'
@@ -242,18 +242,15 @@ export async function prepareSessionSetup(params: {
     override,
     state.options.trustOverride,
   )
-  const { saved: savedTrustState, managed } = await sessionTrust(
+  const savedTrustState = savedTrust(
     state.db,
-    sessionId,
     location,
     state.options.environments.dataDir,
-    resolveEnv,
   )
   const policy = state.options.environments.policyFor(location.environment)
   const resourceSnapshotKey = JSON.stringify([
     location.environment,
     location.cwd,
-    managed,
     savedTrustState ?? null,
     trustOverride ?? null,
     policy?.skills ?? null,
@@ -287,11 +284,8 @@ export async function prepareSessionSetup(params: {
       hostPromptTemplates: state.options.promptTemplates,
       promptAllowlist: policy?.prompts,
       hostEnv: effectiveEnv,
-      trustOverride: managed
-        ? savedTrustState && trustOverride !== false
-        : trustOverride,
-      loadUntrustedContextFiles:
-        !managed && override?.loadUntrustedContextFiles,
+      trustOverride,
+      loadUntrustedContextFiles: override?.loadUntrustedContextFiles,
     })
     if (override?.noContextFiles) resources.contextFiles = []
 
@@ -590,18 +584,14 @@ export async function prepareSessionSetup(params: {
     hostEnv: effectiveEnv,
     offline: effectiveOffline,
     profile,
-    ...(state.options.timers &&
-    state.options.subscriptions &&
-    state.options.eventBus
+    ...(state.options.timers && state.options.eventBus
       ? {
           runtimeToolDeps: {
             isProjectHub: profile.hub,
-            createChild: state.options.createChild,
             db: state.db,
             blobs: state.options.blobs,
             eventBus: state.options.eventBus,
             timers: state.options.timers,
-            subscriptions: state.options.subscriptions,
             scheduleSession:
               wakeSession ?? state.options.wakeSession ?? (() => {}),
             flushOutbox: flushOutbox ?? state.options.flushOutbox,
@@ -713,7 +703,7 @@ export async function prepareSessionSetup(params: {
     location.environment === 'local' ? state.options.docsPaths : false,
     () => location.environment === 'local',
     () => resolved?.info,
-    managed,
+    false,
   )
   let memoryActive = false
   let runtimeSections: Record<string, string> = {}
@@ -727,7 +717,6 @@ export async function prepareSessionSetup(params: {
         projectId,
         hasChannelBinding,
         activeTools: currentNames,
-        githubRepositories: state.reloadable.githubRepositories,
       }),
       ...(memoryActive ? { memory: MEMORY_RULES } : {}),
     }

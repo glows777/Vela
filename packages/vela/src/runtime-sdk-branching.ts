@@ -1,6 +1,5 @@
 import type { RuntimeControlHandle } from './driver/runtime-control.ts'
 import type { VelaRuntimeEngine } from './runtime/runtime.ts'
-import type { ForkWorkspaces } from './runtime/worktrees/fork.ts'
 import {
   assertEditableSession,
   branchBusy,
@@ -12,7 +11,6 @@ import type { BranchEntrySummary } from './shared/branching.ts'
 export function sessionBranchControls(
   engine: VelaRuntimeEngine,
   native: RuntimeControlHandle,
-  workspaces: ForkWorkspaces,
   refresh: () => Promise<void>,
 ) {
   const drivers = driverSessionControls(engine, refresh)
@@ -53,13 +51,7 @@ export function sessionBranchControls(
   }
   const controls: Pick<
     VelaRuntime['sessions'],
-    | 'tree'
-    | 'navigateTree'
-    | 'setLabel'
-    | 'fork'
-    | 'clone'
-    | 'branchInfo'
-    | 'forkPreview'
+    'tree' | 'navigateTree' | 'setLabel' | 'fork' | 'clone' | 'branchInfo'
   > = {
     async tree(id) {
       nativeSession(id)
@@ -87,7 +79,6 @@ export function sessionBranchControls(
     fork: async (id, entry, opts) =>
       mutate(id, () => drivers.fork(id, entry, opts)),
     clone: async (id, opts) => mutate(id, () => drivers.clone(id, opts)),
-    forkPreview: (id) => workspaces.preview(id),
     async branchInfo(id) {
       const source = session(id)
       const isNative = source.driver === 'vela'

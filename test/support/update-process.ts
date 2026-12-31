@@ -92,7 +92,6 @@ async function daemon(
     agentDir: dir,
     appVersion: version,
     defaultModel: model,
-    enableWebhooks: false,
     larkTransport: fake.transport,
     onClosed: () => process.exit(0),
   })

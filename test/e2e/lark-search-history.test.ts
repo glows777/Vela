@@ -159,7 +159,6 @@ test('history search bounds pages, matches and characters and uses the logical g
       'session_forward',
       'session_message',
       'timers',
-      'subscriptions',
       'memory',
       'todo',
       'background_stop',

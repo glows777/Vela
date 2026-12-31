@@ -3,7 +3,6 @@ import { defaultAgentDir } from '../driver/config/paths.ts'
 import type { AuthInteraction, LoginOptions } from '../providers/auth/types.ts'
 import type {
   ChannelRuntimeEventListener,
-  LiveTurnPatchListener,
   RuntimeEventListener,
   StreamDeltaListener,
 } from '../runtime/index.ts'
@@ -171,7 +170,6 @@ function createSocketRuntimeClient(
   const pending = new Map<number, PendingRpc>()
   const eventListeners = new Set<RuntimeEventListener>()
   const deltaListeners = new Set<StreamDeltaListener>()
-  const liveStateListeners = new Set<LiveTurnPatchListener>()
   const channelListeners = new Set<ChannelRuntimeEventListener>()
   const activeLogins = new Map<number, ActiveClientLogin>()
 
@@ -223,7 +221,6 @@ function createSocketRuntimeClient(
     activeLogins.clear()
     eventListeners.clear()
     deltaListeners.clear()
-    liveStateListeners.clear()
     channelListeners.clear()
     if (unexpected) {
       try {
@@ -254,14 +251,6 @@ function createSocketRuntimeClient(
         for (const listener of [...deltaListeners]) {
           try {
             listener(msg.delta)
-          } catch {}
-        }
-        return
-      }
-      if (msg.type === 'live_turn_patch') {
-        for (const listener of [...liveStateListeners]) {
-          try {
-            listener(msg)
           } catch {}
         }
         return
@@ -373,15 +362,6 @@ function createSocketRuntimeClient(
         rpc('environments.restart', { name, options }),
       catalog: () => rpc('environments.catalog'),
     },
-    worktrees: {
-      list: (opts) => rpc('worktrees.list', opts),
-      get: (id) => rpc('worktrees.get', { id }),
-      create: (input) => rpc('worktrees.create', input),
-      archive: (id) => rpc('worktrees.archive', { id }),
-      restore: (id) => rpc('worktrees.restore', { id }),
-      remove: (id, options) => rpc('worktrees.remove', { id, options }),
-      status: (id) => rpc('worktrees.status', { id }),
-    },
     projects: {
       getInstructions: (id) => rpc('projects.getInstructions', { id }),
       saveInstructions: (id, content) =>
@@ -414,32 +394,13 @@ function createSocketRuntimeClient(
       setArchived: (id, archived) =>
         rpc('sessions.setArchived', { id, archived }),
       rename: (id, name) => rpc('sessions.rename', { id, name }),
-      delete: (id, options) => rpc('sessions.delete', { id, options }),
+      delete: (id) => rpc('sessions.delete', { id }),
       reset: (id) => rpc('sessions.reset', { id }),
       status: (id) => rpc('sessions.status', { id }),
-      getLiveState: (sessionId) => rpc('sessions.getLiveState', { sessionId }),
-      subscribeLiveState: (listener) => {
-        const wasEmpty = liveStateListeners.size === 0
-        liveStateListeners.add(listener)
-        if (wasEmpty && !closed) {
-          void rpc('sessions.subscribeLiveState').catch(() => {})
-        }
-        return () => {
-          liveStateListeners.delete(listener)
-          if (liveStateListeners.size === 0 && !closed) {
-            void rpc('sessions.unsubscribeLiveState').catch(() => {})
-          }
-        }
-      },
       messages: (input) => rpc('sessions.messages', input),
       activity: (input) => rpc('sessions.activity', input),
-      searchMessages: (input) => rpc('sessions.searchMessages', input),
       configure: (sessionId, override) =>
         rpc('sessions.configure', { sessionId, override }),
-      setDriver: (sessionId, driver, options) =>
-        rpc('sessions.setDriver', { sessionId, driver, options }),
-      setMode: (sessionId, mode) =>
-        rpc('sessions.setMode', { sessionId, mode }),
       setModel: (sessionId, modelRef) =>
         rpc('sessions.setModel', { sessionId, modelRef }),
       setThinkingLevel: (sessionId, level) =>
@@ -447,7 +408,6 @@ function createSocketRuntimeClient(
       compact: (sessionId, instructions) =>
         rpc('sessions.compact', { sessionId, instructions }),
       branchInfo: (sessionId) => rpc('sessions.branchInfo', { sessionId }),
-      forkPreview: (sessionId) => rpc('sessions.forkPreview', { sessionId }),
       tree: (sessionId) => rpc('sessions.tree', { sessionId }),
       navigateTree: (sessionId, targetId, opts) =>
         rpc('sessions.navigateTree', { sessionId, targetId, options: opts }),
@@ -457,8 +417,6 @@ function createSocketRuntimeClient(
         rpc('sessions.fork', { sessionId, entryId, options: opts }),
       clone: (sessionId, opts) =>
         rpc('sessions.clone', { sessionId, options: opts }),
-      diff: (sessionId, options) =>
-        rpc('sessions.diff', { sessionId, options }),
       inspect: (sessionId, opts) =>
         rpc('sessions.inspect', { sessionId, options: opts }),
       execBash: (sessionId, command, opts) =>
@@ -519,11 +477,6 @@ function createSocketRuntimeClient(
       update: (id, patch) => rpc('timers.update', { id, patch }),
       delete: (id, filter) => rpc('timers.delete', { id, filter }),
     },
-    subscriptions: {
-      list: (filter) => rpc('subscriptions.list', filter),
-      create: (input) => rpc('subscriptions.create', input),
-      remove: (id) => rpc('subscriptions.remove', { id }),
-    },
     bindings: {
       list: (filter) => rpc('bindings.list', filter),
       get: (id) => rpc('bindings.get', { id }),
@@ -536,7 +489,6 @@ function createSocketRuntimeClient(
       setEnabled: (name, enabled) =>
         rpc('channels.setEnabled', { name, enabled }),
       chats: (channel) => rpc('channels.chats', { channel }),
-      submit: (channel, input) => rpc('channels.submit', { channel, input }),
       subscribe: (listener) => {
         const wasEmpty = channelListeners.size === 0
         channelListeners.add(listener)

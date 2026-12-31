@@ -114,7 +114,6 @@ const responses = JSON.parse(script) as FauxResponse[]
 const daemon = await startDaemonServer({
   agentDir,
   hostEnv: { LARK_APP_ID: 'fixture', LARK_APP_SECRET: 'fixture' },
-  enableWebhooks: false,
   registerSignalHandlers: false,
   larkTransport: transport,
   defaultModel: createFauxModel({

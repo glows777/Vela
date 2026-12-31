@@ -14,8 +14,7 @@ import {
 } from './external-question.ts'
 import { enqueueInboxEvent } from './inbox.ts'
 import { enqueueOutboxInTx } from './outbox.ts'
-import { clearRunKvMetaInTx } from './run-state.ts'
-import { setSessionStateInTx } from './thread-updates.ts'
+import { clearRunKvMetaInTx, setSessionStateInTx } from './run-state.ts'
 import { storedQuestionOptions } from './wait-for-input.ts'
 
 export type {

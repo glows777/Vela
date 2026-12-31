@@ -19,7 +19,6 @@ import type {
   EnvironmentRegistry,
   MemoryRegistry,
 } from '../runtime/index.ts'
-import type { SubscriptionManager } from '../runtime/subscriptions.ts'
 import type { TimerScheduler } from '../runtime/timers.ts'
 import type { VelaLimits } from '../shared/limits.ts'
 import type { VelaLogger } from '../shared/logger.ts'
@@ -190,25 +189,17 @@ export interface RuntimeReloadableConfig {
   extensionConfig?: Record<string, Record<string, unknown>>
   extensions?: readonly string[]
   enabledModels?: readonly string[]
-  githubRepositories?: readonly string[]
   dreamEnabled?: boolean
   autoCompaction?: boolean
   offline?: boolean
 }
 
 export interface VelaAgentDriverOptions {
-  worktreeMetadata?: (
-    id: string,
-  ) => Promise<
-    { head: string | null; currentBranch: string | null } | undefined
-  >
-  createChild?: import('../runtime/worktrees/sessions.ts').CreateChildSession
   db: VelaDatabase
   agentDir: string
   blobs: BlobStore
   environments: EnvironmentRegistry
   timers?: TimerScheduler
-  subscriptions?: SubscriptionManager
   eventBus?: RuntimeEventBus
   wakeSession?: (sessionId: string) => void
   flushOutbox?: () => void
@@ -233,7 +224,6 @@ export interface VelaAgentDriverOptions {
   extensions?: readonly string[]
   explicitExtensions?: readonly (string | VelaExtension)[]
   enabledModels?: readonly string[]
-  githubRepositories?: readonly string[]
   getChannelTools?: (
     sessionId: string,
     runId?: string,

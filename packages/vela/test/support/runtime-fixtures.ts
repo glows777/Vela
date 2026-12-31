@@ -1,5 +1,4 @@
 import { execFileSync } from 'node:child_process'
-import { createHmac } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -54,10 +53,6 @@ export function initGitRepo(cwd: string): void {
   execFileSync('git', ['init', '-q'], { cwd })
 }
 
-export function signWebhookPayload(secret: string, body: string): string {
-  return `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`
-}
-
 export function createRuntimeWithDriver(options: {
   root: string
   responses: FauxStep[]
@@ -78,7 +73,6 @@ export function createRuntimeWithDriver(options: {
     blobs: runtime.blobs,
     environments: runtime.environments,
     timers: runtime.timers,
-    subscriptions: runtime.subscriptions,
     eventBus: runtime.eventBus,
     wakeSession: (sid) => runtime.scheduleSession(sid),
     defaultModel: model,

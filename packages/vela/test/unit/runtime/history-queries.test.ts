@@ -390,7 +390,6 @@ test('backward message pagination and filtered/ordered event queries work locall
   const daemon = await startDaemonServer({
     agentDir,
     hostEnv: {},
-    enableWebhooks: false,
     enableLark: false,
     docs: false,
     registerSignalHandlers: false,
@@ -422,7 +421,6 @@ test('backward message pagination and filtered/ordered event queries work locall
     agentDir: oldDir,
     hostEnv: {},
     protocolVersion: 13,
-    enableWebhooks: false,
     enableLark: false,
     docs: false,
     registerSignalHandlers: false,

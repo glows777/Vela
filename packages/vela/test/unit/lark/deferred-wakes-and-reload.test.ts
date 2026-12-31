@@ -75,11 +75,6 @@ test('R2 #1,#2,#3,#10: identical reload keeps live readUntagged, explicit disabl
           },
         ],
       },
-      webhooks: {
-        port: 0,
-        generic: { secret: 'gen-sec' },
-      },
-      eventDefaultTarget: { channel: 'lark', chatId: 'oc_chat_a' },
     }),
   )
 
@@ -327,56 +322,6 @@ test('R2 #3,#4,#15: deferred webhook wakes on adapter registration, passive batc
   expect(rec.sessionsToWake.has(sid)).toBe(true)
   expect(claimInboxBatchInTx(db, sid, 'r5').map((i) => i.payload.text)).toEqual(
     ['explicit keep'],
-  )
-
-  // #3: Default-target webhook queued BEFORE lark adapter registers is deferred (not dropped!) and runs on register
-  const fake = createControlledTransport()
-  const model = createFauxModel({
-    responses: [fauxText('Webhook handled after Lark connected')],
-  })
-  const rt = createRuntime({
-    agentDir: join(dir, 'rt'),
-    defaultModel: model,
-    logger: silentLogger,
-  })
-  cleanups.push(() => rt.dispose())
-  const whProj = await rt.projects.create({
-    name: 'wh',
-    cwd: dir,
-    hubSessionId: true,
-  })
-  await rt.bindings.upsert({
-    channel: 'lark',
-    externalId: 'oc_chat_a',
-    threadId: null,
-    kind: 'group',
-    projectId: whProj.id,
-    enabled: true,
-  })
-  await rt.ingestWebhookEvent(
-    {
-      source: 'github',
-      key: 'github:org/repo#pr/1',
-      deliveryId: 'del-before-lark',
-      summary: 'PR opened',
-    },
-    { channel: 'lark', chatId: 'oc_chat_a' },
-  )
-  await rt.waitForIdle()
-  expect(model.calls).toHaveLength(0)
-
-  const adapter = createLarkChannelAdapter({
-    appId: 'ou_bot',
-    owners: ['ou_alice'],
-    chats: ['oc_chat_a'],
-    transport: fake.transport,
-    logger: silentLogger,
-  })
-  await rt.registerChannel(adapter)
-  await waitFor(() => fake.replies.length === 1, 'deferred webhook replied')
-  expect(fake.sends[0]?.text).toContain('PR opened')
-  expect(fake.replies[0]?.text).toContain(
-    'Webhook handled after Lark connected',
   )
 })
 

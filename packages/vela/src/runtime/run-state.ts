@@ -1,6 +1,29 @@
 import type { VelaDatabase } from '../db/index.ts'
+import type { SessionState } from './domain-types.ts'
 
 export const MAX_HANDOFF_DEPTH = 5
+
+export function setSessionStateInTx(
+  db: VelaDatabase,
+  id: string,
+  state: SessionState,
+  waitingReason: string | null,
+  now: string,
+  from?: readonly SessionState[],
+): void {
+  db.run(
+    `UPDATE sessions SET state = ?, waiting_reason = ?, updated_at = ?
+     WHERE id = ? AND (state != ? OR waiting_reason IS NOT ?)
+     ${from ? `AND state IN (${from.map(() => '?').join(', ')})` : ''}`,
+    state,
+    waitingReason,
+    now,
+    id,
+    state,
+    waitingReason,
+    ...(from ?? []),
+  )
+}
 
 export function handoffDepthFromPayload(
   payload: Record<string, unknown>,

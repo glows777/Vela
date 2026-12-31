@@ -64,9 +64,6 @@ test.each(['topic', 'work'] as const)(
     expect(first!.system).toContain(
       'Ask one clear question, include options when useful, and end the turn.',
     )
-    expect(first!.system).toContain(
-      'For GitHub issues, PR reviews, CI, or other external events, set up subscriptions and end the turn normally.',
-    )
     expect(waiting!.system).toBe(first!.system)
     expect(resumed!.system).toBe(first!.system)
     expect(resumed!.system).not.toContain(question)

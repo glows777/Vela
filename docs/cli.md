@@ -12,7 +12,6 @@ vela daemon [start | stop | status | run | transfer --confirm]
 vela update [--check]
 vela setup [lark]
 vela setup hooks [--yes] [--dry-run] [--remove]
-vela setup github [owner/repo...] [--url https://public-origin]
 ```
 
 An unknown option or a bad value prints the usage line and exits with code 2. Retired commands (`vela serve`, `--mode rpc`, and `vela project`) also exit with code 2 with migration guidance. Use `--` to stop option parsing and treat every remaining argument as a prompt (for example, a prompt starting with `-`).
@@ -87,10 +86,6 @@ The interactive terminal checks for updates in the background and caches the tar
 
 `vela setup hooks` installs or updates fail-open `herdr-core` (`hc label`) telemetry hooks for externally launched Claude Code (`~/.claude/settings.json`) and Codex CLI (`~/.codex/hooks.json`) terminals, printing exact unified diffs before prompting for confirmation (`--dry-run` previews without writing, `--yes` confirms non-interactively, and `--remove` removes only Vela-managed hook entries). The same hooks can also be previewed, installed, updated, or removed from Vela Desktop's **Settings → Integrations**.
 
-## GitHub setup
-
-`vela setup github owner/repo --url https://public-origin` configures user-level webhook settings and creates or updates repository hooks through the active account in GitHub CLI 2.57 or newer. Several repository arguments are supported. Missing arguments are prompted only in a terminal; non-interactive missing input exits 2. Setup runs without starting a model, extensions or channels. Success and cancellation exit 0; local configuration or remote API failures exit 1. Missing/unauthed `gh` saves local settings, prints manual values (including the secret), and exits 1. See [GitHub webhook setup](channels.md#github-webhook-setup) for secret storage, permissions, retries and verification.
-
 ## Development and verification
 
 | Entry | Data and background service |
@@ -103,7 +98,7 @@ Use `bun run start daemon status` in each checkout and `vela daemon status` for 
 
 Run `bun run build` to refresh checkout dist. Rebuild a local Desktop package with `bun run desktop:package`. On the next start a changed Dev build requests an idle restart. If work is active the new client reports the reason and leaves the old service running. Retry after the work finishes. Reopen older clients if they report a changed build. Matching clients reuse the same service in either launch order.
 
-Clear conflicting `VELA_DIR`, `--agent-dir`, `VELA_DAEMON_SOCKET` and Desktop preference or profile overrides before retrying. Keep configuration, `auth.json` and database files private to their directory. A `.vela-environment` marker records the environment of a custom or isolated service directory. If it conflicts, use the original entry or a fresh directory. Dev and Test disable release updates, real Lark connections and the webhook listener. Test journeys can supply fake transports.
+Clear conflicting `VELA_DIR`, `--agent-dir`, `VELA_DAEMON_SOCKET` and Desktop preference or profile overrides before retrying. Keep configuration, `auth.json` and database files private to their directory. A `.vela-environment` marker records the environment of a custom or isolated service directory. If it conflicts, use the original entry or a fresh directory. Dev and Test disable release updates and real Lark connections. Test journeys can supply fake transports.
 
 ## Run modes
 

@@ -1,6 +1,5 @@
 /** Keeps session stops and owner environment changes from admitting overlapping turns. */
 export class TurnAdmission {
-  private readonly preparingFirstPrompt = new Map<string, Promise<unknown>>()
   private readonly stopping = new Map<string, number>()
   private readonly paused = new Map<string, Set<string>>()
 
@@ -13,13 +12,7 @@ export class TurnAdmission {
   private updateDeferred?: Set<string>
 
   get busy() {
-    return (
-      this.preparingFirstPrompt.size +
-        this.branches.size +
-        this.stopping.size +
-        this.paused.size >
-      0
-    )
+    return this.branches.size + this.stopping.size + this.paused.size > 0
   }
 
   get updating() {
@@ -64,32 +57,6 @@ export class TurnAdmission {
         this.branches.delete(id)
         if (this.deferredBranches.delete(id)) this.resume(id)
       }
-    }
-  }
-
-  isPreparingFirstPrompt(id: string) {
-    return this.preparingFirstPrompt.has(id)
-  }
-
-  async submitWithWorktree<T>(
-    id: string,
-    attach: boolean,
-    prepare: () => Promise<T>,
-    submit: () => T,
-  ): Promise<T> {
-    this.assertNotBranching(id)
-    const pending = this.preparingFirstPrompt.get(id)
-    if (pending) {
-      await pending
-      return submit()
-    }
-    if (!attach) return submit()
-    const preparation = prepare()
-    this.preparingFirstPrompt.set(id, preparation)
-    try {
-      return await preparation
-    } finally {
-      this.preparingFirstPrompt.delete(id)
     }
   }
 

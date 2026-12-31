@@ -4,7 +4,7 @@
     abort?: ((sessionId: string) => void | Promise<void>) | undefined
     dispose?: (() => void | Promise<void>) | undefined
     readonly capabilities: AgentDriverCapabilities
-    readonly control?: { setModel?(id: string, ref: string): Promise<ModelSpec & { provider: string; ref: string; }>; setThinkingLevel?(id: string, level: ThinkingLevel): Promise<ThinkingLevel>; setMode?(id: string, mode: string): Promise<string>; fork?(id: string, entryId: string, options?: ForkOptions): Promise<DriverBranchResult>; clone?(id: string, options?: Omit<ForkOptions, "position">): Promise<DriverBranchResult>; hasWorktreeWriter?(id: string): boolean; stopWorktreeWriters?(id: string): Promise<void>; closeSession?(id: string): Promise<void>; invalidateSessionResources?(id: string): void; } | undefined
+    readonly control?: { setModel?(id: string, ref: string): Promise<ModelSpec & { provider: string; ref: string; }>; setThinkingLevel?(id: string, level: ThinkingLevel): Promise<ThinkingLevel>; fork?(id: string, entryId: string, options?: ForkOptions): Promise<DriverBranchResult>; clone?(id: string, options?: Omit<ForkOptions, "position">): Promise<DriverBranchResult>; closeSession?(id: string): Promise<void>; invalidateSessionResources?(id: string): void; } | undefined
     readonly name: string
     runTurn: (request: DriverTurnRequest) => Promise<DriverTurnResult>
     steer?: ((sessionId: string, text: string, images?: Array<{ data: string; mimeType: string; }>) => boolean | Promise<boolean>) | undefined
@@ -133,21 +133,17 @@
     start: (ctx: ChannelAdapterContext) => Promise<void>
     status?: (() => ChannelConnectionState) | undefined
     stop: () => Promise<void>
-    submitFromHost?: ((input: ChannelHostSubmitInput) => Promise<ChannelHostSubmitResult>) | undefined
   interface ChannelAdapterContext
     discardInboxEvent?: ((inboxEventId: string) => boolean) | undefined
     getApproval?: ((sessionId: string, approvalId: string) => (ApprovalRecord & { optionId?: string; }) | undefined) | undefined
-    getHostPostAuthor?: ((externalMessageId: string) => string | undefined) | undefined
     getProject?: ((id: string) => ProjectRecord | undefined) | undefined
     getSession?: ((id: string) => SessionRecord | undefined) | undefined
     ingest: (message: ChannelInboundMessage) => Promise<void>
     ingestWithReceipt?: ((message: ChannelInboundMessage) => Promise<ChannelIngestReceipt>) | undefined
     listApprovals?: ((sessionId: string) => ApprovalRecord[]) | undefined
     listBindings?: ((filter?: { channel?: string; projectId?: string; enabledOnly?: boolean; }) => ChannelBinding[]) | undefined
-    recordHostPostAuthor?: ((externalMessageId: string, authorName: string) => void) | undefined
     reportStatus?: ((status: ChannelConnectionState) => void) | undefined
     resolveApproval?: ((sessionId: string, input: ResolveApprovalInput) => ApprovalRecord) | undefined
-    resolveHostSubmitAttachments?: ((attachments: readonly ChannelHostSubmitAttachment[], options: { sessionId?: string; }) => Promise<ChannelHostSubmitAttachmentUpload[]>) | undefined
     steerInboxEvent?: ((sessionId: string, inboxEventId: string, text: string, expectedRunId?: string) => Promise<boolean>) | undefined
     steerSession?: ((sessionId: string, text: string) => Promise<void>) | undefined
     stopSession?: ((sessionId: string, reason?: string, expectedRunId?: string) => Promise<boolean>) | undefined
@@ -182,29 +178,6 @@
     externalMessageId?: string | undefined
     rootId?: string | undefined
     threadId?: string | undefined
-  interface ChannelHostSubmitAttachment
-    blobId: string
-    inlineOnly?: boolean | undefined
-    mimeType?: string | undefined
-    name: string
-  interface ChannelHostSubmitAttachmentUpload
-    bytes: Uint8Array<ArrayBufferLike>
-    mimeType?: string | undefined
-    name: string
-  interface ChannelHostSubmitInput
-    attachments?: ChannelHostSubmitAttachment[] | undefined
-    author: { id: string; name: string; }
-    chatId: string
-    clientMessageId?: string | undefined
-    newTopic?: { title: string; engine?: ChannelInboundMessage["topicEngine"]; } | undefined
-    sessionId?: string | undefined
-    text: string
-  interface ChannelHostSubmitResult
-    error?: string | undefined
-    messageId?: string | undefined
-    outcome: "posted" | "not-sent" | "uncertain"
-    sessionId?: string | undefined
-    topic?: { rootId: string; threadId: string; } | undefined
   interface ChannelInboundAttachment
     blobId?: string | undefined
     inlineOnly?: boolean | undefined
@@ -376,13 +349,6 @@
     parentSessionId?: string | null | undefined
     projectId?: string | null | undefined
     thinkingLevel?: string | null | undefined
-    worktree?: boolean | undefined
-  interface CreateWorktreeInput
-    baseRef?: string | undefined
-    branch?: string | undefined
-    location?: ExecutionLocation | undefined
-    projectId?: string | undefined
-    title?: string | undefined
   type Credential = ApiKeyCredential | OAuthCredential
   interface CredentialStore
     delete: (provider: string) => Promise<void>
@@ -460,7 +426,6 @@
     socketPath: string
     startedAt?: string | undefined
     uptimeMs?: number | undefined
-    webhooks?: RuntimeWebhookStatus | undefined
   interface DocsPaths
     docs?: string | undefined
     examples?: string | undefined
@@ -592,22 +557,10 @@
       | 'error'
       | 'other'
       | 'interrupted'
-  interface ForkCheckout
-    changedPaths: string[]
-    head: string
-    statusKey: string
-    worktreeId: string
   interface ForkOptions
-    expectedCheckout?: ForkCheckout | null | undefined
     position?: "before" | "at" | undefined
     sessionId?: string | undefined
   function getDaemonStatus: (options?: DaemonLifecycleOptions) => Promise<DaemonStatus>
-  interface GitDiffFile
-    additions: number | null
-    binary: boolean
-    deletions: number | null
-    path: string
-    untracked: boolean
   interface HostAssetCatalog
     builtinTools: { name: string; }[]
     mcp: { name: string; transport: "http" | "stdio" | "sse"; }[]

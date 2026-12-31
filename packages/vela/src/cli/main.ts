@@ -204,15 +204,6 @@ if (args.daemon) {
         .join(', ')
       await writeStdout(`Channels: ${summary}\n`)
     }
-    if (status.webhooks?.enabled) {
-      const endpoints = status.webhooks.endpoints?.length
-        ? ` [${status.webhooks.endpoints.join(', ')}]`
-        : ''
-      const state = status.webhooks.listening
-        ? `listening on 127.0.0.1:${status.webhooks.port}${endpoints}`
-        : `error${status.webhooks.error ? ` (${status.webhooks.error})` : ''}`
-      await writeStdout(`Webhooks: ${state}\n`)
-    }
   } else {
     await writeStdout(`Vela daemon stopped (socket ${status.socketPath})\n`)
   }
@@ -230,23 +221,6 @@ if (args.setupTarget === 'hooks') {
       remove: args.setupHooksRemove,
       claudeSettingsPath: args.setupClaudeSettingsPath,
       codexHooksPath: args.setupCodexHooksPath,
-    }),
-  )
-}
-
-if (args.setupTarget === 'github') {
-  const { githubSetup } = await import('./github-setup.ts')
-  const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY)
-  const input = interactive
-    ? (await import('./tui/setup-input.ts')).setupInput
-    : undefined
-  process.exit(
-    await githubSetup({
-      agentDir,
-      repositories: args.setupRepositories ?? [],
-      url: args.setupUrl,
-      interactive,
-      input,
     }),
   )
 }

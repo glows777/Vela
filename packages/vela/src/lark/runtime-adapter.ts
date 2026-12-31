@@ -10,12 +10,9 @@ import type {
   ChannelChatInfo,
   ChannelConnectionState,
   ChannelDeliveryResult,
-  ChannelHostSubmitInput,
-  ChannelHostSubmitResult,
   ChannelOutboundMessage,
   ChannelToolSpec,
 } from '../runtime/channels.ts'
-import type { RuntimeMessagePage } from '../runtime/messages.ts'
 import { parseControlShortcut } from '../runtime/shortcuts.ts'
 import { silentLogger, type VelaLogger } from '../shared/logger.ts'
 import { routineTimezone } from '../shared/routine-time.ts'
@@ -24,10 +21,6 @@ import { type LarkChat, parseChats } from './chats.ts'
 import { LarkConnection } from './connection.ts'
 import { larkMessageUuid } from './message-uuid.ts'
 import { messageText } from './messages.ts'
-import {
-  listLarkRuntimeMessages,
-  submitLarkRuntimeHostMessage,
-} from './runtime-host.ts'
 import {
   decodeLarkRef,
   inboundTasks,
@@ -139,7 +132,6 @@ export class LarkChannelAdapter implements ChannelAdapter {
   private readonly threadRootIds = new Map<string, string>()
   private readonly lastReplies = new Map<string, LarkSentMessage>()
   private readonly handledTriggers = new Map<string, LarkSentMessage>()
-  private readonly hostPostAuthors = new Map<string, string>()
 
   constructor(options: LarkChannelAdapterOptions = {}) {
     const env = options.hostEnv ?? {}
@@ -530,25 +522,6 @@ export class LarkChannelAdapter implements ChannelAdapter {
     return { externalMessageId: receipt.messageId }
   }
 
-  listMessages(input: {
-    sessionId: string
-    externalChatId: string
-    threadId?: string | null
-    kind: 'group' | 'direct'
-    cursor?: string
-    limit?: number
-  }): Promise<RuntimeMessagePage> {
-    return listLarkRuntimeMessages({
-      ...input,
-      ownAppId: this.appId,
-      transport: this.transport,
-      senderName: (id) => this.senderName(id),
-      hostPostAuthor: (messageId) =>
-        this.hostPostAuthors.get(messageId) ??
-        this.ctx?.getHostPostAuthor?.(messageId),
-    })
-  }
-
   async listChats(): Promise<ChannelChatInfo[]> {
     const transport = this.connectionState.connected
       ? this.transport
@@ -566,32 +539,6 @@ export class LarkChannelAdapter implements ChannelAdapter {
         return name === undefined ? { chatId } : { chatId, name }
       }),
     )
-  }
-
-  submitFromHost(
-    input: ChannelHostSubmitInput,
-  ): Promise<ChannelHostSubmitResult> {
-    return submitLarkRuntimeHostMessage({
-      input,
-      ctx: this.ctx,
-      transport: this.transport,
-      isConnected: () => this.connectionState.connected,
-      isChatEnabled: (chatId) => this.isChatActiveInRuntime(chatId),
-      getTopicRoot: (threadId) => this.resolveTopicRoot(threadId),
-      rememberTopicRoot: (threadId, rootId) =>
-        this.threadRootIds.set(threadId, rootId),
-      rememberHostPost: (messageId, authorName) => {
-        this.hostPostAuthors.set(messageId, authorName)
-        if (this.hostPostAuthors.size > SEEN_MESSAGES) {
-          this.hostPostAuthors.delete(
-            this.hostPostAuthors.keys().next().value as string,
-          )
-        }
-        this.ctx?.recordHostPostAuthor?.(messageId, authorName)
-      },
-      noteAdmittedInbound: (info) =>
-        this.progressManager?.noteAdmittedInbound(info),
-    })
   }
 
   getTools(binding: ChannelBinding): readonly ChannelToolSpec[] {

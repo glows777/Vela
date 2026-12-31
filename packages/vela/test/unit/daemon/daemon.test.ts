@@ -662,7 +662,6 @@ test('sessions.configure serializes ownership so client A disconnect or empty re
   const handle = await startDaemonServer({
     agentDir,
     hostEnv: {},
-    enableWebhooks: false,
     enableLark: false,
     registerSignalHandlers: false,
   })
@@ -699,7 +698,6 @@ test('daemon listen failure on EADDRINUSE never unlinks another live daemon sock
       agentDir: agentDirA,
       socketPath: sharedSocket,
       hostEnv: {},
-      enableWebhooks: false,
       enableLark: false,
       registerSignalHandlers: false,
     }),
@@ -707,7 +705,6 @@ test('daemon listen failure on EADDRINUSE never unlinks another live daemon sock
       agentDir: agentDirB,
       socketPath: sharedSocket,
       hostEnv: {},
-      enableWebhooks: false,
       enableLark: false,
       registerSignalHandlers: false,
     }),
@@ -748,7 +745,6 @@ test('daemon startDaemonServer works when process.umask throws ERR_WORKER_UNSUPP
     const handle = await startDaemonServer({
       agentDir,
       hostEnv: {},
-      enableWebhooks: false,
       enableLark: false,
       registerSignalHandlers: false,
     })

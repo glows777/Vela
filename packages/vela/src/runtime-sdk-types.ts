@@ -45,41 +45,24 @@ import type {
   ChannelAdapter,
   ChannelBinding,
   ChannelChatInfo,
-  ChannelHostSubmitInput,
-  ChannelHostSubmitResult,
   ChannelRuntimeEventListener,
   ChannelStatusInfo,
   CreateProjectInput,
   CreateSessionInput,
   EnvironmentRegistry,
-  LiveReplyBlock,
-  LiveToolSnapshot,
-  LiveTurnDeltaOp,
-  LiveTurnPatch,
-  LiveTurnPatchEvent,
-  LiveTurnPatchListener,
-  LiveTurnSnapshot,
-  LiveTurnState,
-  LiveTurnStatus,
   ProjectRecord,
   RuntimeEvent,
   RuntimeEventListener,
   RuntimeMessagePage,
-  RuntimeWebhookEvent,
   SessionRecord,
   SessionStatusInfo,
   StreamDeltaListener,
-  SubscriptionRecord,
   TimerKind,
   TimerRecord,
   TimerTarget,
   UpdateProjectInput,
   UpsertChannelBindingInput,
 } from './runtime/index.ts'
-import type {
-  MessageSearchInput,
-  MessageSearchResult,
-} from './runtime/message-search.ts'
 import type {
   SessionActivity,
   SessionActivityInput,
@@ -106,27 +89,7 @@ export type {
   RuntimeSettingsState,
 } from './shared/settings-types.ts'
 
-import type {
-  CreateWorktreeInput,
-  SessionDiff,
-  SessionDiffOptions,
-  WorktreeRecord,
-  WorktreeStatus,
-} from './runtime/worktrees/types.ts'
-
-export type {
-  LiveReplyBlock,
-  LiveToolSnapshot,
-  LiveTurnDeltaOp,
-  LiveTurnPatch,
-  LiveTurnPatchEvent,
-  LiveTurnPatchListener,
-  LiveTurnSnapshot,
-  LiveTurnState,
-  LiveTurnStatus,
-  RuntimeEvent,
-  RuntimeSessionInspection,
-}
+export type { RuntimeEvent, RuntimeSessionInspection }
 
 type MemoryEntry = import('./runtime/memory/store.ts').MemoryEntry
 type MemoryReport =
@@ -183,8 +146,6 @@ export interface HostAssetCatalog {
 export interface RuntimePromptInput
   extends Omit<SubmitRuntimePromptInput, 'sessionId'> {
   expectedLeafId?: string | null
-  /** Attach an isolated checkout when submitting the first standalone prompt. */
-  worktree?: boolean
 }
 
 export interface RuntimeRecoverySummary {
@@ -202,18 +163,6 @@ export interface RuntimeRecoverySummary {
  * unsubscribe functions over the daemon stream, and `logout` supports `AbortSignal`.
  */
 export interface VelaRuntime {
-  readonly worktrees: {
-    list(options?: {
-      projectId?: string | null
-      includeArchived?: boolean
-    }): Promise<WorktreeRecord[]>
-    get(id: string): Promise<WorktreeRecord | undefined>
-    create(input: CreateWorktreeInput): Promise<WorktreeRecord>
-    archive(id: string): Promise<WorktreeRecord>
-    restore(id: string): Promise<WorktreeRecord>
-    remove(id: string, options?: { force?: boolean }): Promise<boolean>
-    status(id: string): Promise<WorktreeStatus>
-  }
   readonly agentDir: string
   ready(): Promise<void>
   extensionErrors(): Promise<string[]>
@@ -281,14 +230,11 @@ export interface VelaRuntime {
     create(input?: CreateSessionInput): Promise<SessionRecord>
     setArchived(id: string, archived: boolean): Promise<SessionRecord>
     rename(id: string, name: string | null): Promise<SessionRecord>
-    delete(id: string, options?: { force?: boolean }): Promise<boolean>
+    delete(id: string): Promise<boolean>
     reset(id: string): Promise<SessionRecord>
     status(id: string): Promise<SessionStatusInfo>
-    getLiveState(sessionId: string): Promise<LiveTurnState>
-    subscribeLiveState(listener: LiveTurnPatchListener): () => void
     /** One preview per session and local day on the active branch. */
     activity(input: SessionActivityInput): Promise<SessionActivity[]>
-    searchMessages(input: MessageSearchInput): Promise<MessageSearchResult[]>
     messages(input: {
       aroundMessageId?: string
       /** Read persisted active-branch rows strictly before this numeric sequence cursor in chronological order, without paging the channel. */
@@ -303,13 +249,7 @@ export interface VelaRuntime {
       sessionId: string,
       override: RuntimeSessionOverride,
     ): Promise<void>
-    setDriver(
-      sessionId: string,
-      driver: string,
-      options?: { model?: string | null; thinkingLevel?: string | null },
-    ): Promise<SessionRecord>
     setModel(sessionId: string, modelRef: string): Promise<ModelInfo>
-    setMode(sessionId: string, mode: string): Promise<string>
     setThinkingLevel(
       sessionId: string,
       level: ThinkingLevel,
@@ -321,9 +261,6 @@ export interface VelaRuntime {
     branchInfo(
       sessionId: string,
     ): Promise<import('./shared/branching.ts').SessionBranchInfo>
-    forkPreview(
-      sessionId: string,
-    ): Promise<import('./shared/branching.ts').ForkCheckout | null>
     tree(sessionId: string): Promise<{
       tree: SessionTreeNode[]
       branch: SessionEntry[]
@@ -361,7 +298,6 @@ export interface VelaRuntime {
       sessionId?: string
       selectedText?: string
     }>
-    diff(sessionId: string, options: SessionDiffOptions): Promise<SessionDiff>
     inspect(
       sessionId: string,
       options?: { previewPrompt?: boolean; includeEntries?: boolean },
@@ -459,23 +395,6 @@ export interface VelaRuntime {
       filter?: { projectId?: string; kind?: TimerKind },
     ): Promise<boolean>
   }
-  readonly subscriptions: {
-    list(filter?: {
-      sessionId?: string
-      projectId?: string
-      source?: string
-    }): Promise<SubscriptionRecord[]>
-    create(input: {
-      id?: string
-      source: string
-      eventKey: string
-      projectId?: string | null
-      sessionId: string
-      creatorId?: string | null
-      creatorName?: string | null
-    }): Promise<SubscriptionRecord>
-    remove(id: string): Promise<boolean>
-  }
   readonly bindings: {
     list(filter?: {
       channel?: string
@@ -494,10 +413,6 @@ export interface VelaRuntime {
     list(): Promise<ChannelStatusInfo[]>
     setEnabled(name: string, enabled: boolean): Promise<ChannelStatusInfo>
     chats(channel: string): Promise<ChannelChatInfo[]>
-    submit(
-      channel: string,
-      input: ChannelHostSubmitInput,
-    ): Promise<ChannelHostSubmitResult>
     subscribe(listener: ChannelRuntimeEventListener): () => void
   }
   readonly settings: {
@@ -564,18 +479,6 @@ export interface LocalVelaRuntime extends VelaRuntime {
   registerChannel(adapter: ChannelAdapter): Promise<void>
   unregisterChannel(name: string): Promise<void>
   registerDriver(driver: AgentDriver): void
-  ingestWebhookEvent(
-    event: RuntimeWebhookEvent,
-    defaultTarget?: { channel: string; chatId: string },
-  ): Promise<{
-    matchedSessionIds: string[]
-    defaultTargetSessionId?: string
-    enqueuedCount: number
-  }>
-  getWebhookConfig(): {
-    webhooks?: Record<string, unknown>
-    eventDefaultTarget?: { channel: string; chatId: string }
-  }
   getLarkConfig(): {
     lark?: Record<string, unknown>
     larkError?: string
@@ -647,11 +550,6 @@ export interface CreateRuntimeOptions {
     | Promise<{ requireApproval?: boolean; summary?: string } | undefined>
     | { requireApproval?: boolean; summary?: string }
     | undefined
-  /** @internal Daemon hook invoked after `config.json` reloads. */
-  onConfigReloaded?: (config: {
-    webhooks?: Record<string, unknown>
-    eventDefaultTarget?: { channel: string; chatId: string }
-  }) => Promise<void> | void
   /** @internal Daemon hook invoked after `config.json` reloads Lark settings. */
   onLarkConfigReloaded?: (config: {
     lark?: Record<string, unknown>

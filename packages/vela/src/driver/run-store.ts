@@ -7,10 +7,7 @@ import {
   registerLiveOwner,
   unregisterLiveOwner,
 } from '../runtime/driver.ts'
-import {
-  appendThreadUpdateInTx,
-  setSessionStateInTx,
-} from '../runtime/thread-updates.ts'
+import { setSessionStateInTx } from '../runtime/run-state.ts'
 import { errorMessageOf } from './agent/step.ts'
 
 export type { RunTrigger }
@@ -184,14 +181,6 @@ export function claimRunInDb(options: {
         throw new Error(
           `Session ${sessionId} cannot ${options.recoverPending ? 'resume' : 'start a new'} run while state is '${existingState}'`,
         )
-      }
-
-      if (existingState !== 'running' || cur?.waiting_reason !== null) {
-        appendThreadUpdateInTx(db, sessionId, {
-          reason: 'state_changed',
-          state: 'running',
-          waitingReason: null,
-        })
       }
 
       const waitingRun = options.recoverPending

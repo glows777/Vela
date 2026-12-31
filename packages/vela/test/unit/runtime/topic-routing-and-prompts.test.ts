@@ -6,10 +6,6 @@ import { saveTrust } from '../../../src/db/trust.ts'
 import type { ExecutionEnv } from '../../../src/driver/execution/types.ts'
 import { createVelaAgentDriver } from '../../../src/driver/runtime-adapter.ts'
 import { buildRuntimePromptSections } from '../../../src/driver/runtime-prompt.ts'
-import {
-  createRuntimeTools,
-  type RuntimeToolDeps,
-} from '../../../src/driver/runtime-tools.ts'
 import { ToolRegistry } from '../../../src/driver/tools/registry.ts'
 import { createRuntimeMcpAdapter } from '../../../src/mcp/index.ts'
 import { createApprovalRequest } from '../../../src/runtime/approvals.ts'
@@ -29,7 +25,6 @@ import {
   VelaRuntimeEngine,
 } from '../../../src/runtime/index.ts'
 import { claimNextTurnInDb } from '../../../src/runtime/worker.ts'
-import { toJsonSchemaSync } from '../../../src/shared/tool-schema.ts'
 import {
   createFauxModel,
   type FauxStep,
@@ -225,21 +220,11 @@ test.each(['work', 'topic'] as const)(
         respond,
         respond,
       )
-      const eventKey = 'github:example/vela#issues'
-      runtime.subscriptions.create({
-        source: 'github',
-        eventKey,
+      runtime.submitPrompt({
         sessionId: hubId,
+        source: 'user',
+        text: 'Reply from liam — Use staging',
       })
-      expect(
-        runtime.ingestWebhookEvent({
-          source: 'github',
-          key: eventKey,
-          deliveryId: 'issue-reply-1',
-          summary: 'GitHub issue #42: comment by liam',
-          details: 'Use staging',
-        }).matchedSessionIds,
-      ).toEqual([hubId])
       await runtime.waitForIdle()
 
       expect(runtime.sessions.get(child.id)?.state).toBe('idle')
@@ -295,12 +280,6 @@ test('a GitHub answer forwarded by the hub leaves a real tool approval pending',
     expect(approval).toMatchObject({ toolName: 'bash', status: 'pending' })
     expect(approval?.toolCallRowId).toBeString()
 
-    const eventKey = 'github:example/vela#issues'
-    runtime.subscriptions.create({
-      source: 'github',
-      eventKey,
-      sessionId: hubId,
-    })
     model.push(
       fauxToolCall('session_forward', {
         session_id: child.id,
@@ -308,12 +287,10 @@ test('a GitHub answer forwarded by the hub leaves a real tool approval pending',
       }),
       fauxText('The approval is still pending.'),
     )
-    runtime.ingestWebhookEvent({
-      source: 'github',
-      key: eventKey,
-      deliveryId: 'issue-reply-1',
-      summary: 'GitHub issue #42: comment by liam',
-      details: 'Proceed',
+    runtime.submitPrompt({
+      sessionId: hubId,
+      source: 'session',
+      text: 'GitHub issue #42: comment by liam — Proceed',
     })
     await runtime.waitForIdle()
 
@@ -333,7 +310,7 @@ test('a GitHub answer forwarded by the hub leaves a real tool approval pending',
   }
 })
 
-test('control ops enforce missing topic routing identity, null leaf read, non-human forward guard, followup timer edit, and final subscription replay', async () => {
+test('control ops enforce missing topic routing identity, null leaf read, non-human forward guard, and followup timer edit', async () => {
   const root = tempRoot('vela-r1-ops-')
   const db = openDatabase({ path: join(root, 'vela.db') })
   const runtime = new VelaRuntimeEngine({ db, agentDir: root })
@@ -386,39 +363,6 @@ test('control ops enforce missing topic routing identity, null leaf read, non-hu
         },
       ),
     ).toThrow(/waiting for human input/)
-
-    // Final subscription delivery replay must not delete a recreated subscription
-    runtime.subscriptions.create({
-      projectId: project.id,
-      sessionId: hub.id,
-      source: 'github',
-      eventKey: 'task.done',
-    })
-    const first = runtime.subscriptions.dispatchEvent({
-      source: 'github',
-      eventKey: 'task.done',
-      dedupeKey: 'del-1',
-      summary: 'done 1',
-      final: true,
-    })
-    expect(first.matchedSessionIds).toEqual([hub.id])
-    expect(runtime.subscriptions.list({ sessionId: hub.id })).toHaveLength(0)
-
-    runtime.subscriptions.create({
-      projectId: project.id,
-      sessionId: hub.id,
-      source: 'github',
-      eventKey: 'task.done',
-    })
-    const replay = runtime.subscriptions.dispatchEvent({
-      source: 'github',
-      eventKey: 'task.done',
-      dedupeKey: 'del-1',
-      summary: 'done 1',
-      final: true,
-    })
-    expect(replay.matchedSessionIds).toEqual([])
-    expect(runtime.subscriptions.list({ sessionId: hub.id })).toHaveLength(1)
 
     // Outbox throws when topic_start returns no routing IDs at all
     await runtime.unregisterChannel('lark')
@@ -475,13 +419,6 @@ test('runtime prompts preserve passive discussion and project handoff guidance',
   expect(hub.channelGuide).not.toContain('immediately preceding reply')
   expect(hub.projectSession).toContain('session_start instead of doing it here')
   expect(hub.projectSession).toContain('without repeating the task')
-  expect(hub.projectSession).toContain(
-    'keep the default (worktree: true or omitted) for code, branch, or test tasks',
-  )
-  expect(hub.projectSession).toContain(
-    'use worktree: false only for read-only inspection or status tasks that share the project checkout',
-  )
-  expect(hub.projectSession).toContain('never to run git worktree add manually')
   expect(
     buildRuntimePromptSections({ ...group, kind: 'hub' }).projectSession,
   ).toBe(hub.projectSession)
@@ -501,26 +438,6 @@ test('runtime prompts preserve passive discussion and project handoff guidance',
   })
   expect(childWithoutMessaging.projectSession).toContain('session_read')
   expect(childWithoutMessaging.projectSession).not.toContain('session_message')
-})
-
-test('session_start worktree schema keeps managed worktrees for code, branch, and test tasks', () => {
-  const sessionStart = createRuntimeTools({
-    isProjectHub: true,
-  } as unknown as RuntimeToolDeps).find((tool) => tool.name === 'session_start')
-  expect(sessionStart).toBeDefined()
-  const schema = toJsonSchemaSync(sessionStart!.inputSchema) as {
-    properties?: Record<string, { description?: string }>
-  }
-  const description = schema.properties?.worktree?.description ?? ''
-  expect(description).toContain(
-    'Keep the default (true or omitted) for code, branch, and test tasks',
-  )
-  expect(description).toContain(
-    'Set false only for read-only inspection or status tasks that share the project checkout',
-  )
-  expect(description).toContain(
-    'never pass false and run git worktree add manually, which leaves the child session cwd outside the worktree',
-  )
 })
 
 test('restricted network overrides +web_fetch and explicit selection, prompt sections filter inactive tools, and non-local symlink trust + MCP isolation hold', async () => {
@@ -835,7 +752,6 @@ test('R2: topic readiness matches claim predicate, failed topic notifies hub wit
         blobs: runtime.blobs,
         environments: runtime.environments,
         timers: runtime.timers,
-        subscriptions: runtime.subscriptions,
         eventBus: runtime.eventBus,
         defaultModel: gatedModel,
         offline: true,
@@ -945,7 +861,6 @@ test('R3 Codex P1: wait_for_input resolved via resolveApproval preserves origina
       blobs: runtime.blobs,
       environments: runtime.environments,
       timers: runtime.timers,
-      subscriptions: runtime.subscriptions,
       eventBus: runtime.eventBus,
       defaultModel: model,
       offline: true,

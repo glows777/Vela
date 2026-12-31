@@ -35,7 +35,7 @@ export function registerBuiltinExtensionHostModules(
         import('../shared/logger.ts'),
       ])
       return {
-        // 18 converged root runtime symbols (matching packages/vela/src/index.ts)
+        // 17 converged root runtime symbols (matching packages/vela/src/index.ts)
         createRuntime: runtimeSdk.createRuntime,
         connectRuntime: client.connectRuntime,
         getDaemonStatus: launcher.getDaemonStatus,
@@ -43,7 +43,6 @@ export function registerBuiltinExtensionHostModules(
         stopDaemon: launcher.stopDaemon,
         DaemonAlreadyRunningError: ownerLock.DaemonAlreadyRunningError,
         EnvironmentRegistry: runtimeMod.EnvironmentRegistry,
-        RuntimeWebhookReceiver: runtimeMod.RuntimeWebhookReceiver,
         createLarkChannelAdapter: lark.createLarkChannelAdapter,
         LarkChannelAdapter: lark.LarkChannelAdapter,
         larkConfig: lark.larkConfig,

@@ -56,9 +56,6 @@ test('Lark eval topic branches stay inside the attempt repository', async () => 
     expect(
       await command(workspace, ['git', 'rev-parse', '--git-common-dir']),
     ).toEqual({ ok: true, text: '.git\n' })
-    expect(
-      (await command(workspace, ['git', 'branch', '--list', 'vela/*'])).text,
-    ).toContain('vela/')
     expect(await refs()).toEqual(before)
     expect(result.evidence?.changed).toEqual([])
   } finally {

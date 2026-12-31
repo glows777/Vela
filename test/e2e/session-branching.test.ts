@@ -1,6 +1,4 @@
 import { afterAll, expect, test } from 'bun:test'
-import { execFileSync } from 'node:child_process'
-import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   cleanupTestVelas,
@@ -22,7 +20,6 @@ test.concurrent('daemon enforces guarded prompts, queue, parked decisions and di
     agentDir: dir.path,
     defaultModel: createFauxModel({ responses: [fauxText('reply')] }),
     enableLark: false,
-    enableWebhooks: false,
     registerSignalHandlers: false,
   })
   const rt = await connectRuntime({ agentDir: dir.path, autoStart: false })
@@ -141,12 +138,6 @@ test.concurrent('editing the first turn restores the original leaf from null, th
     exact: true,
     expectedLeafId: info.leafId,
   })
-  expect(
-    await sessions.searchMessages({ query: 'revised question' }),
-  ).toHaveLength(0)
-  expect(
-    await sessions.searchMessages({ query: 'original question' }),
-  ).toHaveLength(1)
   await expect(
     sessions.navigateTree(id, first.id, { expectedLeafId: null }),
   ).rejects.toThrow('changed')
@@ -226,7 +217,7 @@ test.concurrent('branch info distinguishes message forks from other entries and 
     expect(
       legacy.entries.find((e) => e.id === user.id)?.forkPosition,
     ).toBeUndefined()
-    await expect(s.fork(id, user.id)).rejects.toThrow(/retired/i)
+    await expect(s.fork(id, user.id)).rejects.toThrow(/does not support fork/i)
   } finally {
     db.close()
   }
@@ -272,36 +263,18 @@ test.concurrent('branch info reads legacy external-driver history safely without
   }
 })
 
-test.concurrent('SDK fork and clone isolate the current checkout commit, plain sessions keep their cwd', async () => {
+test.concurrent('SDK fork and clone roll back child blobs on publish failure and preserve source cwd', async () => {
   const t = createTestVela({
     responses: [fauxText('source'), fauxText('main')],
   })
-  const git = (cwd: string, ...args: string[]) =>
-    execFileSync(
-      'git',
-      [
-        '-C',
-        cwd,
-        '-c',
-        'user.name=Test',
-        '-c',
-        'user.email=test@example.invalid',
-        ...args,
-      ],
-      { encoding: 'utf8' },
-    ).trim()
-  git(t.cwd, 'init', '-q', '-b', 'main')
-  git(t.cwd, 'commit', '--allow-empty', '-qm', 'main')
-  await Bun.write(
-    join(t.dataDir, 'config.json'),
-    JSON.stringify({ worktreeBasePath: join(t.cwd, 'checkouts') }),
-  )
   await t.ready()
   const project = await t.runtime.projects.getByCwd(t.cwd)
   const s = t.runtime.sessions
-  const parent = await s.create({ projectId: project!.id, kind: 'work' })
-  const cwd = parent.location!.cwd
-  git(cwd, 'commit', '--allow-empty', '-qm', 'source-only')
+  const parent = await s.create({
+    projectId: project!.id,
+    kind: 'work',
+    location: { environment: 'local', cwd: t.cwd },
+  })
   const attachment = await t.runtime.blobs.storeInbound({
     sessionId: parent.id,
     filename: 'note.txt',
@@ -314,15 +287,8 @@ test.concurrent('SDK fork and clone isolate the current checkout commit, plain s
   const entry = (await s.messages({ sessionId: parent.id })).messages.find(
     (m) => m.role === 'user',
   )!
-  const preview = await s.forkPreview(parent.id)
-  writeFileSync(join(cwd, 'original-only.txt'), 'dirty')
-  await expect(
-    s.clone(parent.id, { expectedCheckout: preview }),
-  ).rejects.toThrow('changed')
   const db = openDatabase({ path: join(t.agentDir, 'vela.db') })
   try {
-    const before = git(cwd, 'worktree', 'list', '--porcelain')
-    const beforeRefs = git(cwd, 'for-each-ref', 'refs/heads')
     const blobRows = () =>
       db.all('SELECT id,session_id,storage_path FROM blobs ORDER BY id')
     const beforeBlobs = blobRows()
@@ -341,8 +307,6 @@ test.concurrent('SDK fork and clone isolate the current checkout commit, plain s
     expect(await Bun.file(attachment.storagePath).text()).toBe(
       'only this attachment',
     )
-    expect(git(cwd, 'worktree', 'list', '--porcelain')).toBe(before)
-    expect(git(cwd, 'for-each-ref', 'refs/heads')).toBe(beforeRefs)
   } finally {
     db.close()
   }
@@ -351,18 +315,62 @@ test.concurrent('SDK fork and clone isolate the current checkout commit, plain s
     await s.fork(parent.id, entry.id),
   ]) {
     const child = await s.get(fork.sessionId!)
-    expect(child!.worktreeId).toBeTruthy()
-    expect(child!.worktreeId).not.toBe(parent.worktreeId)
-    expect(git(child!.location!.cwd, 'rev-parse', 'HEAD')).toBe(
-      git(cwd, 'rev-parse', 'HEAD'),
-    )
-    expect(
-      await Bun.file(join(child!.location!.cwd, 'original-only.txt')).exists(),
-    ).toBe(false)
+    expect(child!.location?.cwd).toBe(t.cwd)
+    expect(child!.parentSessionId).toBe(parent.id)
   }
-  expect(await Bun.file(join(cwd, 'original-only.txt')).text()).toBe('dirty')
   await t.run('plain')
   const plain = await s.get((await s.clone(t.sessionId)).sessionId!)
-  expect(plain!.worktreeId).toBeNull()
   expect(plain!.location?.cwd).toBe(t.cwd)
 }, 30000)
+
+test.concurrent('fork, navigateTree, messages, and summaries strip legacy managed-worktree headers from saved history', async () => {
+  const t = createTestVela({
+    responses: [fauxText('first reply'), fauxText('second reply')],
+  })
+  await t.run('original question')
+  await t.run('follow-up question')
+  const db = openDatabase({ path: join(t.agentDir, 'vela.db') })
+  try {
+    const legacyHeader =
+      '[Managed worktree] {"worktreeId":"wt-old","cwd":"/old/wt","branch":"vela/old","status":"active"}'
+    const rows = db.all<{ id: string }>(
+      "SELECT id FROM vela_messages WHERE session_id=? AND role='user' ORDER BY seq ASC",
+      t.sessionId,
+    )
+    expect(rows).toHaveLength(2)
+    db.run(
+      `UPDATE vela_messages SET content_json=?, details_json='{"inboxEventIds":["in-1"]}' WHERE session_id=? AND id=?`,
+      JSON.stringify({
+        role: 'user',
+        content: `${legacyHeader}\n\noriginal question`,
+      }),
+      t.sessionId,
+      rows[0]!.id,
+    )
+    db.run(
+      `UPDATE vela_messages SET content_json=?, details_json='{"inboxEventIds":["in-2"]}' WHERE session_id=? AND id=?`,
+      JSON.stringify({
+        role: 'user',
+        content: `${legacyHeader}\n\nfollow-up question`,
+      }),
+      t.sessionId,
+      rows[1]!.id,
+    )
+    const forked = await t.runtime.sessions.fork(t.sessionId, rows[1]!.id)
+    expect(forked.cancelled).toBe(false)
+    expect(forked.selectedText).toBe('follow-up question')
+    const navigated = await t.runtime.sessions.navigateTree(
+      t.sessionId,
+      rows[1]!.id,
+    )
+    expect(navigated.cancelled).toBe(false)
+    expect(navigated.editorText).toBe('follow-up question')
+    const page = await t.runtime.sessions.messages({ sessionId: t.sessionId })
+    expect(page.messages[0]?.text).toBe('original question')
+    const summaries = await t.runtime.sessions.listSummaries()
+    const summary = summaries.find((item) => item.id === t.sessionId)
+    expect(summary?.firstMessage).toBe('original question')
+  } finally {
+    db.close()
+  }
+})

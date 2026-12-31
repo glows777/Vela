@@ -195,16 +195,6 @@ export function submitPromptInRuntime(params: {
     })
     if (enqueued.inserted && title) {
       db.run('UPDATE sessions SET name=? WHERE id=?', title, session.id)
-      eventBus.append({
-        sessionId: session.id,
-        projectId: null,
-        payload: {
-          type: 'thread_updated',
-          threadSessionId: session.id,
-          reason: 'renamed',
-          name: title,
-        },
-      })
     }
     if (
       enqueued.inserted &&

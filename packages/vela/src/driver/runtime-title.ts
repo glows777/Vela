@@ -1,6 +1,5 @@
 import { generateProviderText } from '../providers/index.ts'
 import type { DriverTurnRequest } from '../runtime/driver.ts'
-import { appendDurableEvent } from '../runtime/event-bus.ts'
 import type { DriverSharedState } from './runtime-dispose.ts'
 import type { PreparedSessionEnv } from './runtime-session-setup.ts'
 import { normalizeUsage, type TokenTracker } from './usage/tracker.ts'
@@ -116,16 +115,6 @@ export function scheduleSessionTitle(
       if (!eligible()) return
       // The CLI and Desktop both order by updated_at. Naming is not new activity.
       db.run('UPDATE sessions SET name=? WHERE id=?', name, sessionId)
-      appendDurableEvent(db, {
-        sessionId,
-        projectId: null,
-        payload: {
-          type: 'thread_updated',
-          threadSessionId: sessionId,
-          reason: 'renamed',
-          name,
-        },
-      })
     })
   })()
     .catch((error) => {

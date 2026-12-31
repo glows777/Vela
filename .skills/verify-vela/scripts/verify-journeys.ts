@@ -1,6 +1,5 @@
 // Runs every offline journey script through vela-verify.sh exec, the isolated environment the scripts
-// expect: own HOME, VELA_DIR, cwd, mock model and no network credentials. github-setup-journey.ts needs
-// a package registry and stays out (run it by hand: see journeys.md).
+// expect: own HOME, VELA_DIR, cwd, mock model and no network credentials.
 //
 //   bun run verify:journeys
 import { existsSync, readdirSync, readFileSync } from 'node:fs'
@@ -13,11 +12,7 @@ const REPO = join(HERE, '../../..')
 const HELPER = join(HERE, 'vela-verify.sh')
 const RUN = `journeys-${process.pid}`
 const EVIDENCE = join(process.env.VELA_EVIDENCE_ROOT!, RUN)
-const SKIP = new Set([
-  'github-setup-journey.ts',
-  'verify-journeys.ts',
-  'workspace.ts',
-])
+const SKIP = new Set(['verify-journeys.ts', 'workspace.ts'])
 
 // Start the slowest real-clock journey (`lark-journeys.ts`) first so shorter scripts
 // finish inside its wait window rather than adding to total wall time.

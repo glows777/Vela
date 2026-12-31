@@ -17,7 +17,10 @@ import {
   prepareControlSession,
 } from './runtime-control-helpers.ts'
 import { createInspectAndBashControl } from './runtime-control-inspect.ts'
-import { createTreeControl } from './runtime-control-tree.ts'
+import {
+  createTreeControl,
+  type ForkSessionHost,
+} from './runtime-control-tree.ts'
 import { retireOrDisposeCachedRunner } from './runtime-dispose.ts'
 import type {
   DriverSharedState,
@@ -117,14 +120,12 @@ export interface RuntimeControlHandle {
     text: string,
     images?: Array<{ data: string; mimeType: string }>,
   ): boolean
-  hasWorktreeWriter(id: string): boolean
-  stopWorktreeWriters(id: string): Promise<void>
   closeSession(sessionId: string): Promise<void>
 }
 
 export function createRuntimeControl(
   state: DriverSharedState,
-  workspaces?: import('../runtime/worktrees/fork.ts').ForkWorkspaces,
+  forkHost?: ForkSessionHost,
 ): RuntimeControlHandle {
   const controlQueues = new Map<string, Promise<unknown>>()
   const activeControls = new Map<
@@ -275,7 +276,7 @@ export function createRuntimeControl(
   const configControl = createConfigControl({ state, loadStore })
 
   const treeControl = createTreeControl({
-    workspaces,
+    forkHost,
     state,
     withSessionLock,
     assertIdle,
@@ -514,18 +515,6 @@ export function createRuntimeControl(
       return true
     },
 
-    hasWorktreeWriter(id) {
-      return state.activeBash.has(id)
-    },
-    async stopWorktreeWriters(id) {
-      state.activeBash.get(id)?.abort()
-      const deadline = Date.now() + 5000
-      while (state.activeBash.has(id) && Date.now() < deadline)
-        await new Promise((resolve) => setTimeout(resolve, 10))
-      if (state.activeBash.has(id))
-        throw Error(`Cannot confirm foreground shell exit for ${id}`)
-      await state.sessionBackgrounds.get(id)?.stopAll()
-    },
     async closeSession(sessionId: string): Promise<void> {
       const cachedRunner = state.sessionRunners.get(sessionId)
       if (cachedRunner) {

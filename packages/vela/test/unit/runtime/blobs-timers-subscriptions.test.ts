@@ -14,7 +14,6 @@ import { createLocalExecutionEnv } from '../../../src/driver/execution/local.ts'
 import type { ExecutionEnv } from '../../../src/driver/execution/types.ts'
 import { SessionStore } from '../../../src/driver/session/index.ts'
 import { BlobStore, VelaRuntimeEngine } from '../../../src/runtime/index.ts'
-import { SubscriptionManager } from '../../../src/runtime/subscriptions.ts'
 import {
   MAX_FOLLOWUP_STREAK,
   MAX_ROUTINES_PER_PROJECT,
@@ -257,56 +256,6 @@ test('TimerScheduler enforces routine limits, single downtime catch-up, and foll
       fireAt: '2026-11-25T12:20:00Z',
     })
     expect(fAfterHuman.enabled).toBe(true)
-  } finally {
-    await runtime.dispose()
-    db.close()
-  }
-})
-
-test('SubscriptionManager fans external webhook events into inbox_events with deduplication', async () => {
-  const root = tempRoot('vela-s3b-subs-')
-  const agentDir = join(root, 'agent')
-  mkdirSync(agentDir, { recursive: true })
-  const db = openDatabase({ path: join(agentDir, 'vela.db') })
-  const runtime = new VelaRuntimeEngine({ db, agentDir })
-
-  try {
-    const project = runtime.projects.create({ name: 'Webhooks', cwd: root })
-    const s1 = runtime.sessions.create({ projectId: project.id, kind: 'work' })
-    const s2 = runtime.sessions.create({ projectId: project.id, kind: 'work' })
-
-    const subs = new SubscriptionManager(db)
-    subs.create({
-      source: 'github',
-      eventKey: 'glows777/Vela#579',
-      projectId: project.id,
-      sessionId: s1.id,
-    })
-    subs.create({
-      source: 'github',
-      eventKey: '*',
-      projectId: project.id,
-      sessionId: s2.id,
-    })
-
-    const first = subs.dispatchEvent({
-      source: 'github',
-      eventKey: 'glows777/Vela#579',
-      dedupeKey: 'delivery-1',
-      summary: 'CI passed',
-      final: true,
-    })
-    expect(first.enqueuedCount).toBe(2)
-    expect(first.matchedSessionIds.sort()).toEqual([s1.id, s2.id].sort())
-
-    // Duplicate delivery is ignored idempotently
-    const dup = subs.dispatchEvent({
-      source: 'github',
-      eventKey: 'glows777/Vela#579',
-      dedupeKey: 'delivery-1',
-      summary: 'CI passed',
-    })
-    expect(dup.enqueuedCount).toBe(0)
   } finally {
     await runtime.dispose()
     db.close()

@@ -65,9 +65,7 @@ export interface CliArgs {
   sessions?: SessionsCommand
   sessionsHelp?: boolean
   setup?: boolean
-  setupTarget?: 'lark' | 'github' | 'hooks'
-  setupRepositories?: string[]
-  setupUrl?: string
+  setupTarget?: 'lark' | 'hooks'
   setupHooksYes?: boolean
   setupHooksDryRun?: boolean
   setupHooksRemove?: boolean
@@ -122,7 +120,7 @@ export interface CliArgs {
 }
 
 export const USAGE =
-  'Usage: vela [prompt...] [-p | --mode text|json] [-c | -r | --session <id> | --fork <id>] [--export <id> [output]] [--agent-dir <dir>] [-e <extension>]... [--no-extensions] [--no-session] [--approve | --no-approve] [--model provider/id] [--thinking <level>] [--system-prompt <text|file>]... [--append-system-prompt <text|file>]... [--no-context-files] [-t <tools>] [-nt] [-xt <tools>] [--list-models [search]] [-h | --help] [-v | --version] [-- prompt...]\n       vela sessions <list | read | delete> [options]\n       vela daemon [start | stop | status | run | transfer --confirm]\n       vela update [--check]\n       vela setup [lark | hooks [--remove] [--yes] [--dry-run]]\n       vela setup github owner/repo [owner/repo...] --url https://origin'
+  'Usage: vela [prompt...] [-p | --mode text|json] [-c | -r | --session <id> | --fork <id>] [--export <id> [output]] [--agent-dir <dir>] [-e <extension>]... [--no-extensions] [--no-session] [--approve | --no-approve] [--model provider/id] [--thinking <level>] [--system-prompt <text|file>]... [--append-system-prompt <text|file>]... [--no-context-files] [-t <tools>] [-nt] [-xt <tools>] [--list-models [search]] [-h | --help] [-v | --version] [-- prompt...]\n       vela sessions <list | read | delete> [options]\n       vela daemon [start | stop | status | run | transfer --confirm]\n       vela update [--check]\n       vela setup [lark | hooks [--remove] [--yes] [--dry-run]]'
 
 export const SESSIONS_HELP = `vela sessions - inspect and manage standalone local Vela sessions
 
@@ -163,18 +161,11 @@ Usage:
   vela update [--check]          Review this installation or only check for updates
   vela daemon [start | stop | status | run | transfer --confirm]
   vela setup [lark | hooks [--remove] [--yes] [--dry-run]]
-  vela setup github owner/repo [owner/repo...] --url https://origin
 
 Daemon:
   Local CLI invocations connect to a resident single-writer daemon on
   <VELA_DIR>/vela-ipc.sock (auto-started on demand). Use \`vela daemon status|stop\`
   or the \`connectRuntime()\` SDK to interact with it.
-
-GitHub setup:
-  Configure repository webhooks using logged-in gh (github.com). Missing inputs are prompted
-  in a terminal. --url is an HTTPS origin, with no credentials, path, query or fragment.
-  Exit codes: 0 success or cancelled; 1 invalid configuration or local/gh/repository failure;
-  2 missing non-interactive inputs or invalid command options.
 
 Modes:
   (default)                     Interactive TUI when stdin and stdout are a terminal
@@ -471,26 +462,6 @@ export function parseArgs(argv: string[]): CliArgs {
         throw new Error(
           `vela setup hooks does not accept positional arguments: ${arg}`,
         )
-    }
-    return args
-  }
-  if (argv[0] === 'setup' && argv[1] === 'github') {
-    args.setup = true
-    args.setupTarget = 'github'
-    args.setupRepositories = []
-    for (let i = 2; i < argv.length; i++) {
-      const arg = argv[i]!
-      if (arg === '--help' || arg === '-h') args.help = true
-      else if (arg === '--url') {
-        if (args.setupUrl !== undefined)
-          throw new Error('--url may only be provided once')
-        const next = argv[++i]
-        if (!next || next.startsWith('-'))
-          throw new Error('--url requires a value')
-        args.setupUrl = next
-      } else if (arg.startsWith('-'))
-        throw new Error(`Unknown GitHub setup option ${arg}`)
-      else args.setupRepositories.push(arg)
     }
     return args
   }

@@ -55,15 +55,13 @@ export function sessionActivity(
   if (!input.sessionIds.length) return []
   const first = input.firstUserOnly
   const query = input.query?.trim() ?? ''
-  // SQLite lower() only folds ASCII, so non-ASCII queries filter via Unicode FTS5
-  // trigrams (when >= 3 code points) and JS toLowerCase() while still returning only
-  // bounded 180-char previews.
+  // SQLite lower() only folds ASCII, so non-ASCII queries filter in JS via toLowerCase()
+  // over `vela_search_visible` while still returning only bounded 180-char previews.
   const hasNonAscii = Array.from(query).some((ch) => ch.codePointAt(0)! > 0x7f)
   const folded = hasNonAscii ? query.toLowerCase() : ''
-  const useFts = hasNonAscii && Array.from(query).length >= 3
   const roleClause = first
     ? "m.role='user'"
-    : "(m.role='user' OR (m.role='assistant' AND d.text IS NOT NULL))"
+    : "(m.role='user' OR (m.role='assistant' AND typeof(d.text)='text' AND d.text<>''))"
   const orderClause = first ? 'm.seq ASC' : 'm.created_at DESC,m.seq DESC'
   const rows: ActivityRow[] = hasNonAscii
     ? db.all<ActivityRow>(
@@ -77,13 +75,10 @@ export function sessionActivity(
          )
          SELECT m.session_id AS sessionId,m.id AS messageId,m.created_at AS createdAt,d.text AS text
          FROM branch b JOIN vela_messages m ON m.session_id=b.sid AND m.id=b.mid
-         JOIN vela_search_documents d ON d.session_id=b.sid AND d.message_id=b.mid
-         ${useFts ? 'JOIN vela_messages_fts ON vela_messages_fts.rowid=d.key' : ''}
-         WHERE m.kind='message' AND ${roleClause}
-           ${useFts ? 'AND vela_messages_fts MATCH ?' : ''}
+         JOIN vela_search_visible d ON d.session_id=b.sid AND d.id=b.mid
+         WHERE m.kind='message' AND typeof(d.text)='text' AND d.text<>'' AND ${roleClause}
          ORDER BY ${orderClause},m.session_id`,
         JSON.stringify(input.sessionIds),
-        ...(useFts ? [`"${query.replaceAll('"', '""')}"`] : []),
       )
     : db.all<ActivityRow>(
         `WITH RECURSIVE branch(sid,mid) AS (
@@ -95,11 +90,11 @@ export function sessionActivity(
            WHERE m.parent_id IS NOT NULL
          )
          SELECT m.session_id AS sessionId,m.id AS messageId,m.created_at AS createdAt,
-           coalesce(substr(d.text,max(1,instr(lower(d.text),lower(?))-45),180),'Attachment') AS preview
+           coalesce(NULLIF(substr(d.text,max(1,instr(lower(d.text),lower(?))-45),180),''),'Attachment') AS preview
          FROM branch b JOIN vela_messages m ON m.session_id=b.sid AND m.id=b.mid
-         LEFT JOIN vela_search_documents d ON d.session_id=b.sid AND d.message_id=b.mid
+         LEFT JOIN vela_search_visible d ON d.session_id=b.sid AND d.id=b.mid AND typeof(d.text)='text' AND d.text<>''
          WHERE m.kind='message' AND ${roleClause}
-           AND (?='' OR instr(lower(d.text),lower(?))>0)
+           AND (?='' OR (typeof(d.text)='text' AND instr(lower(d.text),lower(?))>0))
          ORDER BY ${orderClause},m.session_id`,
         JSON.stringify(input.sessionIds),
         query,
