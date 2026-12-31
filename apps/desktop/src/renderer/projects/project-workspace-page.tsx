@@ -68,6 +68,7 @@ import {
 } from './projects-actions.ts'
 import {
   computeProjectThreadCounts,
+  getProjectsStoreSnapshot,
   loadProjectDetail,
   type ProjectSidebarStatusMark,
   projectHostIdOf,
@@ -390,6 +391,11 @@ export function ProjectWorkspacePage({
       setProjectOverviewOpen(projectKey, true)
       setOverviewTab('threads')
       setActiveThreadId(threadId)
+      const loaded =
+        getProjectsStoreSnapshot().detailsByKey[projectKey]?.threads
+      if (!loaded?.some((item) => item.id === threadId)) {
+        void loadProjectDetail(projectKey, { force: true })
+      }
     },
     [projectKey],
   )

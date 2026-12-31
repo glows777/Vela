@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   formatProposalItemSummary,
   type ProjectThreadProposal,
@@ -32,7 +32,9 @@ import { velaFadeSlide } from '../ui/motion.ts'
 import { vela } from '../vela.ts'
 import { projectStyles as styles } from './project-styles.ts'
 
-const SUMMARY_CLAMP_THRESHOLD = 96
+const SUMMARY_CLAMP_SSR_THRESHOLD = 96
+const useIsomorphicLayoutEffect =
+  typeof window === 'undefined' ? useEffect : useLayoutEffect
 
 export function ProposeThreadsCard({
   proposal,
@@ -62,6 +64,26 @@ export function ProposeThreadsCard({
   const [copiedPromptId, setCopiedPromptId] = useState<string | null>(null)
   const [summaryExpanded, setSummaryExpanded] = useState(false)
   const [detailsExpanded, setDetailsExpanded] = useState(false)
+  const trimmedSummary = proposal.summary?.trim() ?? ''
+  const hasSummaryNewline = trimmedSummary.includes('\n')
+  const visibleItems = proposal.items.filter(
+    (item) => item.status !== 'dismissed',
+  )
+  const startedCount = visibleItems.filter(
+    (item) => item.status === 'started',
+  ).length
+  const allStarted =
+    visibleItems.length > 0 && startedCount === visibleItems.length
+  const showExpandedCard =
+    visibleItems.length > 0 && (!allStarted || detailsExpanded)
+
+  const [summaryOverflows, setSummaryOverflows] = useState(
+    () =>
+      typeof window === 'undefined' &&
+      (trimmedSummary.length > SUMMARY_CLAMP_SSR_THRESHOLD ||
+        hasSummaryNewline),
+  )
+  const summaryRef = useRef<HTMLParagraphElement | null>(null)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   useEffect(
@@ -71,25 +93,41 @@ export function ProposeThreadsCard({
     [],
   )
 
-  const visibleItems = proposal.items.filter(
-    (item) => item.status !== 'dismissed',
-  )
+  useIsomorphicLayoutEffect(() => {
+    if (!showExpandedCard || !trimmedSummary) {
+      setSummaryOverflows(false)
+      return
+    }
+    if (summaryExpanded) return
+    const el = summaryRef.current
+    if (!el) return
+    let cancelled = false
+    const measure = () => {
+      if (cancelled || (el.clientWidth === 0 && el.clientHeight === 0)) return
+      const overflowing =
+        el.scrollHeight > el.clientHeight + 1 ||
+        el.scrollWidth > el.clientWidth + 1
+      setSummaryOverflows(overflowing)
+    }
+    measure()
+    const observer =
+      typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
+    observer?.observe(el)
+    void document.fonts?.ready?.then(measure)
+    return () => {
+      cancelled = true
+      observer?.disconnect()
+    }
+  }, [showExpandedCard, trimmedSummary, summaryExpanded])
+
   if (visibleItems.length === 0) return null
 
   const pendingItems = visibleItems.filter((item) => item.status === 'pending')
   const actionableItems = visibleItems.filter(
     (item) => item.status === 'pending' || item.status === 'failed',
   )
-  const startedCount = visibleItems.filter(
-    (item) => item.status === 'started',
-  ).length
-  const allStarted =
-    visibleItems.length > 0 && startedCount === visibleItems.length
-
-  const trimmedSummary = proposal.summary?.trim() ?? ''
-  const hasLongSummary =
-    trimmedSummary.length > SUMMARY_CLAMP_THRESHOLD ||
-    trimmedSummary.includes('\n')
+  const showSummaryToggle =
+    summaryExpanded || summaryOverflows || hasSummaryNewline
 
   const runAction = async (key: string, fn: () => Promise<void>) => {
     setBusyKey(key)
@@ -254,16 +292,18 @@ export function ProposeThreadsCard({
         {trimmedSummary ? (
           <div className={styles.proposalSummaryWrap}>
             <p
+              ref={summaryRef}
               className={cn(
                 styles.proposalSummary,
                 !summaryExpanded && 'line-clamp-1',
+                summaryExpanded && hasSummaryNewline && 'whitespace-pre-line',
               )}
               title={summaryExpanded ? undefined : trimmedSummary}
               data-proposal-summary="true"
             >
               {trimmedSummary}
             </p>
-            {hasLongSummary ? (
+            {showSummaryToggle ? (
               <button
                 type="button"
                 className={styles.proposalSummaryToggle}

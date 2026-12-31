@@ -549,11 +549,9 @@ export class ProjectRuntime {
   }
 
   launchWorkerThread(slug: string, input: LaunchWorkerThreadInput) {
-    return this.runSerializedWithAuthFlush(async () => {
-      const result = await this.orchestrator.spawnThread(slug, input)
-      this.emit({ type: 'thread_launched', result })
-      return result
-    })
+    return this.runSerializedWithAuthFlush(() =>
+      this.orchestrator.spawnThread(slug, input),
+    )
   }
 
   spawnThread = (slug: string, input: LaunchWorkerThreadInput) =>
@@ -577,16 +575,14 @@ export class ProjectRuntime {
     itemId: string,
     overrides?: StartProposedThreadOverrides,
   ) {
-    return this.runSerializedWithAuthFlush(async () => {
-      const res = await this.orchestrator.startProposedThread(
+    return this.runSerializedWithAuthFlush(() =>
+      this.orchestrator.startProposedThread(
         slug,
         proposalId,
         itemId,
         overrides,
-      )
-      this.emit({ type: 'thread_launched', result: res.launched })
-      return res
-    })
+      ),
+    )
   }
 
   startAllProposedThreads(
@@ -594,17 +590,9 @@ export class ProjectRuntime {
     proposalId: string,
     overrides?: StartProposedThreadOverrides,
   ) {
-    return this.runSerializedWithAuthFlush(async () => {
-      const res = await this.orchestrator.startAllProposedThreads(
-        slug,
-        proposalId,
-        overrides,
-      )
-      for (const launched of res.started) {
-        this.emit({ type: 'thread_launched', result: launched })
-      }
-      return res
-    })
+    return this.runSerializedWithAuthFlush(() =>
+      this.orchestrator.startAllProposedThreads(slug, proposalId, overrides),
+    )
   }
 
   resolveThread = (slug: string, threadId: string) =>

@@ -21,6 +21,17 @@ import { OverviewThreadsTab } from '../../src/renderer/projects/overview-threads
 import { ProjectEngineModelPicker } from '../../src/renderer/projects/project-engine-picker.tsx'
 import { ProjectForwardedTurn } from '../../src/renderer/projects/project-forwarded-turn.tsx'
 import {
+  startAllProposedThreads,
+  startProposedThread,
+} from '../../src/renderer/projects/projects-actions.ts'
+import {
+  getProjectsStoreSnapshot,
+  loadProjectDetail,
+  resetProjectsStoreForTest,
+  startProjectsStore,
+  stopProjectsStore,
+} from '../../src/renderer/projects/projects-store.ts'
+import {
   buildDrilldownTranscriptView,
   ThreadDrilldown,
 } from '../../src/renderer/projects/thread-drilldown.tsx'
@@ -32,9 +43,15 @@ import type {
   HerdrTranscriptState,
 } from '../../src/shared/herdr.ts'
 import type {
+  P2PApprovalRequest,
   ProjectRecord,
+  ProjectThreadProposal,
   ProjectThreadRef,
 } from '../../src/shared/projects.ts'
+import type {
+  ProjectsBridge,
+  ProjectsBridgeEvent,
+} from '../../src/shared/projects-bridge.ts'
 import { makeTerminal as makeBaseTerminal } from '../support/fixtures.ts'
 
 const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window')
@@ -73,6 +90,7 @@ function installMockWindowWidth(innerWidth: number) {
 }
 
 afterEach(() => {
+  resetProjectsStoreForTest()
   if (originalWindow) {
     Object.defineProperty(globalThis, 'window', originalWindow)
   } else {
@@ -639,5 +657,195 @@ describe('Fix 4: Projects v2 Desktop motion & UI primitive alignment (app.md §3
     expect(fwdHtml).toContain('data-find-revealable="true"')
     expect(fwdHtml).toContain('hidden=""')
     expect(fwdHtml).not.toContain('animate-spin')
+  })
+
+  test('does not let an in-flight stale loadProjectDetail overwrite newly launched threads and syncs started threads from startAllProposedThreads/startProposedThread responses', async () => {
+    let listener: ((ev: ProjectsBridgeEvent) => void) | null = null
+    const project: ProjectRecord = {
+      schemaVersion: 1,
+      id: 'proj-vela-core',
+      slug: 'vela-core',
+      name: 'Vela Core',
+      goal: '',
+      repos: [],
+      engineDefaults: {
+        coordinator: { engine: 'claude' },
+        defaultThread: { engine: 'codex' },
+      },
+      useAccountMemory: true,
+      p2pEnabled: false,
+      autoSleepIdleThreads: true,
+      worktreeSetupScript: '',
+      pinned: false,
+      archived: false,
+      mainTerminalAddress: null,
+      createdAt: 1,
+      updatedAt: 1,
+    }
+    const th1 = makeThread({
+      id: 'th-open-me',
+      title: 'Open Me',
+      status: 'working',
+    })
+    const th2 = makeThread({
+      id: 'th-alpha',
+      title: 'Immediate Alpha',
+      status: 'working',
+    })
+    const th3 = makeThread({
+      id: 'th-single',
+      title: 'Single Start',
+      status: 'working',
+    })
+
+    let infoCallCount = 0
+    let resolveStaleInfo!: (val: {
+      project: ProjectRecord
+      instructions: string
+      threads: ProjectThreadRef[]
+      pendingProposals: ProjectThreadProposal[]
+      pendingP2PApprovals: P2PApprovalRequest[]
+      p2pGrants: []
+    }) => void
+    let serverThreads: ProjectThreadRef[] = []
+
+    const bridge = {
+      listProjects: async () => [project],
+      info: async () => {
+        infoCallCount += 1
+        if (infoCallCount === 2) {
+          return await new Promise((resolve) => {
+            resolveStaleInfo = resolve
+          })
+        }
+        return {
+          project,
+          instructions: '',
+          threads: [...serverThreads],
+          pendingProposals: [],
+          pendingP2PApprovals: [],
+          p2pGrants: [],
+        }
+      },
+      startAllProposedThreads: async () => {
+        serverThreads = [th1, th2]
+        return {
+          proposal: {
+            id: 'prop-batch',
+            projectSlug: 'vela-core',
+            status: 'resolved',
+            items: [
+              {
+                id: 'i1',
+                title: th1.title,
+                status: 'started',
+                threadId: th1.id,
+              },
+              {
+                id: 'i2',
+                title: th2.title,
+                status: 'started',
+                threadId: th2.id,
+              },
+            ],
+            createdAt: 1,
+            updatedAt: 2,
+          },
+          started: [{ thread: th1 }, { thread: th2 }],
+          failed: [],
+        }
+      },
+      startProposedThread: async () => {
+        serverThreads = [th1, th2, th3]
+        return {
+          proposal: {
+            id: 'prop-single',
+            projectSlug: 'vela-core',
+            status: 'resolved',
+            items: [
+              {
+                id: 'i3',
+                title: th3.title,
+                status: 'started',
+                threadId: th3.id,
+              },
+            ],
+            createdAt: 3,
+            updatedAt: 4,
+          },
+          launched: { thread: th3 },
+        }
+      },
+      onEvent: (cb: (ev: ProjectsBridgeEvent) => void) => {
+        listener = cb
+        return () => {
+          listener = null
+        }
+      },
+    } as unknown as ProjectsBridge
+
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        vela: { projects: bridge },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+    })
+
+    startProjectsStore()
+    await Bun.sleep(20)
+    expect(
+      getProjectsStoreSnapshot().detailsByKey['vela-core']?.threads,
+    ).toEqual([])
+
+    // Trigger an in-flight loadProjectDetail (call #2) that resolves with stale `threads: []`
+    const staleLoad = loadProjectDetail('vela-core')
+
+    // While call #2 is still in flight, live `thread_launched` arrives for th1
+    serverThreads = [th1]
+    listener!({
+      type: 'thread_launched',
+      projectSlug: 'vela-core',
+      thread: th1,
+    })
+    expect(
+      getProjectsStoreSnapshot().detailsByKey['vela-core']?.threads.map(
+        (t) => t.id,
+      ),
+    ).toEqual(['th-open-me'])
+
+    // Resolving call #2 with STALE empty threads must NOT clobber th1
+    resolveStaleInfo({
+      project,
+      instructions: '',
+      threads: [],
+      pendingProposals: [],
+      pendingP2PApprovals: [],
+      p2pGrants: [],
+    })
+    await staleLoad
+    expect(
+      getProjectsStoreSnapshot().detailsByKey['vela-core']?.threads.map(
+        (t) => t.id,
+      ),
+    ).toEqual(['th-open-me'])
+
+    // startAllProposedThreads & startProposedThread sync returned threads immediately
+    await startAllProposedThreads('vela-core', 'prop-batch')
+    expect(
+      getProjectsStoreSnapshot()
+        .detailsByKey['vela-core']?.threads.map((t) => t.id)
+        .sort(),
+    ).toEqual(['th-alpha', 'th-open-me'])
+
+    await startProposedThread('vela-core', 'prop-single', 'i3')
+    expect(
+      getProjectsStoreSnapshot()
+        .detailsByKey['vela-core']?.threads.map((t) => t.id)
+        .sort(),
+    ).toEqual(['th-alpha', 'th-open-me', 'th-single'])
+
+    stopProjectsStore()
   })
 })

@@ -228,7 +228,6 @@ public struct ProjectProposalCardView: View {
 
     private func expandedProposalCard(allBusy: Bool, colors: VelaMonoColors) -> some View {
         let summary = trimmedSummary
-        let hasLongSummary = (summary?.count ?? 0) > 84 || (summary?.contains("\n") == true)
 
         return VStack(alignment: .leading, spacing: 9) {
             VStack(alignment: .leading, spacing: 4) {
@@ -271,29 +270,13 @@ public struct ProjectProposalCardView: View {
                 }
 
                 if let summary {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(verbatim: summary)
-                            .font(.caption)
-                            .foregroundStyle(colors.inkSecondary)
-                            .lineLimit(summaryExpanded ? nil : 1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        if hasLongSummary {
-                            Button {
-                                withAnimation(.easeInOut(duration: 0.15)) {
-                                    summaryExpanded.toggle()
-                                }
-                            } label: {
-                                Text(
-                                    summaryExpanded
-                                        ? VelaL10n.tr("Less", locale: locale)
-                                        : VelaL10n.tr("More", locale: locale)
-                                )
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(colors.inkTertiary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+                    ProposalSummaryLine(
+                        proposalId: proposalId,
+                        summary: summary,
+                        colors: colors,
+                        locale: locale,
+                        expanded: $summaryExpanded
+                    )
                 }
             }
 
@@ -558,6 +541,70 @@ public struct ProjectProposalCardView: View {
         case "dismissed": VelaL10n.tr("Dismissed", locale: locale)
         case "partial": VelaL10n.tr("Partial", locale: locale)
         default: VelaL10n.tr("Pending", locale: locale)
+        }
+    }
+}
+
+private struct ProposalSummaryLine: View {
+    let proposalId: String
+    let summary: String
+    let colors: VelaMonoColors
+    let locale: Locale
+    @Binding var expanded: Bool
+    @State private var truncated = false
+
+    private var hasNewline: Bool {
+        summary.contains("\n")
+    }
+
+    private var showToggle: Bool {
+        expanded || truncated || hasNewline
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(verbatim: summary)
+                .font(.caption)
+                .foregroundStyle(colors.inkSecondary)
+                .lineLimit(expanded ? nil : 1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background {
+                    if !expanded {
+                        GeometryReader { clampedGeo in
+                            let clampedSize = clampedGeo.size
+                            Text(verbatim: summary)
+                                .font(.caption)
+                                .lineLimit(nil)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(width: clampedSize.width, alignment: .leading)
+                                .onGeometryChange(for: Bool.self) { fullGeo in
+                                    clampedSize.width > 0 &&
+                                        fullGeo.size.height > clampedSize.height + 1
+                                } action: { isTruncated in
+                                    truncated = isTruncated
+                                }
+                                .hidden()
+                                .accessibilityHidden(true)
+                        }
+                    }
+                }
+            if showToggle {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        expanded.toggle()
+                    }
+                } label: {
+                    Text(
+                        expanded
+                            ? VelaL10n.tr("Less", locale: locale)
+                            : VelaL10n.tr("More", locale: locale)
+                    )
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(colors.inkTertiary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("projectProposalSummaryToggle_\(proposalId)")
+            }
         }
     }
 }

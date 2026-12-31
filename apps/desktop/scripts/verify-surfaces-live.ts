@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Page } from 'playwright'
@@ -438,6 +439,122 @@ async function sidebarStatusMarkParity(
   }
 }
 
+async function verifyProposalSettledChipsAndSummary(
+  page: Page,
+  core: ReturnType<typeof startCore> | null,
+  repoDir: string,
+  report: LiveRun['report'],
+  snapshot: LiveRun['snapshot'],
+) {
+  const zhSummary =
+    '这是一段比较长的提议摘要，用来检查中文界面下标题是否被挤成竖排，以及展开和收起按钮是否显示为展开与收起。后面还有更多说明文字，确保超过一行的长度阈值，这样 More 按钮会出现。'
+  const engineBinary = (['codex', 'claude', 'pi', 'vela'] as const).find((b) =>
+    Bun.which(b),
+  )
+  const proj = await page.evaluate(
+    async ({ path, engine }) =>
+      window.vela.projects.createProject({
+        name: 'Proposals Live',
+        goal: 'Verify proposal summary overflow and immediate settled chip navigation',
+        repos: [{ id: 'r1', path, machine: null, defaultBranch: 'main' }],
+        ...(engine
+          ? {
+              engineDefaults: {
+                coordinator: { engine },
+                defaultThread: { engine },
+              },
+            }
+          : {}),
+      }),
+    { path: repoDir, engine: engineBinary },
+  )
+  const overflowProp = await page.evaluate(
+    async ({ slug, summary }) =>
+      window.vela.projects.propose({
+        projectSlug: slug,
+        summary,
+        proposals: [
+          { title: 'Open Me', prompt: 'Inspect alpha', repoId: 'r1' },
+          { title: 'Immediate Alpha', prompt: 'Inspect beta', repoId: 'r1' },
+        ],
+      }),
+    { slug: proj.slug, summary: zhSummary },
+  )
+  const shortProp = await page.evaluate(
+    async (slug) =>
+      window.vela.projects.propose({
+        projectSlug: slug,
+        summary: '短摘要单行展示。',
+        proposals: [
+          { title: 'Short Item', prompt: 'Short check', repoId: 'r1' },
+        ],
+      }),
+    proj.slug,
+  )
+
+  await page.evaluate(() => window.vela.savePreferences({ locale: 'zh-Hans' }))
+  await page.waitForFunction(() => document.documentElement.lang === 'zh-Hans')
+  await page.locator(`[data-sidebar-project="${proj.slug}"]`).click()
+  const overflowCard = page.locator(
+    `[data-propose-threads-card="${overflowProp.id}"]`,
+  )
+  await overflowCard.waitFor()
+  const clamped = await overflowCard
+    .locator('[data-proposal-summary="true"]')
+    .evaluate((el) => ({
+      clientHeight: el.clientHeight,
+      scrollHeight: el.scrollHeight,
+    }))
+  assert(
+    clamped.scrollHeight > clamped.clientHeight + 1,
+    `Expected zh-Hans summary overflow, got ${JSON.stringify(clamped)}`,
+  )
+  const toggle = page.locator(
+    `[data-proposal-summary-toggle="${overflowProp.id}"]`,
+  )
+  await toggle.waitFor()
+  assert.equal((await toggle.innerText()).trim(), '展开')
+  assert.equal(
+    await page
+      .locator(`[data-proposal-summary-toggle="${shortProp.id}"]`)
+      .count(),
+    0,
+  )
+  await toggle.click()
+  assert.equal((await toggle.innerText()).trim(), '收起')
+  await toggle.click()
+  assert.equal((await toggle.innerText()).trim(), '展开')
+  await snapshot('project-proposal-zh-Hans')
+
+  await page.evaluate(() => window.vela.savePreferences({ locale: 'en' }))
+  await page.waitForFunction(() => document.documentElement.lang === 'en')
+
+  let openedThreadId: string | null = null
+  if (core && engineBinary) {
+    await page.locator(`[data-proposal-start-all="${overflowProp.id}"]`).click()
+    const settled = page.locator(
+      `[data-propose-threads-card="${overflowProp.id}"][data-proposal-settled-compact="true"]`,
+    )
+    await settled.waitFor({ timeout: 25_000 })
+    const firstChip = settled.locator('[data-proposal-open]').first()
+    openedThreadId = await firstChip.getAttribute('data-proposal-open')
+    assert(openedThreadId, 'Settled chip missing data-proposal-open threadId')
+    await page.locator(`[data-thread-row="${openedThreadId}"]`).waitFor()
+    await firstChip.click()
+    await page
+      .locator(`[data-project-thread-drilldown="${openedThreadId}"]`)
+      .waitFor()
+    await snapshot('project-proposal-settled-chip')
+  }
+  report.proposalCard = {
+    slug: proj.slug,
+    zhSummaryLength: zhSummary.length,
+    clamped,
+    engine: engineBinary ?? 'SKIPPED',
+    openedThreadId,
+  }
+}
+
 async function surfaces(run: LiveRun) {
   const { env, scratch, defer, launch, report, snapshot } = run
   const binary = Bun.which('hc')
@@ -448,6 +565,13 @@ async function surfaces(run: LiveRun) {
     join(repoDir, 'README.md'),
     '# Single-Core Surface Verification\n',
   )
+  execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir })
+  execFileSync('git', ['config', 'user.email', 'verify@vela.local'], {
+    cwd: repoDir,
+  })
+  execFileSync('git', ['config', 'user.name', 'Vela Verify'], { cwd: repoDir })
+  execFileSync('git', ['add', 'README.md'], { cwd: repoDir })
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir })
 
   const page = await launch()
   await snapshot('home')
@@ -666,6 +790,13 @@ async function surfaces(run: LiveRun) {
       report,
       snapshot,
       defer,
+    )
+    await verifyProposalSettledChipsAndSummary(
+      page,
+      core,
+      repoDir,
+      report,
+      snapshot,
     )
     const { address } = JSON.parse(
       core.hc(

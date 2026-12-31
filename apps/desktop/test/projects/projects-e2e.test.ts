@@ -1,35 +1,12 @@
 import { expect, test } from 'bun:test'
 import type { Page } from 'playwright'
-import { PROJECT_LABEL_KEY } from '../../src/shared/projects.ts'
 import {
   initialSettings,
   setupRendererHarness,
 } from '../renderer-test-harness.ts'
-import { makeTerminal, waitUntil } from '../support/fixtures.ts'
+import { waitUntil } from '../support/fixtures.ts'
 import { installProjectsE2EBridge } from './projects-e2e-fixture.ts'
-
-function makeBaseE2ETerminal(now: number) {
-  return makeTerminal('base', {
-    engine: 'claude',
-    name: 'base',
-    title: 'base',
-    labels: { 'herdr.space': 'sp-1', 'vela.gui': '1' },
-    argv: ['claude'],
-    cwd: '/fixture/vela',
-    created_ms: now - 30_000,
-    pid: 100,
-    rows: 36,
-    status: { state: 'idle', app: 'claude' },
-    status_ms: now - 5_000,
-    foreground: {
-      pid: 101,
-      name: 'claude',
-      argv: ['claude'],
-      cwd: '/fixture/vela',
-    },
-    identity: 'id-base',
-  })
-}
+import { buildProjectsE2EInitArgs } from './projects-e2e-init.ts'
 
 async function measureAnchoredCardAndLater(page: Page) {
   return await page.evaluate(() => {
@@ -54,104 +31,75 @@ const { openRenderer } = setupRendererHarness((p) => {
 test('Slice E2 Electron E2E: empty Project -> batch proposal -> H1 inline pill -> pure drill-down + 409 Ask + steer -> fullscreen HerdrChatView -> P2P approval -> dirty Delete check', async () => {
   const now = Date.UTC(2026, 11, 27, 9, 0, 0)
 
-  const script = await page.addInitScript(installProjectsE2EBridge, {
-    settingsArg: initialSettings,
-    nowMs: now,
-    projLabelKey: PROJECT_LABEL_KEY,
-    baseProject: {
-      schemaVersion: 1,
-      id: 'proj-vela-website',
+  const script = await page.addInitScript(
+    installProjectsE2EBridge,
+    buildProjectsE2EInitArgs({
+      settingsArg: initialSettings,
+      nowMs: now,
       slug: 'vela-website',
       name: 'Vela Website',
       goal: 'Keep docs synced',
-      repos: [
-        {
-          id: 'r-web',
-          path: '/fixture/vela-website',
-          machine: null,
-          defaultBranch: 'main',
-        },
-      ],
-      engineDefaults: {
-        coordinator: { engine: 'claude', model: 'sonnet-4' },
-        defaultThread: { engine: 'codex', model: 'gpt-5.4' },
-      },
-      useAccountMemory: true,
+      repoId: 'r-web',
+      repoPath: '/fixture/vela-website',
       p2pEnabled: true,
-      autoSleepIdleThreads: true,
-      worktreeSetupScript: '',
-      pinned: false,
-      archived: false,
-      mainTerminalAddress: null,
-      createdAt: now - 60_000,
-      updatedAt: now - 60_000,
-    },
-    baseTerminal: makeBaseE2ETerminal(now),
-    dirtyInspection: {
-      machine: null,
-      isGitRepo: true,
-      isWorktree: true,
-      repoRoot: '/fixture/vela',
-      worktreePath: '/fixture/wt/vela-core/th-1',
-      branchName: 'feat/th-1',
-      detached: false,
-      defaultBranch: 'main',
-      headSha: 'abc1234',
-      dirty: true,
-      dirtyCount: 2,
-      stagedCount: 1,
-      unstagedCount: 1,
-      untrackedCount: 0,
-      dirtyFiles: ['src/auth.ts', 'src/policy.ts'],
-      unpushedCount: 1,
-      aheadOfDefaultCount: 1,
-      landed: false,
-      landedState: {
+      terminalCwd: '/fixture/vela',
+      dirtyInspection: {
+        repoRoot: '/fixture/vela',
+        worktreePath: '/fixture/wt/vela-core/th-1',
+        dirty: true,
+        dirtyCount: 2,
+        stagedCount: 1,
+        unstagedCount: 1,
+        dirtyFiles: ['src/auth.ts', 'src/policy.ts'],
+        unpushedCount: 1,
+        aheadOfDefaultCount: 1,
         landed: false,
-        reason: 'dirty',
-        headSha: 'abc1234',
-        baseRef: 'main',
-        baseSha: 'def5678',
+        landedState: {
+          landed: false,
+          reason: 'dirty',
+          headSha: 'abc1234',
+          baseRef: 'main',
+          baseSha: 'def5678',
+          cached: false,
+        },
+        safeToRemove: false,
+      },
+      prStatus: {
+        available: true,
+        branch: 'feat/th-1',
+        pr: {
+          number: 1255,
+          title: 'Projects v2 E2',
+          state: 'OPEN',
+          isDraft: false,
+          url: 'https://github.com/glows777/Vela/pull/1255',
+          ci: 'passing',
+          headRefName: 'feat/th-1',
+          baseRefName: 'main',
+        },
+        checkedAtMs: now,
         cached: false,
       },
-      safeToRemove: false,
-      warnings: [],
-    },
-    prStatus: {
-      available: true,
-      branch: 'feat/th-1',
-      pr: {
-        number: 1255,
-        title: 'Projects v2 E2',
-        state: 'OPEN',
-        isDraft: false,
-        url: 'https://github.com/glows777/Vela/pull/1255',
-        ci: 'passing',
-        headRefName: 'feat/th-1',
-        baseRefName: 'main',
+      gitStatus: {
+        isRepo: true,
+        branch: 'feat/th-1',
+        ahead: 1,
+        behind: 0,
+        files: [
+          {
+            path: 'src/auth.ts',
+            status: 'M',
+            staged: false,
+            additions: 12,
+            deletions: 3,
+            binary: false,
+          },
+        ],
+        totalAdditions: 12,
+        totalDeletions: 3,
       },
-      checkedAtMs: now,
-      cached: false,
-    },
-    gitStatus: {
-      isRepo: true,
-      branch: 'feat/th-1',
-      ahead: 1,
-      behind: 0,
-      files: [
-        {
-          path: 'src/auth.ts',
-          status: 'M',
-          staged: false,
-          additions: 12,
-          deletions: 3,
-          binary: false,
-        },
-      ],
-      totalAdditions: 12,
-      totalDeletions: 3,
-    },
-  })
+    }),
+  )
 
   const pageErrors: string[] = []
   const onPageError = (err: Error) => pageErrors.push(err.message)
@@ -671,80 +619,18 @@ test('Projects proposal cards scroll inside Session Conversation and stay anchor
       `Check ${i + 1}: Audit weekly metrics, slop ratchet, and three user journeys across main.`,
   ).join('\n')
 
-  const script = await page.addInitScript(installProjectsE2EBridge, {
-    settingsArg: initialSettings,
-    nowMs: now,
-    projLabelKey: PROJECT_LABEL_KEY,
-    baseProject: {
-      schemaVersion: 1,
-      id: 'proj-scroll',
+  const script = await page.addInitScript(
+    installProjectsE2EBridge,
+    buildProjectsE2EInitArgs({
+      settingsArg: initialSettings,
+      nowMs: now,
       slug: 'vela-leader',
       name: 'Vela Leader',
       goal: 'Coordinate work cleanly',
-      repos: [
-        {
-          id: 'r-vela',
-          path: '/fixture/vela',
-          machine: null,
-          defaultBranch: 'main',
-        },
-      ],
-      engineDefaults: {
-        coordinator: { engine: 'claude', model: 'sonnet-4' },
-        defaultThread: { engine: 'agy', model: 'gemini' },
-      },
-      useAccountMemory: true,
-      p2pEnabled: true,
-      autoSleepIdleThreads: true,
-      worktreeSetupScript: '',
-      pinned: false,
-      archived: false,
-      mainTerminalAddress: null,
-      createdAt: now - 60_000,
-      updatedAt: now - 60_000,
-    },
-    baseTerminal: makeBaseE2ETerminal(now),
-    dirtyInspection: {
-      machine: null,
-      isGitRepo: true,
-      isWorktree: false,
-      repoRoot: '/fixture/vela',
-      worktreePath: '/fixture/vela',
-      branchName: 'main',
-      detached: false,
-      defaultBranch: 'main',
-      headSha: 'abc1234',
-      dirty: false,
-      dirtyCount: 0,
-      stagedCount: 0,
-      unstagedCount: 0,
-      untrackedCount: 0,
-      dirtyFiles: [],
-      unpushedCount: 0,
-      aheadOfDefaultCount: 0,
-      landed: true,
-      landedState: {
-        landed: true,
-        reason: 'clean',
-        headSha: 'abc1234',
-        baseRef: 'main',
-        baseSha: 'abc1234',
-        cached: false,
-      },
-      safeToRemove: true,
-      warnings: [],
-    },
-    prStatus: { available: false, checkedAtMs: now, cached: false },
-    gitStatus: {
-      isRepo: true,
-      branch: 'main',
-      ahead: 0,
-      behind: 0,
-      files: [],
-      totalAdditions: 0,
-      totalDeletions: 0,
-    },
-  })
+      repoPath: '/fixture/vela',
+      defaultThread: { engine: 'agy', model: 'gemini' },
+    }),
+  )
 
   const pageErrors: string[] = []
   const onPageError = (err: Error) => pageErrors.push(err.message)

@@ -199,6 +199,33 @@ export async function handoffProjectMain(
   await loadProjectDetail(key)
 }
 
+async function syncProjectThreadsAndReload(
+  projectKey: ProjectKey,
+  eventType: 'thread_launched' | 'thread_adopted',
+  threads: readonly (ProjectThreadRef | undefined)[],
+  proposal?: ProjectThreadProposal,
+): Promise<void> {
+  const { hostId, projectSlug, key } = splitProjectKey(projectKey)
+  for (const thread of threads) {
+    if (!thread) continue
+    applyProjectsBridgeEvent({
+      type: eventType,
+      projectSlug,
+      thread,
+      ...(hostId ? { hostId } : {}),
+    })
+  }
+  if (proposal) {
+    applyProjectsBridgeEvent({
+      type: 'proposal_updated',
+      proposal,
+      ...(hostId ? { hostId } : {}),
+    })
+  }
+  setProjectOverviewOpen(key, true)
+  await loadProjectDetail(key, { force: true })
+}
+
 export async function spawnProjectThread(
   projectKey: ProjectKey,
   input: {
@@ -209,7 +236,7 @@ export async function spawnProjectThread(
   },
 ): Promise<ProjectThreadRef | null> {
   const bridge = requireProjectsBridge()
-  const { hostId, projectSlug, key } = splitProjectKey(projectKey)
+  const { hostId, projectSlug } = splitProjectKey(projectKey)
   const res = (await bridge.spawn({
     projectSlug,
     ...(hostId ? { hostId } : {}),
@@ -218,8 +245,9 @@ export async function spawnProjectThread(
     ...(input.repoId ? { repoId: input.repoId } : {}),
     ...(input.engineOverride ? { engineOverride: input.engineOverride } : {}),
   })) as { thread?: ProjectThreadRef }
-  setProjectOverviewOpen(key, true)
-  await loadProjectDetail(key)
+  await syncProjectThreadsAndReload(projectKey, 'thread_launched', [
+    res?.thread,
+  ])
   return res?.thread ?? null
 }
 
@@ -229,7 +257,7 @@ export async function startProposedThread(
   itemId: string,
 ): Promise<ProjectThreadRef | null> {
   const bridge = requireProjectsBridge()
-  const { hostId, projectSlug, key } = splitProjectKey(projectKey)
+  const { hostId, projectSlug } = splitProjectKey(projectKey)
   const res = (await bridge.startProposedThread({
     projectSlug,
     ...(hostId ? { hostId } : {}),
@@ -239,15 +267,12 @@ export async function startProposedThread(
     proposal?: ProjectThreadProposal
     launched?: { thread?: ProjectThreadRef }
   }
-  if (res?.proposal) {
-    applyProjectsBridgeEvent({
-      type: 'proposal_updated',
-      proposal: res.proposal,
-      ...(hostId ? { hostId } : {}),
-    })
-  }
-  setProjectOverviewOpen(key, true)
-  await loadProjectDetail(key)
+  await syncProjectThreadsAndReload(
+    projectKey,
+    'thread_launched',
+    [res?.launched?.thread],
+    res?.proposal,
+  )
   return res?.launched?.thread ?? null
 }
 
@@ -256,25 +281,22 @@ export async function startAllProposedThreads(
   proposalId: string,
 ): Promise<{ startedCount: number; failedCount: number }> {
   const bridge = requireProjectsBridge()
-  const { hostId, projectSlug, key } = splitProjectKey(projectKey)
+  const { hostId, projectSlug } = splitProjectKey(projectKey)
   const res = (await bridge.startAllProposedThreads({
     projectSlug,
     ...(hostId ? { hostId } : {}),
     proposalId,
   })) as {
     proposal?: ProjectThreadProposal
-    started?: unknown[]
+    started?: Array<{ thread?: ProjectThreadRef }>
     failed?: unknown[]
   }
-  if (res?.proposal) {
-    applyProjectsBridgeEvent({
-      type: 'proposal_updated',
-      proposal: res.proposal,
-      ...(hostId ? { hostId } : {}),
-    })
-  }
-  setProjectOverviewOpen(key, true)
-  await loadProjectDetail(key)
+  await syncProjectThreadsAndReload(
+    projectKey,
+    'thread_launched',
+    (res?.started ?? []).map((item) => item?.thread),
+    res?.proposal,
+  )
   return {
     startedCount: res?.started?.length ?? 0,
     failedCount: res?.failed?.length ?? 0,
@@ -486,7 +508,7 @@ export async function adoptTerminalIntoProject(input: {
   title?: string
 }): Promise<ProjectThreadRef | null> {
   const bridge = requireProjectsBridge()
-  const { hostId, projectSlug, key } = splitProjectKey(input.projectSlug)
+  const { hostId, projectSlug } = splitProjectKey(input.projectSlug)
   const terminalHostId = parseBridgeTerminalAddress(
     input.terminalAddress,
   )?.hostId
@@ -502,8 +524,9 @@ export async function adoptTerminalIntoProject(input: {
   })) as {
     thread?: ProjectThreadRef
   }
-  setProjectOverviewOpen(key, true)
-  await loadProjectDetail(key)
+  await syncProjectThreadsAndReload(input.projectSlug, 'thread_adopted', [
+    res?.thread,
+  ])
   return res?.thread ?? null
 }
 

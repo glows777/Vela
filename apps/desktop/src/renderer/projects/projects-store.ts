@@ -16,6 +16,7 @@ import type {
   ProjectsBridgeEvent,
 } from '../../shared/projects-bridge.ts'
 import {
+  formatProjectKey,
   isLocalProjectHostId,
   type ProjectKey,
   type RemoteHostId,
@@ -88,9 +89,53 @@ let unsubscribeHosts: (() => void) | null = null
 const listeners = new Set<() => void>()
 const inflightDetails = new Map<
   ProjectKey,
-  Promise<ProjectDetailState | null>
+  {
+    promise: Promise<ProjectDetailState | null>
+    startMutGen: number
+  }
 >()
+const detailMutationGen = new Map<ProjectKey, number>()
 const hostRefreshGen = new Map<RemoteHostId, number>()
+const MAX_DETAIL_LOAD_ATTEMPTS = 6
+
+function getDetailMutationGen(key: ProjectKey): number {
+  return detailMutationGen.get(key) ?? 0
+}
+
+function bumpDetailMutationGen(key: ProjectKey): void {
+  detailMutationGen.set(key, getDetailMutationGen(key) + 1)
+}
+
+function detailKeysForBridgeEvent(event: ProjectsBridgeEvent): ProjectKey[] {
+  const hostId = isLocalProjectHostId(event.hostId) ? undefined : event.hostId
+  switch (event.type) {
+    case 'project_created':
+    case 'project_updated':
+      return [projectRecordKey(normalizeProjectHost(event.project, hostId))]
+    case 'project_deleted':
+      return [formatProjectKey(hostId, event.slug)]
+    case 'main_launched':
+    case 'main_handed_off':
+    case 'thread_launched':
+    case 'thread_adopted':
+    case 'thread_resolved':
+    case 'thread_reopened':
+    case 'thread_worktree_cleaned':
+    case 'thread_todo_updated':
+      return [formatProjectKey(hostId, event.projectSlug)]
+    case 'proposal_created':
+    case 'proposal_updated':
+      return [formatProjectKey(hostId, event.proposal.projectSlug)]
+    case 'p2p_approval_requested':
+    case 'p2p_approval_resolved': {
+      const fromKey = formatProjectKey(hostId, event.request.fromProjectSlug)
+      const toKey = formatProjectKey(hostId, event.request.toProjectSlug)
+      return fromKey === toKey ? [fromKey] : [fromKey, toKey]
+    }
+    default:
+      return []
+  }
+}
 
 function emit(): void {
   for (const listener of [...listeners]) listener()
@@ -148,6 +193,10 @@ export function applyProjectsBridgeEvent(event: ProjectsBridgeEvent): void {
   ) {
     return
   }
+  const detailKeys = detailKeysForBridgeEvent(event)
+  for (const key of detailKeys) {
+    bumpDetailMutationGen(key)
+  }
   const reduced = reduceProjectsBridgeEvent(event)
   if (reduced.forwardMessageEvent) {
     applyProjectMessageEvent(event)
@@ -155,8 +204,16 @@ export function applyProjectsBridgeEvent(event: ProjectsBridgeEvent): void {
   if (reduced.update) {
     updateProjectsStoreState(reduced.update)
   }
-  if (reduced.reloadKeys) {
-    for (const key of reduced.reloadKeys) {
+  const missingDetailReloads =
+    event.type === 'thread_launched' || event.type === 'thread_adopted'
+      ? detailKeys.filter((key) => !state.detailsByKey[key])
+      : []
+  const reloadKeys =
+    reduced.reloadKeys || missingDetailReloads.length > 0
+      ? [...new Set([...(reduced.reloadKeys ?? []), ...missingDetailReloads])]
+      : null
+  if (reloadKeys) {
+    for (const key of reloadKeys) {
       void loadProjectDetail(key)
     }
   }
@@ -358,96 +415,121 @@ export async function refreshProjectsList(): Promise<ProjectRecord[]> {
 
 export async function loadProjectDetail(
   projectKey: ProjectKey,
+  options?: { force?: boolean },
 ): Promise<ProjectDetailState | null> {
   const bridge = getProjectsBridge()
   if (!bridge || !projectKey) return null
   const { hostId, projectSlug, key } = splitProjectKey(projectKey)
   if (hostId && !isConfiguredRemoteHost(hostId)) return null
   const existing = inflightDetails.get(key)
-  if (existing) return existing
+  if (existing) {
+    if (!options?.force && existing.startMutGen === getDetailMutationGen(key)) {
+      return existing.promise
+    }
+    await existing.promise.catch(() => null)
+    return loadProjectDetail(key)
+  }
 
   const startGen = hostId ? getHostGeneration(hostId) : 0
+  const entry: {
+    promise: Promise<ProjectDetailState | null>
+    startMutGen: number
+  } = {
+    promise: Promise.resolve(null),
+    startMutGen: getDetailMutationGen(key),
+  }
   const task = (async (): Promise<ProjectDetailState | null> => {
     try {
-      const info = await bridge.info({
-        projectSlug,
-        ...(hostId ? { hostId } : {}),
-      })
-      if (
-        hostId &&
-        (!isConfiguredRemoteHost(hostId) ||
-          getHostGeneration(hostId) !== startGen)
-      ) {
-        return null
-      }
-      const normalizedProject = normalizeProjectHost(info.project, hostId)
-      const prevDetail = state.detailsByKey[key]
-      const incomingProposals = info.pendingProposals ?? []
-      const pendingProposals = incomingProposals.filter(
-        (p) => p.status === 'pending',
-      )
-      const actionableFailedProposals = incomingProposals.filter(
-        (p) => p.status !== 'pending',
-      )
-      const detail: ProjectDetailState = {
-        project: normalizedProject,
-        instructions: info.instructions ?? '',
-        threads: info.threads ?? [],
-        pendingProposals,
-        pendingP2PApprovals: info.pendingP2PApprovals ?? [],
-        p2pGrants: info.p2pGrants ?? [],
-        todosByThreadId: prevDetail?.todosByThreadId ?? {},
-        loadedAt: Date.now(),
-        loading: false,
-        error: null,
-      }
-      const hasWork =
-        detail.threads.length > 0 || detail.pendingProposals.length > 0
-      updateProjectsStoreState((prev) => {
-        const touched = Boolean(prev.overviewTouchedByKey[key])
-        const nextOverviewOpen = touched
-          ? (prev.overviewOpenByKey[key] ?? hasWork)
-          : hasWork
-        const nextDetailErrors = { ...prev.detailErrorsByKey }
-        delete nextDetailErrors[key]
-        const prevResolvedForKey = prev.resolvedProposalsByKey[key]
-        const incomingIds = new Set(incomingProposals.map((p) => p.id))
-        const retainedResolvedEntries = prevResolvedForKey
-          ? Object.entries(prevResolvedForKey).filter(
-              ([id, p]) =>
-                !incomingIds.has(id) &&
-                !p.items.some((item) => item.status === 'failed'),
-            )
-          : []
-        const prunedStaleFailed =
-          prevResolvedForKey !== undefined &&
-          retainedResolvedEntries.length !==
-            Object.keys(prevResolvedForKey).length
-        const nextResolvedProposals =
-          actionableFailedProposals.length > 0 || prunedStaleFailed
-            ? {
-                ...prev.resolvedProposalsByKey,
-                [key]: {
-                  ...Object.fromEntries(retainedResolvedEntries),
-                  ...Object.fromEntries(
-                    actionableFailedProposals.map((p) => [p.id, p]),
-                  ),
-                },
-              }
-            : prev.resolvedProposalsByKey
-        return {
-          ...prev,
-          projects: upsertProjectRecord(prev.projects, normalizedProject),
-          detailsByKey: { ...prev.detailsByKey, [key]: detail },
-          detailErrorsByKey: nextDetailErrors,
-          resolvedProposalsByKey: nextResolvedProposals,
-          overviewOpenByKey: {
-            ...prev.overviewOpenByKey,
-            [key]: nextOverviewOpen,
-          },
+      for (let attempt = 0; attempt < MAX_DETAIL_LOAD_ATTEMPTS; attempt++) {
+        const attemptMutGen = getDetailMutationGen(key)
+        const info = await bridge.info({
+          projectSlug,
+          ...(hostId ? { hostId } : {}),
+        })
+        if (
+          hostId &&
+          (!isConfiguredRemoteHost(hostId) ||
+            getHostGeneration(hostId) !== startGen)
+        ) {
+          return null
         }
-      })
-      return detail
+        // A live bridge event mutated this project's detail while `info()` was
+        // in flight; re-fetch so a stale snapshot never clobbers newer threads
+        // or proposals.
+        if (getDetailMutationGen(key) !== attemptMutGen) {
+          if (attempt + 1 < MAX_DETAIL_LOAD_ATTEMPTS) continue
+          return state.detailsByKey[key] ?? null
+        }
+        const normalizedProject = normalizeProjectHost(info.project, hostId)
+        const prevDetail = state.detailsByKey[key]
+        const incomingProposals = info.pendingProposals ?? []
+        const pendingProposals = incomingProposals.filter(
+          (p) => p.status === 'pending',
+        )
+        const actionableFailedProposals = incomingProposals.filter(
+          (p) => p.status !== 'pending',
+        )
+        const detail: ProjectDetailState = {
+          project: normalizedProject,
+          instructions: info.instructions ?? '',
+          threads: info.threads ?? [],
+          pendingProposals,
+          pendingP2PApprovals: info.pendingP2PApprovals ?? [],
+          p2pGrants: info.p2pGrants ?? [],
+          todosByThreadId: prevDetail?.todosByThreadId ?? {},
+          loadedAt: Date.now(),
+          loading: false,
+          error: null,
+        }
+        const hasWork =
+          detail.threads.length > 0 || detail.pendingProposals.length > 0
+        updateProjectsStoreState((prev) => {
+          const touched = Boolean(prev.overviewTouchedByKey[key])
+          const nextOverviewOpen = touched
+            ? (prev.overviewOpenByKey[key] ?? hasWork)
+            : hasWork
+          const nextDetailErrors = { ...prev.detailErrorsByKey }
+          delete nextDetailErrors[key]
+          const prevResolvedForKey = prev.resolvedProposalsByKey[key]
+          const incomingIds = new Set(incomingProposals.map((p) => p.id))
+          const retainedResolvedEntries = prevResolvedForKey
+            ? Object.entries(prevResolvedForKey).filter(
+                ([id, p]) =>
+                  !incomingIds.has(id) &&
+                  !p.items.some((item) => item.status === 'failed'),
+              )
+            : []
+          const prunedStaleFailed =
+            prevResolvedForKey !== undefined &&
+            retainedResolvedEntries.length !==
+              Object.keys(prevResolvedForKey).length
+          const nextResolvedProposals =
+            actionableFailedProposals.length > 0 || prunedStaleFailed
+              ? {
+                  ...prev.resolvedProposalsByKey,
+                  [key]: {
+                    ...Object.fromEntries(retainedResolvedEntries),
+                    ...Object.fromEntries(
+                      actionableFailedProposals.map((p) => [p.id, p]),
+                    ),
+                  },
+                }
+              : prev.resolvedProposalsByKey
+          return {
+            ...prev,
+            projects: upsertProjectRecord(prev.projects, normalizedProject),
+            detailsByKey: { ...prev.detailsByKey, [key]: detail },
+            detailErrorsByKey: nextDetailErrors,
+            resolvedProposalsByKey: nextResolvedProposals,
+            overviewOpenByKey: {
+              ...prev.overviewOpenByKey,
+              [key]: nextOverviewOpen,
+            },
+          }
+        })
+        return detail
+      }
+      return state.detailsByKey[key] ?? null
     } catch (cause) {
       if (
         hostId &&
@@ -474,11 +556,14 @@ export async function loadProjectDetail(
       })
       return null
     } finally {
-      inflightDetails.delete(key)
+      if (inflightDetails.get(key) === entry) {
+        inflightDetails.delete(key)
+      }
     }
   })()
 
-  inflightDetails.set(key, task)
+  entry.promise = task
+  inflightDetails.set(key, entry)
   return task
 }
 
@@ -507,6 +592,7 @@ export function stopProjectsStore(): void {
   unsubscribeHosts = null
   started = false
   inflightDetails.clear()
+  detailMutationGen.clear()
   hostRefreshGen.clear()
 }
 

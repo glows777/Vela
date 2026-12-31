@@ -113,6 +113,7 @@ export type ProjectOrchestratorOptions = {
   sleepPolicy?: ProjectSleepPolicy | null
   idGenerator?: () => string
   now?: () => number
+  onThreadLaunched?: (launched: LaunchWorkerThreadResult) => void
   onProposalCreated?: (info: {
     projectSlug: string
     proposal: ProjectThreadProposal
@@ -157,6 +158,7 @@ export class ProjectOrchestrator {
   private readonly approvalLock: ProjectApprovalLockManager
   private readonly idGenerator: () => string
   private readonly now: () => number
+  private readonly onThreadLaunched?: ProjectOrchestratorOptions['onThreadLaunched']
   private readonly onProposalCreated?: ProjectOrchestratorOptions['onProposalCreated']
   private readonly onProposedThreadStarted?: ProjectOrchestratorOptions['onProposedThreadStarted']
   private readonly onThreadResolved?: ProjectOrchestratorOptions['onThreadResolved']
@@ -172,6 +174,7 @@ export class ProjectOrchestrator {
       options.idGenerator ??
       (() => randomUUID().replaceAll('-', '').slice(0, 12))
     this.now = options.now ?? Date.now
+    this.onThreadLaunched = options.onThreadLaunched
     this.onProposalCreated = options.onProposalCreated
     this.onProposedThreadStarted = options.onProposedThreadStarted
     this.onThreadResolved = options.onThreadResolved
@@ -344,6 +347,7 @@ export class ProjectOrchestrator {
         throw cause
       }
 
+      this.onThreadLaunched?.(launched)
       const updatedProposal = await this.updateProposalItems(slug, proposalId, [
         { itemId, status: 'started', threadId: launched.thread.id },
       ])
@@ -525,24 +529,28 @@ export class ProjectOrchestrator {
         }
       }
 
+      for (const launched of started) {
+        this.onThreadLaunched?.(launched)
+      }
       const updatedProposal = await this.updateProposalItems(
         slug,
         proposalId,
         patches,
       )
-      for (const launched of started) {
-        const updatedItem = updatedProposal.items.find(
-          (i) => i.threadId === launched.thread.id,
-        )
-        if (updatedItem) {
+      await Promise.all(
+        started.map(async (launched) => {
+          const updatedItem = updatedProposal.items.find(
+            (i) => i.threadId === launched.thread.id,
+          )
+          if (!updatedItem) return
           await this.onProposedThreadStarted?.({
             projectSlug: slug,
             proposal: updatedProposal,
             item: updatedItem,
             launched,
           })
-        }
-      }
+        }),
+      )
       return { proposal: updatedProposal, started, failed }
     } finally {
       for (const k of claimedKeys) this.launchingProposalItems.delete(k)
@@ -550,7 +558,9 @@ export class ProjectOrchestrator {
   }
 
   async spawnThread(slug: string, input: LaunchWorkerThreadInput) {
-    return await this.launcher.launchWorkerThread(slug, input)
+    const result = await this.launcher.launchWorkerThread(slug, input)
+    this.onThreadLaunched?.(result)
+    return result
   }
 
   async resolveThread(

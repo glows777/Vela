@@ -46,6 +46,8 @@ function createControllableHerdrHost(home: string) {
   let seq = 1
   let connection: HerdrSnapshot['connection'] = 'connected'
   let runGate: (() => Promise<void>) | null = null
+  let sendGate: ((terminal: string, text: string) => Promise<void>) | null =
+    null
   const terminals = new Map<string, HerdrTerminal>()
   const snapshotListeners = new Set<(s: HerdrSnapshot) => void>()
   const transcripts = new Map<string, HerdrTranscriptState<Message>>()
@@ -132,6 +134,7 @@ function createControllableHerdrHost(home: string) {
         return updated
       },
       async send(terminal: string, text: string) {
+        if (sendGate) await sendGate(terminal, text)
         sentToMain.push({ terminal, text })
         return { turn: 1, started: true, status: 'working' }
       },
@@ -205,6 +208,11 @@ function createControllableHerdrHost(home: string) {
     },
     setRunGate(gate: (() => Promise<void>) | null) {
       runGate = gate
+    },
+    setSendGate(
+      gate: ((terminal: string, text: string) => Promise<void>) | null,
+    ) {
+      sendGate = gate
     },
     dispose() {
       worktreeService.dispose()
@@ -531,6 +539,161 @@ describe('ProjectRuntime C2 orchestration end-to-end', () => {
     const launchedRes = await startPromise
     expect(launchedRes.item.status).toBe('started')
     expect(launchedRes.item.threadId).toBe(launchedRes.launched.thread.id)
+
+    await runtime.dispose()
+  })
+
+  test('emits thread_launched before proposal_updated and before initial relay delivery finishes for batch and single proposal starts', async () => {
+    const agentDir = makeTempDir('vela-rt-prop-order-agent-')
+    const fakeHome = makeTempDir('vela-rt-prop-order-home-')
+    const repo = initGitRepo('rt-prop-order')
+    const controllable = createControllableHerdrHost(fakeHome)
+    cleanupCallbacks.push(() => controllable.dispose())
+
+    const runtime = new ProjectRuntime({
+      herdr: controllable.host,
+      paths: { agentDir, env: {} },
+      controllerOwner: 'prop-order-test',
+      launchOptions: { home: fakeHome, env: {} },
+      routinePollIntervalMs: 0,
+      sleepPolicyOptions: { sweepIntervalMs: 0 },
+    })
+    const events: ProjectRuntimeEvent[] = []
+    runtime.subscribe((ev) => events.push(ev))
+    await runtime.start()
+
+    const proj = await runtime.createProject({
+      name: 'Proposal Event Ordering',
+      repos: [{ id: 'r1', path: repo, machine: null, defaultBranch: 'main' }],
+    })
+
+    // 1. Batch startAllProposedThreads: block relay send (simulating CLI startup wait)
+    const batchProp = await runtime.proposeThreads(proj.slug, [
+      { title: 'Open Me', prompt: 'Inspect alpha', repoId: 'r1' },
+      { title: 'Immediate Alpha', prompt: 'Inspect beta', repoId: 'r1' },
+    ])
+
+    let releaseBatchSend!: () => void
+    const batchSendBlocker = new Promise<void>((r) => {
+      releaseBatchSend = r
+    })
+    const batchSendEntered = new Set<string>()
+    controllable.setSendGate(async (terminal) => {
+      batchSendEntered.add(terminal)
+      await batchSendBlocker
+    })
+
+    events.length = 0
+    const batchPromise = runtime.startAllProposedThreads(
+      proj.slug,
+      batchProp.id,
+      { runSetupScript: false },
+    )
+
+    const waitDeadline = Date.now() + 5_000
+    while (
+      !events.some(
+        (ev) =>
+          ev.type === 'proposal_updated' &&
+          ev.proposal.id === batchProp.id &&
+          ev.proposal.status === 'resolved',
+      ) &&
+      Date.now() < waitDeadline
+    ) {
+      await Bun.sleep(10)
+    }
+
+    const batchProposalIdx = events.findIndex(
+      (ev) =>
+        ev.type === 'proposal_updated' &&
+        ev.proposal.id === batchProp.id &&
+        ev.proposal.status === 'resolved',
+    )
+    const batchLaunchIndices = events
+      .map((ev, idx) => (ev.type === 'thread_launched' ? idx : -1))
+      .filter((idx) => idx >= 0)
+
+    // Both thread_launched events must fire BEFORE proposal_updated even while relay send is blocked
+    expect(batchProposalIdx).toBeGreaterThan(-1)
+    expect(batchLaunchIndices).toHaveLength(2)
+    expect(batchLaunchIndices.every((idx) => idx < batchProposalIdx)).toBe(true)
+
+    // Wait briefly to confirm both thread relays enter concurrently (not blocked sequentially)
+    const parallelDeadline = Date.now() + 2_000
+    while (batchSendEntered.size < 2 && Date.now() < parallelDeadline) {
+      await Bun.sleep(10)
+    }
+    expect(batchSendEntered.size).toBe(2)
+
+    const deferWorktreeCleanup = (worktreePath: string) => {
+      cleanupCallbacks.push(async () => {
+        await controllable.host.worktreeService
+          .removeWorktree({
+            machine: null,
+            worktreePath,
+            deleteBranch: true,
+            force: true,
+          })
+          .catch(() => {})
+      })
+    }
+
+    controllable.setSendGate(null)
+    releaseBatchSend()
+    const batch = await batchPromise
+    for (const launched of batch.started) {
+      deferWorktreeCleanup(launched.worktree.worktreePath)
+    }
+    // No duplicate thread_launched after startAllProposedThreads resolves
+    expect(events.filter((ev) => ev.type === 'thread_launched')).toHaveLength(2)
+
+    // 2. Single startProposedThread: same ordering invariant while relay send is blocked
+    const singleProp = await runtime.proposeThreads(proj.slug, [
+      { title: 'Single Immediate', prompt: 'Inspect single', repoId: 'r1' },
+    ])
+    let releaseSingleSend!: () => void
+    const singleSendBlocker = new Promise<void>((r) => {
+      releaseSingleSend = r
+    })
+    controllable.setSendGate(async () => {
+      await singleSendBlocker
+    })
+
+    events.length = 0
+    const singlePromise = runtime.startProposedThread(
+      proj.slug,
+      singleProp.id,
+      singleProp.items[0]!.id,
+      { runSetupScript: false },
+    )
+    const singleDeadline = Date.now() + 5_000
+    while (
+      !events.some(
+        (ev) =>
+          ev.type === 'proposal_updated' &&
+          ev.proposal.id === singleProp.id &&
+          ev.proposal.status === 'resolved',
+      ) &&
+      Date.now() < singleDeadline
+    ) {
+      await Bun.sleep(10)
+    }
+    const singleProposalIdx = events.findIndex(
+      (ev) =>
+        ev.type === 'proposal_updated' && ev.proposal.id === singleProp.id,
+    )
+    const singleLaunchIdx = events.findIndex(
+      (ev) => ev.type === 'thread_launched',
+    )
+    expect(singleProposalIdx).toBeGreaterThan(-1)
+    expect(singleLaunchIdx).toBeGreaterThan(-1)
+    expect(singleLaunchIdx).toBeLessThan(singleProposalIdx)
+
+    controllable.setSendGate(null)
+    releaseSingleSend()
+    const single = await singlePromise
+    deferWorktreeCleanup(single.launched.worktree.worktreePath)
+    expect(events.filter((ev) => ev.type === 'thread_launched')).toHaveLength(1)
 
     await runtime.dispose()
   })

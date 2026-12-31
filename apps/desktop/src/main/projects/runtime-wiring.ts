@@ -255,6 +255,7 @@ export function createProjectRuntimeSubsystems(
     sleepPolicy,
     idGenerator,
     now,
+    onThreadLaunched: (result) => emit({ type: 'thread_launched', result }),
     onProposalCreated: ({ projectSlug, proposal }) =>
       v3.handleProposalCreated(projectSlug, proposal),
     onProposedThreadStarted: (info) => v3.handleProposedThreadStarted(info),
