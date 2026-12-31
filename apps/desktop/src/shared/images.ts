@@ -1,31 +1,17 @@
-type OutputImageRef =
-  | {
-      kind: 'message'
-      messageId: string
-      part: number
-      callId?: string
-      item?: number
-    }
-  | { kind: 'native'; messageId: string; callId: string; item: number }
-  | { kind: 'event'; seq: number; runId: string; callId: string; item: number }
-  | { kind: 'delivered'; messageId: string; blobId: string; proof: string }
+import type { CANONICAL_PROTOCOL_MODELS } from './protocol/canonical-models.ts'
+import type { InferModelMap } from './protocol/contract.ts'
 
-export type OutputImage = {
-  name: string
-  ref?: OutputImageRef
-  width?: number
-  height?: number
-}
+type M = InferModelMap<typeof CANONICAL_PROTOCOL_MODELS>
+
+type OutputImageRef = M['OutputImageRef']
+export type OutputImage = M['OutputImage']
+export type ToolOutputBlock = M['ToolOutputBlock']
 
 export type ReadOutputImageInput = {
   sessionId: string
   ref: OutputImageRef
   thumbnail?: boolean
 }
-
-export type ToolOutputBlock =
-  | { type: 'text'; index: number; text: string }
-  | { type: 'image'; index: number; image: OutputImage }
 
 export function externalImageUrl(source: string): URL | undefined {
   try {

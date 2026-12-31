@@ -22,10 +22,7 @@ const MODELS_CONFIG_PROXY_METHODS: Readonly<
 > = {
   getState: [],
   saveModel: { args: ['input'], pickFromLast: ['verify'] },
-  upsertProvider: ['input'],
   removeProvider: { args: ['provider'], pickFromLast: ['removeCredential'] },
-  listDrivers: [],
-  setDefaultDriver: ['driver'],
   setUtilityModel: ['utilityModel'],
   listVelaModels: [],
 }

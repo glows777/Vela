@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import {
   existsSync,
@@ -11,6 +11,10 @@ import {
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { api, readDaemon, stopDaemon } from '@openartifactsai/harness-kit'
+import {
+  type BridgeServerHandle,
+  createBridgeServer,
+} from '../src/bridge/server.ts'
 import { shouldAllowFrameNavigation } from '../src/main/artifacts/handler.ts'
 import { OpenArtifactsClient } from '../src/main/artifacts/open-artifacts-client.ts'
 import {
@@ -499,4 +503,104 @@ describe('Bundled @openartifactsai/cli runtime resolution and Start service beha
       ),
     ).toBe(false)
   }, 30_000)
+})
+
+describe('Standalone Host Bridge lazy OpenArtifactsClient initialization', () => {
+  const tempDirs: string[] = []
+  const bridges: BridgeServerHandle[] = []
+
+  const makeTempDir = (prefix: string): string => {
+    const dir = mkdtempSync(join(tmpdir(), prefix))
+    tempDirs.push(dir)
+    return dir
+  }
+
+  afterEach(async () => {
+    while (bridges.length > 0) {
+      await bridges.pop()!.dispose()
+    }
+    while (tempDirs.length > 0) {
+      rmSync(tempDirs.pop()!, { recursive: true, force: true })
+    }
+  })
+
+  test('skips OpenArtifactsClient startup during cold boot and initializes once on first openArtifacts RPC', async () => {
+    const startSpy = spyOn(OpenArtifactsClient.prototype, 'start')
+    const disposeSpy = spyOn(OpenArtifactsClient.prototype, 'dispose')
+
+    try {
+      // 1. Cold start + non-openArtifacts RPC + dispose performs zero OpenArtifactsClient work.
+      const dir1 = makeTempDir('vela-oa-lazy-unused-')
+      const bridge1 = await createBridgeServer({
+        host: '127.0.0.1',
+        port: 0,
+        serverName: 'Lazy OA Unused Test',
+        configOptions: { configPath: join(dir1, 'mobile-bridge.json') },
+        herdrOptions: { socketPath: join(dir1, 'missing.sock') },
+        notificationEnv: { OPEN_ARTIFACTS_HOME: join(dir1, 'oa-home') },
+        heartbeatIntervalMs: 0,
+      })
+      bridges.push(bridge1)
+
+      expect(bridge1.router.hasDomain('openArtifacts')).toBe(true)
+      expect(startSpy).toHaveBeenCalledTimes(0)
+
+      await bridge1.router.dispatch(
+        'bridge',
+        { method: 'getBridgeInfo' },
+        { caller: 'bridge' },
+      )
+      expect(startSpy).toHaveBeenCalledTimes(0)
+
+      bridges.pop()
+      await bridge1.dispose()
+      expect(startSpy).toHaveBeenCalledTimes(0)
+      expect(disposeSpy).toHaveBeenCalledTimes(0)
+
+      // 2. Concurrent first openArtifacts RPCs lazily initialize once and dispose cleanly.
+      const dir2 = makeTempDir('vela-oa-lazy-used-')
+      const bridge2 = await createBridgeServer({
+        host: '127.0.0.1',
+        port: 0,
+        serverName: 'Lazy OA Used Test',
+        configOptions: { configPath: join(dir2, 'mobile-bridge.json') },
+        herdrOptions: { socketPath: join(dir2, 'missing.sock') },
+        notificationEnv: { OPEN_ARTIFACTS_HOME: join(dir2, 'oa-home') },
+        heartbeatIntervalMs: 0,
+      })
+      bridges.push(bridge2)
+      expect(startSpy).toHaveBeenCalledTimes(0)
+
+      const [statusA, statusB] = (await Promise.all([
+        bridge2.router.dispatch(
+          'openArtifacts',
+          { method: 'getStatus' },
+          { caller: 'bridge' },
+        ),
+        bridge2.router.dispatch(
+          'openArtifacts',
+          { method: 'getStatus' },
+          { caller: 'bridge' },
+        ),
+      ])) as Array<{ state: string }>
+      expect(statusA.state).toBe('offline')
+      expect(statusB.state).toBe('offline')
+      expect(startSpy).toHaveBeenCalledTimes(1)
+
+      const statusC = (await bridge2.router.dispatch(
+        'openArtifacts',
+        { method: 'getStatus' },
+        { caller: 'bridge' },
+      )) as { state: string }
+      expect(statusC.state).toBe('offline')
+      expect(startSpy).toHaveBeenCalledTimes(1)
+
+      bridges.pop()
+      await bridge2.dispose()
+      expect(disposeSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      startSpy.mockRestore()
+      disposeSpy.mockRestore()
+    }
+  })
 })

@@ -3,151 +3,34 @@
  * shared across Electron main, preload, renderer, and headless bridge processes.
  */
 
-import type { z } from 'zod'
 import type { Message, MessageToolCall } from './bridge-messages.ts'
-import type {
-  CanonicalLiveTurn,
-  CanonicalTurn,
-  HerdrSidebarTree,
-} from './herdr-canonical.ts'
-import type { HerdrDisconnectedInfo } from './herdr-disconnected.ts'
-import type { HerdrArchivedChat, HerdrScheduledSend } from './herdr-extras.ts'
-import type {
-  HerdrPtyHeadroom,
-  HerdrSleepState,
-  HerdrTransportRetryState,
-} from './herdr-ops-types.ts'
-import type { HerdrTerminalQueueState } from './herdr-queue.ts'
-import type {
-  HerdrOngoingState,
-  HerdrSnoozeState,
-} from './herdr-snooze-ongoing.ts'
-import type { HerdrActiveSubagentsState } from './herdr-subagent.ts'
+import type { CanonicalLiveTurn, CanonicalTurn } from './herdr-canonical.ts'
 import type { OutputImage } from './images.ts'
-import type {
-  HerdrAttachOptionsSchema,
-  HerdrRunInputSchema,
-  HerdrSendOptionsSchema,
-} from './protocol/herdr-input-schemas.ts'
-import type {
-  HerdrAttachInfoSchema,
-  HerdrInterruptResultSchema,
-  HerdrKeysResultSchema,
-  HerdrLivePreviewSchema,
-  HerdrMachineSchema,
-  HerdrPutResultSchema,
-  HerdrReadResultSchema,
-  HerdrReconnectDisconnectedResultSchema,
-  HerdrResumeTerminalResultSchema,
-  HerdrSendResultSchema,
-  HerdrSlashCommandSchema,
-  HerdrTerminalSchema,
-  HerdrTranscriptCandidateSchema,
-} from './protocol/herdr-wire-schemas.ts'
+import type { InferModelMap } from './protocol/contract.ts'
+import type { HERDR_CORE_MODELS } from './protocol/herdr-core-contract.ts'
+import type { HERDR_OPS_REWIND_MODELS } from './protocol/herdr-ops-rewind-contract.ts'
+import type { HERDR_TRANSCRIPT_MODELS } from './protocol/herdr-transcript-contract.ts'
 
-export type HerdrConnectionState =
-  | 'connected'
-  | 'disconnected'
-  | 'unavailable'
-  | 'disabled'
+type CoreM = InferModelMap<typeof HERDR_CORE_MODELS>
+type OpsM = InferModelMap<typeof HERDR_OPS_REWIND_MODELS>
+type TranscriptM = InferModelMap<typeof HERDR_TRANSCRIPT_MODELS>
 
-export type HerdrStatus = {
-  state: string
-  app?: string
-  title?: string
-  msg?: string
-  kind?: string | null
-  progress?: number | null
-}
+export type HerdrSnapshot = CoreM['HerdrSnapshot']
+export type HerdrConnectionState = HerdrSnapshot['connection']
+export type HerdrTerminal = HerdrSnapshot['terminals'][number]
+export type HerdrMachine = HerdrSnapshot['machines'][number]
+export type HerdrStatus = NonNullable<HerdrTerminal['status']>
+export type HerdrForeground = NonNullable<HerdrTerminal['foreground']>
+export type HerdrFirstMessage = NonNullable<HerdrTerminal['first_message']>
+export type HerdrAppDoc = HerdrSnapshot['docs'][string]
+export type HerdrSpace = HerdrAppDoc['spaces'][number]
+export type HerdrTab = HerdrSpace['tabs'][number]
+export type HerdrTabPane = NonNullable<HerdrTab['panes']>[string]
+export type HerdrTemplate = HerdrSnapshot['templates'][number]
 
-export type HerdrForeground = {
-  pid: number
-  name: string
-  argv: string[]
-  cwd: string
-}
-
-export type HerdrFirstMessage = {
-  sent: boolean
-  reason?: string | null
-  started?: boolean | null
-  turn?: number | null
-}
-
-export type HerdrTerminal = z.infer<typeof HerdrTerminalSchema>
-
-export type HerdrMachine = z.infer<typeof HerdrMachineSchema>
-
-export type HerdrTabPane = {
-  paneId: string
-  title?: string
-}
-
-export type HerdrTab = {
-  id: string
-  name: string
-  /** Terminal addresses, prefixed with `<machine>/` for remote docs. */
-  terminals: string[]
-  /** Pane metadata keyed by qualified terminal address (when parsed from `herdr-app` doc). */
-  panes?: Record<string, HerdrTabPane>
-}
-
-export type HerdrSpace = {
-  id: string
-  name: string
-  folder: string | null
-  tabs: HerdrTab[]
-}
-
-export type HerdrAppDoc = {
-  machine: string | null
-  version: number
-  spaces: HerdrSpace[]
-}
-
-export type HerdrTemplate = {
-  name: string
-  description: string
-  command: string
-  error: string | null
-}
-
-export type HerdrSnapshot = {
-  connection: HerdrConnectionState
-  socketPath: string | null
-  version: string | null
-  coreName: string | null
-  features: string[]
-  terminals: HerdrTerminal[]
-  machines: HerdrMachine[]
-  /** Keyed by `machine ?? ''` so the empty string cannot collide with a machine name. */
-  docs: Record<string, HerdrAppDoc>
-  templates: HerdrTemplate[]
-  herdrAppAvailable: boolean
-  /** Auto-resolved session titles keyed by qualified terminal address. */
-  sessionTitles: Record<string, string>
-  /** Host-canonical sidebar projection (machine -> space -> agent/process/shell + attention + panes). */
-  sidebarTree?: HerdrSidebarTree<HerdrTerminal>
-  /** Desktop-managed per-terminal follow-up message queues keyed by qualified terminal address. */
-  queues?: Record<string, HerdrTerminalQueueState>
-  sleeping?: Record<string, HerdrSleepState>
-  transportRetries?: Record<string, HerdrTransportRetryState>
-  ptyHeadroom?: HerdrPtyHeadroom
-  scheduledSends?: Record<string, HerdrScheduledSend>
-  snoozed?: Record<string, HerdrSnoozeState>
-  ongoing?: Record<string, HerdrOngoingState>
-  activeSubagents?: Record<string, HerdrActiveSubagentsState>
-  disconnected?: Record<string, HerdrDisconnectedInfo>
-  archivedChats?: HerdrArchivedChat[]
-  pastChatsCount?: number
-  error?: string
-}
-
-export type HerdrAttachMode = 'observe' | 'interactive'
-
-export type HerdrAttachOptions = z.infer<typeof HerdrAttachOptionsSchema>
-
-export type HerdrAttachInfo = z.infer<typeof HerdrAttachInfoSchema>
+export type HerdrAttachOptions = CoreM['HerdrAttachOptions']
+export type HerdrAttachInfo = CoreM['HerdrAttachInfo']
+export type HerdrAttachMode = HerdrAttachInfo['mode']
 
 export type HerdrAttachEvent =
   | { type: 'data'; data: Uint8Array }
@@ -166,19 +49,13 @@ export type HerdrAttachControl =
   | { type: 'focus'; streamId: string; focused: boolean }
   | { type: 'ack'; streamId: string; bytes: number }
 
-export type HerdrRunInput = z.infer<typeof HerdrRunInputSchema>
-
-export type HerdrSendOptions = z.infer<typeof HerdrSendOptionsSchema>
-
-export type HerdrSendResult = z.infer<typeof HerdrSendResultSchema>
-
-export type HerdrKeysResult = z.infer<typeof HerdrKeysResultSchema>
-
-export type HerdrInterruptResult = z.infer<typeof HerdrInterruptResultSchema>
-
-export type HerdrPutResult = z.infer<typeof HerdrPutResultSchema>
-
-export type HerdrReadResult = z.infer<typeof HerdrReadResultSchema>
+export type HerdrRunInput = CoreM['HerdrRunInput']
+export type HerdrSendOptions = CoreM['HerdrSendOptions']
+export type HerdrSendResult = CoreM['HerdrSendResult']
+export type HerdrKeysResult = CoreM['HerdrKeysResult']
+export type HerdrInterruptResult = CoreM['HerdrInterruptResult']
+export type HerdrPutResult = CoreM['HerdrPutResult']
+export type HerdrReadResult = CoreM['HerdrReadResult']
 
 /** Main-process-only `file.read` input; never exposed directly on `HerdrBridge`. */
 export type HerdrFileReadOptions = {
@@ -271,48 +148,29 @@ export type HerdrTranscriptBinding =
     }
 
 export type HerdrTranscriptCandidate = Omit<
-  z.infer<typeof HerdrTranscriptCandidateSchema>,
+  TranscriptM['HerdrTranscriptCandidate'],
   'engine'
 > & {
   engine: HerdrTranscriptEngine | 'vela'
 }
 
-export type HerdrResumeTerminalResult = z.infer<
-  typeof HerdrResumeTerminalResultSchema
+export type HerdrResumeTerminalResult = OpsM['HerdrResumeTerminalResult']
+export type HerdrReconnectDisconnectedResult =
+  OpsM['HerdrReconnectDisconnectedResult']
+export type HerdrContextUsage = NonNullable<
+  TranscriptM['HerdrTranscriptState']['contextUsage']
 >
+export type HerdrSlashCommand = TranscriptM['HerdrSlashCommand']
+export type HerdrLivePreview = TranscriptM['HerdrLivePreview']
+export type HerdrLivePreviewPhase = HerdrLivePreview['phase']
+export type HerdrLivePreviewSource = NonNullable<HerdrLivePreview['source']>
 
-export type HerdrReconnectDisconnectedResult = z.infer<
-  typeof HerdrReconnectDisconnectedResultSchema
->
-
-export type HerdrContextUsage = {
-  usedTokens: number
-  maxTokens: number | null
-  percent: number | null
-}
-
-export type HerdrSlashCommand = z.infer<typeof HerdrSlashCommandSchema>
-
-export type HerdrLivePreviewPhase = 'streaming' | 'settling'
-
-export type HerdrLivePreviewSource = 'structured' | 'pty'
-
-export type HerdrLivePreview = z.infer<typeof HerdrLivePreviewSchema>
-
-export type HerdrTranscriptState<TMessage = Message> = {
-  terminal: string
+export type HerdrTranscriptState<TMessage = Message> = Omit<
+  TranscriptM['HerdrTranscriptState'],
+  'binding' | 'messages' | 'canonicalTurns' | 'liveTurn'
+> & {
   binding: HerdrTranscriptBinding
   messages: TMessage[]
   canonicalTurns?: CanonicalTurn<TMessage, MessageToolCall, OutputImage>[]
   liveTurn?: CanonicalLiveTurn | null
-  model?: string
-  sessionTitle?: string
-  effort?: string
-  permissionMode?: string
-  contextUsage?: HerdrContextUsage
-  hasEarlier: boolean
-  totalLines: number
-  /** Set when pushed from a cached-session background refresh so UI does not replay history. */
-  backgroundRefresh?: boolean
-  error?: string
 }

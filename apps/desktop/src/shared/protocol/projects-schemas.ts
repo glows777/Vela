@@ -6,6 +6,7 @@
  */
 
 import { z } from 'zod'
+import { PROTOCOL_CONTROL_CHARS_RE } from './common.ts'
 import {
   LIBRARY_MAX_READ_CHUNK_BYTES,
   LIBRARY_MIN_READ_CHUNK_BYTES,
@@ -13,9 +14,7 @@ import {
   PROJECT_GOAL_MAX_CHARS,
   PROJECT_INSTRUCTIONS_MAX_CHARS,
   PROJECT_MEMORY_MAX_NOTE_CHARS,
-  PROJECT_PROPOSAL_ITEM_DESCRIPTION_MAX_CHARS,
-} from '../projects.ts'
-import { PROTOCOL_CONTROL_CHARS_RE } from './common.ts'
+} from './methods.ts'
 import {
   ProjectLibraryEncodingSchema,
   ProjectLibraryFileTypeFilterSchema,
@@ -91,25 +90,6 @@ const ProjectRepoSchema = z.object({
   defaultBranch: NonEmptyIdentifierSchema,
   label: NonEmptyIdentifierSchema.optional(),
 })
-
-export const ProposeThreadItemSchema = z
-  .object({
-    id: NonEmptyIdentifierSchema.optional(),
-    title: NonEmptyTextSchema('proposal title', 512),
-    description: SafeTextSchema(
-      'proposal description',
-      PROJECT_PROPOSAL_ITEM_DESCRIPTION_MAX_CHARS,
-    ).optional(),
-    prompt: SafeTextSchema('proposal prompt', 64_000).optional(),
-    quoteMessageId: NonEmptyIdentifierSchema.optional(),
-    repoId: NonEmptyIdentifierSchema.optional(),
-    repoPath: NonEmptyTextSchema('repoPath', 4_096).optional(),
-    machine: NonEmptyIdentifierSchema.nullable().optional(),
-    branchName: NonEmptyIdentifierSchema.optional(),
-    baseRef: NonEmptyIdentifierSchema.optional(),
-    engine: ProjectEngineTargetSchema.optional(),
-  })
-  .meta({ id: 'ProjectProposeThreadItemInput' })
 
 export const StartProposedOverridesSchema = z
   .object({

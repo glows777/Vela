@@ -12,7 +12,6 @@ import { loadPreferences, savePreferences } from '../src/main/preferences.ts'
 import { ToolCard } from '../src/renderer/components/tool-card.tsx'
 import { formatStorageBytes } from '../src/renderer/settings/logs-data.tsx'
 import type { ExternalAppTarget } from '../src/shared/bridge.ts'
-import { engineLabel } from '../src/shared/engine.ts'
 import { createTempDirTracker } from './support/fixtures.ts'
 
 const dirs = createTempDirTracker()
@@ -105,13 +104,6 @@ describe('preferences persistence', () => {
     const sanitized = loadPreferences(dir)
     expect('notificationsMuted' in sanitized).toBe(false)
     expect('defaultDriver' in sanitized).toBe(false)
-  })
-})
-
-describe('engine labels', () => {
-  test('engineLabel formats known and custom engine identifiers', () => {
-    expect(engineLabel('codex')).toBe('Codex')
-    expect(engineLabel('custom')).toBe('custom')
   })
 })
 

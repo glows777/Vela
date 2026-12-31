@@ -79,6 +79,7 @@ export function mountBridgeRouterSession(params: {
   const router = params.router ?? createHostServiceRouter()
   const ownedHandles: HostDomainHandle[] = []
   const ownedCleanups: Array<() => void | Promise<void>> = []
+  let disposed = false
 
   if (!router.hasDomain('herdr')) {
     ownedHandles.push(registerHerdrDomain(router, runtime))
@@ -120,14 +121,72 @@ export function mountBridgeRouterSession(params: {
     )
   }
   if (!router.hasDomain('openArtifacts')) {
-    const oaClient = new OpenArtifactsClient({
-      autoStart: false,
-      env: env ?? process.env,
+    let oaClient: OpenArtifactsClient | null = null
+    let oaClientPromise: Promise<OpenArtifactsClient> | null = null
+    const getOrInitOpenArtifactsClient = (): Promise<OpenArtifactsClient> => {
+      if (disposed) {
+        return Promise.reject(
+          new BridgeRpcError(
+            'internal_error',
+            'Bridge router session is disposed',
+          ),
+        )
+      }
+      if (oaClient) return Promise.resolve(oaClient)
+      if (!oaClientPromise) {
+        oaClientPromise = (async () => {
+          const client = new OpenArtifactsClient({
+            autoStart: false,
+            env: env ?? process.env,
+          })
+          try {
+            if (disposed) {
+              throw new BridgeRpcError(
+                'internal_error',
+                'Bridge router session is disposed',
+              )
+            }
+            // Connect lazily on the first `openArtifacts.*` RPC request so
+            // standalone Bridge cold start skips unused OpenArtifactsClient probing.
+            await client.start()
+            if (disposed) {
+              throw new BridgeRpcError(
+                'internal_error',
+                'Bridge router session is disposed',
+              )
+            }
+            oaClient = client
+            return client
+          } catch (error) {
+            await client.dispose()
+            throw error
+          }
+        })().catch((error) => {
+          oaClientPromise = null
+          throw error
+        })
+      }
+      return oaClientPromise
+    }
+    ownedCleanups.push(async () => {
+      const pending = oaClientPromise
+      if (pending) {
+        try {
+          await pending
+        } catch {
+          // Ignore initialization errors during disposal.
+        }
+      }
+      const client = oaClient
+      oaClient = null
+      oaClientPromise = null
+      if (client) await client.dispose()
     })
-    ownedCleanups.push(() => oaClient.dispose())
-    ownedHandles.push(registerOpenArtifactsDomain(router, { client: oaClient }))
-    // Never block Bridge startup when the shared local daemon is absent.
-    void oaClient.start()
+    ownedHandles.push(
+      registerOpenArtifactsDomain(router, {
+        getClient: getOrInitOpenArtifactsClient,
+      }),
+    )
   }
   ownedHandles.push(
     registerBridgeDomain(router, bridgeHandlers, { replace: true }),
@@ -234,6 +293,7 @@ export function mountBridgeRouterSession(params: {
       }
     },
     async dispose() {
+      disposed = true
       for (const handle of ownedHandles.splice(0)) {
         handle.dispose()
       }

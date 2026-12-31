@@ -574,8 +574,35 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
       }
     }
 
-    expect(bridgeExposedCount.total).toBeGreaterThanOrEqual(115)
-    expect(localOnlyCount.total).toBeGreaterThanOrEqual(9)
+    expect(bridgeExposedCount.total).toBeGreaterThanOrEqual(105)
+    expect(localOnlyCount.total).toBeGreaterThanOrEqual(15)
+
+    // Local-only Herdr rename/worktree mutations remain local-only and fail closed over Bridge WS.
+    for (const method of [
+      'renameSpace',
+      'listWorktreeBranches',
+      'inspectWorktree',
+      'removeWorktree',
+      'lookupWorktreePr',
+      'checkoutPrWorktree',
+    ]) {
+      expect(sharedRouter.canInvoke('herdr', method, 'bridge')).toBe(false)
+      expect(
+        sharedRouter.canInvoke('herdr', method, 'local-electron-only'),
+      ).toBe(true)
+    }
+
+    // Removed dead Bridge RPCs must be rejected as invalid requests over Bridge WS.
+    for (const [scope, method] of [
+      ['models', 'upsertProvider'],
+      ['models', 'listDrivers'],
+      ['models', 'setDefaultDriver'],
+      ['projects', 'propose'],
+    ] as const) {
+      const removed = await client.request(scope, { method })
+      expect(removed.ok).toBe(false)
+      if (!removed.ok) expect(removed.error.code).toBe('invalid_request')
+    }
 
     // Desktop-only local filesystem library mutations MUST fail closed with unauthorized over Bridge WS.
     for (const restricted of [
@@ -623,7 +650,7 @@ describe('Slice H3: HostServiceRouter, generic preload proxy, hub ceilings, and 
       ['usage', { method: 'getPreferences' }],
       ['usage', { method: 'getStats', period: 'week' }],
       ['models', { method: 'getState' }],
-      ['models', { method: 'listDrivers' }],
+      ['models', { method: 'listVelaModels' }],
       ['artifacts', { method: 'list' }],
       ['openArtifacts', { method: 'getStatus' }],
     ]
@@ -883,20 +910,41 @@ describe('Single IntelligentUiPool + Electron-free models/artifacts/openArtifact
     expect(initialModels.folder).toBe(agentDir)
     expect(initialModels.defaultDriver).toBeTruthy()
 
-    const updatedDriver = (await router.dispatch(
+    const updatedUtility = (await router.dispatch(
       'models',
-      { method: 'setDefaultDriver', driver: 'vela' },
+      { method: 'setUtilityModel', utilityModel: null },
       { caller: 'bridge' },
-    )) as { defaultDriver: string }
-    expect(updatedDriver.defaultDriver).toBe('vela')
+    )) as { folder: string }
+    expect(updatedUtility.folder).toBe(agentDir)
     expect(mutatedCount).toBe(1)
 
-    const drivers = (await router.dispatch(
+    const velaModels = (await router.dispatch(
       'models',
-      { method: 'listDrivers' },
+      { method: 'listVelaModels' },
       { caller: 'local-electron-only' },
     )) as unknown[]
-    expect(Array.isArray(drivers)).toBe(true)
+    expect(Array.isArray(velaModels)).toBe(true)
+
+    for (const removedModelMethod of [
+      'upsertProvider',
+      'listDrivers',
+      'setDefaultDriver',
+    ]) {
+      await expect(
+        router.dispatch(
+          'models',
+          { method: removedModelMethod },
+          { caller: 'bridge' },
+        ),
+      ).rejects.toMatchObject({ code: 'invalid_request' })
+      await expect(
+        router.dispatch(
+          'models',
+          { method: removedModelMethod },
+          { caller: 'local-electron-only' },
+        ),
+      ).rejects.toThrow(/Unsupported Models config IPC method/i)
+    }
 
     const registry = createArtifactRegistry()
     const workspaceProxy = createArtifactWorkspaceProxy(() => ({}))

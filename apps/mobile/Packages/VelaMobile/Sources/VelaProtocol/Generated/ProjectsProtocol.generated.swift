@@ -1121,73 +1121,6 @@ public extension GeneratedProtocol {
         }
     }
 
-    struct ProjectMemoryDreamMergeGroup: Codable, Sendable, Equatable {
-        public var reason: ProjectMemoryDreamMergeReason
-        public var survivorFilename: String
-        public var removedFilenames: [String]
-        public var mergedName: String
-
-        public init(
-            reason: ProjectMemoryDreamMergeReason,
-            survivorFilename: String,
-            removedFilenames: [String],
-            mergedName: String
-        ) {
-            self.reason = reason
-            self.survivorFilename = survivorFilename
-            self.removedFilenames = removedFilenames
-            self.mergedName = mergedName
-        }
-    }
-
-    enum ProjectMemoryDreamMergeReason: String, Codable, Sendable, Equatable {
-        case duplicateName = "duplicate_name"
-        case duplicateContent = "duplicate_content"
-    }
-
-    struct ProjectMemoryDreamReport: Codable, Sendable, Equatable {
-        public var layer: ProjectMemoryLayer
-        public var slug: String?
-        public var dryRun: Bool
-        public var scannedCount: Int
-        public var mergedGroups: [ProjectMemoryDreamMergeGroup]
-        public var skippedOversizedGroups: Int
-        public var deletedFiles: [String]
-        public var updatedFiles: [String]
-        public var repairedIndex: Bool
-        public var indexLines: Int
-        public var remainingLint: [ProjectMemoryLintReport]
-        public var durationMs: Int
-
-        public init(
-            layer: ProjectMemoryLayer,
-            slug: String? = nil,
-            dryRun: Bool,
-            scannedCount: Int,
-            mergedGroups: [ProjectMemoryDreamMergeGroup],
-            skippedOversizedGroups: Int,
-            deletedFiles: [String],
-            updatedFiles: [String],
-            repairedIndex: Bool,
-            indexLines: Int,
-            remainingLint: [ProjectMemoryLintReport],
-            durationMs: Int
-        ) {
-            self.layer = layer
-            self.slug = slug
-            self.dryRun = dryRun
-            self.scannedCount = scannedCount
-            self.mergedGroups = mergedGroups
-            self.skippedOversizedGroups = skippedOversizedGroups
-            self.deletedFiles = deletedFiles
-            self.updatedFiles = updatedFiles
-            self.repairedIndex = repairedIndex
-            self.indexLines = indexLines
-            self.remainingLint = remainingLint
-            self.durationMs = durationMs
-        }
-    }
-
     struct ProjectMemoryEntry: Codable, Sendable, Equatable {
         public var filename: String
         public var layer: ProjectMemoryLayer
@@ -1332,64 +1265,6 @@ public extension GeneratedProtocol {
     enum ProjectMemoryLayer: String, Codable, Sendable, Equatable {
         case project
         case account
-    }
-
-    struct ProjectMemoryLintIssue: Codable, Sendable, Equatable {
-        public var kind: ProjectMemoryLintIssueKind
-        public var message: String
-        public var filename: String?
-
-        public init(
-            kind: ProjectMemoryLintIssueKind,
-            message: String,
-            filename: String? = nil
-        ) {
-            self.kind = kind
-            self.message = message
-            self.filename = filename
-        }
-    }
-
-    enum ProjectMemoryLintIssueKind: String, Codable, Sendable, Equatable {
-        case stalePath = "stale_path"
-        case duplicateName = "duplicate_name"
-        case orphanIndex = "orphan_index"
-        case missingIndex = "missing_index"
-        case oversizedIndex = "oversized_index"
-        case oversizedNote = "oversized_note"
-        case malformedFrontmatter = "malformed_frontmatter"
-    }
-
-    struct ProjectMemoryLintReport: Codable, Sendable, Equatable {
-        public var layer: ProjectMemoryLayer
-        public var filename: String
-        public var name: String
-        public var issues: [ProjectMemoryLintIssue]
-
-        public init(
-            layer: ProjectMemoryLayer,
-            filename: String,
-            name: String,
-            issues: [ProjectMemoryLintIssue]
-        ) {
-            self.layer = layer
-            self.filename = filename
-            self.name = name
-            self.issues = issues
-        }
-    }
-
-    struct ProjectMemorySearchHit: Codable, Sendable, Equatable {
-        public var entry: ProjectMemoryEntry
-        public var score: Double
-
-        public init(
-            entry: ProjectMemoryEntry,
-            score: Double
-        ) {
-            self.entry = entry
-            self.score = score
-        }
     }
 
     enum ProjectMemoryType: String, Codable, Sendable, Equatable {
@@ -1756,28 +1631,6 @@ public extension GeneratedProtocol {
         case ask
     }
 
-    struct ProjectP2PReplyResult: Codable, Sendable, Equatable {
-        public var correlationId: String
-        public var fromProjectSlug: String
-        public var toProjectSlug: String
-        public var repliedAt: Int64
-        public var matchedPendingAsk: Bool
-
-        public init(
-            correlationId: String,
-            fromProjectSlug: String,
-            toProjectSlug: String,
-            repliedAt: Int64,
-            matchedPendingAsk: Bool
-        ) {
-            self.correlationId = correlationId
-            self.fromProjectSlug = fromProjectSlug
-            self.toProjectSlug = toProjectSlug
-            self.repliedAt = repliedAt
-            self.matchedPendingAsk = matchedPendingAsk
-        }
-    }
-
     struct ProjectP2PResolveApprovalResult: Codable, Sendable, Equatable {
         public var approval: ProjectP2PApprovalRequest
         public var grant: ProjectP2PGrant?
@@ -1835,46 +1688,6 @@ public extension GeneratedProtocol {
             self.delivery = delivery
             self.message = message
             self.queue = queue
-        }
-    }
-
-    struct ProjectProposeThreadItemInput: Codable, Sendable, Equatable {
-        public var id: String?
-        public var title: String
-        public var description: String?
-        public var prompt: String?
-        public var quoteMessageId: String?
-        public var repoId: String?
-        public var repoPath: String?
-        public var machine: String?
-        public var branchName: String?
-        public var baseRef: String?
-        public var engine: ProjectEngineTarget?
-
-        public init(
-            id: String? = nil,
-            title: String,
-            description: String? = nil,
-            prompt: String? = nil,
-            quoteMessageId: String? = nil,
-            repoId: String? = nil,
-            repoPath: String? = nil,
-            machine: String? = nil,
-            branchName: String? = nil,
-            baseRef: String? = nil,
-            engine: ProjectEngineTarget? = nil
-        ) {
-            self.id = id
-            self.title = title
-            self.description = description
-            self.prompt = prompt
-            self.quoteMessageId = quoteMessageId
-            self.repoId = repoId
-            self.repoPath = repoPath
-            self.machine = machine
-            self.branchName = branchName
-            self.baseRef = baseRef
-            self.engine = engine
         }
     }
 
@@ -3382,7 +3195,6 @@ public extension GeneratedProtocol {
         case unarchiveProject
         case launchMain
         case threads
-        case propose
         case startProposedThread
         case dismissProposedThread
         case startAllProposedThreads
@@ -3441,13 +3253,6 @@ public extension GeneratedProtocol {
             bypassPermissions: Bool? = nil
         )
         case threads(projectSlug: String? = nil, includeProposals: Bool? = nil)
-        case propose(
-            projectSlug: String? = nil,
-            proposals: [ProjectProposeThreadItemInput],
-            summary: String? = nil,
-            createdByThreadId: String? = nil,
-            quoteMessageId: String? = nil
-        )
         case startProposedThread(
             projectSlug: String,
             proposalId: String,
@@ -3540,24 +3345,6 @@ public extension GeneratedProtocol {
             filename: String,
             touchReadAt: Bool? = nil
         )
-        case memorySearch(
-            projectSlug: String? = nil,
-            layer: ProjectMemoryLayer? = nil,
-            query: String,
-            topK: Int? = nil,
-            includeAccount: Bool? = nil
-        )
-        case memorySave(
-            projectSlug: String? = nil,
-            layer: ProjectMemoryLayer? = nil,
-            name: String,
-            description: String? = nil,
-            type: ProjectMemoryType,
-            content: String,
-            filename: String? = nil,
-            sourceThreadId: String? = nil,
-            sources: [String]? = nil
-        )
         case memoryQuickAdd(
             projectSlug: String? = nil,
             layer: ProjectMemoryLayer? = nil,
@@ -3571,16 +3358,6 @@ public extension GeneratedProtocol {
             projectSlug: String? = nil,
             layer: ProjectMemoryLayer? = nil,
             filename: String
-        )
-        case memoryLint(
-            projectSlug: String? = nil,
-            layer: ProjectMemoryLayer? = nil,
-            includeAccount: Bool? = nil
-        )
-        case memoryDream(
-            projectSlug: String? = nil,
-            layer: ProjectMemoryLayer? = nil,
-            dryRun: Bool? = nil
         )
         case libraryListTree(
             projectSlug: String? = nil,
@@ -3631,12 +3408,6 @@ public extension GeneratedProtocol {
             correlationId: String? = nil,
             hop: Int? = nil,
             timeoutMs: Int? = nil,
-            fromThreadId: String? = nil
-        )
-        case messageReply(
-            fromProjectSlug: String? = nil,
-            correlationId: String,
-            body: String,
             fromThreadId: String? = nil
         )
         case messageListPendingApprovals(projectSlug: String? = nil)
@@ -3727,10 +3498,6 @@ public extension GeneratedProtocol {
             case initialPrompt
             case bypassPermissions
             case includeProposals
-            case proposals
-            case summary
-            case createdByThreadId
-            case quoteMessageId
             case proposalId
             case itemId
             case overrides
@@ -3763,19 +3530,15 @@ public extension GeneratedProtocol {
             case includeAccount
             case filename
             case touchReadAt
-            case query
-            case topK
             case description
             case type
-            case content
             case sourceThreadId
-            case sources
-            case dryRun
             case sortBy
             case sortDir
             case includeLinkedContents
             case maxDepth
             case relativePath
+            case content
             case encoding
             case overwrite
             case sourceThreadTitle
@@ -3805,6 +3568,7 @@ public extension GeneratedProtocol {
             case target
             case beforeMessageId
             case aroundMessageId
+            case quoteMessageId
             case attachedOutputs
             case attachments
             case messageId
@@ -3856,13 +3620,6 @@ public extension GeneratedProtocol {
                 try container.encode("threads", forKey: .method)
                 try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
                 try container.encodeIfPresent(includeProposals, forKey: .includeProposals)
-            case .propose(let projectSlug, let proposals, let summary, let createdByThreadId, let quoteMessageId):
-                try container.encode("propose", forKey: .method)
-                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
-                try container.encode(proposals, forKey: .proposals)
-                try container.encodeIfPresent(summary, forKey: .summary)
-                try container.encodeIfPresent(createdByThreadId, forKey: .createdByThreadId)
-                try container.encodeIfPresent(quoteMessageId, forKey: .quoteMessageId)
             case .startProposedThread(let projectSlug, let proposalId, let itemId, let overrides):
                 try container.encode("startProposedThread", forKey: .method)
                 try container.encode(projectSlug, forKey: .projectSlug)
@@ -3966,26 +3723,6 @@ public extension GeneratedProtocol {
                 try container.encodeIfPresent(layer, forKey: .layer)
                 try container.encode(filename, forKey: .filename)
                 try container.encodeIfPresent(touchReadAt, forKey: .touchReadAt)
-            case .memorySearch(let projectSlug, let layer, let query, let topK, let includeAccount):
-                try container.encode("memory", forKey: .method)
-                try container.encode("search", forKey: .action)
-                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
-                try container.encodeIfPresent(layer, forKey: .layer)
-                try container.encode(query, forKey: .query)
-                try container.encodeIfPresent(topK, forKey: .topK)
-                try container.encodeIfPresent(includeAccount, forKey: .includeAccount)
-            case .memorySave(let projectSlug, let layer, let name, let description, let type, let content, let filename, let sourceThreadId, let sources):
-                try container.encode("memory", forKey: .method)
-                try container.encode("save", forKey: .action)
-                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
-                try container.encodeIfPresent(layer, forKey: .layer)
-                try container.encode(name, forKey: .name)
-                try container.encodeIfPresent(description, forKey: .description)
-                try container.encode(type, forKey: .type)
-                try container.encode(content, forKey: .content)
-                try container.encodeIfPresent(filename, forKey: .filename)
-                try container.encodeIfPresent(sourceThreadId, forKey: .sourceThreadId)
-                try container.encodeIfPresent(sources, forKey: .sources)
             case .memoryQuickAdd(let projectSlug, let layer, let text, let name, let description, let type, let sourceThreadId):
                 try container.encode("memory", forKey: .method)
                 try container.encode("quickAdd", forKey: .action)
@@ -4002,18 +3739,6 @@ public extension GeneratedProtocol {
                 try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
                 try container.encodeIfPresent(layer, forKey: .layer)
                 try container.encode(filename, forKey: .filename)
-            case .memoryLint(let projectSlug, let layer, let includeAccount):
-                try container.encode("memory", forKey: .method)
-                try container.encode("lint", forKey: .action)
-                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
-                try container.encodeIfPresent(layer, forKey: .layer)
-                try container.encodeIfPresent(includeAccount, forKey: .includeAccount)
-            case .memoryDream(let projectSlug, let layer, let dryRun):
-                try container.encode("memory", forKey: .method)
-                try container.encode("dream", forKey: .action)
-                try container.encodeIfPresent(projectSlug, forKey: .projectSlug)
-                try container.encodeIfPresent(layer, forKey: .layer)
-                try container.encodeIfPresent(dryRun, forKey: .dryRun)
             case .libraryListTree(let projectSlug, let type, let sortBy, let sortDir, let includeLinkedContents, let maxDepth):
                 try container.encode("library", forKey: .method)
                 try container.encode("listTree", forKey: .action)
@@ -4078,13 +3803,6 @@ public extension GeneratedProtocol {
                 try container.encodeIfPresent(correlationId, forKey: .correlationId)
                 try container.encodeIfPresent(hop, forKey: .hop)
                 try container.encodeIfPresent(timeoutMs, forKey: .timeoutMs)
-                try container.encodeIfPresent(fromThreadId, forKey: .fromThreadId)
-            case .messageReply(let fromProjectSlug, let correlationId, let body, let fromThreadId):
-                try container.encode("message", forKey: .method)
-                try container.encode("reply", forKey: .action)
-                try container.encodeIfPresent(fromProjectSlug, forKey: .fromProjectSlug)
-                try container.encode(correlationId, forKey: .correlationId)
-                try container.encode(body, forKey: .body)
                 try container.encodeIfPresent(fromThreadId, forKey: .fromThreadId)
             case .messageListPendingApprovals(let projectSlug):
                 try container.encode("message", forKey: .method)

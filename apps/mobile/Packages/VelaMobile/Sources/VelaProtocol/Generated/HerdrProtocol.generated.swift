@@ -619,34 +619,6 @@ public extension GeneratedProtocol {
         case system
     }
 
-    struct ComposerAttachment: Codable, Sendable, Equatable {
-        public var id: String
-        public var name: String
-        public var mimeType: String?
-        public var size: Int
-        public var isImage: Bool
-        public var path: String?
-        public var dataBase64: String?
-
-        public init(
-            id: String,
-            name: String,
-            mimeType: String? = nil,
-            size: Int,
-            isImage: Bool,
-            path: String? = nil,
-            dataBase64: String? = nil
-        ) {
-            self.id = id
-            self.name = name
-            self.mimeType = mimeType
-            self.size = size
-            self.isImage = isImage
-            self.path = path
-            self.dataBase64 = dataBase64
-        }
-    }
-
     struct HerdrActiveSubagentEntry: Codable, Sendable, Equatable {
         public var id: String
         public var kind: HerdrActiveSubagentKind
@@ -1198,94 +1170,6 @@ public extension GeneratedProtocol {
         }
     }
 
-    struct HerdrCheckoutPrWorktreeInput: Codable, Sendable, Equatable {
-        public var machine: String?
-        public var repoPath: String
-        public var prNumber: Int
-        public var remoteName: String?
-        public var expectedRepo: String?
-        public var headRefName: String?
-        public var baseRefName: String?
-        public var runSetupScript: Bool?
-        public var idSuffix: String?
-
-        public init(
-            machine: String? = nil,
-            repoPath: String,
-            prNumber: Int,
-            remoteName: String? = nil,
-            expectedRepo: String? = nil,
-            headRefName: String? = nil,
-            baseRefName: String? = nil,
-            runSetupScript: Bool? = nil,
-            idSuffix: String? = nil
-        ) {
-            self.machine = machine
-            self.repoPath = repoPath
-            self.prNumber = prNumber
-            self.remoteName = remoteName
-            self.expectedRepo = expectedRepo
-            self.headRefName = headRefName
-            self.baseRefName = baseRefName
-            self.runSetupScript = runSetupScript
-            self.idSuffix = idSuffix
-        }
-    }
-
-    struct HerdrCheckoutPrWorktreeResult: Codable, Sendable, Equatable {
-        public var machine: String?
-        public var repoRoot: String
-        public var worktreePath: String
-        public var branchName: String
-        public var prNumber: Int
-        public var commitSha: String
-        public var setupRan: Bool
-        public var setupScriptPath: String?
-
-        public init(
-            machine: String? = nil,
-            repoRoot: String,
-            worktreePath: String,
-            branchName: String,
-            prNumber: Int,
-            commitSha: String,
-            setupRan: Bool,
-            setupScriptPath: String? = nil
-        ) {
-            self.machine = machine
-            self.repoRoot = repoRoot
-            self.worktreePath = worktreePath
-            self.branchName = branchName
-            self.prNumber = prNumber
-            self.commitSha = commitSha
-            self.setupRan = setupRan
-            self.setupScriptPath = setupScriptPath
-        }
-
-        enum CodingKeys: String, CodingKey {
-            case machine
-            case repoRoot
-            case worktreePath
-            case branchName
-            case prNumber
-            case commitSha
-            case setupRan
-            case setupScriptPath
-        }
-
-        public func encode(to encoder: Encoder) throws {
-            var container = encoder.container(keyedBy: CodingKeys.self)
-            try container.encode(machine, forKey: .machine)
-            try container.encode(repoRoot, forKey: .repoRoot)
-            try container.encode(worktreePath, forKey: .worktreePath)
-            try container.encode(branchName, forKey: .branchName)
-            try container.encode(prNumber, forKey: .prNumber)
-            try container.encode(commitSha, forKey: .commitSha)
-            try container.encode(setupRan, forKey: .setupRan)
-            try container.encodeIfPresent(setupScriptPath, forKey: .setupScriptPath)
-        }
-    }
-
     enum HerdrConnectionState: String, Codable, Sendable, Equatable {
         case connected
         case disconnected
@@ -1429,19 +1313,6 @@ public extension GeneratedProtocol {
         }
     }
 
-    struct HerdrInspectWorktreeInput: Codable, Sendable, Equatable {
-        public var machine: String?
-        public var worktreePath: String
-
-        public init(
-            machine: String? = nil,
-            worktreePath: String
-        ) {
-            self.machine = machine
-            self.worktreePath = worktreePath
-        }
-    }
-
     struct HerdrInterruptResult: Codable, Sendable, Equatable {
         public var outcome: String
         public var key: String
@@ -1556,58 +1427,6 @@ public extension GeneratedProtocol {
         }
     }
 
-    struct HerdrListWorktreeBranchesInput: Codable, Sendable, Equatable {
-        public var machine: String?
-        public var repoPath: String
-
-        public init(
-            machine: String? = nil,
-            repoPath: String
-        ) {
-            self.machine = machine
-            self.repoPath = repoPath
-        }
-    }
-
-    struct HerdrListWorktreeBranchesResult: Codable, Sendable, Equatable {
-        public var repoRoot: String
-        public var currentBranch: String?
-        public var defaultBranch: String?
-        public var branches: [HerdrWorktreeBranch]
-        public var worktrees: [HerdrWorktreeEntry]
-
-        public init(
-            repoRoot: String,
-            currentBranch: String? = nil,
-            defaultBranch: String? = nil,
-            branches: [HerdrWorktreeBranch],
-            worktrees: [HerdrWorktreeEntry]
-        ) {
-            self.repoRoot = repoRoot
-            self.currentBranch = currentBranch
-            self.defaultBranch = defaultBranch
-            self.branches = branches
-            self.worktrees = worktrees
-        }
-
-        enum CodingKeys: String, CodingKey {
-            case repoRoot
-            case currentBranch
-            case defaultBranch
-            case branches
-            case worktrees
-        }
-
-        public func encode(to encoder: Encoder) throws {
-            var container = encoder.container(keyedBy: CodingKeys.self)
-            try container.encode(repoRoot, forKey: .repoRoot)
-            try container.encode(currentBranch, forKey: .currentBranch)
-            try container.encode(defaultBranch, forKey: .defaultBranch)
-            try container.encode(branches, forKey: .branches)
-            try container.encode(worktrees, forKey: .worktrees)
-        }
-    }
-
     struct HerdrLivePreview: Codable, Sendable, Equatable {
         public var terminal: String
         public var engine: String
@@ -1702,108 +1521,6 @@ public extension GeneratedProtocol {
         ) {
             self.en = en
             self.zh = zh
-        }
-    }
-
-    struct HerdrLookupWorktreePrInfo: Codable, Sendable, Equatable {
-        public var number: Int
-        public var url: String
-        public var title: String
-        public var state: HerdrWorktreePrState
-        public var isDraft: Bool
-        public var headRefName: String
-        public var baseRefName: String
-        public var authorLogin: String?
-        public var isCrossRepository: Bool
-
-        public init(
-            number: Int,
-            url: String,
-            title: String,
-            state: HerdrWorktreePrState,
-            isDraft: Bool,
-            headRefName: String,
-            baseRefName: String,
-            authorLogin: String? = nil,
-            isCrossRepository: Bool
-        ) {
-            self.number = number
-            self.url = url
-            self.title = title
-            self.state = state
-            self.isDraft = isDraft
-            self.headRefName = headRefName
-            self.baseRefName = baseRefName
-            self.authorLogin = authorLogin
-            self.isCrossRepository = isCrossRepository
-        }
-    }
-
-    struct HerdrLookupWorktreePrInput: Codable, Sendable, Equatable {
-        public var machine: String?
-        public var repoPath: String
-        public var prNumber: Int
-        public var expectedRepo: String?
-
-        public init(
-            machine: String? = nil,
-            repoPath: String,
-            prNumber: Int,
-            expectedRepo: String? = nil
-        ) {
-            self.machine = machine
-            self.repoPath = repoPath
-            self.prNumber = prNumber
-            self.expectedRepo = expectedRepo
-        }
-    }
-
-    enum HerdrLookupWorktreePrReason: String, Codable, Sendable, Equatable {
-        case notFound = "not_found"
-        case repoMismatch = "repo_mismatch"
-        case ghUnavailable = "gh_unavailable"
-        case unauthenticated
-        case rateLimited = "rate_limited"
-        case notGithub = "not_github"
-        case error
-    }
-
-    struct HerdrLookupWorktreePrResult: Codable, Sendable, Equatable {
-        public var available: Bool
-        public var reason: HerdrLookupWorktreePrReason?
-        public var error: String?
-        public var remoteName: String?
-        public var pr: HerdrLookupWorktreePrInfo?
-
-        public init(
-            available: Bool,
-            reason: HerdrLookupWorktreePrReason? = nil,
-            error: String? = nil,
-            remoteName: String? = nil,
-            pr: HerdrLookupWorktreePrInfo? = nil
-        ) {
-            self.available = available
-            self.reason = reason
-            self.error = error
-            self.remoteName = remoteName
-            self.pr = pr
-        }
-
-        enum CodingKeys: String, CodingKey {
-            case available
-            case reason
-            case error
-            case remoteName
-            case pr
-        }
-
-        public func encode(to encoder: Encoder) throws {
-            var container = encoder.container(keyedBy: CodingKeys.self)
-            try container.encode(available, forKey: .available)
-            try container.encodeIfPresent(reason, forKey: .reason)
-            try container.encodeIfPresent(error, forKey: .error)
-            try container.encodeIfPresent(remoteName, forKey: .remoteName)
-            try container.encode(pr, forKey: .pr)
         }
     }
 
@@ -2173,12 +1890,6 @@ public extension GeneratedProtocol {
         case vela
     }
 
-    enum HerdrObservedPermissionTier: String, Codable, Sendable, Equatable {
-        case ask
-        case bypass
-        case auto
-    }
-
     struct HerdrOngoingGoal: Codable, Sendable, Equatable {
         public var objective: String
         public var status: HerdrOngoingGoalStatus
@@ -2337,60 +2048,6 @@ public extension GeneratedProtocol {
             self.moreAbove = moreAbove
             self.moreBelow = moreBelow
         }
-    }
-
-    enum HerdrPermissionAppliedVia: String, Codable, Sendable, Equatable {
-        case liveLabel = "live_label"
-        case restartResume = "restart_resume"
-    }
-
-    enum HerdrPermissionSource: String, Codable, Sendable, Equatable {
-        case label
-        case argv
-        case transcript
-        case `default` = "default"
-    }
-
-    struct HerdrPermissionState: Codable, Sendable, Equatable {
-        public var terminal: String
-        public var engine: String
-        public var supported: Bool
-        public var tier: HerdrObservedPermissionTier
-        public var source: HerdrPermissionSource
-        public var switchMechanism: HerdrPermissionSwitchMechanism
-        public var canSwitch: Bool
-        public var reason: String?
-
-        public init(
-            terminal: String,
-            engine: String,
-            supported: Bool,
-            tier: HerdrObservedPermissionTier,
-            source: HerdrPermissionSource,
-            switchMechanism: HerdrPermissionSwitchMechanism,
-            canSwitch: Bool,
-            reason: String? = nil
-        ) {
-            self.terminal = terminal
-            self.engine = engine
-            self.supported = supported
-            self.tier = tier
-            self.source = source
-            self.switchMechanism = switchMechanism
-            self.canSwitch = canSwitch
-            self.reason = reason
-        }
-    }
-
-    enum HerdrPermissionSwitchMechanism: String, Codable, Sendable, Equatable {
-        case liveLabel = "live_label"
-        case restartResume = "restart_resume"
-        case unsupported
-    }
-
-    enum HerdrPermissionTier: String, Codable, Sendable, Equatable {
-        case ask
-        case bypass
     }
 
     struct HerdrPtyHeadroom: Codable, Sendable, Equatable {
@@ -2590,64 +2247,6 @@ public extension GeneratedProtocol {
                 try container.encode(false, forKey: .reconnected)
                 try container.encode(reason, forKey: .reason)
             }
-        }
-    }
-
-    struct HerdrRemoveWorktreeInput: Codable, Sendable, Equatable {
-        public var machine: String?
-        public var worktreePath: String
-        public var deleteBranch: Bool?
-        public var force: Bool?
-
-        public init(
-            machine: String? = nil,
-            worktreePath: String,
-            deleteBranch: Bool? = nil,
-            force: Bool? = nil
-        ) {
-            self.machine = machine
-            self.worktreePath = worktreePath
-            self.deleteBranch = deleteBranch
-            self.force = force
-        }
-    }
-
-    struct HerdrRemoveWorktreeResult: Codable, Sendable, Equatable {
-        public var removed: Bool
-        public var worktreePath: String
-        public var branchDeleted: Bool
-        public var deletedBranch: String?
-        public var inspection: HerdrWorktreeInspection
-
-        public init(
-            removed: Bool,
-            worktreePath: String,
-            branchDeleted: Bool,
-            deletedBranch: String? = nil,
-            inspection: HerdrWorktreeInspection
-        ) {
-            self.removed = removed
-            self.worktreePath = worktreePath
-            self.branchDeleted = branchDeleted
-            self.deletedBranch = deletedBranch
-            self.inspection = inspection
-        }
-
-        enum CodingKeys: String, CodingKey {
-            case removed
-            case worktreePath
-            case branchDeleted
-            case deletedBranch
-            case inspection
-        }
-
-        public func encode(to encoder: Encoder) throws {
-            var container = encoder.container(keyedBy: CodingKeys.self)
-            try container.encode(removed, forKey: .removed)
-            try container.encode(worktreePath, forKey: .worktreePath)
-            try container.encode(branchDeleted, forKey: .branchDeleted)
-            try container.encode(deletedBranch, forKey: .deletedBranch)
-            try container.encode(inspection, forKey: .inspection)
         }
     }
 
@@ -2895,106 +2494,6 @@ public extension GeneratedProtocol {
         case modified
         case added
         case deleted
-    }
-
-    enum HerdrRewindForResendErrorCode: String, Codable, Sendable, Equatable {
-        case terminalNotFound = "terminal_not_found"
-        case remoteUnsupported = "remote_unsupported"
-        case unsupportedAgent = "unsupported_agent"
-        case agentBusy = "agent_busy"
-        case noTranscript = "no_transcript"
-        case messageNotFound = "message_not_found"
-        case noCheckpoint = "no_checkpoint"
-        case unsafePath = "unsafe_path"
-        case patchConflict = "patch_conflict"
-        case rewindFailed = "rewind_failed"
-        case sendFailed = "send_failed"
-    }
-
-    struct HerdrRewindForResendInput: Codable, Sendable, Equatable {
-        public var terminal: String
-        public var messageId: String
-        public var text: String
-        public var stopIfWorking: Bool?
-        public var attachments: [HerdrQueueAttachmentInput]?
-
-        public init(
-            terminal: String,
-            messageId: String,
-            text: String,
-            stopIfWorking: Bool? = nil,
-            attachments: [HerdrQueueAttachmentInput]? = nil
-        ) {
-            self.terminal = terminal
-            self.messageId = messageId
-            self.text = text
-            self.stopIfWorking = stopIfWorking
-            self.attachments = attachments
-        }
-    }
-
-    enum HerdrRewindForResendResult: Codable, Sendable, Equatable {
-        case ok(terminal: HerdrTerminal, replacedTerminal: String?, sessionId: String?, rewound: Bool, sent: Bool, text: String, uploadedPaths: [String]?)
-        case error(code: HerdrRewindForResendErrorCode, rewound: Bool, terminal: HerdrTerminal?, text: String?, message: String)
-
-        enum CodingKeys: String, CodingKey {
-            case ok
-            case terminal
-            case replacedTerminal
-            case sessionId
-            case rewound
-            case sent
-            case text
-            case uploadedPaths
-            case code
-            case message
-        }
-
-        public init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            let ok = try container.decode(Bool.self, forKey: .ok)
-            if ok {
-                self = .ok(
-                    terminal: try container.decode(HerdrTerminal.self, forKey: .terminal),
-                    replacedTerminal: try container.decodeIfPresent(String.self, forKey: .replacedTerminal),
-                    sessionId: try container.decodeIfPresent(String.self, forKey: .sessionId),
-                    rewound: try container.decode(Bool.self, forKey: .rewound),
-                    sent: try container.decode(Bool.self, forKey: .sent),
-                    text: try container.decode(String.self, forKey: .text),
-                    uploadedPaths: try container.decodeIfPresent([String].self, forKey: .uploadedPaths)
-                )
-            } else {
-                self = .error(
-                    code: try container.decode(HerdrRewindForResendErrorCode.self, forKey: .code),
-                    rewound: try container.decode(Bool.self, forKey: .rewound),
-                    terminal: try container.decodeIfPresent(HerdrTerminal.self, forKey: .terminal),
-                    text: try container.decodeIfPresent(String.self, forKey: .text),
-                    message: try container.decode(String.self, forKey: .message)
-                )
-            }
-        }
-
-        public func encode(to encoder: Encoder) throws {
-            var container = encoder.container(keyedBy: CodingKeys.self)
-            switch self {
-            case .ok(let terminal, let replacedTerminal, let sessionId, let rewound, let sent, let text, let uploadedPaths):
-                try container.encode(true, forKey: .ok)
-                try container.encode(terminal, forKey: .terminal)
-                try container.encodeIfPresent(replacedTerminal, forKey: .replacedTerminal)
-                try container.encodeIfPresent(sessionId, forKey: .sessionId)
-                try container.encode(rewound, forKey: .rewound)
-                try container.encode(sent, forKey: .sent)
-                try container.encode(text, forKey: .text)
-                try container.encodeIfPresent(uploadedPaths, forKey: .uploadedPaths)
-            case .error(let code, let rewound, let terminal, let text, let message):
-                try container.encode(false, forKey: .ok)
-                try container.encode(code, forKey: .code)
-                try container.encode(rewound, forKey: .rewound)
-                try container.encodeIfPresent(terminal, forKey: .terminal)
-                try container.encodeIfPresent(text, forKey: .text)
-                try container.encode(message, forKey: .message)
-            }
-        }
     }
 
     struct HerdrRewindInfo: Codable, Sendable, Equatable {
@@ -3318,77 +2817,6 @@ public extension GeneratedProtocol {
             try container.encode(turn, forKey: .turn)
             try container.encode(started, forKey: .started)
             try container.encode(status, forKey: .status)
-        }
-    }
-
-    enum HerdrSetPermissionModeErrorCode: String, Codable, Sendable, Equatable {
-        case unsupported
-        case busy
-        case blocked
-        case notFound = "not_found"
-        case noSession = "no_session"
-        case failed
-    }
-
-    struct HerdrSetPermissionModeInput: Codable, Sendable, Equatable {
-        public var terminal: String
-        public var tier: HerdrPermissionTier
-
-        public init(
-            terminal: String,
-            tier: HerdrPermissionTier
-        ) {
-            self.terminal = terminal
-            self.tier = tier
-        }
-    }
-
-    enum HerdrSetPermissionModeResult: Codable, Sendable, Equatable {
-        case ok(tier: HerdrPermissionTier, appliedVia: HerdrPermissionAppliedVia, terminal: HerdrTerminal, restarted: Bool)
-        case error(code: HerdrSetPermissionModeErrorCode, message: String)
-
-        enum CodingKeys: String, CodingKey {
-            case ok
-            case tier
-            case appliedVia
-            case terminal
-            case restarted
-            case code
-            case message
-        }
-
-        public init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            let ok = try container.decode(Bool.self, forKey: .ok)
-            if ok {
-                self = .ok(
-                    tier: try container.decode(HerdrPermissionTier.self, forKey: .tier),
-                    appliedVia: try container.decode(HerdrPermissionAppliedVia.self, forKey: .appliedVia),
-                    terminal: try container.decode(HerdrTerminal.self, forKey: .terminal),
-                    restarted: try container.decode(Bool.self, forKey: .restarted)
-                )
-            } else {
-                self = .error(
-                    code: try container.decode(HerdrSetPermissionModeErrorCode.self, forKey: .code),
-                    message: try container.decode(String.self, forKey: .message)
-                )
-            }
-        }
-
-        public func encode(to encoder: Encoder) throws {
-            var container = encoder.container(keyedBy: CodingKeys.self)
-            switch self {
-            case .ok(let tier, let appliedVia, let terminal, let restarted):
-                try container.encode(true, forKey: .ok)
-                try container.encode(tier, forKey: .tier)
-                try container.encode(appliedVia, forKey: .appliedVia)
-                try container.encode(terminal, forKey: .terminal)
-                try container.encode(restarted, forKey: .restarted)
-            case .error(let code, let message):
-                try container.encode(false, forKey: .ok)
-                try container.encode(code, forKey: .code)
-                try container.encode(message, forKey: .message)
-            }
         }
     }
 
@@ -4124,19 +3552,6 @@ public extension GeneratedProtocol {
             try container.encode(name, forKey: .name)
             try container.encode(folder, forKey: .folder)
             try container.encode(tabs, forKey: .tabs)
-        }
-    }
-
-    struct HerdrSpaceRenameInput: Codable, Sendable, Equatable {
-        public var spaceId: String
-        public var name: String
-
-        public init(
-            spaceId: String,
-            name: String
-        ) {
-            self.spaceId = spaceId
-            self.name = name
         }
     }
 
@@ -4938,119 +4353,11 @@ public extension GeneratedProtocol {
         }
     }
 
-    struct HerdrWorktreeBranch: Codable, Sendable, Equatable {
-        public var name: String
-        public var kind: HerdrWorktreeBranchKind
-        public var isCurrent: Bool
-        public var isDefault: Bool
-        public var commitSha: String?
-
-        public init(
-            name: String,
-            kind: HerdrWorktreeBranchKind,
-            isCurrent: Bool,
-            isDefault: Bool,
-            commitSha: String? = nil
-        ) {
-            self.name = name
-            self.kind = kind
-            self.isCurrent = isCurrent
-            self.isDefault = isDefault
-            self.commitSha = commitSha
-        }
-
-        enum CodingKeys: String, CodingKey {
-            case name
-            case kind
-            case isCurrent
-            case isDefault
-            case commitSha
-        }
-
-        public func encode(to encoder: Encoder) throws {
-            var container = encoder.container(keyedBy: CodingKeys.self)
-            try container.encode(name, forKey: .name)
-            try container.encode(kind, forKey: .kind)
-            try container.encode(isCurrent, forKey: .isCurrent)
-            try container.encode(isDefault, forKey: .isDefault)
-            try container.encode(commitSha, forKey: .commitSha)
-        }
-    }
-
-    enum HerdrWorktreeBranchKind: String, Codable, Sendable, Equatable {
-        case local
-        case remote
-    }
-
     enum HerdrWorktreeCiState: String, Codable, Sendable, Equatable {
         case passing
         case failing
         case pending
         case none
-    }
-
-    struct HerdrWorktreeEntry: Codable, Sendable, Equatable {
-        public var path: String
-        public var head: String?
-        public var branch: String?
-        public var bare: Bool
-        public var detached: Bool
-        public var locked: Bool
-        public var lockReason: String?
-        public var prunable: Bool
-        public var pruneReason: String?
-        public var isMain: Bool
-
-        public init(
-            path: String,
-            head: String? = nil,
-            branch: String? = nil,
-            bare: Bool,
-            detached: Bool,
-            locked: Bool,
-            lockReason: String? = nil,
-            prunable: Bool,
-            pruneReason: String? = nil,
-            isMain: Bool
-        ) {
-            self.path = path
-            self.head = head
-            self.branch = branch
-            self.bare = bare
-            self.detached = detached
-            self.locked = locked
-            self.lockReason = lockReason
-            self.prunable = prunable
-            self.pruneReason = pruneReason
-            self.isMain = isMain
-        }
-
-        enum CodingKeys: String, CodingKey {
-            case path
-            case head
-            case branch
-            case bare
-            case detached
-            case locked
-            case lockReason
-            case prunable
-            case pruneReason
-            case isMain
-        }
-
-        public func encode(to encoder: Encoder) throws {
-            var container = encoder.container(keyedBy: CodingKeys.self)
-            try container.encode(path, forKey: .path)
-            try container.encode(head, forKey: .head)
-            try container.encode(branch, forKey: .branch)
-            try container.encode(bare, forKey: .bare)
-            try container.encode(detached, forKey: .detached)
-            try container.encode(locked, forKey: .locked)
-            try container.encodeIfPresent(lockReason, forKey: .lockReason)
-            try container.encode(prunable, forKey: .prunable)
-            try container.encodeIfPresent(pruneReason, forKey: .pruneReason)
-            try container.encode(isMain, forKey: .isMain)
-        }
     }
 
     struct HerdrWorktreeInspection: Codable, Sendable, Equatable {
@@ -5667,7 +4974,6 @@ public extension GeneratedProtocol {
         case readAttachmentImage
         case readAssistantImage
         case readScreen
-        case renameSpace
         case machineConnect
         case machineAdd
         case machineRename
@@ -5724,12 +5030,7 @@ public extension GeneratedProtocol {
         case resumeSnoozedNow
         case cancelSnooze
         case getSubagentTranscript
-        case listWorktreeBranches
-        case inspectWorktree
-        case removeWorktree
         case getWorktreePrStatus
-        case lookupWorktreePr
-        case checkoutPrWorktree
     }
 
     enum HerdrScopeRequest: Encodable, Sendable, Equatable {
@@ -5763,13 +5064,7 @@ public extension GeneratedProtocol {
             path: String,
             thumbnail: Bool? = nil
         )
-        case readAssistantImage(
-            terminal: String,
-            path: String,
-            thumbnail: Bool? = nil
-        )
         case readScreen(terminal: String, styled: Bool? = nil)
-        case renameSpace(input: HerdrSpaceRenameInput)
         case machineConnect(machine: String)
         case machineAdd(input: HerdrMachineAddInput)
         case machineRename(input: HerdrMachineRenameInput)
@@ -5777,7 +5072,6 @@ public extension GeneratedProtocol {
         case attach(streamId: String, opts: HerdrAttachOptions)
         case detach(streamId: String)
         case setActiveTerminal(terminal: String? = nil)
-        case setDraftTerminals(terminals: [String])
         case getSettings
         case saveSettings(patch: HerdrSettingsPatch)
         case getTranscript(terminal: String, watch: Bool = true)
@@ -5812,7 +5106,6 @@ public extension GeneratedProtocol {
         case listRewindPoints(terminal: String)
         case previewRewind(terminal: String, messageId: String)
         case executeRewind(input: HerdrRewindInput)
-        case rewindForResend(input: HerdrRewindForResendInput)
         case branchSession(input: HerdrBranchInput)
         case setScheduledSend(input: HerdrSetScheduledSendInput)
         case cancelScheduledSend(terminal: String)
@@ -5824,18 +5117,11 @@ public extension GeneratedProtocol {
         case reopenArchivedChat(archiveId: String)
         case forgetArchivedChat(archiveId: String)
         case searchTranscripts(input: HerdrTranscriptSearchInput)
-        case getPermissionState(terminal: String)
-        case setPermissionMode(input: HerdrSetPermissionModeInput)
         case snoozeTerminal(input: HerdrSnoozeTerminalInput)
         case resumeSnoozedNow(terminal: String)
         case cancelSnooze(terminal: String)
         case getSubagentTranscript(input: HerdrSubagentTranscriptInput)
-        case listWorktreeBranches(input: HerdrListWorktreeBranchesInput)
-        case inspectWorktree(input: HerdrInspectWorktreeInput)
-        case removeWorktree(input: HerdrRemoveWorktreeInput)
         case getWorktreePrStatus(input: HerdrGetWorktreePrStatusInput)
-        case lookupWorktreePr(input: HerdrLookupWorktreePrInput)
-        case checkoutPrWorktree(input: HerdrCheckoutPrWorktreeInput)
 
         enum CodingKeys: String, CodingKey {
             case method
@@ -5857,7 +5143,6 @@ public extension GeneratedProtocol {
             case styled
             case machine
             case streamId
-            case terminals
             case patch
             case watch
             case sessionId
@@ -5934,18 +5219,10 @@ public extension GeneratedProtocol {
                 try container.encode(terminal, forKey: .terminal)
                 try container.encode(path, forKey: .path)
                 try container.encodeIfPresent(thumbnail, forKey: .thumbnail)
-            case .readAssistantImage(let terminal, let path, let thumbnail):
-                try container.encode("readAssistantImage", forKey: .method)
-                try container.encode(terminal, forKey: .terminal)
-                try container.encode(path, forKey: .path)
-                try container.encodeIfPresent(thumbnail, forKey: .thumbnail)
             case .readScreen(let terminal, let styled):
                 try container.encode("readScreen", forKey: .method)
                 try container.encode(terminal, forKey: .terminal)
                 try container.encodeIfPresent(styled, forKey: .styled)
-            case .renameSpace(let input):
-                try container.encode("renameSpace", forKey: .method)
-                try container.encode(input, forKey: .input)
             case .machineConnect(let machine):
                 try container.encode("machineConnect", forKey: .method)
                 try container.encode(machine, forKey: .machine)
@@ -5972,9 +5249,6 @@ public extension GeneratedProtocol {
                 } else {
                     try container.encodeNil(forKey: .terminal)
                 }
-            case .setDraftTerminals(let terminals):
-                try container.encode("setDraftTerminals", forKey: .method)
-                try container.encode(terminals, forKey: .terminals)
             case .getSettings:
                 try container.encode("getSettings", forKey: .method)
             case .saveSettings(let patch):
@@ -6073,9 +5347,6 @@ public extension GeneratedProtocol {
             case .executeRewind(let input):
                 try container.encode("executeRewind", forKey: .method)
                 try container.encode(input, forKey: .input)
-            case .rewindForResend(let input):
-                try container.encode("rewindForResend", forKey: .method)
-                try container.encode(input, forKey: .input)
             case .branchSession(let input):
                 try container.encode("branchSession", forKey: .method)
                 try container.encode(input, forKey: .input)
@@ -6108,12 +5379,6 @@ public extension GeneratedProtocol {
             case .searchTranscripts(let input):
                 try container.encode("searchTranscripts", forKey: .method)
                 try container.encode(input, forKey: .input)
-            case .getPermissionState(let terminal):
-                try container.encode("getPermissionState", forKey: .method)
-                try container.encode(terminal, forKey: .terminal)
-            case .setPermissionMode(let input):
-                try container.encode("setPermissionMode", forKey: .method)
-                try container.encode(input, forKey: .input)
             case .snoozeTerminal(let input):
                 try container.encode("snoozeTerminal", forKey: .method)
                 try container.encode(input, forKey: .input)
@@ -6126,23 +5391,8 @@ public extension GeneratedProtocol {
             case .getSubagentTranscript(let input):
                 try container.encode("getSubagentTranscript", forKey: .method)
                 try container.encode(input, forKey: .input)
-            case .listWorktreeBranches(let input):
-                try container.encode("listWorktreeBranches", forKey: .method)
-                try container.encode(input, forKey: .input)
-            case .inspectWorktree(let input):
-                try container.encode("inspectWorktree", forKey: .method)
-                try container.encode(input, forKey: .input)
-            case .removeWorktree(let input):
-                try container.encode("removeWorktree", forKey: .method)
-                try container.encode(input, forKey: .input)
             case .getWorktreePrStatus(let input):
                 try container.encode("getWorktreePrStatus", forKey: .method)
-                try container.encode(input, forKey: .input)
-            case .lookupWorktreePr(let input):
-                try container.encode("lookupWorktreePr", forKey: .method)
-                try container.encode(input, forKey: .input)
-            case .checkoutPrWorktree(let input):
-                try container.encode("checkoutPrWorktree", forKey: .method)
                 try container.encode(input, forKey: .input)
             }
         }

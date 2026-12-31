@@ -6,22 +6,32 @@
  * and renderer share one clean type boundary.
  */
 
-export const OPEN_ARTIFACTS_REQUEST = 'vela:open-artifacts:request'
+import type { InferContractParamsUnion } from './protocol/contract.ts'
+import {
+  isValidOpenArtifactsThemeAccent,
+  OPEN_ARTIFACTS_EXTERNAL_HARNESSES,
+  OPEN_ARTIFACTS_HARNESS_NAME,
+  OPEN_ARTIFACTS_REQUEST,
+} from './protocol/methods.ts'
+import type { openArtifactsRpcContract } from './protocol/open-artifacts-contract.ts'
+
+export {
+  isValidOpenArtifactsThemeAccent,
+  OPEN_ARTIFACTS_EXTERNAL_HARNESSES,
+  OPEN_ARTIFACTS_HARNESS_NAME,
+  OPEN_ARTIFACTS_REQUEST,
+}
 export const OPEN_ARTIFACTS_EVENT = 'vela:open-artifacts:event'
 
 const OPEN_ARTIFACTS_VELA_SESSION_PREFIX = 'vela:'
 const OPEN_ARTIFACTS_HERDR_SESSION_PREFIX = 'herdr:'
 
-export const OPEN_ARTIFACTS_HARNESS_NAME = 'vela'
 export const OPEN_ARTIFACTS_AGENT_NAME = 'Vela'
 const OPEN_ARTIFACTS_HOST_PROTOCOL = 1
 
-export const OPEN_ARTIFACTS_EXTERNAL_HARNESSES = [
-  'claude-code',
-  'codex',
-  'antigravity',
-  'pi',
-] as const
+export type OpenArtifactsRequest = InferContractParamsUnion<
+  typeof openArtifactsRpcContract.methods
+>
 
 export type OpenArtifactsExternalHarness =
   (typeof OPEN_ARTIFACTS_EXTERNAL_HARNESSES)[number]
@@ -73,10 +83,14 @@ export type OpenArtifactsAgentManageResult = {
   error?: string
 }
 
-export type OpenArtifactsNativeBinding = {
-  harness: OpenArtifactsNativeHarness
-  sessionId: string
-}
+export type OpenArtifactsSessionCaller = Extract<
+  OpenArtifactsRequest,
+  { method: 'attachSession' }
+>['caller']
+
+export type OpenArtifactsNativeBinding = NonNullable<
+  OpenArtifactsSessionCaller['nativeBinding']
+>
 
 /** Maps a Herdr terminal/transcript engine name to its canonical Open Artifacts harness ID. */
 export function mapHerdrEngineToOpenArtifactsHarness(
@@ -118,25 +132,19 @@ export type OpenArtifactsStatus = {
   error?: string
 }
 
-export type OpenArtifactsTheme = {
-  scheme: 'light' | 'dark'
-  /** Optional `#rrggbb` accent hex color synced into `--open-artifacts-accent`. */
-  accent?: string
-}
+export type OpenArtifactsTheme = Extract<
+  OpenArtifactsRequest,
+  { method: 'setTheme' }
+>['theme']
 
-export type OpenArtifactsSessionStatus = 'idle' | 'running'
+export type OpenArtifactsSessionStatus = Extract<
+  OpenArtifactsRequest,
+  { method: 'setSessionStatus' }
+>['status']
 
-export type OpenArtifactsSessionCaller = {
-  session?: string | null
-  workspace?: string | null
-  /** Optional native CLI engine session identity bound to a local Herdr terminal. */
-  nativeBinding?: OpenArtifactsNativeBinding
-}
-
-export type OpenArtifactsSessionMeta = {
-  title?: string
-  status?: OpenArtifactsSessionStatus
-}
+export type OpenArtifactsSessionMeta = NonNullable<
+  Extract<OpenArtifactsRequest, { method: 'attachSession' }>['meta']
+>
 
 export type OpenArtifactsAttachResult = {
   key: string
@@ -203,41 +211,17 @@ export type OpenArtifactsArtifactReport = {
   paths?: string[]
 }
 
-export type OpenArtifactsHostCaps = {
-  sessions?: boolean
-  toolbar?: boolean
-  artifacts?: boolean
-  switcher?: boolean
-  home?: boolean
-  browser?: boolean
-}
+export type OpenArtifactsShellCommand = Extract<
+  OpenArtifactsRequest,
+  { method: 'sendShellCommand' }
+>['command']
 
-type OpenArtifactsHostDestination = {
-  id: string
-  label: string
-}
+export type OpenArtifactsHostHelloCommand = Extract<
+  OpenArtifactsShellCommand,
+  { openArtifacts: 'host_hello' }
+>
 
-export type OpenArtifactsHostHelloCommand = {
-  openArtifacts: 'host_hello'
-  caps: OpenArtifactsHostCaps
-  agentName?: string
-  harness?: string
-  protocol?: number
-  theme?: OpenArtifactsTheme
-  destinations?: OpenArtifactsHostDestination[]
-  sidebar?: boolean
-}
-
-export type OpenArtifactsShellCommand =
-  | OpenArtifactsHostHelloCommand
-  | {
-      openArtifacts: 'goto'
-      hash: string
-    }
-  | {
-      openArtifacts: 'embed_input'
-      input: unknown
-    }
+export type OpenArtifactsHostCaps = OpenArtifactsHostHelloCommand['caps']
 
 type OpenArtifactsSavedState =
   | 'saved'
@@ -340,15 +324,13 @@ export type OpenArtifactsContextResult = {
   promptBlock: string
 }
 
-export type OpenArtifactsListFilter = {
-  session?: string
-  workspace?: string
-}
+export type OpenArtifactsListFilter = NonNullable<
+  Extract<OpenArtifactsRequest, { method: 'listArtifacts' }>['filter']
+>
 
-export type OpenArtifactsReconnectOptions = {
-  /** When true, asks the kit to start a local daemon if none is running. */
-  start?: boolean
-}
+export type OpenArtifactsReconnectOptions = NonNullable<
+  Extract<OpenArtifactsRequest, { method: 'reconnect' }>['options']
+>
 
 export type OpenArtifactsEvent =
   | { type: 'status'; status: OpenArtifactsStatus }
@@ -362,34 +344,6 @@ export type OpenArtifactsEvent =
     }
   | { type: 'view_context'; url: string; id: string; at: string }
   | { type: 'embed_origins'; origins: string[] }
-
-export type OpenArtifactsRequest =
-  | { method: 'getStatus' }
-  | { method: 'listArtifacts'; filter?: OpenArtifactsListFilter }
-  | { method: 'view'; url: string }
-  | {
-      method: 'sendShellCommand'
-      view: string
-      command: OpenArtifactsShellCommand
-    }
-  | {
-      method: 'getContext'
-      url: string
-      caller?: OpenArtifactsSessionCaller
-    }
-  | { method: 'reconnect'; options?: OpenArtifactsReconnectOptions }
-  | {
-      method: 'attachSession'
-      caller: OpenArtifactsSessionCaller
-      meta?: OpenArtifactsSessionMeta
-    }
-  | { method: 'detachSession'; caller: OpenArtifactsSessionCaller }
-  | {
-      method: 'setSessionStatus'
-      caller: OpenArtifactsSessionCaller
-      status: OpenArtifactsSessionStatus
-    }
-  | { method: 'setTheme'; theme: OpenArtifactsTheme }
 
 export interface OpenArtifactsAgentBridge {
   listAgentIntegrations(): Promise<OpenArtifactsAgentIntegrationsSnapshot>
@@ -432,8 +386,6 @@ export interface OpenArtifactsBridge extends OpenArtifactsClientBridge {
   onEvent(listener: (event: OpenArtifactsEvent) => void): () => void
 }
 
-const HEX_ACCENT_RE = /^#[0-9a-fA-F]{6}$/
-
 export type ParsedOpenArtifactsSession =
   | { kind: 'vela'; sessionId: string }
   | { kind: 'herdr'; address: string }
@@ -462,11 +414,6 @@ export function parseOpenArtifactsSession(
     return address.length > 0 ? { kind: 'herdr', address } : null
   }
   return null
-}
-
-/** True when `value` is a canonical `#rrggbb` accent hex color accepted by Shell. */
-export function isValidOpenArtifactsThemeAccent(value: string): boolean {
-  return HEX_ACCENT_RE.test(value)
 }
 
 /**

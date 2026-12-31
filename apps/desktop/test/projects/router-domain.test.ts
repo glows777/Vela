@@ -167,13 +167,14 @@ describe('Projects domain HostServiceRouter coverage', () => {
       ).rejects.toMatchObject({ code: 'unauthorized' })
     }
 
-    expect(bridgeExposedCount).toBe(39)
+    expect(bridgeExposedCount).toBe(38)
     expect(localOnlyCount).toBe(1)
 
-    // Removed legacy #1300 methods (`report`, `pendingMainUpdates`) fail closed for all callers.
+    // Removed legacy #1300 / #1480 methods (`report`, `pendingMainUpdates`, `propose`) fail closed for all callers.
     for (const removed of [
       { method: 'report', summary: 'Removed method' },
       { method: 'pendingMainUpdates', action: 'list', projectSlug: 'alpha' },
+      { method: 'propose', projectSlug: 'alpha', proposals: [{ title: 'X' }] },
     ]) {
       for (const caller of ['local-electron-only', 'bridge'] as const) {
         await expect(

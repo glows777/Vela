@@ -6,19 +6,18 @@
 
 import { z } from 'zod'
 import {
-  isValidOpenArtifactsThemeAccent,
-  OPEN_ARTIFACTS_EXTERNAL_HARNESSES,
-  OPEN_ARTIFACTS_HARNESS_NAME,
-  type OpenArtifactsSessionCaller,
-} from '../open-artifacts.ts'
-import {
   boundedStringSchema,
   isPlainRecord,
   taggedUnionSchema,
   utf8ByteLength,
 } from './common.ts'
 import { defineRpcContract } from './contract.ts'
-import { OPEN_ARTIFACTS_REQUEST } from './methods.ts'
+import {
+  isValidOpenArtifactsThemeAccent,
+  OPEN_ARTIFACTS_EXTERNAL_HARNESSES,
+  OPEN_ARTIFACTS_HARNESS_NAME,
+  OPEN_ARTIFACTS_REQUEST,
+} from './methods.ts'
 
 const MAX_IDENTIFIER_LENGTH = 256
 const MAX_WORKSPACE_LENGTH = 1024
@@ -58,7 +57,7 @@ function callerSchema(requireTarget: boolean) {
     },
     { error: 'caller must be an object' },
   )
-  return base.superRefine((caller: OpenArtifactsSessionCaller, ctx) => {
+  return base.superRefine((caller, ctx) => {
     if (requireTarget && !caller.session && !caller.workspace) {
       ctx.addIssue({
         code: 'custom',
@@ -88,7 +87,7 @@ const OpenArtifactsThemeSchema = z
     },
     { error: 'theme must be an object' },
   )
-  .transform((val) =>
+  .transform((val): { scheme: 'light' | 'dark'; accent?: string } =>
     val.accent !== undefined
       ? { scheme: val.scheme, accent: val.accent }
       : { scheme: val.scheme },

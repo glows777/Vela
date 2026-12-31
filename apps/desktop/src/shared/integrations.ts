@@ -21,14 +21,18 @@ import type { TerminalAction, TerminalStatus } from './terminal.ts'
 
 export { INTEGRATIONS_REQUEST } from './protocol/methods.ts'
 
-export type ManagedSkillId = 'intelligent-ui'
-export type IntelligentUiEngineId = 'vela' | 'codex' | 'claude' | 'agy' | 'pi'
-export type IntelligentUiSkillTarget = 'shared' | IntelligentUiEngineId
-export type IntelligentUiSkillAction =
-  | 'install'
-  | 'update'
-  | 'replace'
-  | 'remove'
+export type ManagedSkillId = NonNullable<
+  Extract<IntegrationsContractRequest, { method: 'manageSkill' }>['skillId']
+>
+export type IntelligentUiSkillTarget = Extract<
+  IntegrationsContractRequest,
+  { method: 'manageSkill' }
+>['target']
+export type IntelligentUiEngineId = Exclude<IntelligentUiSkillTarget, 'shared'>
+export type IntelligentUiSkillAction = Extract<
+  IntegrationsContractRequest,
+  { method: 'manageSkill' }
+>['action']
 
 export type InspectedSkillDirState =
   | 'absent'
