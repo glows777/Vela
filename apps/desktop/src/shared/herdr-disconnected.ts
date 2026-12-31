@@ -1,31 +1,20 @@
 /**
  * Pure leaf types for Herdr abnormal bare-shell agent exit detection
  * (`DisconnectedInfo`) and one-click session reconnect.
- *
- * Kept strictly import-free so `shared/herdr.ts`, `shared/herdr-snapshot-delta.ts`,
- * projectors, main services, and renderer share an acyclic type graph.
  */
 
-export type HerdrDisconnectedInfo = {
-  /** Normalized coding agent engine id (`codex`, `claude`, `pi`, `agy`, `vela`, `omp`, etc.). */
-  agent: string
-  /** Validated resumable session id when known from exit banner or terminal identity. */
-  sessionId?: string
-  /** Safe canonical display resume command (never shell-evaluated raw). */
-  command?: string
-  /** Concise human-readable disconnect/exit reason. */
-  reason: string
-  /** Epoch timestamp (ms) when the bare-shell disconnect was detected. */
-  detectedAtMs?: number
-}
+import type { InferModelMap } from './protocol/contract.ts'
+import type { HERDR_OPS_REWIND_MODELS } from './protocol/herdr-ops-rewind-contract.ts'
 
-type HerdrReconnectDisconnectedMode = 'in-place' | 'relaunch' | 'reused'
+type M = InferModelMap<typeof HERDR_OPS_REWIND_MODELS>
+
+export type HerdrDisconnectedInfo = M['HerdrDisconnectedInfo']
 
 type HerdrReconnectDisconnectedResultOf<TTerminal = unknown> =
   | {
       reconnected: true
       terminal: TTerminal
-      mode: HerdrReconnectDisconnectedMode
+      mode: M['HerdrReconnectDisconnectedMode']
     }
   | {
       reconnected: false

@@ -25,7 +25,6 @@ public typealias HerdrSideChatCancelInput = GeneratedProtocol.HerdrSideChatCance
 public typealias HerdrSideChatCloseInput = GeneratedProtocol.HerdrSideChatCloseInput
 public typealias HerdrMachineAddInput = GeneratedProtocol.HerdrMachineAddInput
 public typealias HerdrMachineRenameInput = GeneratedProtocol.HerdrMachineRenameInput
-public typealias HerdrSpaceRenameInput = GeneratedProtocol.HerdrSpaceRenameInput
 public typealias HerdrSettingsPatch = GeneratedProtocol.HerdrSettingsPatch
 public typealias HerdrGetWorktreePrStatusInput = GeneratedProtocol.HerdrGetWorktreePrStatusInput
 public typealias HerdrWorktreePrStatus = GeneratedProtocol.HerdrWorktreePrStatus

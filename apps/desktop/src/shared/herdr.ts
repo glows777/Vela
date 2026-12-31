@@ -68,7 +68,9 @@ import type {
   HerdrTranscriptCandidate,
   HerdrTranscriptState,
 } from './herdr-types.ts'
+import type { InferModelMap } from './protocol/contract.ts'
 import type { HerdrContractRequest } from './protocol/herdr-contract.ts'
+import type { HERDR_CORE_MODELS } from './protocol/herdr-core-contract.ts'
 
 export type * from './herdr-extras.ts'
 export {
@@ -119,33 +121,20 @@ export const HERDR_GUI_LAUNCH_LABEL = 'vela.gui'
 export const HERDR_TITLE_LABEL = 'vela.title'
 export const HERDR_SLEEPING_LABEL = 'vela.sleeping'
 
-export type HerdrRewindResult = HerdrRewind.HerdrRewindResultOf<HerdrTerminal>
-export type HerdrRewindForResendResult =
-  HerdrRewind.HerdrRewindForResendResultOf<HerdrTerminal>
-export type HerdrBranchResult = HerdrRewind.HerdrBranchResultOf<HerdrTerminal>
-
 /** Single source of truth: derived via `z.infer` from `shared/protocol/herdr-contract.ts`. */
 export type HerdrRequest = HerdrContractRequest
 
 export type HerdrWakeTerminalResult = HerdrWakeTerminalResultBase<HerdrTerminal>
 
-type HerdrRestartTerminalErrorCode =
-  | 'unsupported'
-  | 'not_found'
-  | 'no_session'
-  | 'failed'
+type HerdrRestartTerminalWire = InferModelMap<
+  typeof HERDR_CORE_MODELS
+>['HerdrRestartTerminalResult']
 
 export type HerdrRestartTerminalResult<TTerminal = HerdrTerminal> =
-  | {
-      ok: true
+  | (Omit<Extract<HerdrRestartTerminalWire, { ok: true }>, 'terminal'> & {
       terminal: TTerminal
-      sessionId?: string
-    }
-  | {
-      ok: false
-      code: HerdrRestartTerminalErrorCode
-      message: string
-    }
+    })
+  | Extract<HerdrRestartTerminalWire, { ok: false }>
 
 /** Renderer-facing Herdr contract (`window.vela.herdr`), omitting raw `fileRead`, `machineExec`, and `doc.set`. */
 export interface HerdrBridge<TMessage = unknown>
@@ -155,7 +144,7 @@ export interface HerdrBridge<TMessage = unknown>
       HerdrTerminal
     >,
     HerdrOpsBridge<HerdrTerminal>,
-    HerdrRewind.HerdrRewindBridge<HerdrTerminal> {
+    HerdrRewind.HerdrRewindBridge {
   getSnapshot(): Promise<HerdrSnapshot>
   onSnapshot(listener: (snapshot: HerdrSnapshot) => void): () => void
   reconnect(): Promise<void>

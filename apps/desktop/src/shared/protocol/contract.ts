@@ -70,6 +70,10 @@ export type InferContractParamsUnion<TMethods extends RpcMethodMap> = {
   [K in keyof TMethods]: z.infer<TMethods[K]['params']>
 }[keyof TMethods]
 
+export type InferModelMap<TModels extends RpcModelMap> = {
+  [K in keyof TModels]: z.infer<TModels[K]>
+}
+
 type RpcContractDef<
   TScope extends string,
   TChannel extends string,

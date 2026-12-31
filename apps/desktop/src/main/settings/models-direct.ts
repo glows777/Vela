@@ -9,8 +9,7 @@
  * refresh/rotation (including OpenAI Sign in with ChatGPT).
  */
 
-import { accessSync, constants as fsConstants } from 'node:fs'
-import { delimiter, join } from 'node:path'
+import { join } from 'node:path'
 import {
   type Credential,
   type CredentialStore,
@@ -28,17 +27,9 @@ import {
   THINKING_LEVELS,
   type ThinkingLevel,
 } from '../../shared/bridge-settings.ts'
-import {
-  type EngineAvailability,
-  type EngineId,
-  engineLabel,
-  isEngine,
-} from '../../shared/engine.ts'
+import { type EngineId, isEngine } from '../../shared/engine.ts'
 import type { HerdrModelChoice } from '../../shared/herdr-model.ts'
-import type {
-  DirectModelProviderInput,
-  DirectModelsConfigState,
-} from '../../shared/models-config.ts'
+import type { DirectModelsConfigState } from '../../shared/models-config.ts'
 import {
   loadPreferences,
   normalizeUtilityModelPreference,
@@ -443,79 +434,6 @@ export async function saveDirectModelSetup(
   return readDirectModelsConfig(options)
 }
 
-/** Adds or updates a custom provider definition directly in `<agentDir>/config.json` (and optional key in `auth.json`). */
-export function upsertDirectProvider(
-  options: DirectModelsConfigOptions,
-  rawInput: DirectModelProviderInput | unknown,
-): DirectModelsConfigState {
-  if (!isPlainObject(rawInput)) {
-    throw new Error('Invalid provider configuration payload')
-  }
-  const name = normalizeProviderName(rawInput.name)
-  if (
-    typeof rawInput.api !== 'string' ||
-    !DIRECT_PROVIDER_APIS.includes(rawInput.api as ProviderApi)
-  ) {
-    throw new Error(`Choose one of ${DIRECT_PROVIDER_APIS.join(', ')}`)
-  }
-  const api = rawInput.api as ProviderApi
-  if (typeof rawInput.baseUrl !== 'string') {
-    throw new Error('Enter the base URL, such as https://example.com/v1')
-  }
-  const baseUrl = normalizeHttpBaseUrl(rawInput.baseUrl)
-  if (!Array.isArray(rawInput.models)) {
-    throw new Error('Provide a list of models')
-  }
-  if (rawInput.apiKey !== undefined && typeof rawInput.apiKey !== 'string') {
-    throw new Error('The API key must be text')
-  }
-  const models = rawInput.models
-    .map((m) => {
-      if (!isPlainObject(m)) return { id: '' }
-      return {
-        id: typeof m.id === 'string' ? m.id.trim() : '',
-        ...(typeof m.contextWindow === 'number' &&
-        Number.isFinite(m.contextWindow) &&
-        m.contextWindow > 0
-          ? { contextWindow: Math.trunc(m.contextWindow) }
-          : {}),
-        ...(typeof m.reasoning === 'boolean' ? { reasoning: m.reasoning } : {}),
-      }
-    })
-    .filter((m) => m.id.length > 0)
-  if (models.length === 0) {
-    throw new Error('Provide at least one model id')
-  }
-
-  if (typeof rawInput.apiKey === 'string' && rawInput.apiKey.trim()) {
-    const trimmedKey = rawInput.apiKey.trim()
-    updateAuthJson(options.agentDir, (current) => ({
-      ...current,
-      [name]: { type: 'api_key', key: trimmedKey },
-    }))
-  }
-
-  updateConfigJson(options.agentDir, (current) => {
-    const existingMap = isPlainObject(current.providers)
-      ? (current.providers as Record<string, Record<string, unknown>>)
-      : {}
-    return {
-      ...current,
-      providers: {
-        ...existingMap,
-        [name]: {
-          ...existingMap[name],
-          api,
-          baseUrl,
-          models,
-        },
-      },
-    }
-  })
-
-  return readDirectModelsConfig(options)
-}
-
 /** Removes a custom provider override from `<agentDir>/config.json` (and optionally its credential from `auth.json`). */
 export function removeDirectProvider(
   options: DirectModelsConfigOptions,
@@ -558,69 +476,6 @@ export function removeDirectProvider(
     })
   }
 
-  return readDirectModelsConfig(options)
-}
-
-function isExecutableOnPath(
-  binary: string,
-  env: Record<string, string | undefined>,
-): boolean {
-  const rawPath = env.PATH ?? env.Path ?? ''
-  if (!rawPath) return false
-  for (const dir of rawPath.split(delimiter)) {
-    const trimmed = dir.trim()
-    if (!trimmed) continue
-    try {
-      accessSync(join(trimmed, binary), fsConstants.X_OK)
-      return true
-    } catch {
-      // Try next PATH entry.
-    }
-  }
-  return false
-}
-
-/** Lists built-in + external engine CLI availability directly without `vela daemon`. */
-export function listDirectDrivers(
-  options?: Pick<DirectModelsConfigOptions, 'env'>,
-): EngineAvailability[] {
-  const env = options?.env ?? process.env
-  const check = (id: EngineId, bin: string): EngineAvailability =>
-    isExecutableOnPath(bin, env)
-      ? { id, available: true }
-      : {
-          id,
-          available: false,
-          reason: `Install ${bin} and ensure it is in PATH.`,
-        }
-  return [
-    { id: 'vela', available: true },
-    check('claude-code', 'claude'),
-    check('codex', 'codex'),
-    check('pi', 'pi'),
-  ]
-}
-
-/** Updates desktop `defaultDriver` preference directly without `vela daemon`. */
-export function setDirectDefaultDriver(
-  options: DirectModelsConfigOptions,
-  driver: unknown,
-): DirectModelsConfigState {
-  if (!isEngine(driver)) {
-    throw new Error('Choose a supported engine')
-  }
-  if (driver !== 'vela') {
-    const drivers = listDirectDrivers(options)
-    if (!drivers.some((entry) => entry.id === driver && entry.available)) {
-      throw new Error(
-        `${engineLabel(driver)} is unavailable on this computer. Check its installation or choose another engine.`,
-      )
-    }
-  }
-  savePreferences(
-    { defaultDriver: driver },
-    options.userDataDir ?? options.agentDir,
-  )
   return readDirectModelsConfig(options)
 }
 

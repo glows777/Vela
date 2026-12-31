@@ -264,10 +264,7 @@ public enum GeneratedProtocol {
     public enum ModelsRpcMethod: String, Codable, Sendable, Equatable, CaseIterable {
         case getState
         case saveModel
-        case upsertProvider
         case removeProvider
-        case listDrivers
-        case setDefaultDriver
         case setUtilityModel
         case listVelaModels
     }

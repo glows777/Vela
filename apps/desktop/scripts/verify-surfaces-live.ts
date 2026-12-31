@@ -6,6 +6,8 @@ import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
 import type { Page } from 'playwright'
 import { ProjectChannelStore } from '../src/main/projects/channel-store.ts'
+import { ProjectStore } from '../src/main/projects/store.ts'
+import type { ProjectThreadProposal } from '../src/shared/projects.ts'
 import { PRESET_TOKEN_OVERRIDES } from '../src/shared/theme-palette-tokens.ts'
 import {
   assertZeroVelaDaemon,
@@ -491,12 +493,57 @@ async function sidebarStatusMarkParity(
   }
 }
 
+async function seedLiveProposal(
+  agentDir: string,
+  slug: string,
+  input: {
+    id: string
+    summary: string
+    proposals: Array<{
+      id: string
+      title: string
+      description?: string
+      prompt?: string
+      repoId?: string
+      engine?: { engine: 'claude' | 'codex' | 'agy' | 'pi' | 'vela' }
+    }>
+  },
+): Promise<ProjectThreadProposal> {
+  const now = Date.now()
+  const proposal: ProjectThreadProposal = {
+    id: input.id,
+    projectSlug: slug,
+    summary: input.summary,
+    status: 'pending',
+    items: input.proposals.map((item) => ({
+      ...item,
+      status: 'pending' as const,
+    })),
+    createdAt: now,
+    updatedAt: now,
+  }
+  const store = new ProjectStore({ agentDir })
+  await store.mutateProposals(slug, (existing) => ({
+    next: [...existing, proposal],
+    result: undefined,
+  }))
+  const channelStore = new ProjectChannelStore({ agentDir })
+  await channelStore.appendMessage(slug, {
+    target: 'channel',
+    author: { kind: 'coordinator' },
+    content: '',
+    proposalId: proposal.id,
+  })
+  return proposal
+}
+
 async function proposalChipsAndSummary(
   page: Page,
   core: NonNullable<ReturnType<typeof startCore>>,
   scratch: string,
   evidence: string,
   env: Record<string, string>,
+  otherProjectSlug: string,
   report: LiveRun['report'],
   snapshot: LiveRun['snapshot'],
   defer: LiveRun['defer'],
@@ -542,27 +589,25 @@ async function proposalChipsAndSummary(
     )
     createdSlug = proj.slug
 
+    // 1. Short 1-line summary must NOT render a toggle button
+    const shortProp = await seedLiveProposal(env.VELA_DIR!, proj.slug, {
+      id: 'prop_verify_short',
+      summary: '单行摘要检查',
+      proposals: [
+        {
+          id: 'pitem_verify_short_1',
+          title: 'Short Summary Check',
+          description: 'Verify a single-line summary shows no toggle.',
+          prompt: 'Short check',
+          repoId: 'r1',
+          engine: { engine: 'codex' },
+        },
+      ],
+    })
+
     await page.locator(`[data-sidebar-project="${proj.slug}"]`).click()
     await page.locator(`[data-project-workspace="${proj.slug}"]`).waitFor()
 
-    // 1. Short 1-line summary must NOT render a toggle button
-    const shortProp = await page.evaluate(
-      async (slug) =>
-        window.vela.projects.propose({
-          projectSlug: slug,
-          summary: '单行摘要检查',
-          proposals: [
-            {
-              title: 'Short Summary Check',
-              description: 'Verify a single-line summary shows no toggle.',
-              prompt: 'Short check',
-              repoId: 'r1',
-              engine: { engine: 'codex' },
-            },
-          ],
-        }),
-      proj.slug,
-    )
     const shortCard = page.locator(
       `[data-propose-threads-card="${shortProp.id}"]`,
     )
@@ -593,30 +638,34 @@ async function proposalChipsAndSummary(
     await shortCard.waitFor({ state: 'hidden' })
 
     // 2. Visually clamped 89-char zh-Hans summary (< 96 chars) MUST expose 展开 / 收起
-    const longProp = await page.evaluate(
-      async ({ slug, summary }) =>
-        window.vela.projects.propose({
-          projectSlug: slug,
-          summary,
-          proposals: [
-            {
-              title: 'Open Me',
-              description: 'Verify immediate chip click after Start all.',
-              prompt: 'Open Me verification task',
-              repoId: 'r1',
-              engine: { engine: 'codex' },
-            },
-            {
-              title: 'Immediate Alpha',
-              description: 'Verify Overview lists newly started threads.',
-              prompt: 'Immediate Alpha verification task',
-              repoId: 'r1',
-              engine: { engine: 'codex' },
-            },
-          ],
-        }),
-      { slug: proj.slug, summary: ISSUE_1411_ZH_SUMMARY },
-    )
+    const longProp = await seedLiveProposal(env.VELA_DIR!, proj.slug, {
+      id: 'prop_verify_long',
+      summary: ISSUE_1411_ZH_SUMMARY,
+      proposals: [
+        {
+          id: 'pitem_verify_long_1',
+          title: 'Open Me',
+          description: 'Verify immediate chip click after Start all.',
+          prompt: 'Open Me verification task',
+          repoId: 'r1',
+          engine: { engine: 'codex' },
+        },
+        {
+          id: 'pitem_verify_long_2',
+          title: 'Immediate Alpha',
+          description: 'Verify Overview lists newly started threads.',
+          prompt: 'Immediate Alpha verification task',
+          repoId: 'r1',
+          engine: { engine: 'codex' },
+        },
+      ],
+    })
+    await page.locator(`[data-sidebar-project="${otherProjectSlug}"]`).click()
+    await page
+      .locator(`[data-project-workspace="${otherProjectSlug}"]`)
+      .waitFor()
+    await page.locator(`[data-sidebar-project="${proj.slug}"]`).click()
+    await page.locator(`[data-project-workspace="${proj.slug}"]`).waitFor()
     const longCard = page.locator(
       `[data-propose-threads-card="${longProp.id}"]`,
     )
@@ -1308,6 +1357,7 @@ async function surfaces(run: LiveRun) {
       scratch,
       run.evidence,
       env,
+      created.slug,
       report,
       snapshot,
       defer,

@@ -15,9 +15,13 @@ import {
   mapInvalidRequestToTypeError,
 } from './router.ts'
 
-type OpenArtifactsDomainDeps = {
-  readonly client: OpenArtifactsClientBridge
-}
+type OpenArtifactsDomainDeps =
+  | { readonly client: OpenArtifactsClientBridge }
+  | {
+      readonly getClient: () =>
+        | OpenArtifactsClientBridge
+        | Promise<OpenArtifactsClientBridge>
+    }
 
 export function registerOpenArtifactsDomain(
   router: HostServiceRouter,
@@ -28,7 +32,10 @@ export function registerOpenArtifactsDomain(
     {
       contract: openArtifactsRpcContract,
       mapValidationError: mapInvalidRequestToTypeError,
-      handler: (req) => dispatchOpenArtifactsRequest(deps.client, req, true),
+      handler: async (req) => {
+        const client = 'client' in deps ? deps.client : await deps.getClient()
+        return await dispatchOpenArtifactsRequest(client, req, true)
+      },
     },
     options,
   )

@@ -12,6 +12,7 @@ import {
   type ClientMethodBindingSpec,
   RPC_FIELD_OVERRIDES,
   type RpcFieldEncodingRule,
+  SWIFT_EXCLUDED_METHODS,
 } from './host-protocol-swift-config.ts'
 
 export type JsonSchema = {
@@ -145,8 +146,10 @@ export function extractScopeRpcCases(
   sharedModels: Record<string, z.ZodType>,
   helpers: RpcTypeResolverHelpers,
 ): ParsedRpcCase[] {
-  const exposedEntries = Object.entries(methods).filter(([, spec]) =>
-    isBridgeExposed(spec.exposure),
+  const excludedMethods = SWIFT_EXCLUDED_METHODS[scopeKey]
+  const exposedEntries = Object.entries(methods).filter(
+    ([name, spec]) =>
+      isBridgeExposed(spec.exposure) && !excludedMethods?.has(name),
   )
   const reqShape: Record<string, z.ZodType> = {}
   for (const [name, spec] of exposedEntries) {

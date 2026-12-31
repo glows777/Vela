@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import {
-  chmodSync,
   existsSync,
   mkdtempSync,
   readFileSync,
@@ -14,13 +13,10 @@ import { join, resolve } from 'node:path'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
-  listDirectDrivers,
   listLocalVelaModelsDirect,
   readDirectModelsConfig,
   removeDirectProvider,
   saveDirectModelSetup,
-  setDirectDefaultDriver,
-  upsertDirectProvider,
 } from '../src/main/settings/models-direct.ts'
 import { I18nProvider } from '../src/renderer/i18n.tsx'
 import { ModelsActiveSection } from '../src/renderer/settings/models.tsx'
@@ -194,22 +190,7 @@ describe('Slice E1: Direct ~/.vela Settings > Models read/write (0 vela daemon)'
     expect(velaModels.some((m) => m.id === 'openai/gpt-4.1')).toBe(true)
     expect(velaModels.some((m) => m.id.startsWith('anthropic/'))).toBe(false)
 
-    // 4. Upsert & remove custom provider cleanly updates config.json & auth.json
-    const upserted = upsertDirectProvider(
-      { agentDir, userDataDir, env: {} },
-      {
-        name: 'local-lab',
-        api: 'openai-completions',
-        baseUrl: `${server.url.origin}/v1`,
-        models: [{ id: 'lab-mini' }, { id: 'lab-pro', reasoning: false }],
-      },
-    )
-    const customEntry = upserted.providers.find((p) => p.name === 'local-lab')
-    expect(customEntry?.models.map((m) => m.id)).toEqual([
-      'lab-mini',
-      'lab-pro',
-    ])
-
+    // 4. Remove custom provider cleanly updates config.json & auth.json
     const afterRemove = removeDirectProvider(
       { agentDir, userDataDir, env: {} },
       'local-lab',
@@ -226,36 +207,7 @@ describe('Slice E1: Direct ~/.vela Settings > Models read/write (0 vela daemon)'
     expect(authAfterRemove.openai).toBeDefined()
   })
 
-  test('detects local engine availability from PATH, sets defaultDriver in isolated userDataDir, and rejects legacy v0.8 profiles', () => {
-    const agentDir = makeTempDir('vela-models-dev-')
-    const userDataDir = makeTempDir('vela-models-dev-ud-')
-    const fakeBin = makeTempDir('vela-fake-bin-')
-
-    for (const bin of ['claude', 'pi']) {
-      const binPath = join(fakeBin, bin)
-      writeFileSync(binPath, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
-      chmodSync(binPath, 0o755)
-    }
-
-    const env = { PATH: fakeBin }
-    const drivers = listDirectDrivers({ env })
-    expect(drivers.find((d) => d.id === 'vela')?.available).toBe(true)
-    expect(drivers.find((d) => d.id === 'claude-code')?.available).toBe(true)
-    expect(drivers.find((d) => d.id === 'pi')?.available).toBe(true)
-    expect(drivers.find((d) => d.id === 'codex')?.available).toBe(false)
-
-    const updated = setDirectDefaultDriver(
-      { agentDir, userDataDir, env },
-      'claude-code',
-    )
-    expect(updated.defaultDriver).toBe('claude-code')
-    expect(existsSync(join(userDataDir, 'desktop-preferences.json'))).toBe(true)
-    expect(existsSync(join(agentDir, 'desktop-preferences.json'))).toBe(false)
-
-    expect(() =>
-      setDirectDefaultDriver({ agentDir, userDataDir, env }, 'codex'),
-    ).toThrow(/unavailable/)
-
+  test('rejects legacy v0.8 profiles', () => {
     const legacyDir = makeTempDir('vela-legacy-v08-')
     writeFileSync(join(legacyDir, 'settings.json'), '{}')
     expect(() =>
@@ -263,55 +215,10 @@ describe('Slice E1: Direct ~/.vela Settings > Models read/write (0 vela daemon)'
     ).toThrow(/legacy config/)
   })
 
-  test('rejects malformed IPC boundary payloads in upsertDirectProvider, saveDirectModelSetup, and removeDirectProvider without writing', async () => {
+  test('rejects malformed IPC boundary payloads in saveDirectModelSetup and removeDirectProvider without writing', async () => {
     const agentDir = makeTempDir('vela-models-malformed-')
     const opts = { agentDir, env: {} }
 
-    expect(() => upsertDirectProvider(opts, null)).toThrow(/Invalid provider/)
-    expect(() => upsertDirectProvider(opts, 'not-an-object')).toThrow(
-      /Invalid provider/,
-    )
-    expect(() =>
-      upsertDirectProvider(opts, {
-        name: '__proto__',
-        api: 'openai-completions',
-        baseUrl: 'https://example.com/v1',
-        models: [{ id: 'm1' }],
-      }),
-    ).toThrow(/Invalid provider name/)
-    expect(() =>
-      upsertDirectProvider(opts, {
-        name: 'bad/slash',
-        api: 'openai-completions',
-        baseUrl: 'https://example.com/v1',
-        models: [{ id: 'm1' }],
-      }),
-    ).toThrow(/Invalid provider name/)
-    expect(() =>
-      upsertDirectProvider(opts, {
-        name: 'demo',
-        api: 'openai-completions',
-        baseUrl: 123,
-        models: [{ id: 'm1' }],
-      }),
-    ).toThrow(/base URL/)
-    expect(() =>
-      upsertDirectProvider(opts, {
-        name: 'demo',
-        api: 'openai-completions',
-        baseUrl: 'https://example.com/v1',
-        models: 'not-an-array',
-      }),
-    ).toThrow(/list of models/)
-    expect(() =>
-      upsertDirectProvider(opts, {
-        name: 'demo',
-        api: 'openai-completions',
-        baseUrl: 'https://example.com/v1',
-        models: [{ id: 'm1' }],
-        apiKey: 42,
-      }),
-    ).toThrow(/API key must be text/)
     await expect(
       saveDirectModelSetup(opts, {
         provider: 'demo',
@@ -537,7 +444,7 @@ describe('Slice E1: Direct ~/.vela Settings > Models read/write (0 vela daemon)'
     expect(okHtml).toContain('openai/stale-model-should-hide')
   })
 
-  test('preload modelsConfig proxy forwards all 7 methods over MODELS_CONFIG_REQUEST', async () => {
+  test('preload modelsConfig proxy forwards all 5 methods over MODELS_CONFIG_REQUEST', async () => {
     const preloadPath = resolve(DESKTOP_ROOT, 'src/preload/models-config.ts')
     const script = `
       import { mock } from 'bun:test';
@@ -555,8 +462,7 @@ describe('Slice E1: Direct ~/.vela Settings > Models read/write (0 vela daemon)'
       await bridge.getState();
       await bridge.saveModel({ provider: 'openai', model: 'gpt-5.5' }, { verify: false });
       await bridge.removeProvider('custom-one', { removeCredential: true });
-      await bridge.listDrivers();
-      await bridge.setDefaultDriver('vela');
+      await bridge.setUtilityModel('openai/gpt-5-mini');
       await bridge.listVelaModels();
       console.log(JSON.stringify(invoked));
     `
@@ -593,10 +499,12 @@ describe('Slice E1: Direct ~/.vela Settings > Models read/write (0 vela daemon)'
           removeCredential: true,
         },
       },
-      { channel: MODELS_CONFIG_REQUEST, payload: { method: 'listDrivers' } },
       {
         channel: MODELS_CONFIG_REQUEST,
-        payload: { method: 'setDefaultDriver', driver: 'vela' },
+        payload: {
+          method: 'setUtilityModel',
+          utilityModel: 'openai/gpt-5-mini',
+        },
       },
       { channel: MODELS_CONFIG_REQUEST, payload: { method: 'listVelaModels' } },
     ])

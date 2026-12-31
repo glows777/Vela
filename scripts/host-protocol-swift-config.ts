@@ -205,13 +205,6 @@ export const STRUCT_FIELD_TYPE_OVERRIDES: Record<
   ProjectUpdatePatch: {
     repos: { swiftType: '[ProjectRepo]?', isOptional: true, isRequired: false },
   },
-  ProjectProposeThreadItemInput: {
-    engine: {
-      swiftType: 'ProjectEngineTarget?',
-      isOptional: true,
-      isRequired: false,
-    },
-  },
   ProjectRoutineUpsertInput: {
     enabled: { swiftType: 'Bool', isOptional: false, isRequired: true },
     trigger: {
@@ -343,12 +336,50 @@ export const RPC_FIELD_OVERRIDES: Record<string, RpcFieldEncodingRule> = {
 }
 
 /**
- * Bridge-restricted sub-actions (`method.action`) blocked by `assertBridgeAllowedProjectsRequest`
- * in `apps/desktop/src/main/projects/router-domain.ts` and omitted from mobile `ProjectsScopeRequest`.
+ * Bridge-exposed methods consumed only by Desktop-to-Desktop Remote Hosts (zero
+ * iOS `VelaMobile` callers), omitted from generated Swift `*ScopeRequest` enums
+ * and unreachable DTO structs while remaining `exposure: 'bridge'` on the wire.
+ */
+export const SWIFT_EXCLUDED_METHODS: Record<string, ReadonlySet<string>> = {
+  herdr: new Set([
+    'readAssistantImage',
+    'setDraftTerminals',
+    'rewindForResend',
+    'getPermissionState',
+    'setPermissionMode',
+  ]),
+}
+
+/**
+ * Bridge-restricted or host/agent-only sub-actions (`method.action`) omitted
+ * from generated mobile `*ScopeRequest` enums.
  */
 export const BRIDGE_EXCLUDED_SUBACTIONS: Record<string, ReadonlySet<string>> = {
-  projects: new Set(['library.linkFolder', 'library.unlinkFolder']),
+  projects: new Set([
+    'library.linkFolder',
+    'library.unlinkFolder',
+    'memory.search',
+    'memory.save',
+    'memory.lint',
+    'memory.dream',
+    'message.reply',
+  ]),
 }
+
+/**
+ * Unreferenced Projects/Canonical wire models whose owning RPC sub-actions or
+ * local-only features are not emitted to iOS Swift.
+ */
+export const SWIFT_EXCLUDED_MODELS: ReadonlySet<string> = new Set([
+  'ProjectMemorySearchHit',
+  'ProjectMemoryLintIssueKind',
+  'ProjectMemoryLintIssue',
+  'ProjectMemoryLintReport',
+  'ProjectMemoryDreamMergeReason',
+  'ProjectMemoryDreamMergeGroup',
+  'ProjectMemoryDreamReport',
+  'ProjectP2PReplyResult',
+])
 
 /**
  * Bridge-restricted fields (`<caseName>.<fieldName>`) blocked for mobile callers.

@@ -7,29 +7,15 @@
  */
 
 import type { MessageToolCall } from './bridge-messages.ts'
+import type { InferModelMap } from './protocol/contract.ts'
+import type { HERDR_TRANSCRIPT_MODELS } from './protocol/herdr-transcript-contract.ts'
 
-export type HerdrLocalizedSummary = {
-  en: string
-  zh: string
-}
+type M = InferModelMap<typeof HERDR_TRANSCRIPT_MODELS>
 
-export type HerdrStepSummaryUpdate = {
-  terminal: string
-  segmentKey: string
-  summary: HerdrLocalizedSummary
-}
-
-export type HerdrStepSummariesResult = {
-  summaries: Record<string, HerdrLocalizedSummary>
-  pending: string[]
-}
-
-export type HerdrReplySuggestionsState = {
-  terminal: string
-  turnHash: string
-  chips: string[]
-  pending: boolean
-}
+export type HerdrLocalizedSummary = M['HerdrLocalizedSummary']
+export type HerdrStepSummaryUpdate = M['HerdrStepSummaryUpdate']
+export type HerdrStepSummariesResult = M['HerdrStepSummariesResult']
+export type HerdrReplySuggestionsState = M['HerdrReplySuggestionsState']
 
 const TOOL_PREFIX_RE = /^(?:default_api:|functions\.|mcp_tools_)/
 const MCP_NAME_RE = /^mcp__([^_]+(?:_[^_]+)*)__(.+)$/

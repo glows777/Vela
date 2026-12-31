@@ -56,7 +56,6 @@ import {
   type DirectModelsConfigOptions,
   readDirectModelsConfig,
   saveDirectModelSetup,
-  setDirectDefaultDriver,
 } from './models-direct.ts'
 
 export type ModelsConfigIpcController = {
@@ -208,9 +207,6 @@ export function setupDesktopShellIpc(options: {
         await saveDirectModelSetup(directOpts(), request.input)
         return toSettingsState(directOpts(), options.userDataDir)
       case 'savePreferences': {
-        if (request.input.defaultDriver !== undefined) {
-          setDirectDefaultDriver(directOpts(), request.input.defaultDriver)
-        }
         const saved = savePreferences(request.input, options.userDataDir)
         applySavedPrefs(saved)
         return toSettingsState(directOpts(), options.userDataDir)

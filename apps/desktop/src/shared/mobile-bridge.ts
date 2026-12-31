@@ -3,6 +3,8 @@
  * (`window.vela.mobileBridge` and `Settings › Mobile`).
  */
 
+import type { BridgeNotificationSettings } from './protocol/bridge-contract.ts'
+
 export const MOBILE_BRIDGE_REQUEST = 'vela:mobile-bridge:request'
 export const MOBILE_BRIDGE_STATE = 'vela:mobile-bridge:state'
 
@@ -34,17 +36,7 @@ export type MobileBridgeNotificationState = {
   notifyOnTurnComplete: boolean
 }
 
-export type MobileBridgeNotificationPatch = {
-  barkEnabled?: boolean
-  barkUrl?: string | null
-  barkGroup?: string | null
-  larkEnabled?: boolean
-  larkWebhookUrl?: string | null
-  /** Omit to keep the saved secret; pass string to replace; pass null to explicitly clear. */
-  larkWebhookSecret?: string | null
-  notifyOnBlocked?: boolean
-  notifyOnTurnComplete?: boolean
-}
+export type MobileBridgeNotificationPatch = Partial<BridgeNotificationSettings>
 
 export type MobileBridgeState = {
   enabled: boolean

@@ -4,7 +4,6 @@
  */
 
 import { z } from 'zod'
-import type { LibraryNode } from '../projects.ts'
 import { HerdrWorktreeInspectionSchema } from './herdr-worktree-schemas.ts'
 import { ProjectThreadRefSchema } from './projects-wire-schemas.ts'
 
@@ -151,25 +150,35 @@ export const ProjectLibrarySortDirectionSchema = z
   .enum(['asc', 'desc'])
   .meta({ id: 'ProjectLibrarySortDirection' })
 
-const ProjectLibraryNodeSchema: z.ZodType<LibraryNode> = z
+const ProjectLibraryNodeFields = {
+  path: z.string(),
+  name: z.string(),
+  kind: ProjectLibraryNodeKindSchema,
+  sizeBytes: z.number().int(),
+  updatedAt: z.number().int(),
+  mimeType: z.string().optional(),
+  fileCategory: ProjectLibraryFileCategorySchema.optional(),
+  linkedHostPath: z.string().optional(),
+  linkedFolderId: z.string().optional(),
+  readOnly: z.boolean().optional(),
+  broken: z.boolean().optional(),
+  brokenReason: z.string().optional(),
+  sourceThreadId: z.string().optional(),
+  sourceThreadTitle: z.string().optional(),
+  description: z.string().optional(),
+  createdAt: z.number().int().optional(),
+}
+
+const ProjectLibraryNodeLeafSchema = z.object(ProjectLibraryNodeFields)
+
+type ProjectLibraryNode = z.infer<typeof ProjectLibraryNodeLeafSchema> & {
+  children?: ProjectLibraryNode[]
+}
+
+const ProjectLibraryNodeSchema: z.ZodType<ProjectLibraryNode> = z
   .lazy(() =>
     z.object({
-      path: z.string(),
-      name: z.string(),
-      kind: ProjectLibraryNodeKindSchema,
-      sizeBytes: z.number().int(),
-      updatedAt: z.number().int(),
-      mimeType: z.string().optional(),
-      fileCategory: ProjectLibraryFileCategorySchema.optional(),
-      linkedHostPath: z.string().optional(),
-      linkedFolderId: z.string().optional(),
-      readOnly: z.boolean().optional(),
-      broken: z.boolean().optional(),
-      brokenReason: z.string().optional(),
-      sourceThreadId: z.string().optional(),
-      sourceThreadTitle: z.string().optional(),
-      description: z.string().optional(),
-      createdAt: z.number().int().optional(),
+      ...ProjectLibraryNodeFields,
       children: z.array(ProjectLibraryNodeSchema).optional(),
     }),
   )
