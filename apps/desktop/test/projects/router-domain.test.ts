@@ -259,5 +259,52 @@ describe('Projects domain HostServiceRouter coverage, ceilings, and Electron-fre
         sharedRouter.canInvoke('projects', v3Method, 'local-electron-only'),
       ).toBe(true)
     }
+
+    // projects.info returns pending proposals + resolved proposals with failed items, excluding settled proposals.
+    const repoPath = makeTempDir('vp-info-repo-')
+    await projectRuntime.createProject({
+      name: 'Info Actionable',
+      slug: 'info-actionable',
+      goal: 'Verify actionable proposal hydration',
+      repos: [{ id: 'repo-1', path: repoPath, defaultBranch: 'main' }],
+    })
+    const pendingProp = await projectRuntime.proposeThreads('info-actionable', [
+      { title: 'Pending', prompt: 'Do pending' },
+    ])
+    const failedProp = await projectRuntime.proposeThreads('info-actionable', [
+      { title: 'Failed', prompt: 'Do failed' },
+    ])
+    await projectRuntime.store.mutateProposals('info-actionable', (list) => ({
+      next: list.map((p) =>
+        p.id === failedProp.id
+          ? {
+              ...p,
+              status: 'resolved' as const,
+              items: p.items.map((item) => ({
+                ...item,
+                status: 'failed' as const,
+                error: 'spawn boom',
+              })),
+            }
+          : p,
+      ),
+      result: undefined,
+    }))
+    const settledProp = await projectRuntime.proposeThreads('info-actionable', [
+      { title: 'Settled', prompt: 'Do settled' },
+    ])
+    await projectRuntime.dismissProposedThread(
+      'info-actionable',
+      settledProp.id,
+    )
+
+    const info = (await sharedRouter.dispatch(
+      'projects',
+      { method: 'info', projectSlug: 'info-actionable' },
+      { caller: 'local-electron-only' },
+    )) as { pendingProposals: Array<{ id: string }> }
+    expect(info.pendingProposals.map((p) => p.id).sort()).toEqual(
+      [pendingProp.id, failedProp.id].sort(),
+    )
   })
 })

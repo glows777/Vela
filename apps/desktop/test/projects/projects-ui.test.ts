@@ -22,6 +22,7 @@ import {
 import {
   computeProjectThreadCounts,
   getProjectsStoreSnapshot,
+  loadProjectDetail,
   mergeProjectStatusMark,
   resetProjectsStoreForTest,
   resolveEffectiveThreadStatus,
@@ -332,6 +333,78 @@ describe('Projects v2 client store lifecycle & empty-project auto-expand', () =>
     stopProjectsStore()
     expect(unsubCalls).toBe(1)
     expect(listener).toBeNull()
+  })
+
+  test('loadProjectDetail keeps actionable failed proposals in resolvedProposalsByKey without polluting pendingProposals and prunes stale failed entries on refresh', async () => {
+    const proj = makeProject({ slug: 'fail-proj', name: 'Fail Proj' })
+    const now = Date.UTC(2026, 11, 31, 4, 0, 0)
+    const failedProposal: ProjectThreadProposal = {
+      id: 'prop-failed',
+      projectSlug: 'fail-proj',
+      createdAt: now,
+      status: 'resolved',
+      items: [
+        {
+          index: 0,
+          title: 'Retryable slice',
+          prompt: 'Retry me',
+          status: 'failed',
+          error: 'git worktree failed',
+        },
+      ],
+    }
+    const pendingProposal: ProjectThreadProposal = {
+      id: 'prop-pending',
+      projectSlug: 'fail-proj',
+      createdAt: now + 1,
+      status: 'pending',
+      items: [
+        {
+          index: 0,
+          title: 'Pending slice',
+          prompt: 'Start me',
+          status: 'pending',
+        },
+      ],
+    }
+    let currentProposals: ProjectThreadProposal[] = [failedProposal]
+
+    const bridge = {
+      listProjects: async () => [proj],
+      info: async () => ({
+        project: proj,
+        instructions: '',
+        threads: [],
+        pendingProposals: [...currentProposals],
+        pendingP2PApprovals: [],
+        p2pGrants: [],
+      }),
+      onEvent: () => () => {},
+    } as unknown as ProjectsBridge
+
+    ;(globalThis as { window?: unknown }).window = {
+      vela: { projects: bridge },
+    }
+
+    await loadProjectDetail('fail-proj')
+    let snap = getProjectsStoreSnapshot()
+    expect(snap.detailsByKey['fail-proj']?.pendingProposals).toEqual([])
+    expect(snap.overviewOpenByKey['fail-proj']).toBe(false)
+    expect(
+      snap.resolvedProposalsByKey['fail-proj']?.['prop-failed']?.items[0]
+        ?.error,
+    ).toBe('git worktree failed')
+
+    // Refresh after failed item is cleared and a new pending proposal arrives
+    currentProposals = [pendingProposal]
+    await loadProjectDetail('fail-proj')
+    snap = getProjectsStoreSnapshot()
+    expect(
+      snap.detailsByKey['fail-proj']?.pendingProposals.map((p) => p.id),
+    ).toEqual(['prop-pending'])
+    expect(
+      snap.resolvedProposalsByKey['fail-proj']?.['prop-failed'],
+    ).toBeUndefined()
   })
 })
 

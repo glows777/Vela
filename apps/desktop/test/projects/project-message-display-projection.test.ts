@@ -682,18 +682,34 @@ describe('Host ProjectMessage.displaySegments projection (read/emit without JSON
       ).toBe(true)
     }
 
-    // 5. Failed proposal items never project as actionable 'pending' or false 'started',
-    //    and non-channel-safe createdByThreadId never fails proposal creation/anchoring
-    const failedProp = await runtime.proposeThreads(
+    // 5. Failed proposal items stay actionable on reload (never vanishing or falsely collapsing
+    //    mixed started+failed batches into green 'started'), and non-channel-safe createdByThreadId
+    //    never fails proposal creation/anchoring
+    const failedProp = await runtime.proposeThreads(proj.slug, [
+      { title: 'Will start', prompt: 'Valid repo.', repoId: 'r1' },
+      { title: 'Will fail', prompt: 'Invalid repo path', repoId: 'missing' },
+    ])
+    const startedOne = await runtime.startProposedThread(
       proj.slug,
-      [{ title: 'Will fail', prompt: 'Invalid repo path', repoId: 'missing' }],
-      { createdByThreadId: 'main/1' },
+      failedProp.id,
+      failedProp.items[0]!.id,
+      { runSetupScript: false },
     )
+    cleanupCallbacks.push(async () => {
+      await herdr.host.worktreeService
+        .removeWorktree({
+          machine: null,
+          worktreePath: startedOne.launched.worktree.worktreePath,
+          deleteBranch: true,
+          force: true,
+        })
+        .catch(() => {})
+    })
     await expect(
       runtime.startProposedThread(
         proj.slug,
         failedProp.id,
-        failedProp.items[0]!.id,
+        failedProp.items[1]!.id,
       ),
     ).rejects.toThrow()
     const afterFailed = await runtime.listMessages(proj.slug, 'channel')
@@ -715,8 +731,46 @@ describe('Host ProjectMessage.displaySegments projection (read/emit without JSON
       failedSeg?.kind === 'project_inline' &&
       failedSeg.inline.kind === 'propose_threads_card'
     ) {
-      expect(failedSeg.inline.status).toBe('dismissed')
-      expect(failedSeg.inline.items[0]?.status).toBe('dismissed')
+      expect(failedSeg.inline.status).toBe('partial')
+      expect(failedSeg.inline.items[0]?.status).toBe('started')
+      expect(failedSeg.inline.items[1]?.status).toBe('pending')
+    }
+
+    // All-failed batch projects as actionable 'pending' (never 'dismissed' or 'started')
+    // and non-channel-safe createdByThreadId never fails proposal creation/anchoring
+    const allFailedProp = await runtime.proposeThreads(
+      proj.slug,
+      [{ title: 'All fail', prompt: 'Invalid repo path', repoId: 'missing' }],
+      { createdByThreadId: 'main/1' },
+    )
+    await expect(
+      runtime.startProposedThread(
+        proj.slug,
+        allFailedProp.id,
+        allFailedProp.items[0]!.id,
+      ),
+    ).rejects.toThrow()
+    const afterAllFailed = await runtime.listMessages(proj.slug, 'channel')
+    const allFailedMsg = afterAllFailed.messages.find((msg) =>
+      msg.displaySegments?.some(
+        (seg) =>
+          seg.kind === 'project_inline' &&
+          seg.inline.kind === 'propose_threads_card' &&
+          seg.inline.proposalId === allFailedProp.id,
+      ),
+    )
+    const allFailedSeg = allFailedMsg?.displaySegments?.find(
+      (seg) =>
+        seg.kind === 'project_inline' &&
+        seg.inline.kind === 'propose_threads_card',
+    )
+    expect(allFailedSeg?.kind).toBe('project_inline')
+    if (
+      allFailedSeg?.kind === 'project_inline' &&
+      allFailedSeg.inline.kind === 'propose_threads_card'
+    ) {
+      expect(allFailedSeg.inline.status).toBe('pending')
+      expect(allFailedSeg.inline.items[0]?.status).toBe('pending')
     }
   })
 })

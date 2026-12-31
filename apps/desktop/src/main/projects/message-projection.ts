@@ -24,22 +24,25 @@ function toCanonicalProposalStatus(
   proposal: ProjectThreadProposal,
 ): CanonicalProjectProposalStatus {
   if (proposal.status === 'dismissed') return 'dismissed'
-  if (proposal.status === 'resolved') {
-    const hasStarted = proposal.items.some((item) => item.status === 'started')
-    if (!hasStarted) return 'dismissed'
-    const hasFailed = proposal.items.some((item) => item.status === 'failed')
-    return hasFailed ? 'partial' : 'started'
+  const hasActionable = proposal.items.some(
+    (item) => item.status === 'pending' || item.status === 'failed',
+  )
+  const hasStarted = proposal.items.some((item) => item.status === 'started')
+  if (hasActionable) {
+    const hasSettled = proposal.items.some(
+      (item) => item.status === 'started' || item.status === 'dismissed',
+    )
+    return hasSettled ? 'partial' : 'pending'
   }
-  const hasSettled = proposal.items.some((item) => item.status !== 'pending')
-  return hasSettled ? 'partial' : 'pending'
+  return hasStarted ? 'started' : 'dismissed'
 }
 
 function toCanonicalProposalItemStatus(
   status: ProjectThreadProposalItem['status'],
 ): CanonicalProjectThreadProposalItemStatus {
   if (status === 'started') return 'started'
-  if (status === 'pending') return 'pending'
-  return 'dismissed'
+  if (status === 'dismissed') return 'dismissed'
+  return 'pending'
 }
 
 function toCanonicalProposalInline(

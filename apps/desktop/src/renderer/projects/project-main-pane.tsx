@@ -426,7 +426,10 @@ export function ProjectMainPane({
       excludeP2PIds?: ReadonlySet<string>,
     ) => {
       const extraProposals = proposals.filter(
-        (p) => p.status === 'pending' && !excludeProposalIds?.has(p.id),
+        (p) =>
+          !excludeProposalIds?.has(p.id) &&
+          (p.status === 'pending' ||
+            p.items.some((item) => item.status === 'failed')),
       )
       const extraP2P = excludeP2PIds
         ? p2pApprovals.filter((r) => !excludeP2PIds.has(r.id))

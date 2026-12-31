@@ -382,11 +382,18 @@ export async function loadProjectDetail(
       }
       const normalizedProject = normalizeProjectHost(info.project, hostId)
       const prevDetail = state.detailsByKey[key]
+      const incomingProposals = info.pendingProposals ?? []
+      const pendingProposals = incomingProposals.filter(
+        (p) => p.status === 'pending',
+      )
+      const actionableFailedProposals = incomingProposals.filter(
+        (p) => p.status !== 'pending',
+      )
       const detail: ProjectDetailState = {
         project: normalizedProject,
         instructions: info.instructions ?? '',
         threads: info.threads ?? [],
-        pendingProposals: info.pendingProposals ?? [],
+        pendingProposals,
         pendingP2PApprovals: info.pendingP2PApprovals ?? [],
         p2pGrants: info.p2pGrants ?? [],
         todosByThreadId: prevDetail?.todosByThreadId ?? {},
@@ -403,11 +410,37 @@ export async function loadProjectDetail(
           : hasWork
         const nextDetailErrors = { ...prev.detailErrorsByKey }
         delete nextDetailErrors[key]
+        const prevResolvedForKey = prev.resolvedProposalsByKey[key]
+        const incomingIds = new Set(incomingProposals.map((p) => p.id))
+        const retainedResolvedEntries = prevResolvedForKey
+          ? Object.entries(prevResolvedForKey).filter(
+              ([id, p]) =>
+                !incomingIds.has(id) &&
+                !p.items.some((item) => item.status === 'failed'),
+            )
+          : []
+        const prunedStaleFailed =
+          prevResolvedForKey !== undefined &&
+          retainedResolvedEntries.length !==
+            Object.keys(prevResolvedForKey).length
+        const nextResolvedProposals =
+          actionableFailedProposals.length > 0 || prunedStaleFailed
+            ? {
+                ...prev.resolvedProposalsByKey,
+                [key]: {
+                  ...Object.fromEntries(retainedResolvedEntries),
+                  ...Object.fromEntries(
+                    actionableFailedProposals.map((p) => [p.id, p]),
+                  ),
+                },
+              }
+            : prev.resolvedProposalsByKey
         return {
           ...prev,
           projects: upsertProjectRecord(prev.projects, normalizedProject),
           detailsByKey: { ...prev.detailsByKey, [key]: detail },
           detailErrorsByKey: nextDetailErrors,
+          resolvedProposalsByKey: nextResolvedProposals,
           overviewOpenByKey: {
             ...prev.overviewOpenByKey,
             [key]: nextOverviewOpen,
