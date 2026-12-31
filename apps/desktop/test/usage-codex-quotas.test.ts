@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   parseCodexAppServerRateLimits,
@@ -290,5 +290,69 @@ describe('Codex live quotas reset expiration, record-timestamp ordering, CODEX_H
       windowMinutes: 10080,
       resetsAt: new Date(futureSec * 1000).toISOString(),
     })
+  })
+
+  test('handles async stdin EPIPE when codex app-server closes stdin after initialize and falls back to transcript', async () => {
+    const home = makeTempDir('vela-codex-epipe-')
+    const binDir = join(home, 'bin')
+    mkdirSync(binDir, { recursive: true })
+    const stubCodex = join(binDir, 'codex')
+    writeFileSync(
+      stubCodex,
+      [
+        '#!/bin/sh',
+        'IFS= read -r _line',
+        'exec 0<&-',
+        'printf \'{"jsonrpc":"2.0","id":1,"result":{}}\\n\'',
+        'sleep 0.2',
+      ].join('\n'),
+      'utf8',
+    )
+    chmodSync(stubCodex, 0o755)
+
+    const nowMs = Date.parse('2026-12-31T12:00:00Z')
+    const futureReset = Math.floor(Date.parse('2026-12-31T16:00:00Z') / 1000)
+    writeJsonl(
+      join(
+        home,
+        '.codex',
+        'sessions',
+        '2026',
+        '12',
+        '31',
+        'rollout-epipe.jsonl',
+      ),
+      [
+        {
+          type: 'event_msg',
+          timestamp: '2026-12-31T11:30:00Z',
+          payload: {
+            type: 'token_count',
+            rate_limits: {
+              plan_type: 'plus',
+              primary: {
+                used_percent: 30,
+                window_minutes: 300,
+                resets_at: futureReset,
+              },
+            },
+          },
+        },
+      ],
+    )
+
+    const svc = new UsageQuotasService({
+      homeDir: home,
+      env: { PATH: `${binDir}:/usr/bin:/bin` },
+      execFileFn: async () => {
+        throw new Error('ENOENT: agy')
+      },
+      now: () => nowMs,
+    })
+
+    const res = await svc.getQuotas({ force: true })
+    const codex = res.cards.find((c) => c.engine === 'codex')
+    expect(codex?.source).toBe('transcript')
+    expect(codex?.windows[0]?.remainingPercent).toBe(70)
   })
 })

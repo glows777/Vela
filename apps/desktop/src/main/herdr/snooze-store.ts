@@ -484,7 +484,7 @@ export async function probeRateLimitForTerminal(params: {
   return detected
 }
 
-/** Returns true if a snoozed terminal's blocked screen is a rate-limit notice/menu, false for real approvals, or null on read error. */
+/** Returns true if a snoozed terminal's blocked screen is a rate-limit notice/menu, false for real approvals, or null when the screen is unavailable or empty. */
 export async function checkBlockedScreenIsRateLimit(params: {
   terminal: HerdrTerminal
   nowMs: number
@@ -493,12 +493,13 @@ export async function checkBlockedScreenIsRateLimit(params: {
   if (parseTerminalStatusRateLimit(params.terminal.status, params.nowMs)) {
     return true
   }
-  let text: string
+  let text: string | undefined
   try {
-    text = (await params.readScreen(params.terminal.address))?.text ?? ''
+    text = (await params.readScreen(params.terminal.address))?.text
   } catch {
     return null
   }
+  if (!text?.trim()) return null
   const { facts } = inspectTerminalScreen({
     screen: text,
     terminal: params.terminal,

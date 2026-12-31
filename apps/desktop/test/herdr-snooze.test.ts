@@ -1142,6 +1142,21 @@ describe('HerdrSnoozeService scheduling, bounce guard, persistence & wake', () =
     expect(svc.isSnoozed('t-approval')).toBe(true)
     expect(presented).toHaveLength(0)
 
+    // 1b. Transient empty/blank screen on generic blocked status preserves snooze for retry.
+    nowMs += 2_000
+    fake.screens.set('t-approval', '   ')
+    fake.setTerminals([
+      makeTerminal('t-approval', {
+        engine: 'claude',
+        turn: 4,
+        status: { state: 'blocked', kind: 'permission', app: 'claude-code' },
+        status_ms: nowMs,
+      }),
+    ])
+    svc.observeSnapshot(fake.getSnapshot())
+    await svc.awaitPendingEvaluation('t-approval')
+    expect(svc.isSnoozed('t-approval')).toBe(true)
+
     // 2. Entering a real non-rate-limit blocked approval clears snooze and restores notifications!
     nowMs += 5_000
     fake.screens.set(

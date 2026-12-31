@@ -167,8 +167,23 @@ function probeCodexAppServerRateLimits(
     const timer = setTimeout(() => finish(null), timeoutMs)
     timer.unref?.()
 
+    const writeStdin = (payload: string): boolean => {
+      if (settled || !child.stdin || child.stdin.destroyed) return false
+      try {
+        child.stdin.write(payload, (err) => {
+          if (err) finish(null)
+        })
+        return true
+      } catch {
+        finish(null)
+        return false
+      }
+    }
+
     child.on('error', () => finish(null))
     child.on('exit', () => finish(null))
+    child.stdin?.on('error', () => finish(null))
+    child.stdout?.on('error', () => finish(null))
     child.stdout?.on('data', (chunk: Buffer | string) => {
       if (settled) return
       buf += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
@@ -190,13 +205,12 @@ function probeCodexAppServerRateLimits(
             return
           }
           sentRead = true
-          try {
-            child.stdin?.write(
+          if (
+            !writeStdin(
               `${JSON.stringify({ jsonrpc: '2.0', method: 'initialized' })}\n` +
                 `${JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'account/rateLimits/read', params: null })}\n`,
             )
-          } catch {
-            finish(null)
+          ) {
             return
           }
         } else if (msg.id === 2) {
@@ -208,18 +222,14 @@ function probeCodexAppServerRateLimits(
       }
     })
 
-    try {
-      child.stdin?.write(
-        `${JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'initialize',
-          params: { clientInfo: { name: 'vela', version: '1.0.0' } },
-        })}\n`,
-      )
-    } catch {
-      finish(null)
-    }
+    writeStdin(
+      `${JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { clientInfo: { name: 'vela', version: '1.0.0' } },
+      })}\n`,
+    )
   })
 }
 
