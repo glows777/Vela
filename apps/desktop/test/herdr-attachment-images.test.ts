@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   truncateSync,
@@ -12,6 +13,8 @@ import {
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { PhotonImage } from '@silvia-odwyer/photon-node'
+import { bootstrapBridgeRuntime } from '../src/bridge/server-http.ts'
 import {
   createHerdrAttachmentImageReader,
   type HerdrAttachmentImageClient,
@@ -26,6 +29,7 @@ import {
 } from '../src/main/herdr/ipc-dispatch.ts'
 import { SeenTracker } from '../src/main/herdr/labels.ts'
 import { normalizeSessionTitle } from '../src/main/herdr/parsers/normalize.ts'
+import { imageHeader } from '../src/main/image-data.ts'
 import { prepareHerdrSendAttachments } from '../src/renderer/herdr/herdr-chat-hooks.ts'
 import {
   HERDR_MAX_PUT_BYTES,
@@ -76,6 +80,7 @@ function makeWebpVp8x(width: number, height: number): Buffer {
   buf.writeUInt32LE(22, 4)
   buf.write('WEBP', 8, 'ascii')
   buf.write('VP8X', 12, 'ascii')
+  buf.writeUInt32LE(10, 16)
   buf.writeUIntLE(width - 1, 24, 3)
   buf.writeUIntLE(height - 1, 27, 3)
   return buf
@@ -881,5 +886,119 @@ describe('IPC validation & session title attachment stripping', () => {
     expect(normalizeSessionTitle('Investigate herdr-core socket timeout')).toBe(
       'Investigate herdr-core socket timeout',
     )
+  })
+
+  test('imageHeader honors EXIF orientation dimensions and headless Bridge thumbnail: true resizes oversized & rotated images', async () => {
+    const fixtureDir = path.resolve(
+      import.meta.dir,
+      '../../../test/fixtures/images',
+    )
+    // Raw orientation-6.jpg is 60x40 rotated 90° CW -> upright visual dimensions must be 40x60.
+    const orient6Bytes = readFileSync(
+      path.join(fixtureDir, 'orientation-6.jpg'),
+    )
+    const header6 = imageHeader(orient6Bytes)
+    expect(header6).toBeDefined()
+    expect(header6?.width).toBe(40)
+    expect(header6?.height).toBe(60)
+
+    // Orientation 1 keeps 60x40.
+    const orient1Bytes = readFileSync(
+      path.join(fixtureDir, 'orientation-1.jpg'),
+    )
+    const header1 = imageHeader(orient1Bytes)
+    expect(header1?.width).toBe(60)
+    expect(header1?.height).toBe(40)
+
+    // Headless Bridge runtime MUST inject EXIF-aware thumbnail resizing so thumbnail: true
+    // resizes oversized images (<= 480px) and rotates EXIF portrait JPEGs upright.
+    const home = makeTempDir('vela-bridge-thumb-')
+    const filesDir = path.join(home, '.local/state/herdr-core/files/t1')
+    mkdirSync(filesDir, { recursive: true })
+    const bigPngPath = path.join(filesDir, 'wide-screen.png')
+    const bigPhoton = new PhotonImage(
+      new Uint8Array(1200 * 800 * 4).fill(200),
+      1200,
+      800,
+    )
+    try {
+      writeFileSync(bigPngPath, Buffer.from(bigPhoton.get_bytes()))
+    } finally {
+      bigPhoton.free()
+    }
+    const portraitPath = path.join(filesDir, 'portrait-exif6.jpg')
+    writeFileSync(portraitPath, orient6Bytes)
+
+    const { runtime } = await bootstrapBridgeRuntime({
+      userDataDir: path.join(home, 'user-data'),
+      velaAgentDir: path.join(home, '.vela'),
+      herdrOptions: {
+        home,
+        env: { HOME: home, XDG_STATE_HOME: path.join(home, '.local/state') },
+        socketPath: path.join(home, 'nonexistent.sock'),
+        disabled: true,
+      },
+    })
+    try {
+      const terminal = makeBaseTerminal({
+        address: 't1',
+        machine: null,
+        cwd: home,
+      })
+      runtime.client.getSnapshot = () => ({
+        connection: 'connected',
+        socketPath: null,
+        version: '0.1.0',
+        coreName: 'fake',
+        features: [],
+        machines: [],
+        terminals: [terminal],
+      })
+      const sender: HerdrIpcSender = {
+        id: 77,
+        isDestroyed: () => false,
+        sendEvent: () => {},
+      }
+      const resizedUrl = (await runtime.handleRequest(sender, {
+        method: 'readAttachmentImage',
+        terminal: 't1',
+        path: bigPngPath,
+        thumbnail: true,
+      })) as string | undefined
+      expect(resizedUrl).toMatch(/^data:image\/(?:jpeg|png);base64,/)
+      const resizedBytes = Buffer.from(
+        resizedUrl!.slice(resizedUrl!.indexOf(',') + 1),
+        'base64',
+      )
+      const resizedMeta = imageHeader(resizedBytes)
+      expect(resizedMeta).toBeDefined()
+      expect(
+        Math.max(resizedMeta!.width, resizedMeta!.height),
+      ).toBeLessThanOrEqual(480)
+      expect(resizedMeta!.width).toBe(480)
+      expect(resizedMeta!.height).toBe(320)
+
+      const uprightUrl = (await runtime.handleRequest(sender, {
+        method: 'readAttachmentImage',
+        terminal: 't1',
+        path: portraitPath,
+        thumbnail: true,
+      })) as string | undefined
+      expect(uprightUrl).toMatch(/^data:image\/jpeg;base64,/)
+      const uprightBytes = Buffer.from(
+        uprightUrl!.slice(uprightUrl!.indexOf(',') + 1),
+        'base64',
+      )
+      const decodedUpright = PhotonImage.new_from_byteslice(uprightBytes)
+      try {
+        // Decoded pixel buffer itself must be upright portrait (40x60), not raw 60x40.
+        expect(decodedUpright.get_width()).toBe(40)
+        expect(decodedUpright.get_height()).toBe(60)
+      } finally {
+        decodedUpright.free()
+      }
+    } finally {
+      runtime.dispose()
+    }
   })
 })

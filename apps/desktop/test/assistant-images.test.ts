@@ -106,6 +106,7 @@ function makeWebpVp8x(width: number, height: number): Buffer {
   buf.writeUInt32LE(22, 4)
   buf.write('WEBP', 8, 'ascii')
   buf.write('VP8X', 12, 'ascii')
+  buf.writeUInt32LE(10, 16)
   buf.writeUIntLE(width - 1, 24, 3)
   buf.writeUIntLE(height - 1, 27, 3)
   return buf

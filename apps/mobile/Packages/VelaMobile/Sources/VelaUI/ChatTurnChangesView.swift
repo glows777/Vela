@@ -81,7 +81,7 @@ struct ChatTurnChangesSheetView: View {
 
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                LazyVStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 8) {
                         Text(VelaL10n.r("\(summary.files.count) files changed"))
                             .font(.subheadline.weight(.semibold))
@@ -102,7 +102,7 @@ struct ChatTurnChangesSheetView: View {
                     }
                     .padding(.horizontal, 4)
 
-                    VStack(spacing: 8) {
+                    LazyVStack(spacing: 8) {
                         ForEach(summary.files) { file in
                             fileDiffCard(file, colors: colors)
                         }

@@ -527,3 +527,222 @@ public enum HerdrQueueHelpers {
         return true
     }
 }
+
+// MARK: - Optimistic Bubble Deduplication (Claude `<pasted_content>` / `[Image #n]` & Send Anchor)
+
+public struct PendingOptimisticEntry: Sendable, Equatable {
+    public var id: String
+    public var text: String
+    public var anchorUserId: String?
+
+    public init(id: String, text: String, anchorUserId: String?) {
+        self.id = id
+        self.text = text
+        self.anchorUserId = anchorUserId
+    }
+}
+
+public enum HerdrOptimisticMatcher {
+    private static let pastedContentTagRegex = try! NSRegularExpression(
+        pattern: #"</?pasted_content\b[^>]*>"#,
+        options: [.caseInsensitive]
+    )
+    private static let codexImageTagRegex = try! NSRegularExpression(
+        pattern: #"<image\s+name=\[Image #\d+\][^>]*>|</image>"#,
+        options: [.caseInsensitive]
+    )
+    private static let imagePlaceholderRegex = try! NSRegularExpression(
+        pattern: #"\[Image #\d+\]"#,
+        options: [.caseInsensitive]
+    )
+    private static let pastedPlaceholderRegex = try! NSRegularExpression(
+        pattern: #"\[(?:Pasted (?:text #\d+|Content)(?:[^\]]*)|paste #\d+(?:[^\]]*))\]"#,
+        options: [.caseInsensitive]
+    )
+    private static let herdrFilePathRegex = try! NSRegularExpression(
+        pattern: #"(?:~|/)[^\s]*?/herdr-core/(?:[^/\s]+/)?files/[^/\s]+/[^\s]+"#
+    )
+    private static let whitespaceRegex = try! NSRegularExpression(pattern: #"\s+"#)
+
+    /// Normalizes `<pasted_content>` wrappers, `[Image #n]` placeholders, uploaded
+    /// `herdr-core/.../files/...` paths, and whitespace runs so Claude/Codex transcript
+    /// rewrites deduplicate cleanly against optimistic sent bubbles.
+    public static func normalizeForDedupe(_ text: String) -> String {
+        var s = replaceMatches(pastedContentTagRegex, in: text, with: " ")
+        s = replaceMatches(codexImageTagRegex, in: s, with: " ")
+        s = replaceMatches(imagePlaceholderRegex, in: s, with: " ")
+        s = replaceMatches(pastedPlaceholderRegex, in: s, with: " ")
+        s = replaceMatches(herdrFilePathRegex, in: s, with: " ")
+        return collapseWhitespace(s)
+    }
+
+    public static func matches(optimisticText: String, transcriptMessage: ChatMessage) -> Bool {
+        let normOpt = normalizeForDedupe(optimisticText)
+        let normCand = normalizeForDedupe(transcriptMessage.text)
+
+        if !normOpt.isEmpty && normOpt == normCand {
+            return true
+        }
+
+        if normOpt.isEmpty && normCand.isEmpty {
+            let optHasMedia = hasImageOrAttachmentToken(optimisticText)
+            let candHasMedia =
+                hasImageOrAttachmentToken(transcriptMessage.text)
+                || !(transcriptMessage.images?.isEmpty ?? true)
+            return optHasMedia && candHasMedia
+        }
+
+        // Handle Claude collapsing long pasted content into `[Pasted text #N ...]`.
+        if hasMatch(pastedPlaceholderRegex, in: transcriptMessage.text) && !normOpt.isEmpty {
+            if normCand.isEmpty {
+                return true
+            }
+            let rawWithoutImage = replaceMatches(
+                herdrFilePathRegex,
+                in: replaceMatches(imagePlaceholderRegex, in: transcriptMessage.text, with: " "),
+                with: " "
+            )
+            let nsRaw = rawWithoutImage as NSString
+            let matches = pastedPlaceholderRegex.matches(
+                in: rawWithoutImage,
+                range: NSRange(location: 0, length: nsRaw.length)
+            )
+            var parts: [String] = []
+            var cursor = 0
+            for m in matches {
+                if m.range.location > cursor {
+                    let piece = collapseWhitespace(
+                        nsRaw.substring(with: NSRange(location: cursor, length: m.range.location - cursor))
+                    )
+                    if !piece.isEmpty { parts.append(piece) }
+                }
+                cursor = m.range.location + m.range.length
+            }
+            if cursor < nsRaw.length {
+                let tail = collapseWhitespace(nsRaw.substring(from: cursor))
+                if !tail.isEmpty { parts.append(tail) }
+            }
+            guard !parts.isEmpty else { return true }
+            var searchStart = normOpt.startIndex
+            for part in parts {
+                guard let range = normOpt.range(of: part, range: searchStart..<normOpt.endIndex) else {
+                    return false
+                }
+                searchStart = range.upperBound
+            }
+            return true
+        }
+
+        return false
+    }
+
+    /// Returns optimistic entries that are still unconfirmed, matching ONLY against persisted
+    /// user messages strictly after each entry's `anchorUserId` (with 1-to-1 consumption).
+    public static func unconfirmedEntries(
+        _ pending: [PendingOptimisticEntry],
+        against incoming: [ChatMessage]
+    ) -> [PendingOptimisticEntry] {
+        guard !pending.isEmpty else { return [] }
+        let incomingUsers = incoming.filter { $0.role == .user }
+        guard !incomingUsers.isEmpty else { return pending }
+
+        var consumed = Set<Int>()
+        var remaining: [PendingOptimisticEntry] = []
+        for entry in pending {
+            let startIndex: Int
+            if let anchor = entry.anchorUserId {
+                if let anchorIdx = incomingUsers.lastIndex(where: { $0.id == anchor }) {
+                    startIndex = anchorIdx + 1
+                } else {
+                    // Anchor scrolled out of window (compaction/reload): fall back to trailing tail.
+                    startIndex = max(0, incomingUsers.count - 12)
+                }
+            } else {
+                startIndex = 0
+            }
+
+            var matchedIndex: Int?
+            if startIndex < incomingUsers.count {
+                for idx in startIndex..<incomingUsers.count where !consumed.contains(idx) {
+                    if matches(optimisticText: entry.text, transcriptMessage: incomingUsers[idx]) {
+                        matchedIndex = idx
+                        break
+                    }
+                }
+            }
+
+            if let idx = matchedIndex {
+                consumed.insert(idx)
+            } else {
+                remaining.append(entry)
+            }
+        }
+        return remaining
+    }
+
+    private static func hasImageOrAttachmentToken(_ text: String) -> Bool {
+        hasMatch(imagePlaceholderRegex, in: text)
+            || hasMatch(codexImageTagRegex, in: text)
+            || hasMatch(herdrFilePathRegex, in: text)
+    }
+
+    private static func hasMatch(_ regex: NSRegularExpression, in text: String) -> Bool {
+        let range = NSRange(location: 0, length: (text as NSString).length)
+        return regex.firstMatch(in: text, range: range) != nil
+    }
+
+    private static func replaceMatches(
+        _ regex: NSRegularExpression,
+        in text: String,
+        with template: String
+    ) -> String {
+        let range = NSRange(location: 0, length: (text as NSString).length)
+        return regex.stringByReplacingMatches(in: text, range: range, withTemplate: template)
+    }
+
+    private static func collapseWhitespace(_ text: String) -> String {
+        replaceMatches(whitespaceRegex, in: text, with: " ")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+// MARK: - Shared Scroll Bottom-Anchor Retention Policy
+
+public struct ScrollViewportMetrics: Sendable, Equatable {
+    public var distanceFromBottom: Double
+    public var containerHeight: Double
+    public var contentHeight: Double
+
+    public init(distanceFromBottom: Double, containerHeight: Double, contentHeight: Double) {
+        self.distanceFromBottom = distanceFromBottom
+        self.containerHeight = containerHeight
+        self.contentHeight = contentHeight
+    }
+}
+
+public enum ScrollBottomAnchorPolicy {
+    public static let bottomPinTolerance: Double = 64
+
+    /// Returns true when late-arriving content growth or viewport shrinkage (e.g. keyboard open)
+    /// drifted a previously bottom-pinned scroll view away from the bottom while idle.
+    public static func shouldReanchorToBottom(
+        previous: ScrollViewportMetrics,
+        current: ScrollViewportMetrics,
+        isIdlePhase: Bool,
+        isPinnedToBottom: Bool,
+        isLoadingEarlier: Bool,
+        suppressAutoPin: Bool
+    ) -> Bool {
+        guard !suppressAutoPin,
+            isIdlePhase,
+            isPinnedToBottom,
+            !isLoadingEarlier,
+            current.distanceFromBottom > 8
+        else {
+            return false
+        }
+        let viewportShrank = current.containerHeight < previous.containerHeight - 1
+        let contentGrew = current.contentHeight > previous.contentHeight + 1
+        return viewportShrank || contentGrew
+    }
+}

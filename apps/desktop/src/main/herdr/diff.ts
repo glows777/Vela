@@ -5,6 +5,7 @@
  */
 
 import { posix } from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 import type {
   ExecutionEnv,
   ExecutionError,
@@ -25,6 +26,35 @@ import type {
 
 const DEFAULT_REMOTE_TIMEOUT_SEC = 30
 const METADATA_TIMEOUT_SEC = 15
+const REMOTE_OUTPUT_CHUNK_BYTES = 64 * 1024
+
+function emitBytesChunked(
+  raw: Uint8Array,
+  stream: 'stdout' | 'stderr',
+  onOutput: NonNullable<ShellExecOptions['onOutput']>,
+  signal?: AbortSignal,
+): void {
+  if (raw.byteLength === 0 || signal?.aborted) return
+  const view = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength)
+  const decoder = new StringDecoder('utf8')
+  for (
+    let offset = 0;
+    offset < view.byteLength;
+    offset += REMOTE_OUTPUT_CHUNK_BYTES
+  ) {
+    if (signal?.aborted) return
+    const end = Math.min(offset + REMOTE_OUTPUT_CHUNK_BYTES, view.byteLength)
+    const text = decoder.write(view.subarray(offset, end))
+    if (text.length > 0) {
+      onOutput(text, signal, { stream })
+    }
+    if (signal?.aborted) return
+  }
+  const tail = decoder.end()
+  if (tail.length > 0 && !signal?.aborted) {
+    onOutput(tail, signal, { stream })
+  }
+}
 
 export type HerdrDiffClient = {
   getSnapshot(): HerdrSnapshot
@@ -164,14 +194,18 @@ export function createRemoteHerdrExecutionEnv(
           }
         }
         if (options?.onOutput) {
-          if (result.stdoutBytes.byteLength > 0) {
-            const stdoutText = Buffer.from(result.stdoutBytes).toString('utf8')
-            options.onOutput(stdoutText, signal, { stream: 'stdout' })
-          }
-          if (result.stderrBytes.byteLength > 0) {
-            const stderrText = Buffer.from(result.stderrBytes).toString('utf8')
-            options.onOutput(stderrText, signal, { stream: 'stderr' })
-          }
+          emitBytesChunked(
+            result.stdoutBytes,
+            'stdout',
+            options.onOutput,
+            signal,
+          )
+          emitBytesChunked(
+            result.stderrBytes,
+            'stderr',
+            options.onOutput,
+            signal,
+          )
         }
         if (signal?.aborted) {
           return { ok: false, error: makeExecError('aborted', 'Aborted') }

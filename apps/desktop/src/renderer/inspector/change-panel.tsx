@@ -549,6 +549,18 @@ export function ChangePanel({
                   </div>
                 ) : (
                   <>
+                    {status?.truncated ? (
+                      <div
+                        className="border-b border-hairline bg-group/60 px-2.5 py-1.5 text-[11px] text-subtle"
+                        role="status"
+                        data-status-truncated="true"
+                      >
+                        {t('inspector.change.showingFirstFiles', {
+                          shown: status.files.length,
+                          total: status.totalFiles ?? status.files.length,
+                        })}
+                      </div>
+                    ) : null}
                     <ChangedFileGroup
                       label={t('inspector.change.stagedAria')}
                       heading={t('inspector.change.stagedHeading')}

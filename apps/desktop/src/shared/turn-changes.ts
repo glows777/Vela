@@ -222,13 +222,9 @@ export function extractEditHunks(input: unknown): EditHunk[] {
   return single ? [single] : []
 }
 
-/** Returns true when a tool call carries inline diffable edit hunks. */
-export function isEditDiffTool(
-  tool: Pick<MessageToolCall, 'name' | 'input'>,
-): boolean {
-  const lower = tool.name.toLowerCase()
-  if (!EDIT_TOOL_NAMES.has(lower)) return false
-  return extractEditHunks(tool.input).length > 0
+/** Returns true when a tool name corresponds to an inline diffable edit or patch tool. */
+export function isEditDiffToolName(name: string): boolean {
+  return EDIT_TOOL_NAMES.has(name.toLowerCase())
 }
 
 /** Extracts distinct file paths touched by an edit/write/patch tool call. */

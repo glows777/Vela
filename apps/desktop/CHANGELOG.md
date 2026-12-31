@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **Zero-write Git worktree conflict probes, bounded Workspace Inspector status/diff payloads, & Electron-free EXIF thumbnail pipeline**: added a read-only zero-write short-circuit (`git diff-tree`, `git ls-tree`, and `git merge-file -p -q --object-id`) plus cached conflict evidence paths in `worktree-landed` so unmerged conflicting worktrees no longer write loose conflict objects into `.git/objects` on every `main` advance; enforced a bounded `4 MiB` default `maxStdoutBytes` in Workspace Inspector `execGit` with `2,000`-file status caps, `200`-row progressive pagination (`Showing first N of M files`) in `ChangedFileGroup` / `BranchDiffView`, and chunked abort-aware remote diff output streaming; and consolidated Desktop main and headless Mobile Bridge EXIF header parsing and raster thumbnail resizing onto the shared Electron-free `@glows777/vela/internal/shared/images/{metadata,normalize}` pipeline so all 8 EXIF orientations render upright and headless Bridge `thumbnail: true` actually downscales oversized images instead of returning raw originals. [#1430](https://github.com/glows777/Vela/issues/1430)
+
+### Fixed
+
+- **Long-conversation Desktop renderer/main hot-path stalls & iOS 26 SwiftUI transcript performance/stability**: eliminated full-history `JSON.stringify` turn diffing in `use-herdr-conversation-source.ts` via immutable reference equality, monotonic turn revisions, and structural reconciliation; memoized `ToolCard`, deferred edit-hunk extraction and JSON formatting until expanded, bounded `<pre>` input/output rendering (`32,000` chars with honest truncation cues), and added `min-w-0` / `truncate` constraints so long tool names never push right-hand controls off-row; added fast byte-level pre-filtering before `JSON.parse` for non-pending Claude `tool_result` lines and a `2 MiB` single-line buffer cap in `HerdrOngoingService`; and hardened iOS 26 `VelaUI` by isolating `.sheet` presentations into `ChatStageSheetHost`, caching `HerdrTurnChangesExtractor.collectCached`, switching `ChatTurnChangesView` to `LazyVStack`, preserving bottom scroll anchoring on late content arrivals in `ProjectMessageStreamView`, and normalizing `<pasted_content>` / `[Image #n]` / uploaded `herdr-core/files/...` paths when deduplicating optimistic sent bubbles strictly after their send anchor. [#1430](https://github.com/glows777/Vela/issues/1430)
+
 ## [0.17.5] - 2026-12-31
 
 ### Fixed

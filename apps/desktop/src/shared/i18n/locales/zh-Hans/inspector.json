@@ -24,6 +24,8 @@
   "inspector.change.scopeAria": "Diff 范围",
   "inspector.change.scopeBranch": "分支",
   "inspector.change.scopeWorking": "工作区",
+  "inspector.change.showMoreFiles": "再显示 {count} 个",
+  "inspector.change.showingFirstFiles": "仅显示前 {shown} 个文件（共 {total} 个）",
   "inspector.change.stage": "暂存",
   "inspector.change.stageAll": "全部暂存",
   "inspector.change.stageFileAria": "暂存 {path}",

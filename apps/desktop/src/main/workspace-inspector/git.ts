@@ -5,7 +5,6 @@
  */
 
 import type {
-  WorkspaceChangedFile,
   WorkspaceCommitDetail,
   WorkspaceCommitFile,
   WorkspaceCommitLog,
@@ -42,10 +41,13 @@ const MAX_LOCAL_UNTRACKED_STAT_FILES = 50
 const MAX_REMOTE_UNTRACKED_STAT_FILES = 25
 const DEFAULT_LOG_LIMIT = 50
 const MAX_LOG_LIMIT = 200
+/** Upper bound on changed file rows returned per `readWorkspaceGitStatus` IPC/Bridge payload. */
+const MAX_STATUS_FILES = 2_000
 
 /** Reads structured Git working-tree and index status for a resolved workspace. */
 export async function readWorkspaceGitStatus(
   resolved: ResolvedWorkspace,
+  options?: { maxFiles?: number },
 ): Promise<WorkspaceGitStatus> {
   const repoRoot = await resolveGitRoot(resolved, true)
   if (!repoRoot) {
@@ -109,20 +111,24 @@ export async function readWorkspaceGitStatus(
     )
   }
 
-  const parsed = parsePorcelainV2Status(statusRes.stdout)
+  const parsed = parsePorcelainV2Status(statusRes.stdout, {
+    truncated: statusRes.truncated,
+  })
   const stagedStats =
-    stagedStatRes.code === 0 ? parseNumstatZ(stagedStatRes.stdout) : new Map()
+    stagedStatRes.code === 0
+      ? parseNumstatZ(stagedStatRes.stdout, {
+          truncated: stagedStatRes.truncated,
+        })
+      : new Map()
   const unstagedStats =
     unstagedStatRes.code === 0
-      ? parseNumstatZ(unstagedStatRes.stdout)
+      ? parseNumstatZ(unstagedStatRes.stdout, {
+          truncated: unstagedStatRes.truncated,
+        })
       : new Map()
 
-  const untrackedFiles: WorkspaceChangedFile[] = []
   for (const file of parsed.files) {
-    if (file.status === '?') {
-      untrackedFiles.push(file)
-      continue
-    }
+    if (file.status === '?') continue
     const stat = file.staged
       ? stagedStats.get(file.path)
       : unstagedStats.get(file.path)
@@ -133,6 +139,21 @@ export async function readWorkspaceGitStatus(
     }
   }
 
+  parsed.files.sort((a, b) => {
+    const cmp = a.path.localeCompare(b.path)
+    return cmp !== 0 ? cmp : Number(b.staged) - Number(a.staged)
+  })
+
+  const maxFiles = Math.max(
+    1,
+    Math.trunc(options?.maxFiles ?? MAX_STATUS_FILES),
+  )
+  const totalFiles = parsed.files.length
+  const wasTruncated = statusRes.truncated || totalFiles > maxFiles
+  const files =
+    totalFiles > maxFiles ? parsed.files.slice(0, maxFiles) : parsed.files
+
+  const untrackedFiles = files.filter((file) => file.status === '?')
   const maxUntracked = resolved.isRemote
     ? MAX_REMOTE_UNTRACKED_STAT_FILES
     : MAX_LOCAL_UNTRACKED_STAT_FILES
@@ -151,11 +172,6 @@ export async function readWorkspaceGitStatus(
     )
   }
 
-  parsed.files.sort((a, b) => {
-    const cmp = a.path.localeCompare(b.path)
-    return cmp !== 0 ? cmp : Number(b.staged) - Number(a.staged)
-  })
-
   let totalAdditions = 0
   let totalDeletions = 0
   for (const file of parsed.files) {
@@ -169,9 +185,10 @@ export async function readWorkspaceGitStatus(
     ...(parsed.upstream ? { upstream: parsed.upstream } : {}),
     ahead: parsed.ahead,
     behind: parsed.behind,
-    files: parsed.files,
+    files,
     totalAdditions,
     totalDeletions,
+    ...(wasTruncated ? { truncated: true, totalFiles } : {}),
   }
 }
 

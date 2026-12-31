@@ -25,6 +25,7 @@ import type { HerdrClient, HerdrClientOptions } from './client.ts'
 import type { HerdrClientPresence } from './client-presence.ts'
 import type { HerdrDisconnectedService } from './disconnected-service.ts'
 import type { HerdrDispatchExtras } from './dispatch-types.ts'
+import type { ImageResizer } from './image-cache.ts'
 import {
   createHerdrIntelligenceServices,
   type HerdrIntelligenceService,
@@ -99,7 +100,7 @@ export type HerdrRuntimeExtras = {
   forkLocalVelaSession?: LocalVelaSessionForker
   velaAgentDir?: string
   userDataDir?: string
-  resizeAttachmentImage?: (bytes: Buffer, maxEdge: number) => string | undefined
+  resizeAttachmentImage?: ImageResizer
   renderMdxPreview?: MdxPreviewRenderer
   notifications?: HerdrRuntimeNotificationOptions
   transcriptOptions?: HerdrRuntimeTranscriptOptions

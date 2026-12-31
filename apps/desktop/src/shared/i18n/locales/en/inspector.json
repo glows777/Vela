@@ -26,6 +26,8 @@
   "inspector.change.scopeAria": "Diff scope",
   "inspector.change.scopeBranch": "Branch",
   "inspector.change.scopeWorking": "Working",
+  "inspector.change.showMoreFiles": "Show {count} more",
+  "inspector.change.showingFirstFiles": "Showing first {shown} of {total} files",
   "inspector.change.stage": "Stage",
   "inspector.change.stageAll": "Stage all",
   "inspector.change.stageFileAria": "Stage {path}",

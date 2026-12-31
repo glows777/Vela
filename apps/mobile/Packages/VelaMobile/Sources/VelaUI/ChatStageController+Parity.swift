@@ -171,17 +171,7 @@ extension ChatStageController {
             )
 
             if !isTui && !skipOptimistic {
-                let id = "opt-\(UUID().uuidString)"
-                optimisticId = id
-                optimisticMessages.append(
-                    ChatMessage(
-                        id: id,
-                        sessionId: targetAddress,
-                        role: .user,
-                        text: trimmed,
-                        createdAt: ISO8601DateFormatter().string(from: Date())
-                    )
-                )
+                optimisticId = enqueueOptimisticMessage(text: trimmed, sessionId: targetAddress)
             }
 
             _ = try await session.sendMessage(terminal: targetAddress, text: trimmed)
@@ -203,13 +193,13 @@ extension ChatStageController {
             }
         } catch is CancellationError {
             if let optimisticId {
-                optimisticMessages.removeAll { $0.id == optimisticId }
+                removeOptimisticMessage(id: optimisticId)
             }
         } catch {
             guard isCurrent(generation: generation, address: address) else { return }
             noteBlockedSendRefusalIfNeeded(error.localizedDescription)
             if let optimisticId {
-                optimisticMessages.removeAll { $0.id == optimisticId }
+                removeOptimisticMessage(id: optimisticId)
             }
             if let nextAddress = relaunchedAddress {
                 stageCarryoverForTerminalSwitch(
@@ -351,6 +341,43 @@ extension ChatStageController {
             guard isCurrent(generation: generation, address: address) else { return }
             composerError = error.localizedDescription
         }
+    }
+
+    @discardableResult
+    func enqueueOptimisticMessage(text: String, sessionId: String) -> String {
+        let id = "opt-\(UUID().uuidString)"
+        optimisticAnchors[id] = transcriptState?.messages.last(where: { $0.role == .user })?.id
+        optimisticMessages.append(
+            ChatMessage(
+                id: id,
+                sessionId: sessionId,
+                role: .user,
+                text: text,
+                createdAt: ISO8601DateFormatter().string(from: Date())
+            )
+        )
+        return id
+    }
+
+    func removeOptimisticMessage(id: String) {
+        optimisticMessages.removeAll { $0.id == id }
+        optimisticAnchors.removeValue(forKey: id)
+    }
+
+    func pruneConfirmedOptimistic(against incoming: [ChatMessage]) {
+        guard !optimisticMessages.isEmpty else { return }
+        let pending = optimisticMessages.map { msg in
+            PendingOptimisticEntry(
+                id: msg.id,
+                text: msg.text,
+                anchorUserId: optimisticAnchors[msg.id] ?? nil
+            )
+        }
+        let remainingIds = Set(
+            HerdrOptimisticMatcher.unconfirmedEntries(pending, against: incoming).map(\.id)
+        )
+        optimisticMessages.removeAll { !remainingIds.contains($0.id) }
+        optimisticAnchors = optimisticAnchors.filter { remainingIds.contains($0.key) }
     }
 }
 #endif
