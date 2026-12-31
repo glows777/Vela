@@ -1,6 +1,7 @@
 #if os(iOS)
 import os
 import VelaProtocol
+import VelaTestSupport
 @testable import VelaUI
 import XCTest
 
@@ -17,7 +18,7 @@ final class HerdrSessionLifecycleRuntimeTests: XCTestCase {
 
     func testAutoWakeIuiRevealDriverAndScheduledInFlightGuard() async throws {
         let token = "f3-review-regressions-token"
-        let server = try Slice5LoopbackServer(expectedToken: token)
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
         defer { server.stop() }
 
         let sendScheduledNowCalls = OSAllocatedUnfairLock(initialState: 0)
@@ -104,7 +105,7 @@ final class HerdrSessionLifecycleRuntimeTests: XCTestCase {
 
     func testWakeAttachmentCarryoverRewindDraftAndScheduledSnapshotReconcile() async throws {
         let token = "f3-codex-fixes-token"
-        let server = try Slice5LoopbackServer(expectedToken: token)
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
         defer { server.stop() }
 
         let sendCalls = OSAllocatedUnfairLock(initialState: [(terminal: String, text: String)]())

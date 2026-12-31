@@ -53,10 +53,7 @@ public struct StreamingRevealPacer: Sendable {
     }
 
     public var targetText: String { targetStr }
-    public var targetLength: Int { targetScalars.count }
     public var revealedLength: Int { min(shown, targetScalars.count) }
-    public var currentRateCps: Double { lockedRateCps }
-    public var estimatedGapMs: Double { gapMs }
     public var isAnimating: Bool { shown < targetScalars.count }
 
     public var currentText: String {

@@ -48,9 +48,11 @@ public enum VelaUiInteractiveParsers {
         switch value {
         case .string(let str):
             return str.isEmpty ? nil : str
-        case .number(let num):
+        case .int(let num):
+            return String(num)
+        case .double(let num):
             return num.isFinite ? value.displayString : nil
-        case .null, .bool, .handler, .array, .object:
+        case .null, .bool, .array, .object:
             return nil
         }
     }

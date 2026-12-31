@@ -1,7 +1,6 @@
-import CryptoKit
-import Network
 import os
 import VelaProtocol
+import VelaTestSupport
 @testable import VelaUI
 import XCTest
 
@@ -61,7 +60,7 @@ final class ChatStageTests: XCTestCase {
     @MainActor
     func testUnwatchAndSideChatCleanupTransmitWhenCallerTaskIsCancelled() async throws {
         let token = "s5-cancel-cleanup-token"
-        let server = try Slice5LoopbackServer(expectedToken: token)
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
         defer { server.stop() }
         let session = try await connectSession(port: server.port, token: token)
         defer { try? session.unpair() }
@@ -84,7 +83,7 @@ final class ChatStageTests: XCTestCase {
     @MainActor
     func testWebSocketReceivesTranscriptLargerThanDefaultOneMiBLimit() async throws {
         let token = "s5-large-frame-token"
-        let server = try Slice5LoopbackServer(expectedToken: token)
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
         defer { server.stop() }
         let largeBody = String(repeating: "A", count: 1_300_000)
         server.setHandler("getTranscript") { payload in
@@ -112,7 +111,7 @@ final class ChatStageTests: XCTestCase {
     @MainActor
     func testSideChatClientTimeoutCancelsHostAsk() async throws {
         let token = "s5-side-timeout-token"
-        let server = try Slice5LoopbackServer(expectedToken: token)
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
         defer { server.stop() }
         server.setDelay(method: "askSideChat", seconds: 2.0)
 
@@ -131,7 +130,7 @@ final class ChatStageTests: XCTestCase {
     @MainActor
     func testTerminalSwitchResetsPerTerminalStateAndIgnoresStaleResponses() async throws {
         let token = "s5-switch-guard-token"
-        let server = try Slice5LoopbackServer(expectedToken: token)
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
         defer { server.stop() }
         server.setDelay(method: "getTranscript", seconds: 0.35)
         server.setHandler("getTranscript") { payload in
@@ -179,7 +178,7 @@ final class ChatStageTests: XCTestCase {
     @MainActor
     func testStaleModelErrorPersistsAcrossRefreshAndAttachmentsSendRawPaths() async throws {
         let token = "s5-model-attach-token"
-        let server = try Slice5LoopbackServer(expectedToken: token)
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
         defer { server.stop() }
 
         server.setHandler("getModelControl") { payload in
@@ -252,7 +251,7 @@ final class ChatStageTests: XCTestCase {
     @MainActor
     func testRapidBackgroundToForegroundLeavesTranscriptWatchActive() async throws {
         let token = "s5-watch-order-token"
-        let server = try Slice5LoopbackServer(expectedToken: token)
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
         defer { server.stop() }
         server.setDelay(method: "unwatchTranscript", seconds: 0.18)
         server.setHandler("getTranscript") { payload in
@@ -310,7 +309,7 @@ final class ChatStageTests: XCTestCase {
     @MainActor
     func testComposerEditsDuringAttachmentUploadArePreservedOnSuccessAndError() async throws {
         let token = "s5-upload-draft-token"
-        let server = try Slice5LoopbackServer(expectedToken: token)
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
         defer { server.stop() }
         server.setDelay(method: "put", seconds: 0.2)
         server.setHandler("put") { payload in
@@ -374,7 +373,7 @@ final class ChatStageTests: XCTestCase {
     @MainActor
     func testIntelligentUiCompileCachesRuntimeAndDirectSendPreservesDraft() async throws {
         let token = "s5-iui-compile-token"
-        let server = try Slice5LoopbackServer(expectedToken: token)
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
         defer { server.stop() }
 
         let runtimeIncludeFlags = OSAllocatedUnfairLock<[Bool]>(initialState: [])
@@ -440,245 +439,5 @@ final class ChatStageTests: XCTestCase {
         XCTAssertEqual(controller.draft, "Unfinished user draft")
         XCTAssertEqual(controller.attachments, [pendingFile])
         XCTAssertEqual(controller.optimisticMessages.last?.text, "1A 2A — approved")
-    }
-}
-
-final class Slice5LoopbackServer: @unchecked Sendable {
-    private(set) var port: UInt16 = 0
-    private let listener: NWListener
-    private let queue = DispatchQueue(label: "si.velab.VelaTests.s5-loopback")
-    private let connections = OSAllocatedUnfairLock<[NWConnection]>(initialState: [])
-    private let state = OSAllocatedUnfairLock<ServerState>(initialState: ServerState())
-
-    private struct ServerState: @unchecked Sendable {
-        var methods: [String] = []
-        var lastPayloads: [String: [String: Any]] = [:]
-        var handlers: [String: @Sendable ([String: Any]) -> Data] = [:]
-        var errors: [String: (code: String, message: String)] = [:]
-        var delays: [String: TimeInterval] = [:]
-    }
-
-    init(expectedToken: String) throws {
-        let params = NWParameters.tcp
-        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
-        let listener = try NWListener(using: params)
-        self.listener = listener
-
-        let ready = DispatchSemaphore(value: 0)
-        let startup = OSAllocatedUnfairLock<(port: UInt16?, error: Error?)>(initialState: (nil, nil))
-        listener.stateUpdateHandler = { state in
-            switch state {
-            case .ready:
-                startup.withLock { $0.port = listener.port?.rawValue }
-                ready.signal()
-            case .failed(let err):
-                startup.withLock { $0.error = err }
-                ready.signal()
-            default:
-                break
-            }
-        }
-        listener.newConnectionHandler = { [weak self, queue] conn in
-            guard let self else { return }
-            self.connections.withLock { $0.append(conn) }
-            conn.start(queue: queue)
-            conn.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak self] data, _, _, _ in
-                guard let self, let data, let req = String(data: data, encoding: .utf8),
-                    req.localizedCaseInsensitiveContains("authorization: bearer \(expectedToken)"),
-                    let key = Self.headerValue("sec-websocket-key", in: req)
-                else {
-                    conn.cancel()
-                    return
-                }
-                let digest = Insecure.SHA1.hash(data: Data((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").utf8))
-                let accept = Data(digest).base64EncodedString()
-                let upgrade =
-                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n"
-                let snap =
-                    #"{"type":"event","event":"snapshot","data":{"connection":"connected","features":[],"terminals":[],"machines":[],"docs":{},"templates":[],"herdrAppAvailable":true,"sessionTitles":{}}}"#
-                var packet = Data(upgrade.utf8)
-                packet.append(Self.encodeTextFrame(Data(snap.utf8)))
-                conn.send(content: packet, completion: .idempotent)
-                self.readLoop(conn: conn, buffer: Data())
-            }
-        }
-
-        listener.start(queue: queue)
-        _ = ready.wait(timeout: .now() + 3)
-        let res = startup.withLock { $0 }
-        if let err = res.error {
-            listener.cancel()
-            throw err
-        }
-        guard let bound = res.port, bound > 0 else {
-            listener.cancel()
-            throw NSError(domain: "Slice5LoopbackServer", code: 1)
-        }
-        self.port = bound
-    }
-
-    func setHandler(_ method: String, handler: @escaping @Sendable ([String: Any]) -> Data) {
-        state.withLock { $0.handlers[method] = handler }
-    }
-
-    func setError(method: String, code: String, message: String) {
-        state.withLock { $0.errors[method] = (code, message) }
-    }
-
-    func clearError(method: String) {
-        _ = state.withLock { $0.errors.removeValue(forKey: method) }
-    }
-
-    func orderedMethods() -> [String] {
-        state.withLock { $0.methods }
-    }
-
-    func setDelay(method: String, seconds: TimeInterval) {
-        state.withLock { $0.delays[method] = seconds }
-    }
-
-    func lastPayloadString(for method: String, key: String) -> String? {
-        state.withLock { $0.lastPayloads[method]?[key] as? String }
-    }
-
-    func lastPayloadBool(for method: String, key: String) -> Bool? {
-        state.withLock { $0.lastPayloads[method]?[key] as? Bool }
-    }
-
-    func callCount(for method: String) -> Int {
-        state.withLock { $0.methods.filter { $0 == method }.count }
-    }
-
-    func pushEvent(_ object: [String: Any]) {
-        guard let data = try? JSONSerialization.data(withJSONObject: object) else { return }
-        let frame = Self.encodeTextFrame(data)
-        let active = connections.withLock { $0 }
-        for conn in active {
-            conn.send(content: frame, completion: .idempotent)
-        }
-    }
-
-    func waitForMethods(_ expected: Set<String>, timeout: TimeInterval) async -> Set<String> {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            let current = Set(state.withLock { $0.methods })
-            if expected.isSubset(of: current) { return current }
-            try? await Task.sleep(for: .milliseconds(25))
-        }
-        return Set(state.withLock { $0.methods })
-    }
-
-    func stop() {
-        listener.cancel()
-        let active = connections.withLock { list -> [NWConnection] in
-            let copy = list
-            list.removeAll()
-            return copy
-        }
-        for conn in active { conn.cancel() }
-    }
-
-    private func readLoop(conn: NWConnection, buffer: Data) {
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, done, err in
-            guard let self, let data, !data.isEmpty, err == nil else { return }
-            var next = buffer
-            next.append(data)
-            while let (opcode, payload, consumed) = Self.parseFrame(next) {
-                next.removeFirst(consumed)
-                if opcode == 0x1,
-                    let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any],
-                    (obj["type"] as? String) == "req",
-                    let id = obj["id"] as? String,
-                    let body = obj["payload"] as? [String: Any],
-                    let method = body["method"] as? String
-                {
-                    let (handler, rpcErr, delay) = self.state.withLock {
-                        s -> (@Sendable ([String: Any]) -> Data, (code: String, message: String)?, TimeInterval) in
-                        s.methods.append(method)
-                        s.lastPayloads[method] = body
-                        return (s.handlers[method] ?? { _ in Data("null".utf8) }, s.errors[method], s.delays[method] ?? 0)
-                    }
-                    let escapedID = id.replacingOccurrences(of: "\"", with: "\\\"")
-                    let envelope: Data
-                    if let rpcErr {
-                        envelope = Data(
-                            "{\"type\":\"res\",\"id\":\"\(escapedID)\",\"ok\":false,\"error\":{\"code\":\"\(rpcErr.code)\",\"message\":\"\(rpcErr.message)\"}}"
-                                .utf8
-                        )
-                    } else {
-                        let dataJSON = handler(body)
-                        var buf = Data("{\"type\":\"res\",\"id\":\"\(escapedID)\",\"ok\":true,\"data\":".utf8)
-                        buf.append(dataJSON)
-                        buf.append(Data("}".utf8))
-                        envelope = buf
-                    }
-                    let encodedFrame = Self.encodeTextFrame(envelope)
-                    if delay > 0 {
-                        self.queue.asyncAfter(deadline: .now() + delay) {
-                            conn.send(content: encodedFrame, completion: .idempotent)
-                        }
-                    } else {
-                        conn.send(content: encodedFrame, completion: .idempotent)
-                    }
-                }
-            }
-            if !done { self.readLoop(conn: conn, buffer: next) }
-        }
-    }
-
-    private static func headerValue(_ name: String, in req: String) -> String? {
-        let needle = name.lowercased() + ":"
-        for line in req.components(separatedBy: "\r\n") where line.lowercased().hasPrefix(needle) {
-            return line.dropFirst(needle.count).trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return nil
-    }
-
-    private static func parseFrame(_ data: Data) -> (UInt8, Data, Int)? {
-        let b = [UInt8](data)
-        guard b.count >= 2 else { return nil }
-        let opcode = b[0] & 0x0F
-        let masked = (b[1] & 0x80) != 0
-        var len = Int(b[1] & 0x7F)
-        var off = 2
-        if len == 126 {
-            guard b.count >= 4 else { return nil }
-            len = Int((UInt16(b[2]) << 8) | UInt16(b[3]))
-            off = 4
-        } else if len == 127 {
-            guard b.count >= 10 else { return nil }
-            var full: UInt64 = 0
-            for idx in 2..<10 { full = (full << 8) | UInt64(b[idx]) }
-            len = Int(full)
-            off = 10
-        }
-        let maskLen = masked ? 4 : 0
-        guard b.count >= off + maskLen + len else { return nil }
-        var out = Array(b[(off + maskLen)..<(off + maskLen + len)])
-        if masked {
-            let mask = [b[off], b[off + 1], b[off + 2], b[off + 3]]
-            for i in 0..<out.count { out[i] ^= mask[i % 4] }
-        }
-        return (opcode, Data(out), off + maskLen + len)
-    }
-
-    private static func encodeTextFrame(_ payload: Data) -> Data {
-        var frame = Data([0x81])
-        if payload.count < 126 {
-            frame.append(UInt8(payload.count))
-        } else if payload.count <= Int(UInt16.max) {
-            let c = UInt16(payload.count)
-            frame.append(126)
-            frame.append(UInt8((c >> 8) & 0xFF))
-            frame.append(UInt8(c & 0xFF))
-        } else {
-            let c = UInt64(payload.count)
-            frame.append(127)
-            for shift in stride(from: 56, through: 0, by: -8) {
-                frame.append(UInt8((c >> shift) & 0xFF))
-            }
-        }
-        frame.append(payload)
-        return frame
     }
 }

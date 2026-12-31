@@ -91,19 +91,6 @@ public struct VelaPairingPayload: Sendable, Equatable {
         self.token = token
         self.name = name
     }
-
-    /// Reconstructs a shareable `vela://pair` URI for this payload.
-    public var pairingURL: URL? {
-        var components = URLComponents()
-        components.scheme = "vela"
-        components.host = "pair"
-        components.queryItems = [
-            URLQueryItem(name: "url", value: endpoint.baseURL.absoluteString),
-            URLQueryItem(name: "token", value: token),
-            URLQueryItem(name: "name", value: name),
-        ]
-        return components.url
-    }
 }
 
 public enum VelaDeepLink: Sendable, Equatable {

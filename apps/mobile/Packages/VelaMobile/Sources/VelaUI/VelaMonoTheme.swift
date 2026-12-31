@@ -184,40 +184,11 @@ public struct VelaStatusDot: View {
     }
 }
 
-public struct VelaMonoWordmark: View {
-    public var size: CGFloat
-
-    public init(size: CGFloat = 20) {
-        self.size = size
-    }
-
-    public var body: some View {
-        Text(verbatim: "VELA")
-            .font(.custom("BarlowCondensed-ExtraBold", fixedSize: size))
-            .tracking(0.6)
-            .accessibilityLabel(Text(verbatim: "Vela"))
-    }
-}
-
 // MARK: - Native iOS 26 Liquid Glass Modifiers
 
 public extension View {
     func velaGlassCapsule(interactive: Bool = true) -> some View {
         self.glassEffect(interactive ? .regular.interactive() : .regular, in: .capsule)
-    }
-
-    func velaGlassCard(cornerRadius: CGFloat = 22, interactive: Bool = false) -> some View {
-        self.glassEffect(
-            interactive ? .regular.interactive() : .regular,
-            in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        )
-    }
-
-    func velaConcentricGlass(interactive: Bool = false) -> some View {
-        self.glassEffect(
-            interactive ? .regular.interactive() : .regular,
-            in: ConcentricRectangle()
-        )
     }
 }
 #endif

@@ -111,7 +111,6 @@ struct ArchivedChatPreviewView: View {
                                     highlighted: false,
                                     isLiveTurn: false,
                                     isLatestAssistantTurn: false,
-                                    mcpAppsByToolId: transcript?.mcpAppsByToolId ?? [:],
                                     session: session,
                                     onSendToAgent: nil
                                 )

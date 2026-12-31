@@ -148,7 +148,6 @@ struct ChatAssistantTurnView: View {
     let highlighted: Bool
     let isLiveTurn: Bool
     let isLatestAssistantTurn: Bool
-    let mcpAppsByToolId: [String: McpAppToolMetadata]
     var stepSummariesByKey: [String: HerdrLocalizedSummary] = [:]
     let session: BridgeSessionModel
     let onSendToAgent: ((String) -> Void)?
@@ -162,7 +161,7 @@ struct ChatAssistantTurnView: View {
         let colors = VelaMonoColors.palette(for: colorScheme)
         let speaker = HerdrChatHelpers.assistantLabel(for: engine)
         let isHostProjected = display.displaySegments != nil
-        let renderSegs = display.renderSegments(isStreaming: isLiveTurn, mcpAppsByToolId: mcpAppsByToolId)
+        let renderSegs = display.renderSegments(isStreaming: isLiveTurn)
         let firstIuiId = renderSegs.first {
             if case .intelligentUi = $0 { return true }
             return false

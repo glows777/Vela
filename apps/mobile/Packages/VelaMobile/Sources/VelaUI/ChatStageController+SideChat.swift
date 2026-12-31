@@ -101,7 +101,7 @@ extension ChatStageController {
     }
 
     private func dispatchSideAsk(
-        generation: UInt64,
+        generation: GenerationGuard.Token,
         cardId: String,
         exchangeId: String,
         requestId: String,

@@ -4,7 +4,6 @@ import Foundation
 // Exact Swift port of `apps/desktop/src/shared/intelligent-ui/types.ts`.
 
 public enum VelaUiLimits {
-    public static let evalTimeoutMs: Int = 30
     public static let maxTimers: Int = 4
     public static let minTimerDelayMs: Int = 100
     public static let maxNodes: Int = 400
@@ -12,7 +11,6 @@ public enum VelaUiLimits {
     public static let maxPropDepth: Int = 8
     public static let maxKeyLength: Int = 512
     public static let maxActionsPerDispatch: Int = 8
-    public static let maxSourceBytes: Int = 128 * 1024
     public static let maxActionTextBytes: Int = 4 * 1024
     /// UTF-8 byte ceiling for one `<Markdown>` node (`content` prop + string children).
     public static let maxMarkdownBytes: Int = 8 * 1024
@@ -104,127 +102,8 @@ public enum VelaUiNodeType: String, Codable, Sendable, Equatable, CaseIterable {
     }
 }
 
-/// JSON-serializable prop values allowed across the sandbox/renderer boundary.
-public enum VelaUiPropValue: Sendable, Equatable, Codable {
-    case null
-    case bool(Bool)
-    case number(Double)
-    case string(String)
-    case handler(String)
-    case array([VelaUiPropValue])
-    case object([String: VelaUiPropValue])
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        if container.decodeNil() {
-            self = .null
-        } else if let boolVal = try? container.decode(Bool.self) {
-            self = .bool(boolVal)
-        } else if let doubleVal = try? container.decode(Double.self) {
-            self = .number(doubleVal)
-        } else if let stringVal = try? container.decode(String.self) {
-            self = .string(stringVal)
-        } else if let arrayVal = try? container.decode([VelaUiPropValue].self) {
-            self = .array(arrayVal)
-        } else if let dictVal = try? container.decode([String: VelaUiPropValue].self) {
-            if dictVal.count == 1, case .string(let handlerId) = dictVal["__velaHandler"] {
-                self = .handler(handlerId)
-            } else {
-                self = .object(dictVal)
-            }
-        } else {
-            throw DecodingError.dataCorruptedError(
-                in: container,
-                debugDescription: "Unsupported VelaUiPropValue JSON payload"
-            )
-        }
-    }
-
-    public func encode(to encoder: Encoder) throws {
-        var container = encoder.singleValueContainer()
-        switch self {
-        case .null:
-            try container.encodeNil()
-        case .bool(let value):
-            try container.encode(value)
-        case .number(let value):
-            try container.encode(value)
-        case .string(let value):
-            try container.encode(value)
-        case .handler(let id):
-            try container.encode(["__velaHandler": id])
-        case .array(let items):
-            try container.encode(items)
-        case .object(let dict):
-            try container.encode(dict)
-        }
-    }
-
-    public var stringValue: String? {
-        if case .string(let value) = self { return value }
-        return nil
-    }
-
-    public var displayString: String? {
-        switch self {
-        case .string(let value):
-            return value
-        case .number(let num):
-            guard num.isFinite else { return nil }
-            if num.rounded(.towardZero) == num, abs(num) < 1e15 {
-                return String(Int64(num))
-            }
-            return String(num)
-        case .bool(let flag):
-            return flag ? "true" : "false"
-        default:
-            return nil
-        }
-    }
-
-    public var doubleValue: Double? {
-        switch self {
-        case .number(let value) where value.isFinite:
-            return value
-        case .string(let str):
-            guard let parsed = Double(str.trimmingCharacters(in: .whitespacesAndNewlines)), parsed.isFinite else {
-                return nil
-            }
-            return parsed
-        default:
-            return nil
-        }
-    }
-
-    public var intValue: Int? {
-        guard let value = doubleValue, value.isFinite else { return nil }
-        let truncated = value.rounded(.towardZero)
-        guard truncated >= -9_007_199_254_740_991.0, truncated <= 9_007_199_254_740_991.0 else {
-            return nil
-        }
-        return Int(truncated)
-    }
-
-    public var boolValue: Bool? {
-        if case .bool(let value) = self { return value }
-        return nil
-    }
-
-    public var handlerId: String? {
-        if case .handler(let id) = self { return id }
-        return nil
-    }
-
-    public var arrayValue: [VelaUiPropValue]? {
-        if case .array(let items) = self { return items }
-        return nil
-    }
-
-    public var objectValue: [String: VelaUiPropValue]? {
-        if case .object(let dict) = self { return dict }
-        return nil
-    }
-}
+/// JSON-serializable prop values allowed across the sandbox/renderer boundary (unified onto `AnyJSON`).
+public typealias VelaUiPropValue = AnyJSON
 
 public enum VelaUiChild: Sendable, Equatable, Codable {
     case text(String)

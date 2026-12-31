@@ -14,7 +14,7 @@ public typealias HerdrStepSummariesResult = GeneratedProtocol.HerdrStepSummaries
 public typealias HerdrLivePreviewPhase = GeneratedProtocol.HerdrLivePreviewPhase
 public typealias HerdrLivePreviewSource = GeneratedProtocol.HerdrLivePreviewSource
 public typealias HerdrLivePreview = GeneratedProtocol.HerdrLivePreview
-public typealias HerdrGeneratedTranscriptState = GeneratedProtocol.HerdrTranscriptState
+public typealias HerdrTranscriptState<Message> = GeneratedProtocol.HerdrTranscriptState
 public typealias CanonicalStepItem = GeneratedProtocol.CanonicalStepItem
 public typealias CanonicalTurnStepGroup = GeneratedProtocol.CanonicalTurnStepGroup
 public typealias CanonicalTurnSegment = GeneratedProtocol.CanonicalTurnSegment
@@ -151,12 +151,8 @@ public extension CanonicalTurn {
         return out
     }
 
-    func renderSegments(
-        isStreaming: Bool,
-        mcpAppsByToolId: [String: McpAppToolMetadata] = [:]
-    ) -> [CanonicalTurnRenderSegment] {
+    func renderSegments(isStreaming: Bool) -> [CanonicalTurnRenderSegment] {
         _ = isStreaming
-        _ = mcpAppsByToolId
         if let hostDisplaySegments = displaySegments {
             return interleaveHostDisplaySegments(hostDisplaySegments)
         }
@@ -246,98 +242,6 @@ public extension HerdrLocalizedSummary {
         return fallback.isEmpty ? nil : fallback
     }
 }
-
-public struct HerdrTranscriptState<Message: Codable & Sendable>: Codable, Sendable {
-    public var terminal: String
-    public var binding: HerdrTranscriptBinding
-    public var messages: [Message]
-    public var canonicalTurns: [CanonicalTurn]?
-    public var liveTurn: CanonicalLiveTurn?
-    public var model: String?
-    public var sessionTitle: String?
-    public var effort: String?
-    public var permissionMode: String?
-    public var contextUsage: HerdrContextUsage?
-    public var hasEarlier: Bool
-    public var totalLines: Int
-    public var backgroundRefresh: Bool?
-    public var error: String?
-    /// Retained as an empty default for source compatibility; host-projected `displaySegments`
-    /// is the sole source of MCP App artifact cards (`Vela` 0.17+ protocol v14).
-    public var mcpAppsByToolId: [String: McpAppToolMetadata]
-
-    private enum CodingKeys: String, CodingKey {
-        case terminal
-        case binding
-        case messages
-        case canonicalTurns
-        case liveTurn
-        case model
-        case sessionTitle
-        case effort
-        case permissionMode
-        case contextUsage
-        case hasEarlier
-        case totalLines
-        case backgroundRefresh
-        case error
-    }
-
-    public init(
-        terminal: String,
-        binding: HerdrTranscriptBinding,
-        messages: [Message],
-        canonicalTurns: [CanonicalTurn]? = nil,
-        liveTurn: CanonicalLiveTurn? = nil,
-        model: String? = nil,
-        sessionTitle: String? = nil,
-        effort: String? = nil,
-        permissionMode: String? = nil,
-        contextUsage: HerdrContextUsage? = nil,
-        hasEarlier: Bool = false,
-        totalLines: Int = 0,
-        backgroundRefresh: Bool? = nil,
-        error: String? = nil,
-        mcpAppsByToolId: [String: McpAppToolMetadata] = [:]
-    ) {
-        self.terminal = terminal
-        self.binding = binding
-        self.messages = messages
-        self.canonicalTurns = canonicalTurns
-        self.liveTurn = liveTurn
-        self.model = model
-        self.sessionTitle = sessionTitle
-        self.effort = effort
-        self.permissionMode = permissionMode
-        self.contextUsage = contextUsage
-        self.hasEarlier = hasEarlier
-        self.totalLines = totalLines
-        self.backgroundRefresh = backgroundRefresh
-        self.error = error
-        self.mcpAppsByToolId = mcpAppsByToolId
-    }
-
-    public init(from decoder: Decoder) throws {
-        let container = try decoder.container(keyedBy: CodingKeys.self)
-        self.terminal = try container.decode(String.self, forKey: .terminal)
-        self.binding = try container.decode(HerdrTranscriptBinding.self, forKey: .binding)
-        self.messages = try container.decode([Message].self, forKey: .messages)
-        self.canonicalTurns = try container.decodeIfPresent([CanonicalTurn].self, forKey: .canonicalTurns)
-        self.liveTurn = try container.decodeIfPresent(CanonicalLiveTurn.self, forKey: .liveTurn)
-        self.model = try container.decodeIfPresent(String.self, forKey: .model)
-        self.sessionTitle = try container.decodeIfPresent(String.self, forKey: .sessionTitle)
-        self.effort = try container.decodeIfPresent(String.self, forKey: .effort)
-        self.permissionMode = try container.decodeIfPresent(String.self, forKey: .permissionMode)
-        self.contextUsage = try container.decodeIfPresent(HerdrContextUsage.self, forKey: .contextUsage)
-        self.hasEarlier = try container.decodeIfPresent(Bool.self, forKey: .hasEarlier) ?? false
-        self.totalLines = try container.decodeIfPresent(Int.self, forKey: .totalLines) ?? 0
-        self.backgroundRefresh = try container.decodeIfPresent(Bool.self, forKey: .backgroundRefresh)
-        self.error = try container.decodeIfPresent(String.self, forKey: .error)
-        self.mcpAppsByToolId = [:]
-    }
-}
-
-extension HerdrTranscriptState: Equatable where Message: Equatable {}
 
 // MARK: - Approvals
 

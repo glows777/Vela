@@ -73,14 +73,6 @@ public struct UsageFilterState: Sendable, Equatable {
         selectedDate = nil
     }
 
-    public mutating func toggleDay(_ isoDay: String) {
-        if selectedDate == isoDay {
-            selectedDate = nil
-        } else {
-            selectedDate = isoDay
-        }
-    }
-
     public mutating func clearSelectedDay() {
         selectedDate = nil
     }
@@ -95,12 +87,6 @@ public struct UsageFilterState: Sendable, Equatable {
     public mutating func selectHost(_ host: String?) {
         guard selectedHost != host else { return }
         selectedHost = host
-        selectedDate = nil
-    }
-
-    public mutating func selectModel(_ model: String?) {
-        guard selectedModel != model else { return }
-        selectedModel = model
         selectedDate = nil
     }
 

@@ -2,6 +2,7 @@
 import SwiftUI
 import UIKit
 import VelaProtocol
+import VelaTestSupport
 @testable import VelaUI
 import XCTest
 
@@ -167,7 +168,7 @@ final class ChatMarkdownLayoutTests: XCTestCase {
 
     func testRealChatStageViewLivePreviewFirstAndStreamingStayPinned() async throws {
         let token = "issue-1134-real-chatstage"
-        let server = try Slice5LoopbackServer(expectedToken: token)
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
         defer { server.stop() }
 
         func makeTranscript(turnPairs: Int, extraTail: String = "", hasEarlier: Bool = true) -> [String: Any] {

@@ -35,26 +35,6 @@ public enum ArtifactCardKind: String, Codable, Sendable, Equatable, CaseIterable
     }
 }
 
-/// Wire-compatible metadata for SEP-1865 MCP App tool calls decoded alongside `HerdrTranscriptState`.
-public struct McpAppToolMetadata: Codable, Sendable, Equatable {
-    public var server: String
-    public var tool: String
-    public var resourceUri: String
-    public var prefersBorder: Bool?
-
-    public init(
-        server: String,
-        tool: String,
-        resourceUri: String,
-        prefersBorder: Bool? = nil
-    ) {
-        self.server = server
-        self.tool = tool
-        self.resourceUri = resourceUri
-        self.prefersBorder = prefersBorder
-    }
-}
-
 /// Native iOS 26 Artifact Card payload aligned with host `CanonicalDisplaySegment` (`artifact_card`).
 /// Carries the canonical summary fields (`artifactId`, `kind`, `title`, `language`, `lineCount`, `byteLength`)
 /// plus optional safe client-side inspection metadata (`source`, `referenceUrl`, `workspacePath`, MCP metadata).

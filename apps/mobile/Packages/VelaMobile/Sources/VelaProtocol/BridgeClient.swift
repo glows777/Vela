@@ -76,6 +76,7 @@ public actor BridgeClient {
     public static let defaultSendWaitSeconds: Double = 5
 
     private let session: URLSession
+    private let jsonDecoder = JSONDecoder()
     private let pingIntervalSeconds: Double
     private let pongTimeoutSeconds: Double
     private let rpcTimeoutSeconds: Double
@@ -94,7 +95,8 @@ public actor BridgeClient {
 
     private var nextRequestSequence: UInt64 = 0
     private var activeRequestIDs: Set<String> = []
-    private var pendingRPCs: [String: CheckedContinuation<Data, Error>] = [:]
+    private var pendingRPCDecoders: [String: BridgeWireParser.ResponseDataDecoder] = [:]
+    private var pendingRPCDeliverers: [String: (Result<any Sendable, Error>) -> Void] = [:]
     private var pendingRPCTimeoutTasks: [String: Task<Void, Never>] = [:]
     private var pendingRPCSendTasks: [String: Task<Void, Never>] = [:]
     private var cancelledRPCIDs: Set<String> = []
@@ -218,7 +220,7 @@ public actor BridgeClient {
         }
     }
 
-    /// Sends a correlated JSON RPC request and decodes the response `data` field.
+    /// Sends a correlated JSON RPC request and decodes the response `data` field in a single wire pass.
     public func sendRequest<Payload: Encodable & Sendable, Response: Decodable & Sendable>(
         scope: BridgeRequestScope,
         payload: Payload,
@@ -226,13 +228,17 @@ public actor BridgeClient {
         timeoutSeconds: Double? = nil,
         waitForReconnect: Bool = false
     ) async throws -> Response {
-        let rawResponseData = try await sendRawRequest(
+        try await sendTypedRequest(
             scope: scope,
             payload: payload,
             timeoutSeconds: timeoutSeconds,
             waitForReconnect: waitForReconnect
-        )
-        return try JSONDecoder().decode(responseType, from: rawResponseData)
+        ) { container in
+            if !container.contains(.data) {
+                return try JSONDecoder().decode(responseType, from: BridgeWireParser.nullJSONData)
+            }
+            return try container.decode(responseType, forKey: .data)
+        }
     }
 
     /// Sends a correlated JSON RPC request whose successful response carries `data: null`.
@@ -242,12 +248,14 @@ public actor BridgeClient {
         timeoutSeconds: Double? = nil,
         waitForReconnect: Bool = false
     ) async throws {
-        _ = try await sendRawRequest(
+        let _: Void = try await sendTypedRequest(
             scope: scope,
             payload: payload,
             timeoutSeconds: timeoutSeconds,
             waitForReconnect: waitForReconnect
-        )
+        ) { _ in
+            ()
+        }
     }
 
     /// Compiles a `vela-ui` JSX/TS source block (or full-message MDX when `mode == .mdx`)
@@ -274,12 +282,13 @@ public actor BridgeClient {
         )
     }
 
-    private func sendRawRequest<Payload: Encodable & Sendable>(
+    private func sendTypedRequest<Payload: Encodable & Sendable, Response: Sendable>(
         scope: BridgeRequestScope,
         payload: Payload,
         timeoutSeconds: Double? = nil,
-        waitForReconnect: Bool = false
-    ) async throws -> Data {
+        waitForReconnect: Bool = false,
+        decodeData: @escaping @Sendable (KeyedDecodingContainer<BridgeWireParser.EnvelopeKey>) throws -> Response
+    ) async throws -> Response {
         try Task.checkCancellation()
         if !(webSocketTask != nil && status.isConnected),
             waitForReconnect,
@@ -299,15 +308,27 @@ public actor BridgeClient {
         let wireText = try BridgeWireParser.encodeRequest(id: requestId, scope: scope, payload: payload)
         activeRequestIDs.insert(requestId)
 
+        let decoder: BridgeWireParser.ResponseDataDecoder = { container in
+            Result { try decodeData(container) }
+        }
         return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Response, Error>) in
                 registerPendingRPC(
                     id: requestId,
                     wireText: wireText,
                     on: socket,
                     timeoutSeconds: timeoutSeconds,
-                    continuation: continuation
-                )
+                    decoder: decoder
+                ) { result in
+                    switch result {
+                    case .success(let value as Response):
+                        continuation.resume(returning: value)
+                    case .success:
+                        continuation.resume(throwing: BridgeClientError.invalidEnvelope("Unexpected RPC response type."))
+                    case .failure(let error):
+                        continuation.resume(throwing: error)
+                    }
+                }
             }
         } onCancel: {
             Task { [weak self] in
@@ -321,20 +342,22 @@ public actor BridgeClient {
         wireText: String,
         on socket: URLSessionWebSocketTask,
         timeoutSeconds: Double?,
-        continuation: CheckedContinuation<Data, Error>
+        decoder: @escaping BridgeWireParser.ResponseDataDecoder,
+        deliver: @escaping (Result<any Sendable, Error>) -> Void
     ) {
         if cancelledRPCIDs.remove(requestId) != nil || Task.isCancelled {
             activeRequestIDs.remove(requestId)
-            continuation.resume(throwing: CancellationError())
+            deliver(.failure(CancellationError()))
             return
         }
         guard webSocketTask === socket, status.isConnected else {
             activeRequestIDs.remove(requestId)
-            continuation.resume(throwing: BridgeClientError.notConnected)
+            deliver(.failure(BridgeClientError.notConnected))
             return
         }
 
-        pendingRPCs[requestId] = continuation
+        pendingRPCDecoders[requestId] = decoder
+        pendingRPCDeliverers[requestId] = deliver
 
         let effectiveTimeout = timeoutSeconds ?? self.rpcTimeoutSeconds
         pendingRPCTimeoutTasks[requestId] = Task { [weak self] in
@@ -476,16 +499,24 @@ public actor BridgeClient {
         guard webSocketTask === task else { return }
         switch message {
         case .string(let text):
+            let rawData = Data(text.utf8)
             do {
-                let parsed = try BridgeWireParser.parseServerText(text)
+                let parsed = try BridgeWireParser.parseServerData(
+                    rawData,
+                    decoder: jsonDecoder,
+                    responseDecoders: pendingRPCDecoders
+                )
                 guard webSocketTask === task else { return }
-                await dispatchInbound(parsed, on: task)
+                switch parsed {
+                case .handledResponse(let id, let result):
+                    if let result { deliverPendingRPC(id: id, result: result) }
+                case .message(let inbound):
+                    await dispatchInbound(inbound, on: task)
+                }
             } catch {
                 let detail = error.localizedDescription
                 Self.logger.error("Bridge text frame parse failure: \(detail, privacy: .public)")
-                if let rawData = text.data(using: .utf8),
-                    let failedId = BridgeWireParser.extractResponseID(from: rawData)
-                {
+                if let failedId = BridgeWireParser.extractResponseID(from: rawData) {
                     failPendingRPC(id: failedId, error: BridgeClientError.invalidEnvelope(detail))
                 }
                 broadcast(.wireError(detail))
@@ -512,8 +543,8 @@ public actor BridgeClient {
         case .pong:
             pendingPongTask?.cancel()
             pendingPongTask = nil
-        case .responseOK(let id, let data):
-            resolvePendingRPC(id: id, data: data)
+        case .responseOK:
+            break
         case .responseError(let id, let error):
             failPendingRPC(
                 id: id,
@@ -578,46 +609,42 @@ public actor BridgeClient {
         activeRequestIDs.removeAll()
         cancelledRPCIDs.removeAll()
 
-        let inFlight = pendingRPCs
-        pendingRPCs.removeAll()
-        for (_, continuation) in inFlight {
-            continuation.resume(throwing: BridgeClientError.disconnected(reason))
+        let inFlight = pendingRPCDeliverers
+        pendingRPCDecoders.removeAll()
+        pendingRPCDeliverers.removeAll()
+        for (_, deliver) in inFlight {
+            deliver(.failure(BridgeClientError.disconnected(reason)))
         }
     }
 
     private func cleanupPendingRPCTasks(id: String) {
         pendingRPCTimeoutTasks.removeValue(forKey: id)?.cancel()
         pendingRPCSendTasks.removeValue(forKey: id)?.cancel()
+        pendingRPCDecoders.removeValue(forKey: id)
         activeRequestIDs.remove(id)
         cancelledRPCIDs.remove(id)
     }
 
-    private func resolvePendingRPC(id: String, data: Data) {
+    private func deliverPendingRPC(id: String, result: Result<any Sendable, Error>) {
         cleanupPendingRPCTasks(id: id)
-        if let continuation = pendingRPCs.removeValue(forKey: id) {
-            continuation.resume(returning: data)
+        if let deliver = pendingRPCDeliverers.removeValue(forKey: id) {
+            deliver(result)
         }
     }
 
     private func expirePendingRPC(id: String) {
-        cleanupPendingRPCTasks(id: id)
-        if let continuation = pendingRPCs.removeValue(forKey: id) {
-            continuation.resume(throwing: BridgeClientError.rpcTimeout(requestId: id))
-        }
+        deliverPendingRPC(id: id, result: .failure(BridgeClientError.rpcTimeout(requestId: id)))
     }
 
     private func failPendingRPC(id: String, error: Error) {
-        cleanupPendingRPCTasks(id: id)
-        if let continuation = pendingRPCs.removeValue(forKey: id) {
-            continuation.resume(throwing: error)
-        }
+        deliverPendingRPC(id: id, result: .failure(error))
     }
 
     private func cancelPendingRPC(id: String) {
         let wasActive = activeRequestIDs.contains(id)
         cleanupPendingRPCTasks(id: id)
-        if let continuation = pendingRPCs.removeValue(forKey: id) {
-            continuation.resume(throwing: CancellationError())
+        if let deliver = pendingRPCDeliverers.removeValue(forKey: id) {
+            deliver(.failure(CancellationError()))
         } else if wasActive {
             cancelledRPCIDs.insert(id)
         }
@@ -722,20 +749,14 @@ public actor BridgeClient {
     }
 
     private func resolveAllSendWaiters() {
-        for (_, task) in sendWaitTimeoutTasks {
-            task.cancel()
-        }
-        sendWaitTimeoutTasks.removeAll()
-        activeSendWaitIDs.removeAll()
-        cancelledSendWaitIDs.removeAll()
-        let waiters = sendWaiters
-        sendWaiters.removeAll()
-        for (_, continuation) in waiters {
-            continuation.resume(returning: ())
-        }
+        drainSendWaiters(.success(()))
     }
 
     private func failAllSendWaiters(error: Error) {
+        drainSendWaiters(.failure(error))
+    }
+
+    private func drainSendWaiters(_ result: Result<Void, Error>) {
         for (_, task) in sendWaitTimeoutTasks {
             task.cancel()
         }
@@ -745,7 +766,7 @@ public actor BridgeClient {
         let waiters = sendWaiters
         sendWaiters.removeAll()
         for (_, continuation) in waiters {
-            continuation.resume(throwing: error)
+            continuation.resume(with: result)
         }
     }
 

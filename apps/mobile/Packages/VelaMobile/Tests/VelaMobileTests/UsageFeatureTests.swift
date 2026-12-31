@@ -598,23 +598,23 @@ struct UsageFeatureTests {
 
         // Filter state transitions
         var state = UsageFilterState(period: .month)
-        state.toggleDay("2026-12-28")
+        state.selectedDate = "2026-12-28"
         #expect(state.selectedDate == "2026-12-28")
-        state.toggleDay("2026-12-28")
+        state.clearSelectedDay()
         #expect(state.selectedDate == nil)
 
-        state.toggleDay("2026-12-27")
+        state.selectedDate = "2026-12-27"
         state.selectEngine(.claude)
         #expect(state.selectedEngine == .claude)
         #expect(state.selectedDate == nil)
         #expect(state.hasActiveFilters)
 
-        state.selectModel("claude-opus-4-6")
+        state.selectedModel = "claude-opus-4-6"
         state.selectEngine(.codex)
         #expect(state.selectedModel == nil)
 
         state.selectHost("dev-linux")
-        state.toggleDay("2026-12-26")
+        state.selectedDate = "2026-12-26"
         state.selectPeriod(.week)
         #expect(state.period == .week)
         #expect(state.selectedDate == nil)

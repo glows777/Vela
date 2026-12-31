@@ -3,6 +3,7 @@ import os
 import SwiftUI
 import UIKit
 import VelaProtocol
+import VelaTestSupport
 @testable import VelaUI
 import XCTest
 
@@ -273,7 +274,7 @@ final class ArtifactSessionCrashRegressionTests: XCTestCase {
     /// across all Artifact kinds AND the 4,000-token dense inline run in both Light and OLED Dark.
     func testRealChatStageViewOpensMultiArtifactSessionWithoutCrash() async throws {
         let token = "f1-artifacts-session-token"
-        let server = try Slice5LoopbackServer(expectedToken: token)
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
         defer { server.stop() }
 
         let largeHtml = makeRealisticHtmlArtifact(cardCount: 220)

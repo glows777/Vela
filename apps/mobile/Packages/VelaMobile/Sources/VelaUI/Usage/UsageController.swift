@@ -37,11 +37,11 @@ public protocol UsageRPCTransport: AnyObject, Sendable {
 @Observable
 public final class UsageController {
     private let transport: any UsageRPCTransport
-    private var statsGeneration: UInt64 = 0
-    private var quotasGeneration: UInt64 = 0
-    private var prefsGeneration: UInt64 = 0
-    private var lastConfirmedPrefsGeneration: UInt64 = 0
-    private var dayDrillGeneration: UInt64 = 0
+    private var statsGuard = GenerationGuard()
+    private var quotasGuard = GenerationGuard()
+    private var prefsGuard = GenerationGuard()
+    private var lastConfirmedPrefsToken = GenerationGuard.Token(rawValue: 0)
+    private var dayDrillGuard = GenerationGuard()
     private var dayDrillTask: Task<Void, Never>?
 
     /// Last server-confirmed preferences (updated solely from server responses so rapid
@@ -146,12 +146,9 @@ public final class UsageController {
 
     public func loadInitial() async {
         guard transport.isUsageTransportConnected else { return }
-        statsGeneration &+= 1
-        let sGen = statsGeneration
-        quotasGeneration &+= 1
-        let qGen = quotasGeneration
-        prefsGeneration &+= 1
-        let pGen = prefsGeneration
+        let sToken = statsGuard.next()
+        let qToken = quotasGuard.next()
+        let pToken = prefsGuard.next()
 
         isLoading = periodStats == nil
         errorMessage = nil
@@ -166,10 +163,10 @@ public final class UsageController {
             engine: engine,
             host: host,
             model: model,
-            generation: sGen
+            token: sToken
         )
-        async let quotasDone: Void = fetchQuotas(force: false, generation: qGen)
-        async let prefsDone: Void = fetchPreferences(generation: pGen)
+        async let quotasDone: Void = fetchQuotas(force: false, token: qToken)
+        async let prefsDone: Void = fetchPreferences(token: pToken)
         _ = await (statsDone, quotasDone, prefsDone)
     }
 
@@ -178,7 +175,7 @@ public final class UsageController {
         engine: UsageEngine?,
         host: String?,
         model: String?,
-        generation: UInt64
+        token: GenerationGuard.Token
     ) async {
         do {
             let loaded = try await transport.usageGetStats(
@@ -188,57 +185,57 @@ public final class UsageController {
                 host: host,
                 model: model
             )
-            guard !Task.isCancelled, generation == statsGeneration else { return }
+            guard statsGuard.isCurrentAndActive(token) else { return }
             isLoading = false
             periodStats = loaded
             errorMessage = nil
             pruneInvalidSelectedDate()
         } catch is CancellationError {
-            if generation == statsGeneration { isLoading = false }
+            if statsGuard.isCurrent(token) { isLoading = false }
         } catch {
-            guard generation == statsGeneration else { return }
+            guard statsGuard.isCurrent(token) else { return }
             isLoading = false
             errorMessage = error.localizedDescription
         }
     }
 
-    private func fetchQuotas(force: Bool, generation: UInt64) async {
+    private func fetchQuotas(force: Bool, token: GenerationGuard.Token) async {
         isLoadingQuotas = true
         quotasError = nil
         do {
             let fetched = try await transport.usageGetQuotas(force: force)
-            guard !Task.isCancelled, generation == quotasGeneration else { return }
+            guard quotasGuard.isCurrentAndActive(token) else { return }
             quotas = fetched
             quotasError = nil
             isLoadingQuotas = false
         } catch is CancellationError {
-            if generation == quotasGeneration {
+            if quotasGuard.isCurrent(token) {
                 isLoadingQuotas = false
             }
         } catch {
-            guard generation == quotasGeneration else { return }
+            guard quotasGuard.isCurrent(token) else { return }
             quotasError = error.localizedDescription
             isLoadingQuotas = false
         }
     }
 
-    private func fetchPreferences(generation: UInt64) async {
+    private func fetchPreferences(token: GenerationGuard.Token) async {
         isLoadingPreferences = true
         preferencesLoadError = nil
         do {
             let fetched = try await transport.usageGetPreferences()
-            guard !Task.isCancelled, generation == prefsGeneration else { return }
-            recordConfirmedPreferences(fetched, generation: generation)
+            guard prefsGuard.isCurrentAndActive(token) else { return }
+            recordConfirmedPreferences(fetched, token: token)
             preferences = fetched
             preferencesLoadError = nil
             preferencesError = nil
             isLoadingPreferences = false
         } catch is CancellationError {
-            if generation == prefsGeneration {
+            if prefsGuard.isCurrent(token) {
                 isLoadingPreferences = false
             }
         } catch {
-            guard generation == prefsGeneration else { return }
+            guard prefsGuard.isCurrent(token) else { return }
             preferencesLoadError = error.localizedDescription
             isLoadingPreferences = false
         }
@@ -249,9 +246,7 @@ public final class UsageController {
             quotasError = VelaL10n.tr("Host Bridge Offline")
             return
         }
-        quotasGeneration &+= 1
-        let qGen = quotasGeneration
-        await fetchQuotas(force: true, generation: qGen)
+        await fetchQuotas(force: true, token: quotasGuard.next())
     }
 
     public func retryPreferences() async {
@@ -259,15 +254,12 @@ public final class UsageController {
             preferencesLoadError = VelaL10n.tr("Host Bridge Offline")
             return
         }
-        prefsGeneration &+= 1
-        let pGen = prefsGeneration
-        await fetchPreferences(generation: pGen)
+        await fetchPreferences(token: prefsGuard.next())
     }
 
     public func reloadStats() async {
         guard transport.isUsageTransportConnected else { return }
-        statsGeneration &+= 1
-        let gen = statsGeneration
+        let token = statsGuard.next()
         cancelDayDrill()
         dayDrillStats = nil
         if periodStats == nil { isLoading = true }
@@ -286,17 +278,17 @@ public final class UsageController {
                 host: host,
                 model: model
             )
-            guard !Task.isCancelled, gen == statsGeneration else { return }
+            guard statsGuard.isCurrentAndActive(token) else { return }
             periodStats = loaded
             errorMessage = nil
             pruneInvalidSelectedDate()
         } catch is CancellationError {
             return
         } catch {
-            guard gen == statsGeneration else { return }
+            guard statsGuard.isCurrent(token) else { return }
             errorMessage = error.localizedDescription
         }
-        if gen == statsGeneration {
+        if statsGuard.isCurrent(token) {
             isLoading = false
         }
     }
@@ -355,7 +347,7 @@ public final class UsageController {
     private func loadDayDrill(isoDay: String) async {
         guard transport.isUsageTransportConnected else { return }
         cancelDayDrill()
-        let gen = dayDrillGeneration
+        let token = dayDrillGuard.current
         isLoadingDayDrill = true
         errorMessage = nil
 
@@ -366,7 +358,7 @@ public final class UsageController {
         let task = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                if self.dayDrillGeneration == gen {
+                if self.dayDrillGuard.isCurrent(token) {
                     self.isLoadingDayDrill = false
                     self.dayDrillTask = nil
                 }
@@ -379,7 +371,7 @@ public final class UsageController {
                     host: host,
                     model: model
                 )
-                guard !Task.isCancelled, gen == self.dayDrillGeneration, self.filters.selectedDate == isoDay else {
+                guard self.dayDrillGuard.isCurrentAndActive(token), self.filters.selectedDate == isoDay else {
                     return
                 }
                 self.dayDrillStats = loaded
@@ -387,7 +379,7 @@ public final class UsageController {
             } catch is CancellationError {
                 return
             } catch {
-                if gen == self.dayDrillGeneration {
+                if self.dayDrillGuard.isCurrent(token) {
                     self.errorMessage = error.localizedDescription
                 }
             }
@@ -397,7 +389,7 @@ public final class UsageController {
     }
 
     private func cancelDayDrill() {
-        dayDrillGeneration &+= 1
+        dayDrillGuard.invalidate()
         dayDrillTask?.cancel()
         dayDrillTask = nil
         isLoadingDayDrill = false
@@ -418,16 +410,14 @@ public final class UsageController {
         errorMessage = nil
         defer { isRefreshing = false }
 
-        quotasGeneration &+= 1
-        let qGen = quotasGeneration
-        prefsGeneration &+= 1
-        let pGen = prefsGeneration
+        let qToken = quotasGuard.next()
+        let pToken = prefsGuard.next()
 
         async let refreshTask: Result<UsageRefreshResult, Error> = capture {
             try await self.transport.usageRefresh(includeRemote: true, forceRemote: true)
         }
-        async let quotasDone: Void = fetchQuotas(force: true, generation: qGen)
-        async let prefsDone: Void = fetchPreferences(generation: pGen)
+        async let quotasDone: Void = fetchQuotas(force: true, token: qToken)
+        async let prefsDone: Void = fetchPreferences(token: pToken)
 
         let (refreshResult, _, _) = await (refreshTask, quotasDone, prefsDone)
 
@@ -469,8 +459,7 @@ public final class UsageController {
             )
             return
         }
-        prefsGeneration &+= 1
-        let gen = prefsGeneration
+        let token = prefsGuard.next()
         var updated = preferences?.includedEngines ?? authoritative.includedEngines
         updated[engine.rawValue] = included
         preferences = UsagePreferences(includedEngines: updated)
@@ -479,8 +468,8 @@ public final class UsageController {
 
         do {
             let saved = try await transport.usageSetIncludedEngines(updated)
-            recordConfirmedPreferences(saved, generation: gen)
-            guard !Task.isCancelled, gen == prefsGeneration else { return }
+            recordConfirmedPreferences(saved, token: token)
+            guard prefsGuard.isCurrentAndActive(token) else { return }
             preferences = saved
             isUpdatingPreferences = false
             let inspectedDay = filters.selectedDate
@@ -493,22 +482,22 @@ public final class UsageController {
                 await loadDayDrill(isoDay: inspectedDay)
             }
         } catch is CancellationError {
-            if gen == prefsGeneration {
+            if prefsGuard.isCurrent(token) {
                 preferences = confirmedPreferences
                 isUpdatingPreferences = false
             }
             return
         } catch {
-            guard gen == prefsGeneration else { return }
+            guard prefsGuard.isCurrent(token) else { return }
             preferences = confirmedPreferences
             preferencesError = error.localizedDescription
             isUpdatingPreferences = false
         }
     }
 
-    private func recordConfirmedPreferences(_ prefs: UsagePreferences, generation: UInt64) {
-        if generation >= lastConfirmedPrefsGeneration {
-            lastConfirmedPrefsGeneration = generation
+    private func recordConfirmedPreferences(_ prefs: UsagePreferences, token: GenerationGuard.Token) {
+        if token >= lastConfirmedPrefsToken {
+            lastConfirmedPrefsToken = token
             confirmedPreferences = prefs
         }
     }

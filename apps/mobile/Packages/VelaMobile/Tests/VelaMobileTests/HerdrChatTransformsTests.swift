@@ -197,7 +197,6 @@ struct HerdrChatTransformsTests {
 
         #expect(!HerdrChatHelpers.isContextUsageHigh(HerdrContextUsage(usedTokens: 70_000, maxTokens: 200_000, percent: 35)))
         #expect(HerdrChatHelpers.isContextUsageHigh(HerdrContextUsage(usedTokens: 165_000, maxTokens: 200_000, percent: 82.5)))
-        #expect(HerdrChatHelpers.formatTokenCount(165_000) == "165k")
         #expect(HerdrChatHelpers.assistantLabel(for: "agy") == "Antigravity")
     }
 

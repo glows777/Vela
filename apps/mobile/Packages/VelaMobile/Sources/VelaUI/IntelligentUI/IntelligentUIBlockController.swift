@@ -248,8 +248,8 @@ public final class IntelligentUIBlockController {
     private var lastCompileStartNs: UInt64 = 0
     private var inFlightTask: Task<Void, Never>?
     private var throttleTask: Task<Void, Never>?
-    private var lifecycleEpoch: UInt64 = 0
-    private var stateEpoch: UInt64 = 0
+    private var lifecycleGuard = GenerationGuard()
+    private var stateGuard = GenerationGuard()
 
     private var activeCompile: CompileHandler?
     private var activeRuntimeProvider: RuntimeProvider?
@@ -324,13 +324,12 @@ public final class IntelligentUIBlockController {
         onActions: ActionHandler? = nil
     ) {
         guard let sandbox else { return }
-        let expectedLifecycle = lifecycleEpoch
-        stateEpoch &+= 1
-        let expectedEpoch = stateEpoch
+        let expectedLifecycle = lifecycleGuard.current
+        let expectedState = stateGuard.next()
         Task { @MainActor [weak self] in
             let result = await sandbox.dispatch(handlerId: handlerId, args: args)
-            guard let self, self.lifecycleEpoch == expectedLifecycle else { return }
-            if expectedEpoch == self.stateEpoch {
+            guard let self, self.lifecycleGuard.isCurrent(expectedLifecycle) else { return }
+            if self.stateGuard.isCurrent(expectedState) {
                 self.applyRenderResult(result)
             }
             if let actions = result.actions, !actions.isEmpty {
@@ -340,8 +339,8 @@ public final class IntelligentUIBlockController {
     }
 
     public func dispose() {
-        lifecycleEpoch &+= 1
-        stateEpoch &+= 1
+        lifecycleGuard.invalidate()
+        stateGuard.invalidate()
         throttleTask?.cancel()
         throttleTask = nil
         inFlightTask?.cancel()
@@ -397,14 +396,14 @@ public final class IntelligentUIBlockController {
             if elapsedMs < UInt64(streamCoalesceMs) {
                 if throttleTask == nil {
                     let remainingMs = UInt64(streamCoalesceMs) - elapsedMs
-                    let capturedLifecycle = lifecycleEpoch
+                    let capturedLifecycle = lifecycleGuard.current
                     throttleTask = Task { @MainActor [weak self] in
                         do {
                             try await Task.sleep(for: .milliseconds(remainingMs))
                         } catch {
                             return
                         }
-                        guard let self, !Task.isCancelled, self.lifecycleEpoch == capturedLifecycle else { return }
+                        guard let self, self.lifecycleGuard.isCurrentAndActive(capturedLifecycle) else { return }
                         self.throttleTask = nil
                         self.flushPending()
                     }
@@ -422,12 +421,12 @@ public final class IntelligentUIBlockController {
 
         guard let compile = activeCompile else { return }
         let runtimeProvider = activeRuntimeProvider
-        let capturedLifecycle = lifecycleEpoch
+        let capturedLifecycle = lifecycleGuard.current
 
         inFlightTask = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                if self.lifecycleEpoch == capturedLifecycle {
+                if self.lifecycleGuard.isCurrent(capturedLifecycle) {
                     self.inFlightTask = nil
                     self.flushPending()
                 }
@@ -443,7 +442,7 @@ public final class IntelligentUIBlockController {
 
     private func executePass(
         _ request: IntelligentUIBlockSyncRequest,
-        capturedLifecycle: UInt64,
+        capturedLifecycle: GenerationGuard.Token,
         compile: CompileHandler,
         runtimeProvider: RuntimeProvider?
     ) async {
@@ -453,7 +452,7 @@ public final class IntelligentUIBlockController {
         } catch is CancellationError {
             return
         } catch {
-            guard lifecycleEpoch == capturedLifecycle else { return }
+            guard lifecycleGuard.isCurrent(capturedLifecycle) else { return }
             if !request.isClosed, tree != nil {
                 stale = true
                 return
@@ -463,7 +462,7 @@ public final class IntelligentUIBlockController {
             return
         }
 
-        guard lifecycleEpoch == capturedLifecycle else { return }
+        guard lifecycleGuard.isCurrent(capturedLifecycle) else { return }
 
         switch compiled.status {
         case .pending:
@@ -502,15 +501,14 @@ public final class IntelligentUIBlockController {
             }
             let runtimeSource = compiled.runtimeSource ?? runtimeProvider?()
             let activeSandbox = ensureSandbox(runtimeSource: runtimeSource)
-            stateEpoch &+= 1
-            let expectedEpoch = stateEpoch
+            let expectedState = stateGuard.next()
             let result = await activeSandbox.render(
                 compiledCode: code,
                 runtimeSource: runtimeSource,
                 streaming: !request.isClosed
             )
-            guard lifecycleEpoch == capturedLifecycle else { return }
-            if expectedEpoch == stateEpoch {
+            guard lifecycleGuard.isCurrent(capturedLifecycle) else { return }
+            if stateGuard.isCurrent(expectedState) {
                 applyRenderResult(result)
             }
         }

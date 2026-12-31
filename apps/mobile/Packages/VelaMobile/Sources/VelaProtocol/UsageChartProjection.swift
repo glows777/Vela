@@ -35,14 +35,6 @@ public struct UsageChartColumn: Sendable, Equatable, Identifiable {
         self.isMonthBucket = isMonthBucket
         self.byEngine = byEngine
     }
-
-    public func metricValue(for metric: UsageChartMetric) -> Double {
-        switch metric {
-        case .tokens: Double(totalTokens)
-        case .cost: costUsd
-        case .turns: Double(turns)
-        }
-    }
 }
 
 public struct UsageChartSegment: Sendable, Equatable, Identifiable {

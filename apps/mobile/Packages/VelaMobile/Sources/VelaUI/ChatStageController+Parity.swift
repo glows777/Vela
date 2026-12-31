@@ -47,7 +47,7 @@ extension ChatStageController {
 
     func scheduleApprovalFollowUpRefresh(
         terminal: HerdrTerminal,
-        generation: UInt64,
+        generation: GenerationGuard.Token,
         previousPrompt: HerdrParsedApproval? = nil,
         resolving: Bool = true,
         session: BridgeSessionModel
@@ -116,7 +116,7 @@ extension ChatStageController {
 
     func wakeTerminalIfSleeping(
         address: String,
-        generation: UInt64,
+        generation: GenerationGuard.Token,
         session: BridgeSessionModel
     ) async throws -> String {
         guard session.isTerminalSleeping(address) else { return address }

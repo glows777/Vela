@@ -3,6 +3,7 @@ import os
 import SwiftUI
 import UIKit
 import VelaProtocol
+import VelaTestSupport
 @testable import VelaUI
 import XCTest
 
@@ -114,7 +115,7 @@ final class ProjectsSessionRuntimeTests: XCTestCase {
 
     func testProjectsSessionModelLiveEventsProposalsP2PAdoptAndErrorSurfacing() async throws {
         let token = "f4-live-state-token"
-        let server = try Slice5LoopbackServer(expectedToken: token)
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
         defer { server.stop() }
 
         let projJSON = Self.makeProjectJSON()
@@ -276,7 +277,7 @@ final class ProjectsSessionRuntimeTests: XCTestCase {
 
     func testThreadApproval409ConflictRefreshesLatestPromptAndResolvesCleanly() async throws {
         let token = "f4-approval-409-token"
-        let server = try Slice5LoopbackServer(expectedToken: token)
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
         defer { server.stop() }
 
         let approvalStep = OSAllocatedUnfairLock(initialState: 1)
@@ -364,7 +365,7 @@ final class ProjectsSessionRuntimeTests: XCTestCase {
 
     func testProjectsViewsRenderInLightAndOLEDarkEnAndZhHansWithoutCrash() async throws {
         let token = "f4-views-render-token"
-        let server = try Slice5LoopbackServer(expectedToken: token)
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
         defer { server.stop() }
 
         let projJSON = Self.makeProjectJSON()
@@ -558,7 +559,7 @@ final class ProjectsSessionRuntimeTests: XCTestCase {
 
     func testSummaryRefreshFailureSurfacesLoudlyAndRecoversOnRetry() async throws {
         let token = "f4-summary-error-token"
-        let server = try Slice5LoopbackServer(expectedToken: token)
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
         defer { server.stop() }
 
         let listProjectsData = try Self.jsonData([
@@ -628,7 +629,7 @@ final class ProjectsSessionRuntimeTests: XCTestCase {
 
     func testLinkedLibraryPreviewSendsSingleAddressingMechanismAndThreadDetailPaginatesEarlier() async throws {
         let token = "f4-linked-and-earlier-token"
-        let server = try Slice5LoopbackServer(expectedToken: token)
+        let server = try MockBridgeLoopbackServer(expectedToken: token)
         defer { server.stop() }
 
         let readCapture = OSAllocatedUnfairLock(initialState: (path: "", hadLinkedFolderId: false, calls: 0))

@@ -40,7 +40,7 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
     private let defaults: UserDefaults
     private let healthVerifier: HealthVerifier
     private let lifecycleTasks = OSAllocatedUnfairLock(initialState: SessionLifecycleTasks())
-    private var pairingGeneration: UInt64 = 0
+    private var pairingGuard = GenerationGuard()
 
     public private(set) var credentials: BridgeCredentials?
     public private(set) var connectionStatus: BridgeConnectionStatus = .disconnected
@@ -53,7 +53,7 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
     public private(set) var rootStage: RootPresentationStage = .welcome
     internal var recentlyCreatedTerminals: [String: HerdrTerminal] = [:]
     internal var optimisticScheduledSends: [String: HerdrScheduledSend] = [:]
-    private var transcriptWatchGeneration: [String: UInt64] = [:]
+    private var transcriptWatchGuard = KeyedGenerationGuard<String>()
     private var transcriptUnwatchTasks: [String: Task<Void, Never>] = [:]
     public internal(set) var cachedIntelligentUiRuntime: String?
     public let intelligentUiHandoff = IntelligentUISandboxHandoff()
@@ -79,10 +79,6 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
         didSet {
             defaults.set(sidebarSortMode.rawValue, forKey: Self.sidebarSortKey)
         }
-    }
-
-    public var isPaired: Bool {
-        credentials != nil
     }
 
     public var isReplayingIntro: Bool {
@@ -152,7 +148,7 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
     /// Invalidates any in-flight `/v1/health` pairing verification so dismissing a sheet
     /// or unpairing never persists stale credentials afterward.
     public func cancelPendingPairingVerification() {
-        pairingGeneration &+= 1
+        pairingGuard.invalidate()
     }
 
     /// Verifies `/v1/health`, persists credentials to Keychain, clears any previous host's
@@ -171,12 +167,11 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
             throw VelaDeepLinkError.emptyToken
         }
 
-        pairingGeneration &+= 1
-        let generation = pairingGeneration
+        let token = pairingGuard.next()
 
         let health = try await healthVerifier(endpoint, trimmedToken)
         try Task.checkCancellation()
-        guard generation == pairingGeneration else {
+        guard pairingGuard.isCurrent(token) else {
             throw CancellationError()
         }
 
@@ -269,7 +264,7 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
     }
 
     public func unpair() throws {
-        pairingGeneration &+= 1
+        pairingGuard.invalidate()
         cancelTransitionTask()
         lifecycleTasks.withLock { tasks in
             tasks.foregroundTask?.cancel()
@@ -320,16 +315,6 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
 
     public func eventsStream() async -> AsyncStream<BridgePushEvent> {
         await client.events()
-    }
-
-    public func runAgent(_ input: HerdrRunInput) async throws -> HerdrTerminal {
-        let created: HerdrTerminal = try await client.sendRequest(
-            scope: .herdr,
-            payload: HerdrScopeRequest.run(input: input),
-            as: HerdrTerminal.self
-        )
-        recentlyCreatedTerminals[created.address] = created
-        return created
     }
 
     public func launchAgent(_ intent: HerdrLaunchAgentIntent) async throws -> HerdrTerminal {
@@ -430,9 +415,7 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
     /// cannot unwatch a terminal after a replacement watch has taken ownership.
     @discardableResult
     public func claimTranscriptWatchToken(terminal: String) -> UInt64 {
-        let next = (transcriptWatchGeneration[terminal] ?? 0) &+ 1
-        transcriptWatchGeneration[terminal] = next
-        return next
+        transcriptWatchGuard.next(for: terminal).rawValue
     }
 
     public func getTranscript(
@@ -440,18 +423,18 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
         watch: Bool = true,
         watchToken: UInt64? = nil
     ) async throws -> HerdrTranscriptState<ChatMessage> {
-        let activeToken: UInt64?
+        let activeToken: GenerationGuard.Token?
         if watch {
             if let watchToken {
-                activeToken = watchToken
+                activeToken = GenerationGuard.Token(rawValue: watchToken)
             } else {
-                activeToken = claimTranscriptWatchToken(terminal: terminal)
+                activeToken = transcriptWatchGuard.next(for: terminal)
             }
             if let pendingUnwatch = transcriptUnwatchTasks[terminal] {
                 await pendingUnwatch.value
                 try Task.checkCancellation()
             }
-            if let activeToken, transcriptWatchGeneration[terminal] != activeToken {
+            if let activeToken, !transcriptWatchGuard.isCurrent(activeToken, for: terminal) {
                 throw CancellationError()
             }
         } else {
@@ -467,24 +450,26 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
     /// Runs inside an unstructured non-cancelled Task serialized per terminal so teardown and
     /// backgrounding cleanly unwatch without ever racing ahead of a newer `watch: true` claim.
     public func unwatchTranscript(terminal: String, expectedToken: UInt64? = nil) async {
-        if let expectedToken, transcriptWatchGeneration[terminal] != expectedToken {
+        if let expectedToken,
+            !transcriptWatchGuard.isCurrent(GenerationGuard.Token(rawValue: expectedToken), for: terminal)
+        {
             return
         }
-        let unwatchGen = claimTranscriptWatchToken(terminal: terminal)
+        let unwatchToken = transcriptWatchGuard.next(for: terminal)
         let previousUnwatch = transcriptUnwatchTasks[terminal]
         let client = self.client
         let rpc = Task { @MainActor [weak self] in
             if let previousUnwatch {
                 await previousUnwatch.value
             }
-            guard let self, self.transcriptWatchGeneration[terminal] == unwatchGen else {
+            guard let self, self.transcriptWatchGuard.isCurrent(unwatchToken, for: terminal) else {
                 return
             }
             try? await client.sendVoidRequest(
                 scope: .herdr,
                 payload: HerdrScopeRequest.unwatchTranscript(terminal: terminal)
             )
-            if self.transcriptWatchGeneration[terminal] == unwatchGen {
+            if self.transcriptWatchGuard.isCurrent(unwatchToken, for: terminal) {
                 self.transcriptUnwatchTasks[terminal] = nil
             }
         }

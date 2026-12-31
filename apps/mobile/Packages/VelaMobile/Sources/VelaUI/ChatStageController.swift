@@ -67,7 +67,7 @@ public final class ChatStageController {
     /// Overridable in unit tests to verify client-side timeout cancellation quickly.
     public var sideChatTimeoutSeconds: Double = BridgeSessionModel.sideChatRPCTimeoutSeconds
 
-    private var terminalGeneration: UInt64 = 0
+    private var terminalGuard = GenerationGuard()
     private var activeTerminalAddress: String?
     private var activeWatchToken: UInt64?
 
@@ -134,7 +134,7 @@ public final class ChatStageController {
         newAddress: String? = nil,
         session: BridgeSessionModel
     ) {
-        terminalGeneration &+= 1
+        terminalGuard.invalidate()
         activeTerminalAddress = newAddress
         activeWatchToken = nil
 
@@ -193,7 +193,7 @@ public final class ChatStageController {
     }
 
     public func teardown(address: String, session: BridgeSessionModel) {
-        terminalGeneration &+= 1
+        terminalGuard.invalidate()
         activeTerminalAddress = nil
         activeWatchToken = nil
         approvalFollowUpTask?.cancel()
@@ -208,13 +208,13 @@ public final class ChatStageController {
         Task { await session.unwatchTranscript(terminal: address) }
     }
 
-    func beginOperation(for address: String, session: BridgeSessionModel) -> UInt64 {
+    func beginOperation(for address: String, session: BridgeSessionModel) -> GenerationGuard.Token {
         syncActiveTerminal(to: address, session: session)
-        return terminalGeneration
+        return terminalGuard.current
     }
 
-    func isCurrent(generation: UInt64, address: String) -> Bool {
-        generation == terminalGeneration && activeTerminalAddress == address
+    func isCurrent(generation: GenerationGuard.Token, address: String) -> Bool {
+        terminalGuard.isCurrent(generation) && activeTerminalAddress == address
     }
 
     // MARK: - Transcript Watch & Pagination

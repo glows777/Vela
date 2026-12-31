@@ -18,7 +18,7 @@ public enum WorkspaceInspectorTab: String, CaseIterable, Sendable, Identifiable 
 @Observable
 public final class WorkspaceInspectorController {
     public private(set) var targetAddress: String
-    private var generation: UInt64 = 0
+    private var targetGuard = GenerationGuard()
 
     // Changes
     public private(set) var gitStatus: WorkspaceGitStatus?
@@ -78,7 +78,7 @@ public final class WorkspaceInspectorController {
 
     public func switchTarget(to newAddress: String) {
         guard newAddress != targetAddress else { return }
-        generation &+= 1
+        targetGuard.invalidate()
         targetAddress = newAddress
         gitStatus = nil
         isLoadingStatus = false
@@ -102,8 +102,8 @@ public final class WorkspaceInspectorController {
         filesError = nil
     }
 
-    private func isCurrent(_ gen: UInt64, _ address: String) -> Bool {
-        gen == generation && address == targetAddress
+    private func isCurrent(_ token: GenerationGuard.Token, _ address: String) -> Bool {
+        targetGuard.isCurrent(token) && address == targetAddress
     }
 
     private func applyStatus(_ status: WorkspaceGitStatus) {
@@ -115,7 +115,7 @@ public final class WorkspaceInspectorController {
     // MARK: - Changes Actions
 
     public func loadGitStatus(session: BridgeSessionModel) async {
-        let gen = generation
+        let gen = targetGuard.current
         let addr = targetAddress
         isLoadingStatus = true
         defer { if isCurrent(gen, addr) { isLoadingStatus = false } }
@@ -148,7 +148,7 @@ public final class WorkspaceInspectorController {
         session: BridgeSessionModel,
         operation: (WorkspaceInspectorTarget) async throws -> WorkspaceGitStatus
     ) async {
-        let gen = generation
+        let gen = targetGuard.current
         let addr = targetAddress
         mutatingAction = label
         statusError = nil
@@ -168,7 +168,7 @@ public final class WorkspaceInspectorController {
     }
 
     public func discard(file: WorkspaceChangedFile, session: BridgeSessionModel) async {
-        let gen = generation
+        let gen = targetGuard.current
         let addr = targetAddress
         mutatingAction = file.path
         statusError = nil
@@ -191,7 +191,7 @@ public final class WorkspaceInspectorController {
     }
 
     public func commit(stageAll: Bool, session: BridgeSessionModel) async {
-        let gen = generation
+        let gen = targetGuard.current
         let addr = targetAddress
         let submittedRaw = commitMessage
         let trimmed = submittedRaw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -228,7 +228,7 @@ public final class WorkspaceInspectorController {
     // MARK: - Commits Actions
 
     public func loadGitLog(session: BridgeSessionModel) async {
-        let gen = generation
+        let gen = targetGuard.current
         let addr = targetAddress
         isLoadingLog = true
         logError = nil
@@ -246,7 +246,7 @@ public final class WorkspaceInspectorController {
     }
 
     public func push(session: BridgeSessionModel) async {
-        let gen = generation
+        let gen = targetGuard.current
         let addr = targetAddress
         guard !isPushing else { return }
         isPushing = true
@@ -271,7 +271,7 @@ public final class WorkspaceInspectorController {
     // MARK: - Files Actions
 
     public func loadDirectory(_ dir: String, session: BridgeSessionModel) async {
-        let gen = generation
+        let gen = targetGuard.current
         let addr = targetAddress
         currentDir = dir
         isLoadingFiles = true
@@ -293,7 +293,7 @@ public final class WorkspaceInspectorController {
     }
 
     public func runFileSearch(session: BridgeSessionModel) async {
-        let gen = generation
+        let gen = targetGuard.current
         let addr = targetAddress
         let query = fileSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else {

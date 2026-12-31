@@ -406,7 +406,6 @@ public struct ProjectThreadDetailView: View {
                                         highlighted: false,
                                         isLiveTurn: isWorking && turn.id == lastTurnId,
                                         isLatestAssistantTurn: turn.id == lastAssistantId,
-                                        mcpAppsByToolId: chatController.transcriptState?.mcpAppsByToolId ?? [:],
                                         session: session,
                                         onSendToAgent: sessionSendToAgent,
                                         onOpenWorkspaceInspector: {

@@ -495,4 +495,60 @@ struct IntelligentUITests {
         let invalid = VelaUiSvgLayout.parseTranslateOffset("rotate(45)")
         #expect(invalid.dx == 0 && invalid.dy == 0)
     }
+
+    @Test("AnyJSON unified VelaUiPropValue round-trips handlers, scalars, containers, and validation boundaries")
+    func anyJsonUnifiedPropValueRoundTrip() throws {
+        let encoder = JSONEncoder()
+        let decoder = JSONDecoder()
+
+        let sample: [String: VelaUiPropValue] = [
+            "label": .string("Approve"),
+            "count": .int(42),
+            "ratio": .number(3.5),
+            "enabled": .bool(true),
+            "empty": .null,
+            "onClick": .handler("h_42"),
+            "items": .array([.string("a"), .int(7), .object(["id": .string("opt-1")])]),
+            "notAHandler": .object(["__velaHandler": .string("h_1"), "extra": .bool(true)]),
+        ]
+
+        let wire = try encoder.encode(sample)
+        let decoded = try decoder.decode([String: AnyJSON].self, from: wire)
+
+        #expect(decoded["label"]?.stringValue == "Approve")
+        #expect(decoded["count"]?.intValue == 42)
+        #expect(decoded["count"]?.doubleValue == 42.0)
+        #expect(decoded["count"]?.displayString == "42")
+        #expect(decoded["ratio"]?.doubleValue == 3.5)
+        #expect(decoded["ratio"]?.intValue == 3)
+        #expect(decoded["ratio"]?.displayString == "3.5")
+        #expect(decoded["enabled"]?.boolValue == true)
+        #expect(decoded["enabled"]?.displayString == "true")
+        #expect(decoded["empty"] == .null)
+        #expect(decoded["onClick"] == .handler("h_42"))
+        #expect(decoded["onClick"]?.handlerId == "h_42")
+        #expect(decoded["notAHandler"]?.handlerId == nil)
+        #expect(decoded["items"]?.arrayValue?.count == 3)
+
+        // Empty handler reference is rejected loudly by validator, and extra-key object cannot spoof an event handler.
+        let emptyHandlerTree = VelaUiTree(
+            version: 1,
+            root: VelaUiNode(key: "Button[0]", nodeType: .button, props: ["meta": .handler("")])
+        )
+        #expect(throws: VelaUiValidationError.self) {
+            _ = try validateVelaUiTree(emptyHandlerTree)
+        }
+
+        let spoofedEventTree = VelaUiTree(
+            version: 1,
+            root: VelaUiNode(
+                key: "Button[0]",
+                nodeType: .button,
+                props: ["onClick": .object(["__velaHandler": .string("h_1"), "extra": .int(1)])]
+            )
+        )
+        #expect(throws: VelaUiValidationError.self) {
+            _ = try validateVelaUiTree(spoofedEventTree)
+        }
+    }
 }
