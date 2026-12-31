@@ -29,6 +29,7 @@ import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { CopyIcon } from '../ui/copy-icon.tsx'
 import { velaFadeSlide } from '../ui/motion.ts'
+import { vela } from '../vela.ts'
 import { projectStyles as styles } from './project-styles.ts'
 
 const SUMMARY_CLAMP_THRESHOLD = 96
@@ -112,16 +113,32 @@ export function ProposeThreadsCard({
   }
 
   const handleCopyPrompt = async (itemId: string, prompt: string) => {
-    if (typeof navigator === 'undefined' || !navigator.clipboard) return
+    setError(null)
+    const copyNative =
+      typeof vela?.copyMessageCode === 'function'
+        ? () => vela.copyMessageCode(prompt)
+        : null
+    const copyWeb =
+      typeof navigator !== 'undefined' &&
+      typeof navigator.clipboard?.writeText === 'function'
+        ? () => navigator.clipboard.writeText(prompt)
+        : null
+    const write = copyNative ?? copyWeb
+    if (!write) {
+      setError(t('projects.proposal.copyUnavailable'))
+      return
+    }
     try {
-      await navigator.clipboard.writeText(prompt)
+      await write()
       setCopiedPromptId(itemId)
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
       copyTimerRef.current = setTimeout(() => {
         setCopiedPromptId((cur) => (cur === itemId ? null : cur))
       }, 1500)
-    } catch {
-      // Clipboard write denied by platform permissions; ignore silently.
+    } catch (cause) {
+      setError(
+        t('projects.proposal.copyFailed', { error: errorMessage(cause) }),
+      )
     }
   }
 
@@ -418,6 +435,7 @@ export function ProposeThreadsCard({
                         className={styles.proposalPromptCopyBtn}
                         aria-label={t('projects.proposal.copyPrompt')}
                         title={t('projects.proposal.copyPrompt')}
+                        data-proposal-prompt-copy={item.id}
                         onClick={() =>
                           void handleCopyPrompt(item.id, rawPrompt)
                         }

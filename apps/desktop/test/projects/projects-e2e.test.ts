@@ -255,12 +255,26 @@ test('Slice E2 Electron E2E: empty Project -> batch proposal -> H1 inline pill -
       'Add regression coverage for sync edge cases.',
     )
 
-    // Verify on-demand Prompt disclosure toggle
+    // Verify on-demand Prompt disclosure toggle & fail-loudly clipboard error handling
     await page.locator('[data-proposal-prompt-toggle="pi-1"]').click()
     await page.locator('[data-proposal-prompt-body="pi-1"]').waitFor()
     expect(
       await page.locator('[data-proposal-prompt-body="pi-1"]').innerText(),
     ).toContain('## Scope & Rules')
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        vela?: { copyMessageCode?: (text: string) => Promise<void> }
+      }
+      if (w.vela) {
+        w.vela.copyMessageCode = async () => {
+          throw new Error('Clipboard permission denied')
+        }
+      }
+    })
+    await page.locator('[data-proposal-prompt-copy="pi-1"]').click()
+    const copyAlert = proposalCard.locator('[role="alert"]')
+    await copyAlert.waitFor()
+    expect(await copyAlert.innerText()).toContain('Clipboard permission denied')
     await page.locator('[data-proposal-prompt-toggle="pi-1"]').click()
 
     await page.locator('[data-proposal-start-all="prop-e2"]').click()
