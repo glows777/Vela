@@ -1093,6 +1093,9 @@ test('release-desktop.yml skips redundant desktop:check, gates only github-relea
   )
   expect(verifyIdx).toBeGreaterThan(0)
   expect(signIdx).toBeGreaterThan(verifyIdx)
+  expect(workflow.env.VELA_DESKTOP_INCLUDE_DMG).toBe(
+    `\${{ github.event_name == 'workflow_dispatch' && (inputs.include_dmg && '1' || '0') || '0' }}`,
+  )
   expect(workflow.on.workflow_dispatch.inputs.include_dmg.default).toBe(true)
   const websiteStep = publishSteps.find((s) =>
     s.run?.includes('vela-website/dispatches'),
