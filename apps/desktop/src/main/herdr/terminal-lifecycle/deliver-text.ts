@@ -49,7 +49,9 @@ type ClassifiedHerdrSendError = {
   error: Error
 }
 
-function classifyHerdrSendError(cause: unknown): ClassifiedHerdrSendError {
+export function classifyHerdrSendError(
+  cause: unknown,
+): ClassifiedHerdrSendError {
   const error = cause instanceof Error ? cause : new Error(String(cause))
   const rawKind =
     typeof (cause as { kind?: unknown })?.kind === 'string'

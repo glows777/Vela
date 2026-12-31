@@ -335,6 +335,11 @@ export const RPC_FIELD_OVERRIDES: Record<string, RpcFieldEncodingRule> = {
     isOptional: true,
     defaultExpr: 'nil',
   },
+  'ProjectsScopeRequest.rewindMessage.mode': {
+    swiftType: 'HerdrRewindMode?',
+    isOptional: true,
+    defaultExpr: 'nil',
+  },
 }
 
 /**
@@ -1181,6 +1186,98 @@ export const CLIENT_METHOD_BINDINGS: Readonly<
         { name: 'quoteMessageId' },
         { name: 'attachedOutputs' },
         { name: 'attachments' },
+        { name: 'deliveryMode' },
+      ],
+    },
+    {
+      requestCase: 'stopTurn',
+      swiftName: 'stopProjectTurn',
+      returnType: 'ProjectStopTurnResult',
+      params: [
+        {
+          name: 'slug',
+          caseField: 'projectSlug',
+          swiftType: 'String',
+          defaultExpr: null,
+        },
+        { name: 'target' },
+      ],
+    },
+    {
+      requestCase: 'promoteQueuedMessage',
+      swiftName: 'promoteQueuedProjectMessage',
+      returnType: 'ProjectPromoteQueuedResult',
+      timeoutSeconds: '45',
+      params: [
+        {
+          name: 'slug',
+          caseField: 'projectSlug',
+          swiftType: 'String',
+          defaultExpr: null,
+        },
+        { name: 'target' },
+        { name: 'itemId' },
+      ],
+    },
+    {
+      requestCase: 'cancelQueuedMessage',
+      swiftName: 'cancelQueuedProjectMessage',
+      returnType: 'ProjectCancelQueuedResult',
+      params: [
+        {
+          name: 'slug',
+          caseField: 'projectSlug',
+          swiftType: 'String',
+          defaultExpr: null,
+        },
+        { name: 'target' },
+        { name: 'itemId' },
+      ],
+    },
+    {
+      requestCase: 'listRewindPoints',
+      swiftName: 'listProjectRewindPoints',
+      returnType: 'ProjectRewindInfo',
+      params: [
+        {
+          name: 'slug',
+          caseField: 'projectSlug',
+          swiftType: 'String',
+          defaultExpr: null,
+        },
+        { name: 'target' },
+      ],
+    },
+    {
+      requestCase: 'previewRewind',
+      swiftName: 'previewProjectRewind',
+      returnType: 'HerdrRewindPreview',
+      params: [
+        {
+          name: 'slug',
+          caseField: 'projectSlug',
+          swiftType: 'String',
+          defaultExpr: null,
+        },
+        { name: 'target' },
+        { name: 'messageId' },
+      ],
+    },
+    {
+      requestCase: 'rewindMessage',
+      swiftName: 'rewindProjectMessage',
+      returnType: 'ProjectRewindResult',
+      timeoutSeconds: '45',
+      params: [
+        {
+          name: 'slug',
+          caseField: 'projectSlug',
+          swiftType: 'String',
+          defaultExpr: null,
+        },
+        { name: 'target' },
+        { name: 'messageId' },
+        { name: 'mode' },
       ],
     },
     {

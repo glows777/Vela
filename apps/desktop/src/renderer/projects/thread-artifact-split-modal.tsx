@@ -10,6 +10,7 @@
 
 import { AppWindow, RotateCcw } from 'lucide-react'
 import { type ReactNode, useRef } from 'react'
+import type { HerdrTerminal } from '../../shared/herdr.ts'
 import type { ProjectThreadRef } from '../../shared/projects.ts'
 import type {
   ArtifactFeedbackOutcome,
@@ -19,6 +20,7 @@ import type { SessionArtifactItem } from '../artifacts/artifact-types.ts'
 import { ArtifactsPanel } from '../artifacts/artifacts-panel.tsx'
 import { AgentIcon } from '../components/agent-icon.tsx'
 import { useResizableRightDrawer } from '../components/resizable-right-drawer.tsx'
+import { errorMessage } from '../errors.ts'
 import { HerdrViewModeSwitch } from '../herdr/herdr-topbar.tsx'
 import type { HerdrViewMode } from '../herdr/view-helpers.ts'
 import { useI18n } from '../i18n.tsx'
@@ -31,6 +33,49 @@ import {
 } from './project-artifacts-hook.ts'
 import type { ProjectConversationViewMode } from './project-message-controls.tsx'
 import { projectStyles as styles } from './project-styles.ts'
+import { wakeProjectThread } from './projects-actions.ts'
+
+/**
+ * Determines whether opening a Project thread (in-place drill-down or Fullscreen `⤢`)
+ * should automatically invoke `wakeThread`. Cleaned `done` threads open history read-only
+ * until explicitly reopened or steered; intact closed/sleeping threads auto-resume.
+ */
+export function shouldAutoWakeProjectThread({
+  thread,
+  terminal,
+  sleeping,
+}: {
+  thread: Pick<ProjectThreadRef, 'id' | 'status' | 'worktreeCleanedAt'> | null
+  terminal?: Pick<HerdrTerminal, 'state'>
+  sleeping?: boolean
+}): boolean {
+  if (!thread) return false
+  if (thread.status === 'done' && thread.worktreeCleanedAt) {
+    return false
+  }
+  if (sleeping) return true
+  if (!terminal) return true
+  return terminal.state !== 'live'
+}
+
+export function runThreadAutoWake(opts: {
+  projectSlug: string
+  threadId: string
+  attemptKey: string
+  isCurrent: () => boolean
+  setWaking: (waking: boolean) => void
+  setError: (error: string | null) => void
+}): void {
+  opts.setWaking(true)
+  opts.setError(null)
+  void wakeProjectThread(opts.projectSlug, opts.threadId)
+    .catch((cause) => {
+      if (opts.isCurrent()) opts.setError(errorMessage(cause))
+    })
+    .finally(() => {
+      if (opts.isCurrent()) opts.setWaking(false)
+    })
+}
 
 const THREAD_SPLIT_DEFAULT_WIDTH = 420
 const THREAD_SPLIT_MIN_WIDTH = 340

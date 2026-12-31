@@ -104,6 +104,17 @@ public typealias ProjectCleanupWorktreeResult = GeneratedProtocol.ProjectCleanup
 public typealias ProjectRemovedResult = GeneratedProtocol.ProjectRemovedResult
 public typealias ProjectRevokedResult = GeneratedProtocol.ProjectRevokedResult
 public typealias ProjectMessagesPageResult = GeneratedProtocol.ProjectMessagesPageResult
+public typealias ProjectMessageDeliveryMode = GeneratedProtocol.ProjectMessageDeliveryMode
+public typealias ProjectMessageDeliveryOutcome = GeneratedProtocol.ProjectMessageDeliveryOutcome
+public typealias ProjectTargetQueuePauseReason = GeneratedProtocol.ProjectTargetQueuePauseReason
+public typealias ProjectQueuedMessageSummary = GeneratedProtocol.ProjectQueuedMessageSummary
+public typealias ProjectTargetQueueState = GeneratedProtocol.ProjectTargetQueueState
+public typealias ProjectStopTurnResult = GeneratedProtocol.ProjectStopTurnResult
+public typealias ProjectPromoteQueuedResult = GeneratedProtocol.ProjectPromoteQueuedResult
+public typealias ProjectCancelQueuedResult = GeneratedProtocol.ProjectCancelQueuedResult
+public typealias ProjectRewindPoint = GeneratedProtocol.ProjectRewindPoint
+public typealias ProjectRewindInfo = GeneratedProtocol.ProjectRewindInfo
+public typealias ProjectRewindResult = GeneratedProtocol.ProjectRewindResult
 public typealias ProjectSendMessageResult = GeneratedProtocol.ProjectSendMessageResult
 public typealias ProjectSubscriptionsListResult = GeneratedProtocol.ProjectSubscriptionsListResult
 public typealias ProjectPresenceViewResult = GeneratedProtocol.ProjectPresenceViewResult
@@ -129,6 +140,11 @@ extension ProjectRoutineRunRecord: Identifiable {}
 extension ProjectNotificationEvent: Identifiable {}
 extension ProjectP2PApprovalRequest: Identifiable {}
 extension ProjectMessage: Identifiable {}
+extension ProjectQueuedMessageSummary: Identifiable {}
+
+extension ProjectRewindPoint: Identifiable {
+    public var id: String { projectMessageId }
+}
 
 extension ProjectSubscriptionSummary: Identifiable {
     public var id: String {

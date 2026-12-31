@@ -80,6 +80,23 @@ export function findRetryableHumanPrompt(
   return null
 }
 
+function isTerminalWorkingAfterTurnStatus(
+  turnStatus: ProjectTurnStatus | null | undefined,
+  terminal?: HerdrTerminal,
+): boolean {
+  if (terminal?.state !== 'live' || terminal.status?.state !== 'working') {
+    return false
+  }
+  if (
+    turnStatus?.phase === 'stopped' &&
+    terminal.status_ms != null &&
+    terminal.status_ms <= turnStatus.updatedAt
+  ) {
+    return false
+  }
+  return true
+}
+
 export function isProjectTurnActive(
   turnStatus: ProjectTurnStatus | null | undefined,
   terminal?: HerdrTerminal,
@@ -91,11 +108,7 @@ export function isProjectTurnActive(
   ) {
     return true
   }
-  return Boolean(
-    terminal &&
-      terminal.state === 'live' &&
-      terminal.status?.state === 'working',
-  )
+  return isTerminalWorkingAfterTurnStatus(turnStatus, terminal)
 }
 
 /**
@@ -167,10 +180,9 @@ export function ProjectTurnStatusBar({
     null,
   )
 
-  const liveTerminalWorking = Boolean(
-    terminal &&
-      terminal.state === 'live' &&
-      terminal.status?.state === 'working',
+  const liveTerminalWorking = isTerminalWorkingAfterTurnStatus(
+    turnStatus,
+    terminal,
   )
   const turnActivePhase: 'waking' | 'working' | 'nudging' | null =
     turnStatus?.phase === 'waking' ||

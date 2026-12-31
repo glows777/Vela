@@ -577,7 +577,7 @@ export type DeactivateProjectCleanupOptions = {
  * Stops or sleeps all live terminals owned by `slug` (Main, Workers, and any
  * snapshot terminal labeled for `slug`) when archiving or deleting a project.
  */
-export async function stopOwnedProjectTerminals(input: {
+async function stopOwnedProjectTerminals(input: {
   slug: string
   mode: 'archive' | 'delete'
   herdr: ProjectRuntimeHerdrHost
@@ -637,6 +637,48 @@ export async function stopOwnedProjectTerminals(input: {
     }
   }
   return stoppedAddresses
+}
+
+export async function cleanupDeactivatedProjectRuntime(input: {
+  slug: string
+  opts: DeactivateProjectCleanupOptions
+  v3: ProjectV3Harness
+  orchestrator: ProjectOrchestrator
+  herdr: ProjectRuntimeHerdrHost
+  sleepPolicy: ProjectSleepPolicy
+  rpcAuth: ProjectRpcAuthService
+  p2pGateway: ProjectP2PGateway
+  reportBackgroundError: (cause: unknown) => void
+}): Promise<Set<string>> {
+  await input.v3.clearProjectState(input.slug)
+  input.orchestrator.clearProject(input.slug)
+  const stoppedAddresses = await stopOwnedProjectTerminals({
+    slug: input.slug,
+    mode: input.opts.mode,
+    herdr: input.herdr,
+    sleepPolicy: input.sleepPolicy,
+    capturedProject: input.opts.capturedProject,
+    capturedThreads: input.opts.capturedThreads,
+    reportBackgroundError: input.reportBackgroundError,
+  })
+  input.rpcAuth.revokeProjectTokens(input.slug)
+  await input.rpcAuth.flush()
+  await input.p2pGateway.onProjectP2PDisabled(input.slug)
+  return stoppedAddresses
+}
+
+export async function sweepIdleProjectThreads(input: {
+  sleepPolicy: ProjectSleepPolicy
+  rpcAuth: ProjectRpcAuthService
+  reportBackgroundError: (cause: unknown) => void
+}) {
+  const result = await input.sleepPolicy.sweepIdleThreads()
+  if (result.slept.length > 0) {
+    await input.rpcAuth
+      .flush()
+      .catch((cause) => input.reportBackgroundError(cause))
+  }
+  return result
 }
 
 export async function executeDeleteProject(input: {

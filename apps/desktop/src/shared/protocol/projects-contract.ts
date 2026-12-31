@@ -47,6 +47,7 @@ import {
   ThreadApprovalActionSchema,
 } from './projects-schemas.ts'
 import { PROJECTS_PROTOCOL_MODELS } from './projects-wire-results.ts'
+import { ProjectMessageDeliveryModeSchema } from './projects-wire-turn-controls.ts'
 import {
   type ProjectsRoutingPolicy,
   routeByProjectKey,
@@ -426,6 +427,7 @@ export const projectsRpcContract =
               .max(32)
               .optional(),
             attachments: HerdrAttachmentsListSchema,
+            deliveryMode: ProjectMessageDeliveryModeSchema.optional(),
           })
           .superRefine((val, ctx) => {
             if (
@@ -439,6 +441,74 @@ export const projectsRpcContract =
               })
             }
           }),
+        result: z.unknown(),
+      },
+      stopTurn: {
+        exposure: LOCAL_AND_BRIDGE,
+        routing: routeByProjectKey('terminal-address-field'),
+        params: z.object({
+          method: z.literal('stopTurn'),
+          projectSlug: ProjectSlugSchema,
+          target: NonEmptyIdentifierSchema.optional().default('channel'),
+        }),
+        result: z.unknown(),
+      },
+      promoteQueuedMessage: {
+        exposure: LOCAL_AND_BRIDGE,
+        routing: routeByProjectKey(),
+        params: z.object({
+          method: z.literal('promoteQueuedMessage'),
+          projectSlug: ProjectSlugSchema,
+          target: NonEmptyIdentifierSchema.optional().default('channel'),
+          itemId: NonEmptyIdentifierSchema.optional(),
+        }),
+        result: z.unknown(),
+      },
+      cancelQueuedMessage: {
+        exposure: LOCAL_AND_BRIDGE,
+        routing: routeByProjectKey(),
+        params: z.object({
+          method: z.literal('cancelQueuedMessage'),
+          projectSlug: ProjectSlugSchema,
+          target: NonEmptyIdentifierSchema.optional().default('channel'),
+          itemId: NonEmptyIdentifierSchema.optional(),
+        }),
+        result: z.unknown(),
+      },
+      listRewindPoints: {
+        exposure: LOCAL_AND_BRIDGE,
+        routing: routeByProjectKey('terminal-address-field'),
+        params: z.object({
+          method: z.literal('listRewindPoints'),
+          projectSlug: ProjectSlugSchema,
+          target: NonEmptyIdentifierSchema.optional().default('channel'),
+        }),
+        result: z.unknown(),
+      },
+      previewRewind: {
+        exposure: LOCAL_AND_BRIDGE,
+        routing: routeByProjectKey(),
+        params: z.object({
+          method: z.literal('previewRewind'),
+          projectSlug: ProjectSlugSchema,
+          target: NonEmptyIdentifierSchema.optional().default('channel'),
+          messageId: NonEmptyIdentifierSchema,
+        }),
+        result: z.unknown(),
+      },
+      rewindMessage: {
+        exposure: LOCAL_AND_BRIDGE,
+        routing: routeByProjectKey('rewind-message'),
+        params: z.object({
+          method: z.literal('rewindMessage'),
+          projectSlug: ProjectSlugSchema,
+          target: NonEmptyIdentifierSchema.optional().default('channel'),
+          messageId: NonEmptyIdentifierSchema,
+          mode: z
+            .enum(['both', 'conversation', 'code'])
+            .optional()
+            .default('conversation'),
+        }),
         result: z.unknown(),
       },
       listSubscriptions: {

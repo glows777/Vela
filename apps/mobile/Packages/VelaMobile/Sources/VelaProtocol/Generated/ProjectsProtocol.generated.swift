@@ -134,6 +134,8 @@ public extension GeneratedProtocol {
         case projectMessageAppended(projectSlug: String, target: String, message: ProjectMessage)
         case projectSubscriptionsChanged(projectSlug: String, subscriptions: [ProjectSubscriptionSummary])
         case projectTurnStateChanged(projectSlug: String, target: String, status: ProjectTurnStatus)
+        case projectQueueChanged(projectSlug: String, target: String, queue: ProjectTargetQueueState)
+        case projectMessagesReplaced(projectSlug: String, target: String, messages: [ProjectMessage], hasMore: Bool)
         case projectReconciled(projectSlug: String, mainStatus: ProjectReconcileMainStatus, mainTerminalAddress: String?, addedThreads: [ProjectThreadRef], updatedThreads: [ProjectThreadRef], disappearedThreadIds: [String])
 
         enum CodingKeys: String, CodingKey {
@@ -162,6 +164,9 @@ public extension GeneratedProtocol {
             case message
             case subscriptions
             case status
+            case queue
+            case messages
+            case hasMore
             case mainStatus
             case mainTerminalAddress
             case addedThreads
@@ -306,6 +311,19 @@ public extension GeneratedProtocol {
                     target: try container.decode(String.self, forKey: .target),
                     status: try container.decode(ProjectTurnStatus.self, forKey: .status)
                 )
+            case "project_queue_changed":
+                self = .projectQueueChanged(
+                    projectSlug: try container.decode(String.self, forKey: .projectSlug),
+                    target: try container.decode(String.self, forKey: .target),
+                    queue: try container.decode(ProjectTargetQueueState.self, forKey: .queue)
+                )
+            case "project_messages_replaced":
+                self = .projectMessagesReplaced(
+                    projectSlug: try container.decode(String.self, forKey: .projectSlug),
+                    target: try container.decode(String.self, forKey: .target),
+                    messages: try container.decode([ProjectMessage].self, forKey: .messages),
+                    hasMore: try container.decode(Bool.self, forKey: .hasMore)
+                )
             case "project_reconciled":
                 self = .projectReconciled(
                     projectSlug: try container.decode(String.self, forKey: .projectSlug),
@@ -435,6 +453,17 @@ public extension GeneratedProtocol {
                 try container.encode(projectSlug, forKey: .projectSlug)
                 try container.encode(target, forKey: .target)
                 try container.encode(status, forKey: .status)
+            case .projectQueueChanged(let projectSlug, let target, let queue):
+                try container.encode("project_queue_changed", forKey: .type)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encode(target, forKey: .target)
+                try container.encode(queue, forKey: .queue)
+            case .projectMessagesReplaced(let projectSlug, let target, let messages, let hasMore):
+                try container.encode("project_messages_replaced", forKey: .type)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encode(target, forKey: .target)
+                try container.encode(messages, forKey: .messages)
+                try container.encode(hasMore, forKey: .hasMore)
             case .projectReconciled(let projectSlug, let mainStatus, let mainTerminalAddress, let addedThreads, let updatedThreads, let disappearedThreadIds):
                 try container.encode("project_reconciled", forKey: .type)
                 try container.encode(projectSlug, forKey: .projectSlug)
@@ -444,6 +473,28 @@ public extension GeneratedProtocol {
                 try container.encode(updatedThreads, forKey: .updatedThreads)
                 try container.encode(disappearedThreadIds, forKey: .disappearedThreadIds)
             }
+        }
+    }
+
+    struct ProjectCancelQueuedResult: Codable, Sendable, Equatable {
+        public var projectSlug: String
+        public var target: String
+        public var removedCount: Int
+        public var cancelledItem: ProjectQueuedMessageSummary?
+        public var queue: ProjectTargetQueueState
+
+        public init(
+            projectSlug: String,
+            target: String,
+            removedCount: Int,
+            cancelledItem: ProjectQueuedMessageSummary? = nil,
+            queue: ProjectTargetQueueState
+        ) {
+            self.projectSlug = projectSlug
+            self.target = target
+            self.removedCount = removedCount
+            self.cancelledItem = cancelledItem
+            self.queue = queue
         }
     }
 
@@ -1444,25 +1495,39 @@ public extension GeneratedProtocol {
         }
     }
 
+    enum ProjectMessageDeliveryMode: String, Codable, Sendable, Equatable {
+        case queue
+        case steer
+    }
+
+    enum ProjectMessageDeliveryOutcome: String, Codable, Sendable, Equatable {
+        case delivered
+        case steered
+        case queued
+    }
+
     struct ProjectMessagesPageResult: Codable, Sendable, Equatable {
         public var projectSlug: String
         public var target: String
         public var messages: [ProjectMessage]
         public var hasMore: Bool
         public var turnStatus: ProjectTurnStatus?
+        public var queue: ProjectTargetQueueState?
 
         public init(
             projectSlug: String,
             target: String,
             messages: [ProjectMessage],
             hasMore: Bool,
-            turnStatus: ProjectTurnStatus? = nil
+            turnStatus: ProjectTurnStatus? = nil,
+            queue: ProjectTargetQueueState? = nil
         ) {
             self.projectSlug = projectSlug
             self.target = target
             self.messages = messages
             self.hasMore = hasMore
             self.turnStatus = turnStatus
+            self.queue = queue
         }
     }
 
@@ -1748,6 +1813,31 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct ProjectPromoteQueuedResult: Codable, Sendable, Equatable {
+        public var projectSlug: String
+        public var target: String
+        public var promoted: Bool
+        public var delivery: String?
+        public var message: ProjectMessage?
+        public var queue: ProjectTargetQueueState
+
+        public init(
+            projectSlug: String,
+            target: String,
+            promoted: Bool,
+            delivery: String? = nil,
+            message: ProjectMessage? = nil,
+            queue: ProjectTargetQueueState
+        ) {
+            self.projectSlug = projectSlug
+            self.target = target
+            self.promoted = promoted
+            self.delivery = delivery
+            self.message = message
+            self.queue = queue
+        }
+    }
+
     struct ProjectProposeThreadItemInput: Codable, Sendable, Equatable {
         public var id: String?
         public var title: String
@@ -1785,6 +1875,28 @@ public extension GeneratedProtocol {
             self.branchName = branchName
             self.baseRef = baseRef
             self.engine = engine
+        }
+    }
+
+    struct ProjectQueuedMessageSummary: Codable, Sendable, Equatable {
+        public var id: String
+        public var content: String
+        public var createdAt: Int64
+        public var quoteMessageId: String?
+        public var attachments: [HerdrQueueAttachmentMeta]
+
+        public init(
+            id: String,
+            content: String,
+            createdAt: Int64,
+            quoteMessageId: String? = nil,
+            attachments: [HerdrQueueAttachmentMeta]
+        ) {
+            self.id = id
+            self.content = content
+            self.createdAt = createdAt
+            self.quoteMessageId = quoteMessageId
+            self.attachments = attachments
         }
     }
 
@@ -2086,6 +2198,135 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct ProjectRewindInfo: Codable, Sendable, Equatable {
+        public var projectSlug: String
+        public var target: String
+        public var supported: Bool
+        public var reason: String?
+        public var agent: String?
+        public var terminalAddress: String?
+        public var canRestoreConversation: Bool
+        public var canRestoreCode: Bool
+        public var hasThreads: Bool?
+        public var points: [ProjectRewindPoint]
+
+        public init(
+            projectSlug: String,
+            target: String,
+            supported: Bool,
+            reason: String? = nil,
+            agent: String? = nil,
+            terminalAddress: String? = nil,
+            canRestoreConversation: Bool,
+            canRestoreCode: Bool,
+            hasThreads: Bool? = nil,
+            points: [ProjectRewindPoint]
+        ) {
+            self.projectSlug = projectSlug
+            self.target = target
+            self.supported = supported
+            self.reason = reason
+            self.agent = agent
+            self.terminalAddress = terminalAddress
+            self.canRestoreConversation = canRestoreConversation
+            self.canRestoreCode = canRestoreCode
+            self.hasThreads = hasThreads
+            self.points = points
+        }
+    }
+
+    struct ProjectRewindPoint: Codable, Sendable, Equatable {
+        public var projectMessageId: String
+        public var sessionMessageId: String
+        public var content: String
+        public var timestamp: Int
+        public var canRestoreCode: Bool
+        public var modes: [HerdrRewindMode]
+        public var checkpointSource: HerdrRewindCheckpointSource?
+
+        public init(
+            projectMessageId: String,
+            sessionMessageId: String,
+            content: String,
+            timestamp: Int,
+            canRestoreCode: Bool,
+            modes: [HerdrRewindMode],
+            checkpointSource: HerdrRewindCheckpointSource? = nil
+        ) {
+            self.projectMessageId = projectMessageId
+            self.sessionMessageId = sessionMessageId
+            self.content = content
+            self.timestamp = timestamp
+            self.canRestoreCode = canRestoreCode
+            self.modes = modes
+            self.checkpointSource = checkpointSource
+        }
+    }
+
+    enum ProjectRewindResult: Codable, Sendable, Equatable {
+        case `true`(projectSlug: String, target: String, mode: HerdrRewindMode, rewoundMessageId: String, restoredContent: String, removedCount: Int, filesChanged: Int, terminalAddress: String, replacedTerminal: String?)
+        case `false`(code: String, message: String)
+
+        enum CodingKeys: String, CodingKey {
+            case ok
+            case projectSlug
+            case target
+            case mode
+            case rewoundMessageId
+            case restoredContent
+            case removedCount
+            case filesChanged
+            case terminalAddress
+            case replacedTerminal
+            case code
+            case message
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let ok = try container.decode(Bool.self, forKey: .ok)
+            if ok {
+                self = .`true`(
+                    projectSlug: try container.decode(String.self, forKey: .projectSlug),
+                    target: try container.decode(String.self, forKey: .target),
+                    mode: try container.decode(HerdrRewindMode.self, forKey: .mode),
+                    rewoundMessageId: try container.decode(String.self, forKey: .rewoundMessageId),
+                    restoredContent: try container.decode(String.self, forKey: .restoredContent),
+                    removedCount: try container.decode(Int.self, forKey: .removedCount),
+                    filesChanged: try container.decode(Int.self, forKey: .filesChanged),
+                    terminalAddress: try container.decode(String.self, forKey: .terminalAddress),
+                    replacedTerminal: try container.decodeIfPresent(String.self, forKey: .replacedTerminal)
+                )
+            } else {
+                self = .`false`(
+                    code: try container.decode(String.self, forKey: .code),
+                    message: try container.decode(String.self, forKey: .message)
+                )
+            }
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .`true`(let projectSlug, let target, let mode, let rewoundMessageId, let restoredContent, let removedCount, let filesChanged, let terminalAddress, let replacedTerminal):
+                try container.encode(true, forKey: .ok)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encode(target, forKey: .target)
+                try container.encode(mode, forKey: .mode)
+                try container.encode(rewoundMessageId, forKey: .rewoundMessageId)
+                try container.encode(restoredContent, forKey: .restoredContent)
+                try container.encode(removedCount, forKey: .removedCount)
+                try container.encode(filesChanged, forKey: .filesChanged)
+                try container.encode(terminalAddress, forKey: .terminalAddress)
+                try container.encodeIfPresent(replacedTerminal, forKey: .replacedTerminal)
+            case .`false`(let code, let message):
+                try container.encode(false, forKey: .ok)
+                try container.encode(code, forKey: .code)
+                try container.encode(message, forKey: .message)
+            }
+        }
+    }
+
     enum ProjectRole: String, Codable, Sendable, Equatable {
         case main
         case thread
@@ -2294,16 +2535,22 @@ public extension GeneratedProtocol {
     struct ProjectSendMessageResult: Codable, Sendable, Equatable {
         public var projectSlug: String
         public var target: String
-        public var message: ProjectMessage
+        public var message: ProjectMessage?
+        public var delivery: ProjectMessageDeliveryOutcome?
+        public var queuedItem: ProjectQueuedMessageSummary?
 
         public init(
             projectSlug: String,
             target: String,
-            message: ProjectMessage
+            message: ProjectMessage? = nil,
+            delivery: ProjectMessageDeliveryOutcome? = nil,
+            queuedItem: ProjectQueuedMessageSummary? = nil
         ) {
             self.projectSlug = projectSlug
             self.target = target
             self.message = message
+            self.delivery = delivery
+            self.queuedItem = queuedItem
         }
     }
 
@@ -2462,6 +2709,34 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct ProjectStopTurnResult: Codable, Sendable, Equatable {
+        public var projectSlug: String
+        public var target: String
+        public var stopped: Bool
+        public var hadInFlightTurn: Bool
+        public var interruptedTerminal: Bool
+        public var terminalAddress: String?
+        public var turnStatus: ProjectTurnStatus?
+
+        public init(
+            projectSlug: String,
+            target: String,
+            stopped: Bool,
+            hadInFlightTurn: Bool,
+            interruptedTerminal: Bool,
+            terminalAddress: String? = nil,
+            turnStatus: ProjectTurnStatus? = nil
+        ) {
+            self.projectSlug = projectSlug
+            self.target = target
+            self.stopped = stopped
+            self.hadInFlightTurn = hadInFlightTurn
+            self.interruptedTerminal = interruptedTerminal
+            self.terminalAddress = terminalAddress
+            self.turnStatus = turnStatus
+        }
+    }
+
     enum ProjectSubscriptionSummary: Codable, Sendable, Equatable {
         case pr(id: String, projectSlug: String, threadId: String, repo: String, prNumber: Int, events: [PrActivityEventKind], intervalSec: Int, createdAt: Int64, lastPolledAt: Int?, state: String, merged: Bool, title: String, ciStatus: String?, reviewState: String?)
         case url(id: String, projectSlug: String, threadId: String, url: String, intervalSec: Int, matchHint: String?, createdAt: Int64, lastPolledAt: Int?, lastStatus: Int, lastHash: String)
@@ -2576,6 +2851,31 @@ public extension GeneratedProtocol {
         ) {
             self.projectSlug = projectSlug
             self.subscriptions = subscriptions
+        }
+    }
+
+    enum ProjectTargetQueuePauseReason: String, Codable, Sendable, Equatable {
+        case interrupted
+        case blocked
+        case error
+    }
+
+    struct ProjectTargetQueueState: Codable, Sendable, Equatable {
+        public var items: [ProjectQueuedMessageSummary]
+        public var paused: Bool
+        public var pausedReason: ProjectTargetQueuePauseReason?
+        public var lastError: String?
+
+        public init(
+            items: [ProjectQueuedMessageSummary],
+            paused: Bool,
+            pausedReason: ProjectTargetQueuePauseReason? = nil,
+            lastError: String? = nil
+        ) {
+            self.items = items
+            self.paused = paused
+            self.pausedReason = pausedReason
+            self.lastError = lastError
         }
     }
 
@@ -2924,6 +3224,7 @@ public extension GeneratedProtocol {
         case holding
         case silent
         case completed
+        case stopped
         case error
     }
 
@@ -3104,6 +3405,12 @@ public extension GeneratedProtocol {
         case instructions
         case listMessages
         case sendMessage
+        case stopTurn
+        case promoteQueuedMessage
+        case cancelQueuedMessage
+        case listRewindPoints
+        case previewRewind
+        case rewindMessage
         case listSubscriptions
         case setPresenceView
     }
@@ -3364,7 +3671,31 @@ public extension GeneratedProtocol {
             content: String,
             quoteMessageId: String? = nil,
             attachedOutputs: [ProjectAttachedOutput]? = nil,
-            attachments: [HerdrQueueAttachmentInput]? = nil
+            attachments: [HerdrQueueAttachmentInput]? = nil,
+            deliveryMode: ProjectMessageDeliveryMode? = nil
+        )
+        case stopTurn(projectSlug: String, target: String? = nil)
+        case promoteQueuedMessage(
+            projectSlug: String,
+            target: String? = nil,
+            itemId: String? = nil
+        )
+        case cancelQueuedMessage(
+            projectSlug: String,
+            target: String? = nil,
+            itemId: String? = nil
+        )
+        case listRewindPoints(projectSlug: String, target: String? = nil)
+        case previewRewind(
+            projectSlug: String,
+            target: String? = nil,
+            messageId: String
+        )
+        case rewindMessage(
+            projectSlug: String,
+            target: String? = nil,
+            messageId: String,
+            mode: HerdrRewindMode? = nil
         )
         case listSubscriptions(projectSlug: String, threadId: String? = nil)
         case setPresenceView(
@@ -3476,6 +3807,8 @@ public extension GeneratedProtocol {
             case aroundMessageId
             case attachedOutputs
             case attachments
+            case messageId
+            case mode
             case view
             case hasMainDraft
         }
@@ -3816,7 +4149,7 @@ public extension GeneratedProtocol {
                 try container.encodeIfPresent(limit, forKey: .limit)
                 try container.encodeIfPresent(beforeMessageId, forKey: .beforeMessageId)
                 try container.encodeIfPresent(aroundMessageId, forKey: .aroundMessageId)
-            case .sendMessage(let projectSlug, let target, let content, let quoteMessageId, let attachedOutputs, let attachments):
+            case .sendMessage(let projectSlug, let target, let content, let quoteMessageId, let attachedOutputs, let attachments, let deliveryMode):
                 try container.encode("sendMessage", forKey: .method)
                 try container.encode(projectSlug, forKey: .projectSlug)
                 try container.encodeIfPresent(target, forKey: .target)
@@ -3824,6 +4157,36 @@ public extension GeneratedProtocol {
                 try container.encodeIfPresent(quoteMessageId, forKey: .quoteMessageId)
                 try container.encodeIfPresent(attachedOutputs, forKey: .attachedOutputs)
                 try container.encodeIfPresent(attachments, forKey: .attachments)
+                try container.encodeIfPresent(deliveryMode, forKey: .deliveryMode)
+            case .stopTurn(let projectSlug, let target):
+                try container.encode("stopTurn", forKey: .method)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(target, forKey: .target)
+            case .promoteQueuedMessage(let projectSlug, let target, let itemId):
+                try container.encode("promoteQueuedMessage", forKey: .method)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(target, forKey: .target)
+                try container.encodeIfPresent(itemId, forKey: .itemId)
+            case .cancelQueuedMessage(let projectSlug, let target, let itemId):
+                try container.encode("cancelQueuedMessage", forKey: .method)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(target, forKey: .target)
+                try container.encodeIfPresent(itemId, forKey: .itemId)
+            case .listRewindPoints(let projectSlug, let target):
+                try container.encode("listRewindPoints", forKey: .method)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(target, forKey: .target)
+            case .previewRewind(let projectSlug, let target, let messageId):
+                try container.encode("previewRewind", forKey: .method)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(target, forKey: .target)
+                try container.encode(messageId, forKey: .messageId)
+            case .rewindMessage(let projectSlug, let target, let messageId, let mode):
+                try container.encode("rewindMessage", forKey: .method)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(target, forKey: .target)
+                try container.encode(messageId, forKey: .messageId)
+                try container.encodeIfPresent(mode, forKey: .mode)
             case .listSubscriptions(let projectSlug, let threadId):
                 try container.encode("listSubscriptions", forKey: .method)
                 try container.encode(projectSlug, forKey: .projectSlug)
@@ -4052,9 +4415,51 @@ public extension BridgeRPCClientHost {
         content: String,
         quoteMessageId: String? = nil,
         attachedOutputs: [ProjectAttachedOutput]? = nil,
-        attachments: [HerdrQueueAttachmentInput]? = nil
+        attachments: [HerdrQueueAttachmentInput]? = nil,
+        deliveryMode: ProjectMessageDeliveryMode? = nil
     ) async throws -> ProjectSendMessageResult {
-        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.sendMessage(projectSlug: slug, target: target, content: content, quoteMessageId: quoteMessageId, attachedOutputs: attachedOutputs, attachments: attachments), as: ProjectSendMessageResult.self, timeoutSeconds: 45, waitForReconnect: true)
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.sendMessage(projectSlug: slug, target: target, content: content, quoteMessageId: quoteMessageId, attachedOutputs: attachedOutputs, attachments: attachments, deliveryMode: deliveryMode), as: ProjectSendMessageResult.self, timeoutSeconds: 45, waitForReconnect: true)
+    }
+
+    func stopProjectTurn(slug: String, target: String? = nil) async throws -> ProjectStopTurnResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.stopTurn(projectSlug: slug, target: target), as: ProjectStopTurnResult.self)
+    }
+
+    func promoteQueuedProjectMessage(
+        slug: String,
+        target: String? = nil,
+        itemId: String? = nil
+    ) async throws -> ProjectPromoteQueuedResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.promoteQueuedMessage(projectSlug: slug, target: target, itemId: itemId), as: ProjectPromoteQueuedResult.self, timeoutSeconds: 45)
+    }
+
+    func cancelQueuedProjectMessage(
+        slug: String,
+        target: String? = nil,
+        itemId: String? = nil
+    ) async throws -> ProjectCancelQueuedResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.cancelQueuedMessage(projectSlug: slug, target: target, itemId: itemId), as: ProjectCancelQueuedResult.self)
+    }
+
+    func listProjectRewindPoints(slug: String, target: String? = nil) async throws -> ProjectRewindInfo {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.listRewindPoints(projectSlug: slug, target: target), as: ProjectRewindInfo.self)
+    }
+
+    func previewProjectRewind(
+        slug: String,
+        target: String? = nil,
+        messageId: String
+    ) async throws -> HerdrRewindPreview {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.previewRewind(projectSlug: slug, target: target, messageId: messageId), as: HerdrRewindPreview.self)
+    }
+
+    func rewindProjectMessage(
+        slug: String,
+        target: String? = nil,
+        messageId: String,
+        mode: HerdrRewindMode? = nil
+    ) async throws -> ProjectRewindResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.rewindMessage(projectSlug: slug, target: target, messageId: messageId, mode: mode), as: ProjectRewindResult.self, timeoutSeconds: 45)
     }
 
     func listProjectSubscriptions(slug: String, threadId: String? = nil) async throws -> ProjectSubscriptionsListResult {

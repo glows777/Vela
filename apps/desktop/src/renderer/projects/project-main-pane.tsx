@@ -14,11 +14,7 @@
 
 import { Folder } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type {
-  HerdrQueueAttachmentInput,
-  HerdrSnapshot,
-  HerdrTerminal,
-} from '../../shared/herdr.ts'
+import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import type {
   P2PApprovalRequest,
   ProjectRecord,
@@ -62,7 +58,6 @@ import {
   EMPTY_MESSAGE_FEED,
   loadProjectMessages,
   projectMessageFeedKey,
-  sendProjectMessageV3,
   useProjectMessagesSelector,
 } from './project-messages-store.ts'
 import { projectStyles as styles } from './project-styles.ts'
@@ -73,6 +68,7 @@ import {
 import { projectRecordKey } from './projects-store.ts'
 import { ProposeThreadsCard } from './propose-threads-card.tsx'
 import { RemoteHostStrip } from './remote-host-strip.tsx'
+import { useProjectMessageInteractions } from './use-project-message-interactions.tsx'
 
 const NOOP_NOTICE = () => {}
 
@@ -236,14 +232,28 @@ export function ProjectMainPane({
   }, [])
 
   const feedKey = projectMessageFeedKey(projectKey, 'channel')
-  const { feed, turnStatus } = useProjectMessagesSelector((snap) => ({
+  const { feed, turnStatus, queue } = useProjectMessagesSelector((snap) => ({
     feed: snap.feedsByKey[feedKey] ?? EMPTY_MESSAGE_FEED,
     turnStatus: snap.turnStatusByKey[feedKey] ?? null,
+    queue: snap.queueByKey[feedKey] ?? null,
   }))
 
   useEffect(() => {
     void loadProjectMessages(projectKey, 'channel')
   }, [projectKey])
+
+  const interactions = useProjectMessageInteractions({
+    projectKey,
+    target: 'channel',
+    messages: feed.messages,
+    turnStatus,
+    queue,
+    terminal: mainTerminal,
+    draftKey: `${projectKey}:channel`,
+    disabled: isRemoteOffline,
+    isMac,
+    onFocusComposer: handleFocusMainComposer,
+  })
 
   const effectivePaneMode: ProjectConversationViewMode =
     paneMode === 'session' && mainTerminal ? 'session' : 'messages'
@@ -397,18 +407,6 @@ export function ProjectMainPane({
       onSelectArtifact={handleSelectModalArtifact}
       onClose={handleCloseArtifactModal}
     />
-  )
-
-  const handleSendChannelMessage = useCallback(
-    async (text: string, attachments?: HerdrQueueAttachmentInput[]) => {
-      await sendProjectMessageV3(
-        projectKey,
-        'channel',
-        text,
-        attachments && attachments.length > 0 ? { attachments } : undefined,
-      )
-    },
-    [projectKey],
   )
 
   const handleLoadEarlier = useCallback(() => {
@@ -684,8 +682,9 @@ export function ProjectMainPane({
               isWorking={isMainWorking}
               onLoadEarlier={handleLoadEarlier}
               onSendFollowUp={
-                isRemoteOffline ? undefined : handleSendChannelMessage
+                isRemoteOffline ? undefined : interactions.handleSend
               }
+              getHumanMessageActions={interactions.getHumanMessageActions}
               footerSlot={liveCards}
             />
           </SessionArtifactsContext.Provider>
@@ -718,7 +717,23 @@ export function ProjectMainPane({
           typeFocusContainerRef={mainRef}
           inputDataAttr={`channel:${projectKey}`}
           sendDataAttr={`channel:${projectKey}`}
-          onSend={handleSendChannelMessage}
+          statusSlot={
+            interactions.interactionError ? (
+              <p
+                className="m-0 px-1 text-[11.5px] text-accent-ink"
+                role="alert"
+              >
+                {interactions.interactionError}
+              </p>
+            ) : undefined
+          }
+          queueSlot={interactions.queueDockNode}
+          editBannerSlot={interactions.editBannerNode}
+          onSend={interactions.handleSend}
+          onSteer={interactions.handleSteer}
+          onStop={interactions.handleStop}
+          onQueuePopLast={interactions.handleQueuePopLast}
+          onQueueSteerFirst={interactions.handleQueueSteerFirst}
           onDraftChange={onMainDraftChange}
           onOpenSession={
             mainTerminal ? () => handleChangePaneMode('session') : undefined
@@ -731,6 +746,7 @@ export function ProjectMainPane({
         />
       </main>
       {artifactModalNode}
+      {interactions.rewindDialogNode}
     </>
   )
 }

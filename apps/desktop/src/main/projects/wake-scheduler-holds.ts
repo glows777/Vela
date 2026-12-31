@@ -5,6 +5,10 @@
 
 import type { ProjectPresenceSnapshot } from './presence.ts'
 import type { ProjectTurnStatusTracker } from './turn-status.ts'
+import {
+  buildUnclosedTurnNudgePacket,
+  buildUnrecoverableTurnFailure,
+} from './wake-scheduler-control.ts'
 import * as H from './wake-scheduler-helpers.ts'
 
 export function applyWakeDeliveredState(deps: {
@@ -179,7 +183,7 @@ async function runUnstartedWakeTimeout(
       deps.reportError(cause, slot.projectSlug)
     }
     if (!deps.isSlotAlive(slot)) return
-    const failure = H.buildUnrecoverableTurnFailure(
+    const failure = buildUnrecoverableTurnFailure(
       slot.projectSlug,
       slot.target,
       active,
@@ -219,6 +223,7 @@ async function runUnstartedWakeTimeout(
   }
   if (
     slot.inFlight === null &&
+    !slot.paused &&
     slot.pending.length > 0 &&
     deps.isSlotAlive(slot)
   ) {
@@ -275,7 +280,7 @@ export async function runSessionIdleGuard(deps: {
         target.role === 'coordinator'
           ? deps.holdMgr.getHold(projectSlug)
           : undefined
-      const packet = H.buildUnclosedTurnNudgePacket({
+      const packet = buildUnclosedTurnNudgePacket({
         projectSlug,
         target,
         active,
@@ -285,6 +290,8 @@ export async function runSessionIdleGuard(deps: {
         attempt,
         maxNudges: cfg.maxUnclosedTurnNudges,
       })
+      packet.isCancelled = () =>
+        !deps.isSlotAlive(slot) || slot.inFlight !== active || active.turnClosed
       deps.turnTracker.recordNudging(projectSlug, target, active, attempt)
       try {
         active.sawWorking = false
@@ -310,7 +317,7 @@ export async function runSessionIdleGuard(deps: {
         const err = cause instanceof Error ? cause : new Error(String(cause))
         if (wasActive) {
           deps.turnTracker.recordError(projectSlug, target, active, err.message)
-          const failure = H.buildUnrecoverableTurnFailure(
+          const failure = buildUnrecoverableTurnFailure(
             projectSlug,
             target,
             active,
@@ -324,7 +331,8 @@ export async function runSessionIdleGuard(deps: {
         }
         deps.reportError(err, projectSlug)
         if (deps.isSlotAlive(slot)) {
-          if (slot.pending.length > 0) await deps.drainSlot(slot)
+          if (!slot.paused && slot.pending.length > 0)
+            await deps.drainSlot(slot)
           else if (target.role === 'coordinator') {
             await deps.holdMgr.rearmIfIdle(projectSlug)
           }
@@ -334,7 +342,7 @@ export async function runSessionIdleGuard(deps: {
     }
 
     slot.inFlight = null
-    const failure = H.buildUnrecoverableTurnFailure(
+    const failure = buildUnrecoverableTurnFailure(
       projectSlug,
       target,
       active,
@@ -364,7 +372,7 @@ export async function runSessionIdleGuard(deps: {
           projectSlug,
         )
       }
-      if (slot.pending.length > 0 && deps.isSlotAlive(slot)) {
+      if (!slot.paused && slot.pending.length > 0 && deps.isSlotAlive(slot)) {
         await deps.drainSlot(slot)
       }
       if (target.role === 'coordinator') {

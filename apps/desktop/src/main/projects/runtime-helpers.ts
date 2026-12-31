@@ -23,6 +23,8 @@ import type { HerdrClientPresence } from '../herdr/client-presence.ts'
 import type { HerdrLaunchOptions } from '../herdr/launch.ts'
 import type { SessionBinding } from '../herdr/parsers/types.ts'
 import type { HerdrProjectTerminalReplacer } from '../herdr/project-relaunch.ts'
+import type { HerdrQueueService } from '../herdr/queue-service.ts'
+import type { HerdrRewindService } from '../herdr/rewind.ts'
 import {
   deliverManagedTerminalText,
   type HubDeliverTextInput,
@@ -83,7 +85,10 @@ import {
   projectThreadTodoSummary,
   projectTranscriptTodoSummary,
 } from './todo-projector.ts'
-import type { ProjectWakeSchedulerOptions } from './wake-scheduler.ts'
+import type {
+  ProjectWakeScheduler,
+  ProjectWakeSchedulerOptions,
+} from './wake-scheduler.ts'
 import type { ProjectWorktreeGcEvent } from './worktree-gc.ts'
 
 export type ProjectV3HarnessOptions = {
@@ -145,7 +150,13 @@ export type ProjectRuntimeHerdrHost = {
     resolveActiveBinding?(
       address: string,
     ): Promise<{ binding: SessionBinding } | null>
+    notifySent?(address: string): void
   }
+  readonly rewindService?: Pick<
+    HerdrRewindService,
+    'listRewindPoints' | 'previewRewind' | 'executeRewind'
+  > | null
+  readonly queueService?: Pick<HerdrQueueService, 'pauseOnInterrupt'> | null
   readonly sleepService?:
     | (ProjectSleepServiceAdapter & {
         setWakeDelegate?(
@@ -208,6 +219,8 @@ export type ProjectRuntimeEvent =
           | 'routine_run'
           | 'project_notification'
           | 'project_message_appended'
+          | 'project_messages_replaced'
+          | 'project_queue_changed'
           | 'project_subscriptions_changed'
           | 'project_turn_state_changed'
       }
@@ -650,5 +663,51 @@ export async function readProjectThreadView(input: {
     todo,
     messages,
     ...(screen !== null ? { screen } : {}),
+  }
+}
+
+export function formatTerminalExitDetail(term: {
+  exit_code: number | null
+  signal: number | string | null
+  reason: string | null
+}): string {
+  if (term.exit_code !== null) return `exit code ${term.exit_code}`
+  if (term.signal) return `signal ${term.signal}`
+  return term.reason?.trim() || 'process exited'
+}
+
+/**
+ * Forwards completion/error/disappeared reconcile wakes for remote SSH workers
+ * (`machine !== null`) to the Coordinator via `ProjectWakeScheduler` (catching
+ * errors/disappearances and non-MCP fallback completions).
+ */
+export async function forwardRemoteReconcileWakes(params: {
+  events: readonly ReconcileWakeEvent[]
+  wakeScheduler: ProjectWakeScheduler
+  idGenerator: () => string
+}): Promise<void> {
+  for (const ev of params.events) {
+    if (ev.machine === null) continue
+    if (
+      ev.kind !== 'completed' &&
+      ev.kind !== 'error' &&
+      ev.kind !== 'disappeared'
+    ) {
+      continue
+    }
+    const detail =
+      ev.kind === 'completed'
+        ? 'completed its turn and is ready for review'
+        : ev.kind === 'disappeared'
+          ? `terminal disappeared (${ev.reason || 'terminal_not_found'})`
+          : `exited with error (${ev.statusMessage || formatTerminalExitDetail({ exit_code: ev.exitCode ?? null, signal: ev.signal ?? null, reason: ev.reason ?? null })})`
+    await params.wakeScheduler.enqueueThreadMessageWake({
+      projectSlug: ev.projectSlug,
+      threadId: ev.threadId,
+      threadTitle: ev.threadTitle,
+      messageId: `remote_${ev.kind}_${params.idGenerator()}`,
+      content: `[Remote SSH thread "${ev.threadTitle}" on ${ev.machine} ${detail}. Inspect via read_thread_messages or check the worktree.]`,
+      timestamp: ev.observedAt,
+    })
   }
 }

@@ -167,7 +167,7 @@ describe('Projects domain HostServiceRouter coverage', () => {
       ).rejects.toMatchObject({ code: 'unauthorized' })
     }
 
-    expect(bridgeExposedCount).toBe(33)
+    expect(bridgeExposedCount).toBe(39)
     expect(localOnlyCount).toBe(1)
 
     // Removed legacy #1300 methods (`report`, `pendingMainUpdates`) fail closed for all callers.
@@ -186,6 +186,12 @@ describe('Projects domain HostServiceRouter coverage', () => {
     for (const v3Method of [
       'listMessages',
       'sendMessage',
+      'stopTurn',
+      'promoteQueuedMessage',
+      'cancelQueuedMessage',
+      'listRewindPoints',
+      'previewRewind',
+      'rewindMessage',
       'listSubscriptions',
       'setPresenceView',
     ] as const) {

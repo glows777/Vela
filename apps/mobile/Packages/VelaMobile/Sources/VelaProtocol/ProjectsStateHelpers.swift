@@ -301,6 +301,7 @@ public struct ProjectsLiveState: Sendable, Equatable {
     public var messagesByKey: [String: [ProjectMessage]] = [:]
     public var hasMoreMessagesByKey: [String: Bool] = [:]
     public var turnStatusByKey: [String: ProjectTurnStatus] = [:]
+    public var queueByKey: [String: ProjectTargetQueueState] = [:]
     public var lastNotification: ProjectNotificationEvent?
 
     public init() {}
@@ -378,6 +379,7 @@ public struct ProjectsLiveState: Sendable, Equatable {
             } else {
                 turnStatusByKey.removeValue(forKey: key)
             }
+            syncQueueFromPage(page, loadEarlier: false)
         }
 
         if loadEarlier {
@@ -452,22 +454,6 @@ public struct ProjectsLiveState: Sendable, Equatable {
         subscriptionsBySlug[slug] = subscriptions
     }
 
-    public func pendingDecisions(
-        for slug: String,
-        snapshot: HerdrSnapshot?,
-        extraPendingP2P: [ProjectP2PApprovalRequest] = []
-    ) -> ProjectPendingDecisions {
-        let info = infoBySlug[slug]
-        let projectP2P = (info?.pendingP2PApprovals ?? [])
-            + extraPendingP2P.filter { $0.fromProjectSlug == slug || $0.toProjectSlug == slug }
-        return ProjectsMessagesHelpers.pendingDecisions(
-            proposals: info?.pendingProposals ?? [],
-            p2pApprovals: projectP2P,
-            threads: info?.threads ?? [],
-            snapshot: snapshot
-        )
-    }
-
     public mutating func apply(_ event: ProjectBridgeEvent) {
         switch event {
         case .projectCreated(let project), .projectUpdated(let project):
@@ -482,14 +468,19 @@ public struct ProjectsLiveState: Sendable, Equatable {
             messagesByKey = messagesByKey.filter { !$0.key.hasPrefix(prefix) }
             hasMoreMessagesByKey = hasMoreMessagesByKey.filter { !$0.key.hasPrefix(prefix) }
             turnStatusByKey = turnStatusByKey.filter { !$0.key.hasPrefix(prefix) }
+            queueByKey = queueByKey.filter { !$0.key.hasPrefix(prefix) }
 
         case .mainLaunched(_, let project, _, _, _), .mainHandedOff(_, let project, _, _, _, _):
             upsertProject(project)
-            turnStatusByKey.removeValue(forKey: ProjectsMessagesHelpers.streamKey(slug: project.slug))
+            let key = ProjectsMessagesHelpers.streamKey(slug: project.slug)
+            turnStatusByKey.removeValue(forKey: key)
+            queueByKey.removeValue(forKey: key)
 
         case .threadResolved(let slug, let thread):
             upsertThread(thread, in: slug)
-            turnStatusByKey.removeValue(forKey: ProjectsMessagesHelpers.streamKey(slug: slug, target: thread.id))
+            let key = ProjectsMessagesHelpers.streamKey(slug: slug, target: thread.id)
+            turnStatusByKey.removeValue(forKey: key)
+            queueByKey.removeValue(forKey: key)
 
         case .threadLaunched(let slug, let thread),
              .threadAdopted(let slug, let thread),
@@ -582,6 +573,12 @@ public struct ProjectsLiveState: Sendable, Equatable {
 
         case .projectMessageAppended(let slug, let target, let message):
             appendMessage(message, projectSlug: slug, target: target)
+
+        case .projectMessagesReplaced(let slug, let target, let messages, let hasMore):
+            replaceMessages(messages, hasMore: hasMore, projectSlug: slug, target: target)
+
+        case .projectQueueChanged(let slug, let target, let queue):
+            setQueue(queue, projectSlug: slug, target: target)
 
         case .projectSubscriptionsChanged(let slug, let subscriptions):
             subscriptionsBySlug[slug] = subscriptions

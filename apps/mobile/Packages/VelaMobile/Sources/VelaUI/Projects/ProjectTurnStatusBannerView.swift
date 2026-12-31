@@ -23,7 +23,10 @@ struct ProjectTurnStatusBannerView: View {
     }
 
     private var isTerminalWorking: Bool {
-        terminal?.isLive == true && terminal?.status?.state == "working"
+        ProjectsMessagesHelpers.isTerminalWorkingAfterTurnStatus(
+            turnStatus: turnStatus,
+            terminal: terminal
+        )
     }
 
     private var isTurnStatusActive: Bool {

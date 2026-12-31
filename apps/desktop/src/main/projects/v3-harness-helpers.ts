@@ -45,7 +45,6 @@ import type {
 } from './orchestrator.ts'
 import type { ProjectP2PGateway } from './p2p-gateway.ts'
 import type { ProjectPresenceTracker } from './presence.ts'
-import type { ReconcileWakeEvent } from './reconciler.ts'
 import type { ProjectScopedTokenClaims } from './rpc-auth-store.ts'
 import {
   deliverViaProjectHerdrHost,
@@ -78,11 +77,14 @@ export async function deliverProjectWakePacket(params: {
   onWakeSendDispatched?: () => void
   blockedWakeRecovery?: BlockedWakeRecoveryManager
   now: () => number
-}): Promise<{
-  terminalAddress: string
-  baselineTurn: number
-  startedWorking: boolean
-}> {
+}): Promise<
+  | {
+      terminalAddress: string
+      baselineTurn: number
+      startedWorking: boolean
+    }
+  | undefined
+> {
   const { packet, herdr, store, sleepPolicy } = params
   if (!herdr.client.send) {
     throw new Error(
@@ -191,6 +193,7 @@ export async function deliverProjectWakePacket(params: {
       ? `${packet.text}\n\nattached_files:\n${uploadedPaths.join('\n')}`
       : packet.text
 
+  if (packet.isCancelled?.()) return undefined
   const turnState = await openWakeTurnStateLocked({
     agentDir: store.root.agentDir,
     projectSlug: packet.projectSlug,
@@ -198,6 +201,10 @@ export async function deliverProjectWakePacket(params: {
     wakeId: packet.wakeId,
     now: params.now,
   })
+  if (packet.isCancelled?.()) {
+    await turnState.rollback()
+    return undefined
+  }
   let res: Awaited<ReturnType<typeof deliverViaProjectHerdrHost>> | undefined
   let caught: unknown
   try {
@@ -246,52 +253,6 @@ export async function deliverProjectWakePacket(params: {
   const startedWorking =
     latestTerm?.status?.state === 'working' || res.result.status === 'working'
   return { terminalAddress: targetAddress, baselineTurn, startedWorking }
-}
-
-export function formatTerminalExitDetail(term: {
-  exit_code: number | null
-  signal: number | string | null
-  reason: string | null
-}): string {
-  if (term.exit_code !== null) return `exit code ${term.exit_code}`
-  if (term.signal) return `signal ${term.signal}`
-  return term.reason?.trim() || 'process exited'
-}
-
-/**
- * Forwards completion/error/disappeared reconcile wakes for remote SSH workers
- * (`machine !== null`) to the Coordinator via `ProjectWakeScheduler` (catching
- * errors/disappearances and non-MCP fallback completions).
- */
-export async function forwardRemoteReconcileWakes(params: {
-  events: readonly ReconcileWakeEvent[]
-  wakeScheduler: ProjectWakeScheduler
-  idGenerator: () => string
-}): Promise<void> {
-  for (const ev of params.events) {
-    if (ev.machine === null) continue
-    if (
-      ev.kind !== 'completed' &&
-      ev.kind !== 'error' &&
-      ev.kind !== 'disappeared'
-    ) {
-      continue
-    }
-    const detail =
-      ev.kind === 'completed'
-        ? 'completed its turn and is ready for review'
-        : ev.kind === 'disappeared'
-          ? `terminal disappeared (${ev.reason || 'terminal_not_found'})`
-          : `exited with error (${ev.statusMessage || formatTerminalExitDetail({ exit_code: ev.exitCode ?? null, signal: ev.signal ?? null, reason: ev.reason ?? null })})`
-    await params.wakeScheduler.enqueueThreadMessageWake({
-      projectSlug: ev.projectSlug,
-      threadId: ev.threadId,
-      threadTitle: ev.threadTitle,
-      messageId: `remote_${ev.kind}_${params.idGenerator()}`,
-      content: `[Remote SSH thread "${ev.threadTitle}" on ${ev.machine} ${detail}. Inspect via read_thread_messages or check the worktree.]`,
-      timestamp: ev.observedAt,
-    })
-  }
 }
 
 export async function notifyPhysicalThreadBlocked(params: {

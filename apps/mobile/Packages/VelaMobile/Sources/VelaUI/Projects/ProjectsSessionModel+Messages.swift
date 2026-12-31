@@ -42,6 +42,13 @@ extension ProjectsSessionModel {
         liveState.turnStatus(for: slug, target: target)
     }
 
+    public func queue(
+        for slug: String,
+        target: String = ProjectsMessagesHelpers.channelTarget
+    ) -> ProjectTargetQueueState? {
+        liveState.queue(for: slug, target: target)
+    }
+
     public func hasMoreMessages(
         for slug: String,
         target: String = ProjectsMessagesHelpers.channelTarget
@@ -214,28 +221,30 @@ extension ProjectsSessionModel {
         content: String,
         quoteMessageId: String? = nil,
         attachedOutputs: [ProjectAttachedOutput]? = nil,
-        attachments: [HerdrQueueAttachmentInput]? = nil
-    ) async throws -> ProjectMessage {
+        attachments: [HerdrQueueAttachmentInput]? = nil,
+        deliveryMode: ProjectMessageDeliveryMode? = nil
+    ) async throws -> ProjectSendMessageResult {
         guard let session else { throw BridgeClientError.notConnected }
         let key = ProjectsMessagesHelpers.streamKey(slug: slug, target: target)
         messagesState.sendingKeys.insert(key)
         defer { messagesState.sendingKeys.remove(key) }
-        do {
-            let result = try await session.sendProjectMessage(
-                slug: slug,
-                target: target,
-                content: content,
-                quoteMessageId: quoteMessageId,
-                attachedOutputs: attachedOutputs,
-                attachments: attachments
-            )
-            liveState.appendMessage(result.message, projectSlug: result.projectSlug, target: result.target)
-            messagesState.loadedKeys.insert(key)
-            messagesState.errorsByKey.removeValue(forKey: key)
-            return result.message
-        } catch {
-            throw error
+        let result = try await session.sendProjectMessage(
+            slug: slug,
+            target: target,
+            content: content,
+            quoteMessageId: quoteMessageId,
+            attachedOutputs: attachedOutputs,
+            attachments: attachments,
+            deliveryMode: deliveryMode
+        )
+        if let message = result.message {
+            liveState.appendMessage(message, projectSlug: result.projectSlug, target: result.target)
+        } else if result.delivery == .queued, let queuedItem = result.queuedItem {
+            liveState.upsertQueuedItem(queuedItem, projectSlug: result.projectSlug, target: result.target)
         }
+        messagesState.loadedKeys.insert(key)
+        messagesState.errorsByKey.removeValue(forKey: key)
+        return result
     }
 
     public func loadSubscriptions(slug: String, threadId: String? = nil) async {

@@ -298,6 +298,17 @@ export class ProjectPresenceTracker {
     this.liveFor(slug).explicitMainDraft = active
   }
 
+  /** Resets in-memory recorded message timestamps after log truncation/rewind while preserving UI presence state. */
+  resetRecordedMessages(slug: string): void {
+    const live = this.liveBySlug.get(slug)
+    if (!live) return
+    live.lastHumanChannelMessageAt = null
+    live.lastHumanChannelMessageId = null
+    live.lastHumanAnyMessageAt = null
+    live.lastHumanThreadId = null
+    live.recordedMessages.clear()
+  }
+
   clearProject(slug: string): void {
     this.liveBySlug.delete(slug)
   }
