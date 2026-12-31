@@ -1,7 +1,9 @@
+import { randomUUID } from 'node:crypto'
 import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -14,9 +16,13 @@ import { errorMessage, type VelaLogger } from '../shared/logger.ts'
 import { isPidAlive } from '../shared/process.ts'
 
 export const LARK_PID_FILENAME = 'lark.pid'
+const LARK_LOCK_GUARD_DIR = '.lark.pid.lock'
+const LOCK_GUARD_TIMEOUT_MS = 5_000
+const LOCK_GUARD_STALE_MS = 5_000
 
 interface LarkPidRecord {
   pid: number
+  token?: string
   startedAt: string
 }
 
@@ -24,6 +30,7 @@ function readLarkPidRecord(lockPath: string): LarkPidRecord | undefined {
   try {
     const parsed = JSON.parse(readFileSync(lockPath, 'utf8')) as {
       pid?: unknown
+      token?: unknown
       startedAt?: unknown
     }
     if (
@@ -33,6 +40,7 @@ function readLarkPidRecord(lockPath: string): LarkPidRecord | undefined {
     ) {
       return {
         pid: parsed.pid,
+        token: typeof parsed.token === 'string' ? parsed.token : undefined,
         startedAt: typeof parsed.startedAt === 'string' ? parsed.startedAt : '',
       }
     }
@@ -42,52 +50,95 @@ function readLarkPidRecord(lockPath: string): LarkPidRecord | undefined {
 
 const LOCK_RETRY_SIGNAL = new Int32Array(new SharedArrayBuffer(4))
 
-/** Acquires `<agentDir>/lark.pid` atomically, rejecting duplicate live `vela lark` instances and reclaiming stale locks. */
+function withLarkLockGuard<T>(agentDir: string, fn: () => T): T {
+  const guardDir = join(agentDir, LARK_LOCK_GUARD_DIR)
+  const deadline = Date.now() + LOCK_GUARD_TIMEOUT_MS
+  for (;;) {
+    assertPrivateFile(guardDir)
+    try {
+      mkdirSync(guardDir, { mode: 0o700 })
+      break
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      const stat = lstatSync(guardDir, { throwIfNoEntry: false })
+      if (stat && Date.now() - stat.mtimeMs > LOCK_GUARD_STALE_MS) {
+        const tombstone = join(
+          agentDir,
+          `.lark.pid.stale.${process.pid}.${randomUUID()}`,
+        )
+        try {
+          renameSync(guardDir, tombstone)
+          rmSync(tombstone, { recursive: true, force: true })
+          continue
+        } catch {}
+      }
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) {
+        throw new Error(
+          `Could not acquire ${join(agentDir, LARK_PID_FILENAME)}: another vela lark process contended for the lock.`,
+        )
+      }
+      Atomics.wait(
+        LOCK_RETRY_SIGNAL,
+        0,
+        0,
+        Math.min(remaining, 15 + Math.floor(Math.random() * 15)),
+      )
+    }
+  }
+  try {
+    return fn()
+  } finally {
+    try {
+      rmSync(guardDir, { recursive: true, force: true })
+    } catch {}
+  }
+}
+
+/** Acquires `<agentDir>/lark.pid` atomically, serializing stale-lock reclamation across processes. */
 export function acquireLarkPidLock(agentDir: string): () => void {
   mkdirSync(agentDir, { recursive: true, mode: 0o700 })
   const lockPath = join(agentDir, LARK_PID_FILENAME)
+  const token = randomUUID()
   const payload = JSON.stringify({
     pid: process.pid,
+    token,
     startedAt: new Date().toISOString(),
   })
 
-  for (let attempt = 0; attempt < 5; attempt++) {
+  withLarkLockGuard(agentDir, () => {
     assertPrivateFile(lockPath)
-    try {
-      writeFileSync(lockPath, payload, { flag: 'wx', mode: 0o600 })
-      let released = false
-      return () => {
-        if (released) return
-        released = true
-        try {
-          const current = readLarkPidRecord(lockPath)
-          if (current?.pid === process.pid) {
-            rmSync(lockPath, { force: true })
-          }
-        } catch {}
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      const existing = readLarkPidRecord(lockPath)
-      if (existing && isPidAlive(existing.pid)) {
-        throw new Error(
-          `Another vela lark instance is already running for ${agentDir} (pid ${existing.pid}). Stop it before starting a new one.`,
-        )
-      }
-      // Another starter may have created the lock file via O_EXCL milliseconds ago and
-      // not yet flushed its PID payload; pause briefly before treating it as stale.
-      const stat = lstatSync(lockPath, { throwIfNoEntry: false })
-      if (!existing && stat && Date.now() - stat.mtimeMs < 1_000) {
-        Atomics.wait(LOCK_RETRY_SIGNAL, 0, 0, 25)
-        continue
-      }
-      rmSync(lockPath, { force: true })
+    const existing = readLarkPidRecord(lockPath)
+    if (existing && isPidAlive(existing.pid)) {
+      throw new Error(
+        `Another vela lark instance is already running for ${agentDir} (pid ${existing.pid}). Stop it before starting a new one.`,
+      )
     }
-  }
+    const stagingPath = join(agentDir, `.lark.pid.${process.pid}.${token}.tmp`)
+    try {
+      writeFileSync(stagingPath, payload, { flag: 'wx', mode: 0o600 })
+      renameSync(stagingPath, lockPath)
+    } catch (error) {
+      try {
+        rmSync(stagingPath, { force: true })
+      } catch {}
+      throw error
+    }
+  })
 
-  throw new Error(
-    `Could not acquire ${lockPath}: another vela lark process contended for the lock.`,
-  )
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    try {
+      withLarkLockGuard(agentDir, () => {
+        const current = readLarkPidRecord(lockPath)
+        if (current?.pid === process.pid && current.token === token) {
+          rmSync(lockPath, { force: true })
+        }
+      })
+    } catch {}
+  }
 }
 
 export interface RunLarkCommandOptions {

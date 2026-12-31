@@ -276,6 +276,7 @@ try {
     hostEnv: env,
     noSession: args.noSession,
     logger,
+    recover: false,
   })
 
   if (mode !== 'interactive') {
@@ -460,6 +461,11 @@ try {
         messages,
         images: attachments.images,
         mode: mode === 'json' ? 'json' : 'text',
+        onBeforePrompt: args.noSession
+          ? undefined
+          : async () => {
+              await runtime!.recover()
+            },
       })
       await exit(code)
     } finally {

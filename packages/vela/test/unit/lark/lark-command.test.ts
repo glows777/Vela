@@ -30,6 +30,16 @@ function makeDir(prefix = 'vela-lark-cmd-'): string {
   return dir
 }
 
+async function seedStaleLock(lockPath: string): Promise<void> {
+  const dead = Bun.spawn([process.execPath, '-e', 'process.exit(0)'])
+  await dead.exited
+  writeFileSync(
+    lockPath,
+    JSON.stringify({ pid: dead.pid, startedAt: new Date().toISOString() }),
+    { mode: 0o600 },
+  )
+}
+
 test('acquireLarkPidLock enforces 0600 single-instance lock and reclaims stale dead PIDs', async () => {
   const dir = makeDir()
   const lockPath = join(dir, LARK_PID_FILENAME)
@@ -49,13 +59,7 @@ test('acquireLarkPidLock enforces 0600 single-instance lock and reclaims stale d
   expect(existsSync(lockPath)).toBe(false)
 
   // Stale lock holding an already-exited PID is reclaimed atomically.
-  const dead = Bun.spawn([process.execPath, '-e', 'process.exit(0)'])
-  await dead.exited
-  writeFileSync(
-    lockPath,
-    JSON.stringify({ pid: dead.pid, startedAt: new Date().toISOString() }),
-    { mode: 0o600 },
-  )
+  await seedStaleLock(lockPath)
   const reclaimed = acquireLarkPidLock(dir)
   try {
     expect(JSON.parse(readFileSync(lockPath, 'utf8')).pid).toBe(process.pid)
@@ -174,3 +178,51 @@ test('vela lark --help prints usage and exits 0 without creating database or pid
   expect(existsSync(join(dir, 'data', 'vela.db'))).toBe(false)
   expect(existsSync(join(dir, 'data', LARK_PID_FILENAME))).toBe(false)
 })
+
+test('concurrent stale lark.pid reclamation allows strictly one winner across OS processes', async () => {
+  const larkCmdPath = resolve(
+    import.meta.dir,
+    '../../../src/cli/lark-command.ts',
+  )
+  for (let round = 0; round < 3; round++) {
+    const dir = makeDir(`vela-lark-race-${round}-`)
+    const lockPath = join(dir, LARK_PID_FILENAME)
+    await seedStaleLock(lockPath)
+
+    const startAt = Date.now() + 250
+    const script = `
+      import { acquireLarkPidLock } from ${JSON.stringify(larkCmdPath)};
+      const dir = process.argv[1];
+      const startAt = Number(process.argv[2]);
+      while (Date.now() < startAt) {}
+      try {
+        const release = acquireLarkPidLock(dir);
+        console.log('ACQUIRED:' + process.pid);
+        await new Promise((r) => setTimeout(r, 400));
+        release();
+      } catch (err) {
+        console.log('REJECTED:' + (err instanceof Error ? err.message : String(err)));
+        process.exit(2);
+      }
+    `
+    const procs = Array.from({ length: 8 }, () =>
+      Bun.spawn([process.execPath, '-e', script, dir, String(startAt)], {
+        stdout: 'pipe',
+        stderr: 'pipe',
+      }),
+    )
+    const results = await Promise.all(
+      procs.map(async (p) => ({
+        pid: p.pid,
+        code: await p.exited,
+        stdout: (await new Response(p.stdout).text()).trim(),
+        stderr: (await new Response(p.stderr).text()).trim(),
+      })),
+    )
+    const winners = results.filter((r) => r.stdout.startsWith('ACQUIRED:'))
+    const losers = results.filter((r) => r.stdout.startsWith('REJECTED:'))
+    expect(winners, JSON.stringify(results)).toHaveLength(1)
+    expect(losers, JSON.stringify(results)).toHaveLength(7)
+    expect(existsSync(lockPath)).toBe(false)
+  }
+}, 20_000)

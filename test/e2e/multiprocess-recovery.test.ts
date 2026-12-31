@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { openCliRuntime } from '../../packages/vela/src/cli/runtime-client.ts'
 import { openDatabase } from '../../packages/vela/src/db/sqlite.ts'
 import { isPidAlive } from '../../packages/vela/src/shared/process.ts'
 import { tempDir } from '../support/vela.ts'
@@ -257,6 +258,138 @@ test('concurrent cold-start OS processes initialize a brand-new VELA_DIR without
     )
     expect(leftovers).toEqual([])
   } finally {
+    root.cleanup()
+  }
+}, 30_000)
+
+test('openCliRuntime runs crash recovery for dead CLI runs and background jobs while excluding Lark sessions', async () => {
+  const root = tempDir('vela-cli-open-recover-')
+  const agentDir = join(root.path, 'agent')
+  const cwd = join(root.path, 'work')
+  mkdirSync(agentDir, { recursive: true })
+  mkdirSync(cwd, { recursive: true })
+
+  const env = {
+    PATH: process.env.PATH,
+    HOME: root.path,
+    TMPDIR: process.env.TMPDIR,
+    VELA_TEST_ROOT: root.path,
+    VELA_MODEL: 'mock',
+  }
+
+  let ownerProc: Bun.Subprocess<'ignore', 'pipe', 'pipe'> | undefined
+  let bgPid = 0
+  try {
+    ownerProc = Bun.spawn([process.execPath, fixture, 'owner', agentDir, cwd], {
+      cwd,
+      env,
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    const ownerStderr = new Response(ownerProc.stderr).text()
+    const ready = await readPrefixedLine<OwnerReady>(
+      ownerProc.stdout,
+      'READY:',
+      ownerStderr,
+    )
+    bgPid = ready.bgPid
+
+    // SIGKILL the owning CLI process so its run and background job are orphaned.
+    ownerProc.kill('SIGKILL')
+    await ownerProc.exited
+    ownerProc = undefined
+    expect(isPidAlive(ready.pid)).toBe(false)
+
+    // Seed a dead-PID Lark-bound running turn to verify CLI startup recovery preserves ignoredChannels: ['lark'].
+    const seedDb = openDatabase({ path: join(agentDir, 'vela.db') })
+    const larkSessionId = 'lark-ignored-session'
+    const larkRunId = 'lark-ignored-run'
+    const larkOwnerToken = `dead:${ready.pid}:lark`
+    const now = new Date().toISOString()
+    try {
+      seedDb.run(
+        `INSERT INTO sessions (id, kind, state, created_at, updated_at) VALUES (?, 'hub', 'running', ?, ?)`,
+        larkSessionId,
+        now,
+        now,
+      )
+      seedDb.run(
+        `INSERT INTO channel_bindings (id, channel, kind, external_id, session_id, enabled, created_at, updated_at)
+         VALUES ('lark:oc_ignored', 'lark', 'group', 'oc_ignored', ?, 1, ?, ?)`,
+        larkSessionId,
+        now,
+        now,
+      )
+      seedDb.run(
+        `INSERT INTO runs (id, session_id, driver, trigger, status, owner_token, started_at, updated_at)
+         VALUES (?, ?, 'vela', 'channel', 'running', ?, ?, ?)`,
+        larkRunId,
+        larkSessionId,
+        larkOwnerToken,
+        now,
+        now,
+      )
+    } finally {
+      seedDb.close()
+    }
+
+    // Reopening the persistent CLI runtime must recover dead CLI runs/jobs automatically without touching Lark.
+    const runtime = await openCliRuntime({
+      agentDir,
+      hostEnv: env,
+    })
+    try {
+      await runtime.waitForIdle()
+    } finally {
+      await runtime.dispose()
+    }
+
+    const dbAfter = openDatabase({
+      path: join(agentDir, 'vela.db'),
+      readonly: true,
+    })
+    try {
+      expect(
+        dbAfter.get<{ status: string }>(
+          'SELECT status FROM background_jobs WHERE id = ?',
+          ready.jobId,
+        ),
+      ).toEqual({ status: 'interrupted' })
+      expect(
+        dbAfter.get<{ count: number }>(
+          `SELECT COUNT(*) AS count FROM inbox_events WHERE session_id = ? AND source = 'job'`,
+          ready.jobSessionId,
+        )?.count,
+      ).toBeGreaterThanOrEqual(1)
+      expect(
+        dbAfter.get<{ status: string; owner_token: string | null }>(
+          'SELECT status, owner_token FROM runs WHERE id = ?',
+          ready.runId,
+        )?.owner_token,
+      ).not.toBe(ready.runOwnerToken)
+      // Lark session run remains completely untouched by CLI recovery.
+      expect(
+        dbAfter.get<{ status: string; owner_token: string | null }>(
+          'SELECT status, owner_token FROM runs WHERE id = ?',
+          larkRunId,
+        ),
+      ).toEqual({ status: 'running', owner_token: larkOwnerToken })
+    } finally {
+      dbAfter.close()
+    }
+  } finally {
+    if (ownerProc && ownerProc.exitCode === null) {
+      ownerProc.kill('SIGKILL')
+      await ownerProc.exited
+    }
+    if (bgPid > 0) {
+      try {
+        process.kill(-bgPid, 'SIGKILL')
+      } catch {}
+      try {
+        process.kill(bgPid, 'SIGKILL')
+      } catch {}
+    }
     root.cleanup()
   }
 }, 30_000)

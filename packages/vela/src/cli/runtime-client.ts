@@ -124,12 +124,15 @@ export function buildCliSessionOverride(
 /**
  * Opens an in-process single-process `VelaRuntime` (`ephemeralSessions` under `--no-session`,
  * or direct SQLite access with `ignoredChannels: ['lark']` so CLI never contends with `vela lark`).
+ * Runs startup crash recovery by default for persistent runtimes unless `recover: false` is passed
+ * (e.g. for read-only commands or when the caller applies per-session CLI overrides before recovering).
  */
 export async function openCliRuntime(options: {
   agentDir: string
   hostEnv: Record<string, string | undefined>
   noSession?: boolean
   logger?: VelaLogger
+  recover?: boolean
 }): Promise<VelaRuntime> {
   const { createRuntime } = await import('../runtime-sdk.ts')
   if (options.noSession) {
@@ -148,6 +151,10 @@ export async function openCliRuntime(options: {
   })
   try {
     recordEnvironment()
+    if (options.recover !== false) {
+      await runtime.ready()
+      await runtime.recover()
+    }
   } catch (error) {
     await runtime.dispose().catch(() => {})
     throw error

@@ -389,6 +389,7 @@ export async function runSessionsCommand(
         agentDir: options.agentDir,
         hostEnv: options.hostEnv,
         logger: options.logger,
+        recover: false,
       })
       runtime = ownedRuntime
     }

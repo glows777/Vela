@@ -262,6 +262,11 @@ export class InteractiveMode {
       )
 
     const modelOk = await this.openSession({ ...initial, startup: true })
+    if (!options.noSession && !options.setupOnly && !this.shuttingDown) {
+      await runtime
+        .recover()
+        .catch((error) => this.addNotice(errorMessage(error), 'error'))
+    }
     if ((options.setupOnly || !modelOk) && options.agentDir && this.session) {
       try {
         const withSetupSignal = (signal?: AbortSignal) =>
