@@ -30,6 +30,7 @@ import {
   PROJECT_LABEL_KEY,
   PROJECT_THREAD_LABEL_KEY,
 } from '../../src/shared/projects.ts'
+import { waitFor } from '../herdr-fake-core.ts'
 import { readProjectSessionToken } from './test-token-helper.ts'
 
 const tempDirs = new Set<string>()
@@ -57,18 +58,24 @@ function createScratchGitRepo(name = 'turn-ctrl-repo'): string {
   return physicalPath(dir)
 }
 
-async function pollUntil(
-  check: () => boolean,
-  description: string,
-  budgetMs = 3_000,
-): Promise<void> {
-  const end = Date.now() + budgetMs
-  for (;;) {
-    if (check()) return
-    if (Date.now() >= end) {
-      throw new Error(`Exceeded ${budgetMs}ms waiting for: ${description}`)
+function createWakeSettler(ws: ProjectRuntime['wakeScheduler']) {
+  const pending = new Set<Promise<unknown>>()
+  const watch = <T extends Promise<unknown> | undefined>(p: T): T => {
+    if (p) {
+      pending.add(p)
+      void p.finally(() => pending.delete(p)).catch(() => {})
     }
-    await Bun.sleep(15)
+    return p
+  }
+  const origIdle = ws.onSessionIdle.bind(ws)
+  ws.onSessionIdle = (...a) => watch(origIdle(...a))
+  const origDrain = ws.drainPendingIfIdle.bind(ws)
+  ws.drainPendingIfIdle = (...a) => watch(origDrain(...a))
+  return async () => {
+    for (let i = 0; i < 4 || pending.size > 0; i++) {
+      await new Promise<void>((r) => setImmediate(r))
+      if (pending.size > 0) await Promise.allSettled([...pending])
+    }
   }
 }
 
@@ -438,6 +445,7 @@ async function setupTurnControlProject(opts: {
     v3Options: { mcpServer: { port: 0 } },
     onError: (e) => errors.push(e),
   })
+  const settleWakes = createWakeSettler(runtime.wakeScheduler)
   teardowns.push(() => runtime.dispose())
   runtime.subscribe((ev) => events.push(ev))
   await runtime.start()
@@ -450,7 +458,17 @@ async function setupTurnControlProject(opts: {
       defaultThread: { engine: 'codex' },
     },
   })
-  return { home, agentDir, repo, harness, events, errors, runtime, proj }
+  return {
+    home,
+    agentDir,
+    repo,
+    harness,
+    events,
+    errors,
+    runtime,
+    proj,
+    settleWakes,
+  }
 }
 
 async function startInitialCoordinatorTurn(params: {
@@ -464,7 +482,7 @@ async function startInitialCoordinatorTurn(params: {
     params.slug,
     params.prompt,
   )
-  await pollUntil(() => params.harness.sent.length === 1, 'turn 1 sent')
+  await waitFor(() => params.harness.sent.length === 1, 3_000, 'turn 1 sent')
   const mainAddr = params.harness.sent[0]!.terminal
   const runInput = params.harness.runInputsByAddr.get(mainAddr)
   const mainTok = readProjectSessionToken({
@@ -477,7 +495,7 @@ async function startInitialCoordinatorTurn(params: {
 
 describe('Projects v3 turn cancellation (stopTurn), mid-turn steer/queue, and human message rewind', () => {
   test('Fix 1: stopTurn cancels active and nudging turns cleanly with disarmed turn-state.json and ZERO Unclosed Turn Guard re-nudges', async () => {
-    const { agentDir, harness, events, errors, runtime, proj } =
+    const { agentDir, harness, events, errors, runtime, proj, settleWakes } =
       await setupTurnControlProject({
         prefix: 'stop',
         name: 'Stop Guard',
@@ -488,7 +506,7 @@ describe('Projects v3 turn cancellation (stopTurn), mid-turn steer/queue, and hu
     // Start a Coordinator turn and let it fall idle once so Unclosed Turn Guard enters `nudging` (`Finishing response...`).
     await runtime.sendChannelMessage(proj.slug, 'Run long audit')
     if (errors.length > 0) throw errors[0]!
-    await pollUntil(() => harness.sent.length === 1, 'initial wake sent')
+    await waitFor(() => harness.sent.length === 1, 3_000, 'initial wake sent')
     const mainAddr = harness.sent[0]!.terminal
     const mainThreadId =
       harness.terminals.get(mainAddr)!.labels[PROJECT_THREAD_LABEL_KEY]!
@@ -497,10 +515,11 @@ describe('Projects v3 turn cancellation (stopTurn), mid-turn steer/queue, and hu
       status: { state: 'idle', app: 'agy' },
       status_ms: Date.now(),
     })
-    await pollUntil(
+    await waitFor(
       () =>
         harness.sent.length === 2 &&
         harness.sent[1]!.text.includes('wake_reason: turn_unclosed_nudge'),
+      3_000,
       'Unclosed Turn Guard enters nudging state',
     )
     expect(
@@ -509,18 +528,7 @@ describe('Projects v3 turn cancellation (stopTurn), mid-turn steer/queue, and hu
     ).toBe('nudging')
 
     // Now invoke first-class `stopTurn` while in `nudging`!
-    const stopResult = await (
-      runtime as unknown as {
-        stopTurn: (
-          slug: string,
-          target?: string,
-        ) => Promise<{
-          stopped: boolean
-          hadInFlightTurn: boolean
-          interruptedTerminal: boolean
-        }>
-      }
-    ).stopTurn(proj.slug, 'channel')
+    const stopResult = await runtime.stopTurn(proj.slug, 'channel')
 
     expect(stopResult.stopped).toBe(true)
     expect(stopResult.hadInFlightTurn).toBe(true)
@@ -562,7 +570,8 @@ describe('Projects v3 turn cancellation (stopTurn), mid-turn steer/queue, and hu
       status: { state: 'done', app: 'agy' },
       status_ms: Date.now() + 10,
     })
-    await Bun.sleep(60)
+    await settleWakes()
+    expect(runtime.wakeScheduler.pendingTimerCount()).toBe(0)
     expect(harness.sent).toHaveLength(2)
   })
 
@@ -591,38 +600,26 @@ describe('Projects v3 turn cancellation (stopTurn), mid-turn steer/queue, and hu
     const queued = await runtime.sendChannelMessage(
       proj.slug,
       'Queued follow-up to cancel',
-      { deliveryMode: 'queue' } as Record<string, unknown>,
+      { deliveryMode: 'queue' },
     )
-    expect((queued as { delivery?: string }).delivery).toBe('queued')
+    expect(queued.delivery).toBe('queued')
     expect(harness.sent).toHaveLength(1)
 
     const pageWithQueue = await runtime.listMessages(proj.slug, 'channel')
     expect(pageWithQueue.messages.map((m) => m.id)).toEqual([first.message!.id])
-    const queueItems = (
-      pageWithQueue as {
-        queue?: { items: Array<{ id: string; content: string }> }
-      }
-    ).queue?.items
+    const queueItems = pageWithQueue.queue?.items
     expect(queueItems).toHaveLength(1)
     expect(queueItems![0]!.content).toBe('Queued follow-up to cancel')
 
     // Cancelling the queued item removes it cleanly without touching messages.jsonl.
-    const cancelled = await (
-      runtime as unknown as {
-        cancelQueuedMessage: (
-          slug: string,
-          target: string,
-          itemId?: string,
-        ) => Promise<{ removedCount: number }>
-      }
-    ).cancelQueuedMessage(proj.slug, 'channel', queueItems![0]!.id)
+    const cancelled = await runtime.cancelQueuedMessage(
+      proj.slug,
+      'channel',
+      queueItems![0]!.id,
+    )
     expect(cancelled.removedCount).toBe(1)
     expect(
-      (
-        (await runtime.listMessages(proj.slug, 'channel')) as {
-          queue?: { items: unknown[] }
-        }
-      ).queue?.items ?? [],
+      (await runtime.listMessages(proj.slug, 'channel')).queue?.items ?? [],
     ).toHaveLength(0)
 
     // 2. Direct mid-turn Steer persists to messages.jsonl, injects via Claude native steer CSI,
@@ -630,9 +627,9 @@ describe('Projects v3 turn cancellation (stopTurn), mid-turn steer/queue, and hu
     const steered = await runtime.sendChannelMessage(
       proj.slug,
       'Pivot immediately to option B',
-      { deliveryMode: 'steer' } as Record<string, unknown>,
+      { deliveryMode: 'steer' },
     )
-    expect((steered as { delivery?: string }).delivery).toBe('steered')
+    expect(steered.delivery).toBe('steered')
     expect(steered.message?.content).toBe('Pivot immediately to option B')
     expect(harness.sent).toHaveLength(2)
     expect(harness.sent[1]!.text).toContain(`message_id=${steered.message!.id}`)
@@ -717,11 +714,12 @@ describe('Projects v3 turn cancellation (stopTurn), mid-turn steer/queue, and hu
 
     // Turn 2 on Main Channel
     const msg2 = await runtime.sendChannelMessage(proj.slug, 'Wrong direction')
-    await pollUntil(
+    await waitFor(
       () =>
         harness.sent.some(
           (s) => s.terminal === mainAddr && s.text.includes('Wrong direction'),
         ),
+      3_000,
       'turn 2 sent',
     )
     await invokeProjectMcp(mcpUrl, mainTok, 'post_message', {
@@ -734,28 +732,7 @@ describe('Projects v3 turn cancellation (stopTurn), mid-turn steer/queue, and hu
     })
 
     // List rewind points for Main Channel -> maps both human messages cleanly and reports hasThreads=true.
-    const rewindApi = runtime as unknown as {
-      listRewindPoints: (
-        slug: string,
-        target?: string,
-      ) => Promise<{
-        supported: boolean
-        hasThreads?: boolean
-        points: Array<{ projectMessageId: string; sessionMessageId: string }>
-      }>
-      rewindMessage: (
-        slug: string,
-        target: string,
-        messageId: string,
-        mode?: 'both' | 'conversation' | 'code',
-      ) => Promise<{
-        ok: boolean
-        restoredContent?: string
-        removedCount?: number
-      }>
-    }
-
-    const info = await rewindApi.listRewindPoints(proj.slug, 'channel')
+    const info = await runtime.listRewindPoints(proj.slug, 'channel')
     expect(info.supported).toBe(true)
     expect(info.hasThreads).toBe(true)
     expect(info.points.map((p) => p.projectMessageId)).toEqual([
@@ -764,15 +741,17 @@ describe('Projects v3 turn cancellation (stopTurn), mid-turn steer/queue, and hu
     ])
 
     // Rewind to msg2 -> rewinds underlying session AND atomically truncates channel/messages.jsonl before msg2.
-    const rewound = await rewindApi.rewindMessage(
+    const rewound = await runtime.rewindMessage(
       proj.slug,
       'channel',
       msg2.message!.id,
       'conversation',
     )
     expect(rewound.ok).toBe(true)
-    expect(rewound.restoredContent).toBe('Wrong direction')
-    expect(rewound.removedCount).toBe(2) // msg2 + its reply
+    if (rewound.ok) {
+      expect(rewound.restoredContent).toBe('Wrong direction')
+      expect(rewound.removedCount).toBe(2) // msg2 + its reply
+    }
     expect(harness.rewindCalls).toHaveLength(1)
     expect(harness.rewindCalls[0]!.messageId).toBe(
       info.points[1]!.sessionMessageId,
@@ -876,15 +855,16 @@ describe('Projects v3 turn cancellation (stopTurn), mid-turn steer/queue, and hu
 
     // 3. Runtime edge cases: agy alt+m mid-turn steer, blocked steer -> queue fallback,
     //    stopTurn pausing queue without auto-drain, promoteQueuedMessage, and busy/missing rewind rejections
-    const { harness, runtime, proj } = await setupTurnControlProject({
-      prefix: 'edge',
-      name: 'Edge Cases',
-      slug: 'edge-cases',
-      coordinatorEngine: 'agy',
-    })
+    const { harness, runtime, proj, settleWakes } =
+      await setupTurnControlProject({
+        prefix: 'edge',
+        name: 'Edge Cases',
+        slug: 'edge-cases',
+        coordinatorEngine: 'agy',
+      })
 
     const m1 = await runtime.sendChannelMessage(proj.slug, 'Start agy turn')
-    await pollUntil(() => harness.sent.length === 1, 'agy turn 1 sent')
+    await waitFor(() => harness.sent.length === 1, 3_000, 'agy turn 1 sent')
     const mainAddr = harness.sent[0]!.terminal
 
     // Rewind while busy returns agent_busy honestly without mutating messages.jsonl
@@ -932,15 +912,17 @@ describe('Projects v3 turn cancellation (stopTurn), mid-turn steer/queue, and hu
     expect(afterStopPage.queue?.items).toHaveLength(1)
 
     harness.updateTerminal(mainAddr, { status: { state: 'idle', app: 'agy' } })
-    await Bun.sleep(60)
+    await settleWakes()
+    expect(runtime.wakeScheduler.pendingTimerCount()).toBe(0)
     expect(harness.sent).toHaveLength(sentBeforeBlocked)
 
     // Promoting the paused queued item delivers it cleanly
     const promoted = await runtime.promoteQueuedMessage(proj.slug, 'channel')
     expect(promoted.promoted).toBe(true)
     expect(promoted.delivery).toBe('delivered')
-    await pollUntil(
+    await waitFor(
       () => harness.sent.length === sentBeforeBlocked + 1,
+      3_000,
       'promoted queued item delivered',
     )
 
@@ -992,8 +974,9 @@ describe('Projects v3 turn cancellation (stopTurn), mid-turn steer/queue, and hu
       codexCtx.proj.slug,
       'Start codex spinner turn',
     )
-    await pollUntil(
+    await waitFor(
       () => codexCtx.harness.sent.length === 1,
+      3_000,
       'codex turn 1 sent',
     )
 
@@ -1044,7 +1027,11 @@ describe('Projects v3 turn cancellation (stopTurn), mid-turn steer/queue, and hu
       prepCtx.proj.slug,
       'Cancel me while preparing',
     )
-    await pollUntil(() => releasePresence !== null, 'drain preparing presence')
+    await waitFor(
+      () => releasePresence !== null,
+      3_000,
+      'drain preparing presence',
+    )
     const stoppedPreparing = await prepCtx.runtime.stopTurn(
       prepCtx.proj.slug,
       'channel',
@@ -1055,7 +1042,8 @@ describe('Projects v3 turn cancellation (stopTurn), mid-turn steer/queue, and hu
     })
     releasePresence!()
     await pendingSend
-    await Bun.sleep(40)
+    await prepCtx.settleWakes()
+    expect(prepCtx.runtime.wakeScheduler.pendingTimerCount()).toBe(0)
     expect(prepCtx.harness.sent).toHaveLength(0)
     expect(
       prepCtx.runtime.wakeScheduler.getInFlightWake(
@@ -1118,8 +1106,9 @@ describe('Projects v3 turn cancellation (stopTurn), mid-turn steer/queue, and hu
         failCtx.proj.slug,
         coordTarget,
       )
-    await pollUntil(
+    await waitFor(
       () => getFailQueue().pausedReason === 'error',
+      3_000,
       'failed queued human item restored and paused with error',
     )
     const failedQueue = getFailQueue()
@@ -1174,11 +1163,12 @@ describe('Projects v3 turn cancellation (stopTurn), mid-turn steer/queue, and hu
       status: { state: 'idle', app: 'claude' },
       status_ms: Date.now(),
     })
-    await pollUntil(
+    await waitFor(
       () =>
         idleCtx.harness.sent.some((s) =>
           s.text.includes('Drain me once CLI finishes'),
         ),
+      3_000,
       'queued human message auto-drained when untracked terminal became idle',
     )
     const afterDrain = await idleCtx.runtime.listMessages(
