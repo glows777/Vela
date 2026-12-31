@@ -195,6 +195,7 @@ export class MemoryDream {
         if (row.details_json) {
           try {
             details = JSON.parse(row.details_json)
+            if (details?.dreamSkip === true) continue
             if (typeof details?.dreamHumanText === 'string') {
               userText = details.dreamHumanText.slice(0, 2000)
             }
@@ -527,7 +528,12 @@ export class MemoryDream {
         return report
       }
       const details: string[] = []
-      for (const op of result.ops) {
+      // Execute all creates/updates before deletes so a write failure never destroys existing notes.
+      const orderedOps = [
+        ...result.ops.filter((op) => op.action !== 'delete'),
+        ...result.ops.filter((op) => op.action === 'delete'),
+      ]
+      for (const op of orderedOps) {
         const before = snapshot.get(op.filename)
         if (op.action === 'delete') this.store.delete(op.filename)
         else

@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, test } from 'bun:test'
 import {
+  chmodSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -880,5 +881,42 @@ describe('closeMention and IPC dispatch', () => {
       { terminal: 't-codex', text: 'Fix @app.ts ' },
       { terminal: 't-pi', text: 'Read @app.ts' },
     ])
+  })
+
+  test('skips managed skill symlinks pointing into unreadable macOS TCC roots', () => {
+    if (process.platform !== 'darwin') return
+    const root = makeTempDir('vela-herdr-tcc-')
+    const fakeHome = join(root, 'home')
+    const docsDir = join(fakeHome, 'Documents')
+    const secretSkill = join(docsDir, 'secret-skill')
+    const sharedSkills = join(fakeHome, '.agents', 'skills')
+    const geminiSkills = join(fakeHome, '.gemini', 'config', 'skills')
+    const safeSkill = join(sharedSkills, 'safe-skill')
+    mkdirSync(secretSkill, { recursive: true })
+    mkdirSync(safeSkill, { recursive: true })
+    mkdirSync(geminiSkills, { recursive: true })
+    writeFileSync(
+      join(secretSkill, 'SKILL.md'),
+      '---\nname: secret-skill\ndescription: Under Documents\n---\nBody\n',
+    )
+    writeFileSync(
+      join(safeSkill, 'SKILL.md'),
+      '---\nname: safe-skill\ndescription: Under agents skills\n---\nBody\n',
+    )
+    symlinkSync(secretSkill, join(geminiSkills, 'tcc-link'))
+    symlinkSync(safeSkill, join(geminiSkills, 'safe-link'))
+    chmodSync(docsDir, 0o111)
+    try {
+      const discovered = discoverLocalHerdrCommands({
+        engine: 'agy',
+        homeDir: fakeHome,
+        cwd: root,
+      })
+      const names = discovered.map((c) => c.name)
+      expect(names).toContain('safe-skill')
+      expect(names).not.toContain('secret-skill')
+    } finally {
+      chmodSync(docsDir, 0o755)
+    }
   })
 })

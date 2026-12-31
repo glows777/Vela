@@ -21,6 +21,21 @@ import { type ControlShortcut, parseControlShortcut } from './shortcuts.ts'
 
 const CHANNEL_ENABLED_PREFIX = 'channel_enabled:'
 const HOST_POST_AUTHOR_PREFIX = 'host_post_author:'
+const inboundSenderIsOwner = new WeakMap<ChannelInboundMessage, boolean>()
+
+/** Internal tag for channel adapters to carry owner provenance without expanding public inbound types. */
+export function setInboundSenderIsOwner(
+  msg: ChannelInboundMessage,
+  isOwner: boolean,
+): void {
+  inboundSenderIsOwner.set(msg, isOwner)
+}
+
+function getInboundSenderIsOwner(
+  msg: ChannelInboundMessage,
+): boolean | undefined {
+  return inboundSenderIsOwner.get(msg)
+}
 
 export function persistHostPostAuthorInTx(
   db: VelaDatabase,
@@ -510,6 +525,9 @@ export async function ingestChannelMessageInRuntime(params: {
 
       const passive = msg.passive === true
       const wake = msg.wake ?? !passive
+      const senderIsOwner =
+        getInboundSenderIsOwner(msg) ??
+        (msg.senderId.startsWith('sdk:') ? true : undefined)
       const result = db.transaction(() => {
         if (channelDedupeKey) {
           const existingId = findExistingChannelInboxId(
@@ -536,6 +554,7 @@ export async function ingestChannelMessageInRuntime(params: {
             ...(msg.messageId ? { messageId: msg.messageId } : {}),
             senderId: msg.senderId,
             senderName: msg.senderName,
+            ...(senderIsOwner !== undefined ? { senderIsOwner } : {}),
             text: msg.text,
             ...(msg.preformatted ? { preformatted: true } : {}),
             ...(msg.rawText !== undefined ? { rawText: msg.rawText } : {}),

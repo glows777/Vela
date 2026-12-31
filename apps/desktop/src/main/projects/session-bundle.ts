@@ -37,12 +37,14 @@ import {
   assertSafeProjectSecretOrUrl,
   assertSafeProjectSessionId,
   buildAgyPostInvocationScript,
+  buildAgyProjectHooksConfig,
   buildAgySessionStartScript,
   buildAgyStopScript,
   buildClaudePostToolUseScript,
   buildClaudeStopScript,
   buildPiOrVelaMcpExtensionSource,
   buildProjectStaticRolePrompt,
+  CLAUDE_TERMINATE_TOOL_MATCHER,
   PROJECT_CONTROL_CHARS_RE,
   SAFE_PROJECT_SESSION_ID_RE,
   shellSingleQuote,
@@ -51,8 +53,6 @@ import {
 const SESSIONS_DIR_NAME = 'projects-sessions'
 const SCRIPT_FILE_MODE = 0o755
 const AGY_PROJECT_PLUGIN_NAME = 'vela-project'
-const CLAUDE_TERMINATE_TOOL_MATCHER =
-  'mcp__vela_project__(post_message|no_reply_needed)'
 
 export type MaterializeProjectSessionBundleInput = {
   agentDir: string
@@ -163,17 +163,19 @@ export async function refreshProjectWakeSessionBundle(
   }
 }
 
-/**
- * Materializes a `0700` per-session engine bundle under
- * `<agentDir>/projects-sessions/<sessionId>/` without touching any global config
- * or user worktree.
- */
-export async function materializeProjectSessionBundle(
-  input: MaterializeProjectSessionBundleInput,
-): Promise<MaterializedProjectSessionBundle> {
+/** Ensures host-side `0700` `<agentDir>/projects-sessions/<sessionId>/turn-state.json` exists. */
+export async function ensureProjectTurnStateInitialized(input: {
+  agentDir: string
+  sessionId: string
+  initialTurnState?: ProjectSessionTurnState
+  preserveExisting?: boolean
+  now?: () => number
+}): Promise<{
+  sessionsRoot: string
+  sessionDir: string
+  turnStateFile: string
+}> {
   const sessionId = assertSafeSessionId(input.sessionId)
-  const mcpUrl = assertSafeSecretOrUrl(input.mcpUrl, 'mcpUrl')
-  const token = assertSafeSecretOrUrl(input.token, 'token')
   const { canonicalAgentDir, sessionsRoot } = resolveProjectSessionsRoot(
     input.agentDir,
   )
@@ -186,26 +188,13 @@ export async function materializeProjectSessionBundle(
     rootBoundary: sessionsRoot,
     mode: PRIVATE_DIR_MODE,
   })
-
-  const mergedPrompt = mergeLocalUserPromptOverlay(
-    input.engine,
-    buildStaticRolePrompt(input.role, input.injectHostContext === true),
-    { home: input.home, env: input.env, velaAgentDir: input.agentDir },
-  )
-  const rolePromptText = mergedPrompt.text
-  const rolePromptFile = resolveContainedPath(sessionDir, 'role-prompt.md')
-  await writeFileAtomic(rolePromptFile, `${rolePromptText}\n`, {
-    rootBoundary: sessionDir,
-    mode: PRIVATE_FILE_MODE,
-  })
-
   const turnStateFile = resolveContainedPath(sessionDir, 'turn-state.json')
   const now = input.now ?? Date.now
-  const existingTurnState =
-    input.preserveExistingTurnState === true
+  const existing =
+    input.preserveExisting === true
       ? await readProjectTurnState(turnStateFile, sessionDir)
       : null
-  if (!existingTurnState) {
+  if (!existing) {
     await writeProjectTurnState(
       turnStateFile,
       sessionDir,
@@ -218,6 +207,40 @@ export async function materializeProjectSessionBundle(
       },
     )
   }
+  return { sessionsRoot, sessionDir, turnStateFile }
+}
+
+/**
+ * Materializes a `0700` per-session engine bundle under
+ * `<agentDir>/projects-sessions/<sessionId>/` without touching any global config
+ * or user worktree.
+ */
+export async function materializeProjectSessionBundle(
+  input: MaterializeProjectSessionBundleInput,
+): Promise<MaterializedProjectSessionBundle> {
+  const sessionId = assertSafeSessionId(input.sessionId)
+  const mcpUrl = assertSafeSecretOrUrl(input.mcpUrl, 'mcpUrl')
+  const token = assertSafeSecretOrUrl(input.token, 'token')
+  const { sessionsRoot, sessionDir, turnStateFile } =
+    await ensureProjectTurnStateInitialized({
+      agentDir: input.agentDir,
+      sessionId,
+      initialTurnState: input.initialTurnState,
+      preserveExisting: input.preserveExistingTurnState,
+      now: input.now,
+    })
+
+  const mergedPrompt = mergeLocalUserPromptOverlay(
+    input.engine,
+    buildStaticRolePrompt(input.role, input.injectHostContext === true),
+    { home: input.home, env: input.env, velaAgentDir: input.agentDir },
+  )
+  const rolePromptText = mergedPrompt.text
+  const rolePromptFile = resolveContainedPath(sessionDir, 'role-prompt.md')
+  await writeFileAtomic(rolePromptFile, `${rolePromptText}\n`, {
+    rootBoundary: sessionDir,
+    mode: PRIVATE_FILE_MODE,
+  })
 
   let mcpConfigFile: string | undefined
   let claudeMcpConfigFile: string | undefined
@@ -357,31 +380,7 @@ export async function materializeProjectSessionBundle(
 
     await writeJsonAtomic(
       resolveContainedPath(agyPluginDir, 'hooks.json'),
-      {
-        [AGY_PROJECT_PLUGIN_NAME]: {
-          SessionStart: [
-            {
-              type: 'command',
-              command: '/bin/sh ./hooks/session-start.sh',
-              timeout: 5,
-            },
-          ],
-          PostInvocation: [
-            {
-              type: 'command',
-              command: '/bin/sh ./hooks/post-invocation.sh',
-              timeout: 3,
-            },
-          ],
-          Stop: [
-            {
-              type: 'command',
-              command: '/bin/sh ./hooks/stop.sh',
-              timeout: 3,
-            },
-          ],
-        },
-      },
+      buildAgyProjectHooksConfig(AGY_PROJECT_PLUGIN_NAME),
       { rootBoundary: sessionDir, mode: PRIVATE_FILE_MODE },
     )
 

@@ -1,4 +1,5 @@
 import type { ImageContent } from '../extension-api.ts'
+import { setInboundSenderIsOwner } from '../runtime/channel-ingress.ts'
 import type {
   ChannelAdapterContext,
   ChannelInboundAttachment,
@@ -118,6 +119,7 @@ export async function processLarkInboundEvent(params: {
   event: LarkMessageEvent
   meta: {
     senderId: string
+    isOwner?: boolean
     group: boolean
     mentioned: boolean
     passive: boolean
@@ -422,6 +424,9 @@ export async function processLarkInboundEvent(params: {
         ? new Date(Number(message.create_time)).toISOString()
         : new Date().toISOString(),
       raw: event,
+    }
+    if (meta.isOwner !== undefined) {
+      setInboundSenderIsOwner(payload, meta.isOwner)
     }
     if (ctx.ingestWithReceipt) {
       return ctx.ingestWithReceipt(payload)

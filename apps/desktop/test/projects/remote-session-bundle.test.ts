@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { execFile, execFileSync } from 'node:child_process'
 import {
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -10,15 +11,25 @@ import {
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
+import { ProjectChannelStore } from '../../src/main/projects/channel-store.ts'
 import {
   type ProjectHerdrClient,
   ProjectLauncher,
 } from '../../src/main/projects/launcher.ts'
 import { buildProjectWakeEnv } from '../../src/main/projects/launcher-argv.ts'
 import { ProjectLibraryService } from '../../src/main/projects/library-service.ts'
+import { startProjectMcpServer } from '../../src/main/projects/mcp-server.ts'
+import { ProjectMemoryService } from '../../src/main/projects/memory-service.ts'
 import { materializeRemoteProjectSessionBundle } from '../../src/main/projects/remote-session-bundle.ts'
 import { redactProjectRpcSecrets } from '../../src/main/projects/router-domain.ts'
+import { ProjectRpcAuthService } from '../../src/main/projects/rpc-auth.ts'
+import { projectTurnStateLocation } from '../../src/main/projects/session-bundle.ts'
 import { ProjectStore } from '../../src/main/projects/store.ts'
+import {
+  openWakeTurnStateLocked,
+  recordStalledThreadFailure,
+} from '../../src/main/projects/turn-status.ts'
+import { startPersistedProjectMcpServer } from '../../src/main/projects/v3-harness-extensions.ts'
 import type {
   HerdrExecOptions,
   HerdrExecResult,
@@ -44,6 +55,45 @@ function makeTempDir(prefix: string): string {
   return dir
 }
 
+function createMockRemoteMachineExec(
+  fakeRemoteHome: string,
+  onExec?: (opts: HerdrExecOptions) => void,
+) {
+  return async (opts: HerdrExecOptions): Promise<HerdrExecResult> => {
+    onExec?.(opts)
+    return await new Promise<HerdrExecResult>((resolve, reject) => {
+      const child = execFile(
+        opts.argv[0]!,
+        opts.argv.slice(1),
+        {
+          cwd: opts.cwd || fakeRemoteHome,
+          env: {
+            PATH: process.env.PATH ?? '/usr/bin:/bin',
+            HOME: fakeRemoteHome,
+          },
+          encoding: 'utf8',
+        },
+        (err, stdout, stderr) => {
+          if (err && typeof err.code !== 'number') {
+            reject(err)
+            return
+          }
+          resolve({
+            code:
+              typeof (err as { code?: unknown } | null)?.code === 'number'
+                ? (err as { code: number }).code
+                : 0,
+            timed_out: false,
+            stdout: stdout ?? '',
+            stderr: stderr ?? '',
+          })
+        },
+      )
+      child.stdin?.end(opts.input ?? '')
+    })
+  }
+}
+
 describe('Remote SSH Workers Projects v3 Parity (P0 #1)', () => {
   test('remote SSH workers receive full v3 MCP parity across all 5 engines, zero secrets on exec argv, wake refresh, and secret redaction', async () => {
     const agentDir = makeTempDir('vela-rem-agent-')
@@ -54,42 +104,10 @@ describe('Remote SSH Workers Projects v3 Parity (P0 #1)', () => {
 
     // Run REAL /bin/sh staging script against fakeRemoteHome via mock machineExec
     const execInvocations: HerdrExecOptions[] = []
-    const machineExec = async (
-      opts: HerdrExecOptions,
-    ): Promise<HerdrExecResult> => {
+    const machineExec = createMockRemoteMachineExec(fakeRemoteHome, (opts) => {
       execInvocations.push(opts)
       expect(opts.argv.join(' ')).not.toContain('vpt_')
-      return await new Promise<HerdrExecResult>((resolve, reject) => {
-        const child = execFile(
-          opts.argv[0]!,
-          opts.argv.slice(1),
-          {
-            cwd: opts.cwd || fakeRemoteHome,
-            env: {
-              PATH: process.env.PATH ?? '/usr/bin:/bin',
-              HOME: fakeRemoteHome,
-            },
-            encoding: 'utf8',
-          },
-          (err, stdout, stderr) => {
-            if (err && typeof err.code !== 'number') {
-              reject(err)
-              return
-            }
-            resolve({
-              code:
-                typeof (err as { code?: unknown } | null)?.code === 'number'
-                  ? (err as { code: number }).code
-                  : 0,
-              timed_out: false,
-              stdout: stdout ?? '',
-              stderr: stderr ?? '',
-            })
-          },
-        )
-        child.stdin?.end(opts.input ?? '')
-      })
-    }
+    })
 
     const removedRemoteWorktrees: string[] = []
     const worktreeService = new GitWorktreeService({
@@ -435,5 +453,361 @@ describe('Remote SSH Workers Projects v3 Parity (P0 #1)', () => {
     } finally {
       await rt.dispose()
     }
+  })
+
+  test('B5: surfaces stalled-thread and portFile write failures via onError and closes remote SSH claude/agy hard-stop + Stop hook symmetry', async () => {
+    const agentDir = makeTempDir('vela-b5-agent-')
+    const fakeRemoteHome = makeTempDir('vela-b5-rem-home-')
+    const store = new ProjectStore({ agentDir, env: {} })
+    const memoryService = new ProjectMemoryService({ store })
+    const channelStore = new ProjectChannelStore({ store })
+    const rpcAuth = new ProjectRpcAuthService({
+      storage: {
+        filePath: store.root.rpcTokensFile,
+        rootBoundary: store.root.agentDir,
+      },
+    })
+    cleanupFns.push(() => rpcAuth.close())
+
+    // 1. Non-silent background error reporting for recordStalledThreadFailure & startPersistedProjectMcpServer
+    const stalledErrors: unknown[] = []
+    const failingStore = Object.assign(Object.create(store), {
+      mutateThreads: async () => {
+        throw new Error('simulated threads.json ENOSPC')
+      },
+    }) as ProjectStore
+    await recordStalledThreadFailure({
+      failure: {
+        projectSlug: 'demo',
+        target: { role: 'thread', threadId: 'thr_fail' },
+        wakeId: 'wake_1',
+        reason: 'unclosed_turn_exhausted',
+      },
+      getSnapshot: () => ({ terminals: [] }),
+      stalledThreads: new Map(),
+      store: failingStore,
+      now: () => 1_700_000_000_000,
+      onError: (cause) => stalledErrors.push(cause),
+    } as Parameters<typeof recordStalledThreadFailure>[0])
+    expect(stalledErrors).toHaveLength(1)
+    expect(String(stalledErrors[0])).toContain('simulated threads.json ENOSPC')
+
+    const portErrAgentDir = makeTempDir('vela-b5-port-err-')
+    // Pre-create projects-mcp.port as a directory so writeFileAtomic fails loudly
+    mkdirSync(join(portErrAgentDir, 'projects-mcp.port'))
+    const portErrors: unknown[] = []
+    const persistedSrv = await startPersistedProjectMcpServer({
+      agentDir: portErrAgentDir,
+      rpcAuth,
+      ports: { store, channelStore, memoryService },
+      onError: (cause) => portErrors.push(cause),
+    })
+    cleanupFns.push(() => persistedSrv.close())
+    expect(portErrors).toHaveLength(1)
+
+    // 2. Remote SSH claude & agy hard-stop + Stop hook symmetry against real ProjectMcpServer
+    const proj = await store.createProject({ name: 'Remote Hook Symmetry' })
+    const mcpSrv = await startProjectMcpServer({
+      rpcAuth,
+      ports: {
+        store,
+        channelStore,
+        memoryService,
+        resolveTurnStateFile: (claims) => {
+          const loc = projectTurnStateLocation(
+            agentDir,
+            claims.projectSlug,
+            claims.threadId,
+          )
+          return { filePath: loc.filePath, rootBoundary: loc.rootBoundary }
+        },
+      },
+    })
+    cleanupFns.push(() => mcpSrv.close())
+
+    const runRemoteStage = createMockRemoteMachineExec(fakeRemoteHome)
+
+    const postMcpRpc = (
+      token: string,
+      method: string,
+      params: Record<string, unknown>,
+    ) =>
+      fetch(mcpSrv.url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+      })
+
+    const postMcpTool = async (
+      token: string,
+      name: string,
+      args: Record<string, unknown>,
+    ) => {
+      const res = await postMcpRpc(token, 'tools/call', {
+        name,
+        arguments: args,
+      })
+      expect(res.status).toBe(200)
+      return (await res.json()) as {
+        result?: { isError?: boolean; _meta?: { terminateTurn?: boolean } }
+      }
+    }
+
+    const runHook = async (
+      scriptPath: string,
+      opts: { stdin?: string; env?: Record<string, string> } = {},
+    ): Promise<Record<string, unknown>> =>
+      await new Promise((resolve, reject) => {
+        const child = execFile(
+          '/bin/sh',
+          [scriptPath],
+          {
+            env: {
+              PATH: process.env.PATH ?? '/usr/bin:/bin',
+              HOME: fakeRemoteHome,
+              VELA_PROJECT_ROLE: 'thread',
+              ...opts.env,
+            },
+            encoding: 'utf8',
+          },
+          (err, stdout) => {
+            if (err) {
+              reject(err)
+              return
+            }
+            resolve(
+              JSON.parse((stdout ?? '').trim()) as Record<string, unknown>,
+            )
+          },
+        )
+        child.stdin?.end(opts.stdin ?? '')
+      })
+
+    // --- Remote Claude ---
+    const claudeThreadId = 'thr_rem_claude'
+    const claudeMint = rpcAuth.mintToken({
+      projectId: proj.id,
+      projectSlug: proj.slug,
+      threadId: claudeThreadId,
+      role: 'thread',
+    })
+    await rpcAuth.flush()
+    const claudeSid = `${proj.slug}-${claudeThreadId}`
+    const claudeBundle = await materializeRemoteProjectSessionBundle({
+      machine: 'ssh-box',
+      sessionId: claudeSid,
+      engine: 'claude',
+      role: 'thread',
+      projectSlug: proj.slug,
+      threadId: claudeThreadId,
+      mcpUrl: mcpSrv.url,
+      token: claudeMint.token,
+      machineExec: runRemoteStage,
+    })
+    expect(claudeBundle?.claudeSettingsFile).toBeTruthy()
+    expect(statSync(claudeBundle!.claudeSettingsFile!).mode & 0o777).toBe(0o600)
+    const claudePostHook = join(
+      claudeBundle!.sessionDir,
+      'hooks',
+      'claude-post-tool-use.sh',
+    )
+    const claudeStopHook = join(
+      claudeBundle!.sessionDir,
+      'hooks',
+      'claude-stop.sh',
+    )
+    expect(statSync(claudePostHook).mode & 0o777).toBe(0o755)
+    expect(statSync(claudeStopHook).mode & 0o777).toBe(0o755)
+    expect(
+      statSync(join(claudeBundle!.sessionDir, 'hook-auth.cfg')).mode & 0o777,
+    ).toBe(0o600)
+
+    // Initialize local host-side turn-state dir via wake prep + open turn
+    await buildProjectWakeEnv({
+      project: proj,
+      threadId: claudeThreadId,
+      role: 'thread',
+      engine: 'claude',
+      machine: 'ssh-box',
+      agentDir,
+      machineExec: runRemoteStage,
+      mcpSessionProvider: () => ({
+        url: mcpSrv.url,
+        token: claudeMint.token,
+        sessionId: claudeSid,
+      }),
+    })
+    await openWakeTurnStateLocked({
+      agentDir,
+      projectSlug: proj.slug,
+      sessionThreadId: claudeThreadId,
+      wakeId: 'wake_rem_claude_1',
+      now: () => Date.now(),
+    })
+
+    // Unclosed turn -> Stop blocks once; stop_hook_active=true does not loop
+    // Also verify the exact command string written into claude-settings.json executes cleanly via /bin/sh -c
+    const claudeSettings = JSON.parse(
+      readFileSync(claudeBundle!.claudeSettingsFile!, 'utf8'),
+    ) as {
+      hooks: {
+        PostToolUse: Array<{ hooks: Array<{ command: string }> }>
+        Stop: Array<{ hooks: Array<{ command: string }> }>
+      }
+    }
+    const stopCmd = claudeSettings.hooks.Stop[0]!.hooks[0]!.command
+    const postCmd = claudeSettings.hooks.PostToolUse[0]!.hooks[0]!.command
+    const runShellCmd = async (cmd: string, stdin = '') => {
+      const { stdout } = await new Promise<{ stdout: string }>(
+        (resolve, reject) => {
+          const child = execFile(
+            '/bin/sh',
+            ['-c', cmd],
+            {
+              env: {
+                PATH: process.env.PATH ?? '/usr/bin:/bin',
+                HOME: fakeRemoteHome,
+                VELA_PROJECT_ROLE: 'thread',
+              },
+              encoding: 'utf8',
+            },
+            (err, out) => (err ? reject(err) : resolve({ stdout: out })),
+          )
+          child.stdin?.end(stdin)
+        },
+      )
+      return JSON.parse(stdout.trim() || '{}')
+    }
+    expect(await runShellCmd(stopCmd, '{}')).toMatchObject({
+      decision: 'block',
+    })
+    expect(await runHook(claudeStopHook, { stdin: '{}' })).toMatchObject({
+      decision: 'block',
+    })
+    expect(
+      await runHook(claudeStopHook, {
+        stdin: JSON.stringify({ stop_hook_active: true }),
+      }),
+    ).toEqual({})
+
+    // Interim post_message(last_message=false) does NOT hard-stop
+    const interimRes = await postMcpTool(claudeMint.token, 'post_message', {
+      content: 'Working on it...',
+      last_message: false,
+    })
+    expect(interimRes.result?._meta?.terminateTurn).toBe(false)
+    expect(await runShellCmd(postCmd)).toEqual({})
+
+    // Final post_message(last_message=true) hard-stops ONCE and consumes terminated
+    const finalRes = await postMcpTool(claudeMint.token, 'post_message', {
+      content: 'All done.',
+      last_message: true,
+    })
+    expect(finalRes.result?._meta?.terminateTurn).toBe(true)
+    expect(await runHook(claudePostHook)).toMatchObject({ continue: false })
+    expect(await runHook(claudePostHook)).toEqual({})
+    expect(await runHook(claudeStopHook, { stdin: '{}' })).toEqual({})
+
+    // --- Remote Agy ---
+    const agyThreadId = 'thr_rem_agy'
+    const agyMint = rpcAuth.mintToken({
+      projectId: proj.id,
+      projectSlug: proj.slug,
+      threadId: agyThreadId,
+      role: 'thread',
+    })
+    await rpcAuth.flush()
+    const agySid = `${proj.slug}-${agyThreadId}`
+    const agyBundle = await materializeRemoteProjectSessionBundle({
+      machine: 'ssh-box',
+      sessionId: agySid,
+      engine: 'agy',
+      role: 'thread',
+      projectSlug: proj.slug,
+      threadId: agyThreadId,
+      mcpUrl: mcpSrv.url,
+      token: agyMint.token,
+      machineExec: runRemoteStage,
+    })
+    const agyPluginDir = agyBundle!.agyPluginDir!
+    const agyHooksJson = JSON.parse(
+      readFileSync(join(agyPluginDir, 'hooks.json'), 'utf8'),
+    ) as Record<string, Record<string, unknown[]>>
+    expect(agyHooksJson['vela-project']?.PostInvocation).toHaveLength(1)
+    expect(agyHooksJson['vela-project']?.Stop).toHaveLength(1)
+    const agyPostHook = join(agyPluginDir, 'hooks', 'post-invocation.sh')
+    const agyStopHook = join(agyPluginDir, 'hooks', 'stop.sh')
+    expect(statSync(agyPostHook).mode & 0o777).toBe(0o755)
+    expect(statSync(agyStopHook).mode & 0o777).toBe(0o755)
+
+    await buildProjectWakeEnv({
+      project: proj,
+      threadId: agyThreadId,
+      role: 'thread',
+      engine: 'agy',
+      machine: 'ssh-box',
+      agentDir,
+      machineExec: runRemoteStage,
+      mcpSessionProvider: () => ({
+        url: mcpSrv.url,
+        token: agyMint.token,
+        sessionId: agySid,
+      }),
+    })
+    await openWakeTurnStateLocked({
+      agentDir,
+      projectSlug: proj.slug,
+      sessionThreadId: agyThreadId,
+      wakeId: 'wake_rem_agy_1',
+      now: () => Date.now(),
+    })
+
+    // Unclosed turn -> Agy Stop continues on NO_TOOL_CALL && !continuationActive
+    expect(
+      await runHook(agyStopHook, {
+        stdin: JSON.stringify({
+          terminationReason: 'NO_TOOL_CALL',
+          continuationActive: false,
+        }),
+      }),
+    ).toMatchObject({ decision: 'continue' })
+    expect(
+      await runHook(agyStopHook, {
+        stdin: JSON.stringify({
+          terminationReason: 'NO_TOOL_CALL',
+          continuationActive: true,
+        }),
+      }),
+    ).toEqual({})
+
+    // no_reply_needed -> Agy PostInvocation terminates ONCE and consumes terminated
+    const noReplyRes = await postMcpTool(agyMint.token, 'no_reply_needed', {
+      reason: 'nothing_to_add',
+    })
+    expect(noReplyRes.result?._meta?.terminateTurn).toBe(true)
+    expect(await runHook(agyPostHook)).toEqual({
+      terminationBehavior: 'terminate',
+    })
+    expect(await runHook(agyPostHook)).toEqual({})
+    expect(
+      await runHook(agyStopHook, {
+        stdin: JSON.stringify({
+          terminationReason: 'NO_TOOL_CALL',
+          continuationActive: false,
+        }),
+      }),
+    ).toEqual({})
+
+    // Revoked token -> vela/turn_state returns 401 and hooks fail open cleanly
+    rpcAuth.revokeThreadTokens(proj.slug, agyThreadId)
+    await rpcAuth.flush()
+    const unauthRes = await postMcpRpc(agyMint.token, 'vela/turn_state', {
+      consumeTerminated: false,
+    })
+    expect(unauthRes.status).toBe(401)
+    expect(await runHook(agyPostHook)).toEqual({})
   })
 })

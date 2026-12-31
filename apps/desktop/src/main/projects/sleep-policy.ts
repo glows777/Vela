@@ -205,6 +205,14 @@ export class ProjectSleepPolicy {
     this.backend?.forgetTerminal?.(address)
   }
 
+  async sleepTerminalIfPossible(address: string): Promise<boolean> {
+    if (!this.backend || this.isTerminalSleeping(address)) return false
+    const res = await this.backend
+      .sleepTerminal(address, { manual: true })
+      .catch(() => null)
+    return Boolean(res?.slept)
+  }
+
   touchActivity(address: string, atMs = this.now()): void {
     if (this.sweeper.isDisposed()) return
     this.activity.touch(address, atMs)

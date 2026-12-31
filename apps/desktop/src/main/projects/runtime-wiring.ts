@@ -6,7 +6,12 @@
 
 import { randomUUID } from 'node:crypto'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
-import type { ProjectThreadRef } from '../../shared/projects.ts'
+import {
+  PROJECT_LABEL_KEY,
+  type ProjectRecord,
+  type ProjectThreadRef,
+} from '../../shared/projects.ts'
+import { isTerminalNotFoundError } from '../herdr/terminal-lifecycle/index.ts'
 import { ProjectHandoffService } from './handoff.ts'
 import { ProjectLauncher } from './launcher.ts'
 import { ProjectLibraryService } from './library-service.ts'
@@ -560,4 +565,110 @@ export async function executeRuntimeReconcilePass(ctx: {
     ctx.reportBackgroundError(err)
   }
   return result
+}
+
+export type DeactivateProjectCleanupOptions = {
+  mode: 'archive' | 'delete'
+  capturedProject?: ProjectRecord | null
+  capturedThreads?: readonly ProjectThreadRef[]
+}
+
+/**
+ * Stops or sleeps all live terminals owned by `slug` (Main, Workers, and any
+ * snapshot terminal labeled for `slug`) when archiving or deleting a project.
+ */
+export async function stopOwnedProjectTerminals(input: {
+  slug: string
+  mode: 'archive' | 'delete'
+  herdr: ProjectRuntimeHerdrHost
+  sleepPolicy: ProjectSleepPolicy
+  capturedProject?: ProjectRecord | null
+  capturedThreads?: readonly ProjectThreadRef[]
+  reportBackgroundError: (cause: unknown) => void
+}): Promise<Set<string>> {
+  const { slug, mode, herdr, sleepPolicy, reportBackgroundError } = input
+  const threads = input.capturedThreads ?? []
+  const addresses = new Set<string>()
+  if (input.capturedProject?.mainTerminalAddress) {
+    addresses.add(input.capturedProject.mainTerminalAddress)
+  }
+  for (const thread of threads) {
+    if (thread.terminalAddress) addresses.add(thread.terminalAddress)
+  }
+  for (const term of herdr.client.getSnapshot().terminals) {
+    if (term.labels[PROJECT_LABEL_KEY]?.trim() === slug) {
+      addresses.add(term.address)
+    }
+  }
+  const stoppedAddresses = new Set<string>()
+
+  for (const addr of addresses) {
+    const snap = herdr.client.getSnapshot()
+    if (
+      mode === 'archive' &&
+      (sleepPolicy.isTerminalSleeping(addr) || snap.sleeping?.[addr])
+    ) {
+      stoppedAddresses.add(addr)
+      continue
+    }
+    const term = snap.terminals.find((t) => t.address === addr)
+    let stopped = term?.state !== 'live'
+    if (term?.state === 'live') {
+      if (herdr.client.kill) {
+        try {
+          await herdr.client.kill(addr)
+          stopped = true
+        } catch (cause) {
+          if (isTerminalNotFoundError(cause)) stopped = true
+          else reportBackgroundError(cause)
+        }
+      } else if (mode === 'archive' && term.machine === null) {
+        stopped = await sleepPolicy.sleepTerminalIfPossible(addr)
+      }
+    }
+    if (stopped) {
+      stoppedAddresses.add(addr)
+      if (mode === 'delete') {
+        if (term && herdr.client.rm) {
+          await herdr.client.rm(addr).catch(() => {})
+        }
+        sleepPolicy.forgetSleepingTerminal(addr)
+      }
+    }
+  }
+  return stoppedAddresses
+}
+
+export async function executeDeleteProject(input: {
+  store: ProjectStore
+  worktreeGc: ProjectWorktreeGcService
+  cleanupDeactivatedProject: (
+    slug: string,
+    opts: DeactivateProjectCleanupOptions,
+  ) => Promise<Set<string>>
+  emit: (event: ProjectRuntimeEvent) => void
+  slug: string
+  cleanupWorktrees?: boolean
+}) {
+  const capturedProject = await input.store.getProject(input.slug)
+  const capturedThreads = capturedProject
+    ? await input.store.listThreads(capturedProject.slug).catch(() => [])
+    : []
+  const deleted = await input.store.deleteProject(input.slug)
+  if (!deleted) return { deleted: false }
+  const stoppedAddresses = await input.cleanupDeactivatedProject(input.slug, {
+    mode: 'delete',
+    capturedProject,
+    capturedThreads,
+  })
+  input.emit({ type: 'project_deleted', slug: input.slug })
+  const cleanup =
+    capturedProject && input.cleanupWorktrees === true
+      ? await input.worktreeGc.cleanupCapturedProjectWorktreesOnDelete(
+          capturedProject,
+          capturedThreads,
+          { preStoppedAddresses: stoppedAddresses, skipTerminalStop: true },
+        )
+      : undefined
+  return { deleted: true, ...(cleanup ?? {}) }
 }

@@ -174,7 +174,7 @@ export class LarkRunControls {
     if (
       !binding ||
       (binding.kind === 'direct') !== c.isDirect ||
-      (c.isDirect && !this.owner(operator)) ||
+      !this.owner(operator) ||
       !this.pending(c) ||
       !this.remove(token)
     )

@@ -249,6 +249,13 @@ export class ProjectApprovalLockManager {
     this.locks.delete(`${slug}:${threadId}`)
   }
 
+  clearProject(slug: string): void {
+    const prefix = `${slug}:`
+    for (const key of [...this.locks.keys()]) {
+      if (key.startsWith(prefix)) this.locks.delete(key)
+    }
+  }
+
   /**
    * Clears the `consumed` guard for any lock whose terminal is no longer
    * actively `blocked` while keeping `version` monotonic, so an identical

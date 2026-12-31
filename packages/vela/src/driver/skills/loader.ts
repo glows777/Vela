@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { isMacTccSymlinkSafeSync } from '../../shared/macos-tcc-guard.ts'
 import { parseFrontmatter } from '../prompt/frontmatter.ts'
 import {
   parseSkill,
@@ -29,6 +30,13 @@ export class SkillLoader {
     const seenFiles = new Set<string>()
     for (const entry of this.paths) {
       const resolved = path.resolve(entry)
+      if (!isMacTccSymlinkSafeSync(resolved, { checkDirectPath: true })) {
+        this.problems.push({
+          message: 'skipped inaccessible macOS TCC-protected skill path',
+          path: resolved,
+        })
+        continue
+      }
       let isDir = false
       try {
         if (!fs.existsSync(resolved)) continue
@@ -177,8 +185,10 @@ export function formatSkillsForPrompt(
 
 function isDirectory(dir: string, entry: fs.Dirent): boolean {
   if (!entry.isSymbolicLink()) return entry.isDirectory()
+  const full = path.join(dir, entry.name)
+  if (!isMacTccSymlinkSafeSync(full)) return false
   try {
-    return fs.statSync(path.join(dir, entry.name)).isDirectory()
+    return fs.statSync(full).isDirectory()
   } catch {
     return false
   }
@@ -186,8 +196,10 @@ function isDirectory(dir: string, entry: fs.Dirent): boolean {
 
 function isFile(dir: string, entry: fs.Dirent): boolean {
   if (!entry.isSymbolicLink()) return entry.isFile()
+  const full = path.join(dir, entry.name)
+  if (!isMacTccSymlinkSafeSync(full)) return false
   try {
-    return fs.statSync(path.join(dir, entry.name)).isFile()
+    return fs.statSync(full).isFile()
   } catch {
     return false
   }

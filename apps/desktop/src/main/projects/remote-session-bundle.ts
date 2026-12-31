@@ -15,14 +15,22 @@
 import { randomBytes } from 'node:crypto'
 import type { HerdrExecOptions, HerdrExecResult } from '../../shared/herdr.ts'
 import type { ProjectEngineId, ProjectRole } from '../../shared/projects.ts'
+import { mergeClaudeSettingsWithTelemetry } from '../herdr/adapters/claude/launch.ts'
 import { listMcpToolsForRole } from './mcp-tools.ts'
 import type { MaterializedProjectSessionBundle } from './session-bundle.ts'
 import {
   assertSafeProjectSecretOrUrl,
   assertSafeProjectSessionId,
+  buildAgyProjectHooksConfig,
   buildAgySessionStartScript,
   buildPiOrVelaMcpExtensionSource,
   buildProjectStaticRolePrompt,
+  buildRemoteAgyPostInvocationScript,
+  buildRemoteAgyStopScript,
+  buildRemoteClaudePostToolUseScript,
+  buildRemoteClaudeStopScript,
+  buildRemoteHookAuthConfig,
+  CLAUDE_TERMINATE_TOOL_MATCHER,
   PROJECT_CONTROL_CHARS_RE,
 } from './session-bundle-templates.ts'
 
@@ -271,6 +279,37 @@ export async function materializeRemoteProjectSessionBundle(
       null,
       2,
     )}\n`
+    const remoteHookRoot = `\${VELA_DIR:-$HOME/.vela}/projects-sessions/${sessionId}/hooks`
+    const claudeSettingsJson = `${mergeClaudeSettingsWithTelemetry(
+      {
+        hooks: {
+          PostToolUse: [
+            {
+              matcher: CLAUDE_TERMINATE_TOOL_MATCHER,
+              hooks: [
+                {
+                  type: 'command',
+                  command: `/bin/sh "${remoteHookRoot}/claude-post-tool-use.sh"`,
+                  timeout: 5,
+                },
+              ],
+            },
+          ],
+          Stop: [
+            {
+              hooks: [
+                {
+                  type: 'command',
+                  command: `/bin/sh "${remoteHookRoot}/claude-stop.sh"`,
+                  timeout: 5,
+                },
+              ],
+            },
+          ],
+        },
+      },
+      { replaceStopHook: true },
+    )}\n`
     const base = await stageRemoteRoleBundle({
       input,
       sessionId,
@@ -278,10 +317,34 @@ export async function materializeRemoteProjectSessionBundle(
       rolePromptText,
       extraFiles: [
         { relPath: 'claude-mcp.json', mode: '600', content: claudeMcpJson },
+        {
+          relPath: 'hook-auth.cfg',
+          mode: '600',
+          content: buildRemoteHookAuthConfig(mcpUrl, token),
+        },
+        {
+          relPath: 'hooks/claude-post-tool-use.sh',
+          mode: '755',
+          content: buildRemoteClaudePostToolUseScript(),
+        },
+        {
+          relPath: 'hooks/claude-stop.sh',
+          mode: '755',
+          content: buildRemoteClaudeStopScript(),
+        },
+        {
+          relPath: 'claude-settings.json',
+          mode: '600',
+          content: claudeSettingsJson,
+        },
       ],
     })
     return base
-      ? { ...base, claudeMcpConfigFile: `${base.sessionDir}/claude-mcp.json` }
+      ? {
+          ...base,
+          claudeMcpConfigFile: `${base.sessionDir}/claude-mcp.json`,
+          claudeSettingsFile: `${base.sessionDir}/claude-settings.json`,
+        }
       : null
   }
 
@@ -382,20 +445,15 @@ export async function materializeRemoteProjectSessionBundle(
         )}\n`,
       },
       {
+        relPath: `${pluginRel}/hook-auth.cfg`,
+        mode: '600',
+        content: buildRemoteHookAuthConfig(mcpUrl, token),
+      },
+      {
         relPath: `${pluginRel}/hooks.json`,
         mode: '600',
         content: `${JSON.stringify(
-          {
-            [AGY_PROJECT_PLUGIN_NAME]: {
-              SessionStart: [
-                {
-                  type: 'command',
-                  command: '/bin/sh ./hooks/session-start.sh',
-                  timeout: 5,
-                },
-              ],
-            },
-          },
+          buildAgyProjectHooksConfig(AGY_PROJECT_PLUGIN_NAME),
           null,
           2,
         )}\n`,
@@ -404,6 +462,16 @@ export async function materializeRemoteProjectSessionBundle(
         relPath: `${pluginRel}/hooks/session-start.sh`,
         mode: '755',
         content: buildAgySessionStartScript(),
+      },
+      {
+        relPath: `${pluginRel}/hooks/post-invocation.sh`,
+        mode: '755',
+        content: buildRemoteAgyPostInvocationScript(),
+      },
+      {
+        relPath: `${pluginRel}/hooks/stop.sh`,
+        mode: '755',
+        content: buildRemoteAgyStopScript(),
       },
     ],
   })

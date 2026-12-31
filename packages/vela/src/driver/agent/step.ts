@@ -32,6 +32,10 @@ export const failedToolCallResult = (errorMessage: string) =>
 export const CONTENT_FILTER_ERROR =
   'Provider stopped the response: content_filter'
 
+/** Why an empty zero-tool `finishReason: 'other'` step failed after bounded retries. */
+export const EMPTY_OTHER_FINISH_ERROR =
+  'Provider returned an empty response (finishReason: other)'
+
 /** AI SDK only runs tools when the model stopped normally (`stop` / `tool-calls`). */
 const executesTools = (finishReason: FinishReason) =>
   finishReason === 'stop' || finishReason === 'tool-calls'
@@ -332,12 +336,20 @@ export class StepMessage {
     this.complete = true
     this.start()
     const runs = executesTools(finishReason) && this.toolCalls.length > 0
+    const isEmptyOther =
+      finishReason === 'other' &&
+      this.toolCalls.length === 0 &&
+      !this.content.some(
+        (part) => part.type === 'text' && part.text.trim().length > 0,
+      )
     const stopReason: StopReason =
       finishReason === 'length'
         ? 'length'
         : runs
           ? 'toolUse'
-          : finishReason === 'error' || finishReason === 'content-filter'
+          : finishReason === 'error' ||
+              finishReason === 'content-filter' ||
+              isEmptyOther
             ? 'error'
             : 'stop'
     this.emit({
@@ -346,7 +358,9 @@ export class StepMessage {
       stopReason,
       ...(finishReason === 'content-filter'
         ? { errorMessage: CONTENT_FILTER_ERROR }
-        : {}),
+        : isEmptyOther
+          ? { errorMessage: EMPTY_OTHER_FINISH_ERROR }
+          : {}),
     })
     if (runs && emitToolStart)
       for (const call of this.toolCalls)

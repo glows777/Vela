@@ -208,7 +208,7 @@ export class LarkApprovalCards {
       event.context?.open_message_id !== state.cardMessageId ||
       event.context.open_chat_id !== state.externalChatId ||
       !this.active(state) ||
-      (state.kind === 'direct' && !this.isOwner(actor))
+      !this.isOwner(actor)
     )
       return ignored
     const { data } = state
