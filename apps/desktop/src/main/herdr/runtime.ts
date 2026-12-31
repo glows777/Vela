@@ -43,6 +43,7 @@ import type { HerdrScheduledSendService } from './scheduled-send.ts'
 import type { HerdrSleepService } from './sleep-service.ts'
 import type { HerdrSnoozeService } from './snooze-service.ts'
 import type { HerdrActiveSubagentsService } from './subagent-active-service.ts'
+import type { ManagedTerminalLifecycle } from './terminal-lifecycle/index.ts'
 import type { HerdrTranscriptSearchService } from './transcript-search.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
 import type { HerdrTransportRetryService } from './transport-retry.ts'
@@ -57,6 +58,7 @@ export type HerdrRuntime = {
   readonly registry: HerdrAttachRegistry
   readonly transcriptService: HerdrTranscriptService
   readonly queueService: HerdrQueueService
+  readonly terminalLifecycle: ManagedTerminalLifecycle
   readonly sleepService: HerdrSleepService
   readonly snoozeService: HerdrSnoozeService
   readonly ongoingService: HerdrOngoingService
@@ -211,6 +213,7 @@ export function createHerdrRuntime(
     sideChatService,
     queueService,
     checkpointStore,
+    terminalLifecycle,
     sleepService,
     snoozeService,
     ongoingService,
@@ -360,6 +363,7 @@ export function createHerdrRuntime(
     registry,
     transcriptService,
     queueService,
+    terminalLifecycle,
     sleepService,
     snoozeService,
     ongoingService,

@@ -42,11 +42,11 @@ import type { ProjectP2PGateway } from './p2p-gateway.ts'
 import type { ProjectPresenceTracker } from './presence.ts'
 import type { ReconcileWakeEvent } from './reconciler.ts'
 import type { ProjectScopedTokenClaims } from './rpc-auth-store.ts'
-import type {
-  ProjectRuntimeEvent,
-  ProjectRuntimeHerdrHost,
+import {
+  deliverViaProjectHerdrHost,
+  type ProjectRuntimeEvent,
+  type ProjectRuntimeHerdrHost,
 } from './runtime-helpers.ts'
-import { deliverProjectTerminalText } from './send-retry.ts'
 import { projectTurnStateLocation } from './session-bundle.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import type { ProjectStore } from './store.ts'
@@ -187,25 +187,22 @@ export async function deliverProjectWakePacket(params: {
     wakeId: packet.wakeId,
     now: params.now,
   })
-  let res: Awaited<ReturnType<typeof deliverProjectTerminalText>>
+  let res: Awaited<ReturnType<typeof deliverViaProjectHerdrHost>>
   try {
-    res = await deliverProjectTerminalText({
-      client: herdr.client,
-      send: async (addr, text, opts) => {
-        params.onWakeSendDispatched?.()
-        for (const item of packet.items) item.onBeforeSend?.(addr)
-        try {
-          return await herdr.client.send!(addr, text, opts)
-        } catch (err) {
-          for (const item of packet.items) item.onSendFailed?.()
-          throw err
-        }
-      },
+    res = await deliverViaProjectHerdrHost(herdr, {
       address: targetAddress,
       text: wakeText,
+      onBeforeSend: (addr) => {
+        params.onWakeSendDispatched?.()
+        for (const item of packet.items) item.onBeforeSend?.(addr)
+      },
+      onSendFailed: () => {
+        for (const item of packet.items) item.onSendFailed?.()
+      },
       hardenedOptions: targetTerminal
         ? { terminal: targetTerminal }
         : undefined,
+      touchActivity: false,
     })
   } catch (error) {
     await turnState.rollback()

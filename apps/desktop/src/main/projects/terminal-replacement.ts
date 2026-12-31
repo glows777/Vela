@@ -1,19 +1,18 @@
 /**
- * Unified `ProjectRuntime` terminal-replacement bridge for Herdr lifecycle
- * operations (`rewind`, `disconnected` relaunch, `finished` resume, and
- * `permission` restart-resume) (#1325).
+ * Declarative `TerminalOwnerLease` & replacement bridge for Vela Projects.
  *
- * Centralizes scoped `VELA_PROJECT_TOKEN` minting + disk flush, `--add-dir`
- * repository/project mounts, managed directory trust, cleaned-worktree
- * recreation, `project.json` / `threads.json` binding updates, and superseded
- * terminal label cleanup so replaced Project terminals never hit `401` or
- * spawn phantom duplicate threads during reconciliation.
+ * Centralizes scoped MCP token minting + disk flush, `--add-dir` mounts,
+ * managed directory trust, cleaned-worktree recreation, `project.json` /
+ * `threads.json` binding updates, and superseded terminal label cleanup so
+ * replaced or woken Project terminals never hit `401` or spawn duplicates.
  */
 
 import {
   HERDR_TITLE_LABEL,
+  type HerdrRunInput,
   type HerdrSnapshot,
   type HerdrTerminal,
+  type HerdrWakeTerminalResult,
 } from '../../shared/herdr.ts'
 import {
   buildResumedEngineArgv,
@@ -37,6 +36,8 @@ import {
   stripPermissionOverrideFlags,
 } from '../herdr/project-relaunch.ts'
 import { formatVelaSessionLabel } from '../herdr/session-identity.ts'
+import type { TerminalOwnerLease } from '../herdr/terminal-lifecycle/index.ts'
+import type { ManagedTrustPolicy } from '../herdr/worktree-trust.ts'
 import { ensurePrivateDir, PRIVATE_DIR_MODE } from './atomic-fs.ts'
 import type { ProjectMcpSessionProvider } from './launcher.ts'
 import {
@@ -53,6 +54,7 @@ import {
   createSupersededTerminalDetacher,
   type ProjectThreadTokenTracker,
   resolveProjectWakeTarget,
+  type SupersededTerminalDetacher,
 } from './rpc-auth-reconcile.ts'
 import type {
   ProjectRuntimeEvent,
@@ -92,16 +94,13 @@ function isReadonlyArchivedMain(
   ) {
     return true
   }
-  if (
+  return Boolean(
     project &&
-    project.mainTerminalAddress !== terminal.address &&
-    (project.previousMainSessions ?? []).some(
-      (entry) => entry.terminalAddress === terminal.address,
-    )
-  ) {
-    return true
-  }
-  return false
+      project.mainTerminalAddress !== terminal.address &&
+      (project.previousMainSessions ?? []).some(
+        (entry) => entry.terminalAddress === terminal.address,
+      ),
+  )
 }
 
 function assertNotReadonlyMain(
@@ -115,28 +114,11 @@ function assertNotReadonlyMain(
   }
 }
 
-function collectExistingAddDirs(flags: readonly string[]): Set<string> {
-  const dirs = new Set<string>()
-  for (let i = 0; i < flags.length; i++) {
-    const tok = flags[i]!
-    if (tok === '--add-dir') {
-      while (i + 1 < flags.length && !flags[i + 1]!.startsWith('-')) {
-        dirs.add(flags[++i]!)
-      }
-    } else if (tok.startsWith('--add-dir=')) {
-      const val = tok.slice('--add-dir='.length).trim()
-      if (val) dirs.add(val)
-    }
-  }
-  return dirs
-}
-
 function appendMissingResumeMounts(
   engine: ResumableEngineId,
   flags: readonly string[],
   mountDirs: readonly string[],
 ): string[] {
-  // `codex resume` rejects `--add-dir`; `pi` and `vela` have no `--add-dir` CLI flag.
   if (
     engine === 'codex' ||
     !ENGINE_CLI_CAPABILITIES[engine].supportsAddDir ||
@@ -144,7 +126,18 @@ function appendMissingResumeMounts(
   ) {
     return [...flags]
   }
-  const existing = collectExistingAddDirs(flags)
+  const existing = new Set<string>()
+  for (let i = 0; i < flags.length; i++) {
+    const tok = flags[i]!
+    if (tok === '--add-dir') {
+      while (i + 1 < flags.length && !flags[i + 1]!.startsWith('-')) {
+        existing.add(flags[++i]!)
+      }
+    } else if (tok.startsWith('--add-dir=')) {
+      const val = tok.slice('--add-dir='.length).trim()
+      if (val) existing.add(val)
+    }
+  }
   const out = [...flags]
   for (const dir of mountDirs) {
     if (!existing.has(dir)) {
@@ -159,68 +152,53 @@ function buildReplacementArgv(params: {
   engine: ResumableEngineId
   sessionId: string | null
   piPath?: string
-  sourceTerminal: HerdrTerminal
+  rawAllowedFlags: readonly string[]
   mountDirs: readonly string[]
-  defaultModel?: string
-  defaultEffort?: string
+  defaultTarget: ProjectRecord['engineDefaults']['coordinator']
   effectiveBypass: boolean | undefined
-}): { argv: string[]; rawAllowedFlags: string[] } {
-  const sourceArgv = params.sourceTerminal.foreground?.argv.length
-    ? params.sourceTerminal.foreground.argv
-    : params.sourceTerminal.argv
-  const rawAllowedFlags = extractAllowedLaunchFlags(params.engine, sourceArgv)
-
+}): string[] {
   if (params.sessionId !== null) {
-    const permissionCleaned =
+    const cleaned =
       params.effectiveBypass !== undefined
-        ? stripPermissionOverrideFlags(rawAllowedFlags)
-        : rawAllowedFlags
-    const withMounts = appendMissingResumeMounts(
+        ? stripPermissionOverrideFlags(params.rawAllowedFlags)
+        : params.rawAllowedFlags
+    return buildResumedEngineArgv(
       params.engine,
-      permissionCleaned,
-      params.mountDirs,
+      params.sessionId,
+      appendMissingResumeMounts(params.engine, cleaned, params.mountDirs),
+      params.piPath,
     )
-    return {
-      rawAllowedFlags,
-      argv: buildResumedEngineArgv(
-        params.engine,
-        params.sessionId,
-        withMounts,
-        params.piPath,
-      ),
-    }
   }
-
-  return {
-    rawAllowedFlags,
-    argv: buildProjectEngineArgv({
-      target: {
-        engine: params.engine,
-        ...(params.defaultModel ? { model: params.defaultModel } : {}),
-        ...(params.defaultEffort ? { effort: params.defaultEffort } : {}),
-      },
-      mountDirs: params.mountDirs,
-      bypassPermissions: params.effectiveBypass,
-    }).argv,
-  }
+  const sameEngine = params.defaultTarget.engine === params.engine
+  return buildProjectEngineArgv({
+    target: {
+      engine: params.engine,
+      ...(sameEngine && params.defaultTarget.model
+        ? { model: params.defaultTarget.model }
+        : {}),
+      ...(sameEngine && params.defaultTarget.effort
+        ? { effort: params.defaultTarget.effort }
+        : {}),
+    },
+    mountDirs: params.mountDirs,
+    bypassPermissions: params.effectiveBypass,
+  }).argv
 }
 
-function resolveReplacementBypass(params: {
-  input: HerdrProjectTerminalReplacementInput
-  rawAllowedFlags: readonly string[]
-  defaultBypass: boolean | undefined
-}): boolean | undefined {
-  const explicitCallerMode = params.input.baseRunInput.labels?.[
-    PERMISSION_MODE_LABEL
-  ]
+function resolveReplacementBypass(
+  input: HerdrProjectTerminalReplacementInput,
+  rawAllowedFlags: readonly string[],
+  defaultBypass: boolean | undefined,
+): boolean | undefined {
+  const explicit = input.baseRunInput.labels?.[PERMISSION_MODE_LABEL]
     ?.trim()
     .toLowerCase()
-  if (explicitCallerMode === 'ask') return false
-  if (explicitCallerMode === 'bypass') return true
+  if (explicit === 'ask') return false
+  if (explicit === 'bypass') return true
   return resolveWakeBypassPermissions(
-    params.input.sourceTerminal,
-    params.rawAllowedFlags,
-    params.input.baseRunInput.bypassPermissions ?? params.defaultBypass,
+    input.sourceTerminal,
+    rawAllowedFlags,
+    input.baseRunInput.bypassPermissions ?? defaultBypass,
   )
 }
 
@@ -233,8 +211,8 @@ function buildSanitizedCallerLabels(
   const out: Record<string, string> = {}
   if (baseLabels) {
     for (const [k, v] of Object.entries(baseLabels)) {
-      if (typeof v !== 'string') continue
       if (
+        typeof v !== 'string' ||
         k === PROJECT_LABEL_KEY ||
         k === PROJECT_ID_LABEL_KEY ||
         k === PROJECT_ROLE_LABEL_KEY ||
@@ -249,24 +227,14 @@ function buildSanitizedCallerLabels(
   }
   if (sessionId !== null) {
     out[VELA_SESSION_LABEL] = formatVelaSessionLabel(engine, sessionId)
-    if (engine === 'pi' && piPath) {
-      out['pi.session_file'] = piPath
-    }
+    if (engine === 'pi' && piPath) out['pi.session_file'] = piPath
   } else {
     delete out['pi.session_file']
   }
   return out
 }
 
-export type ProjectTerminalReplacementController = {
-  readonly replacer: HerdrProjectTerminalReplacer
-  readonly prepareReconcileSnapshot: (
-    snapshot: HerdrSnapshot,
-  ) => Promise<HerdrSnapshot>
-  readonly clearPendingDetach: () => void
-}
-
-export function createProjectTerminalReplacer(deps: {
+export type ProjectTerminalReplacerDeps = {
   isDisposed: () => boolean
   runSerializedWithAuthFlush: <T>(fn: () => Promise<T>) => Promise<T>
   store: ProjectStore
@@ -284,7 +252,399 @@ export function createProjectTerminalReplacer(deps: {
   onMainTerminalChanged: (slug: string, address: string) => void
   emit: (event: ProjectRuntimeEvent) => void
   reportBackgroundError: (cause: unknown) => void
-}): ProjectTerminalReplacementController {
+}
+
+async function prepareAndSpawnReplacement(params: {
+  deps: ProjectTerminalReplacerDeps
+  input: HerdrProjectTerminalReplacementInput
+  project: ProjectRecord
+  threadId: string
+  role: 'main' | 'thread'
+  argv: string[]
+  cwd: string
+  machine: string | null
+  labels: Record<string, string>
+  effectiveBypass: boolean | undefined
+  managedTrustPolicy?: ManagedTrustPolicy
+  beforeEnv?: () => Promise<void>
+  onSpawnFailed: (ctx: {
+    beforeSpawnRan: boolean
+    bundle: MaterializedProjectSessionBundle | null
+    mintedRawToken: string | undefined
+  }) => Promise<void> | void
+}): Promise<{ spawned: HerdrTerminal; mintedRawToken: string | undefined }> {
+  const { deps, input } = params
+  let beforeSpawnRan = false
+  if (input.beforeSpawn) {
+    await input.beforeSpawn()
+    beforeSpawnRan = true
+  }
+  await params.beforeEnv?.()
+
+  let mintedRawToken: string | undefined
+  let bundle: MaterializedProjectSessionBundle | null = null
+  const env = await buildProjectWakeEnv({
+    project: params.project,
+    threadId: params.threadId,
+    role: params.role,
+    engine: input.engine,
+    machine: params.machine,
+    agentDir: deps.store.root.agentDir,
+    mcpSessionProvider: deps.mcpSessionProvider,
+    machineExec: deps.herdr.client.machineExec?.bind(deps.herdr.client),
+    injectHostContext:
+      input.baseRunInput.injectHostContext ??
+      deps.getDefaultInjectHostContext?.(),
+    home: deps.launchHome,
+    onTokenMinted: (tok) => {
+      mintedRawToken = tok
+    },
+    onBundleReady: (b) => {
+      bundle = b
+    },
+    now: deps.now,
+  })
+  const runInput: HerdrRunInput = {
+    ...input.baseRunInput,
+    argv: attachProjectSessionBundleToArgv(params.argv, input.engine, bundle),
+    cwd: params.cwd,
+    ...(params.machine ? { on: params.machine } : {}),
+    env,
+    labels: params.labels,
+    background: true,
+    keep: true,
+    spaceId: undefined,
+    ...(params.effectiveBypass !== undefined
+      ? { bypassPermissions: params.effectiveBypass }
+      : {}),
+  }
+
+  try {
+    const spawned = await input.spawn(
+      runInput,
+      ...(params.managedTrustPolicy
+        ? [{ managedTrustPolicy: params.managedTrustPolicy }]
+        : []),
+    )
+    return { spawned, mintedRawToken }
+  } catch (error) {
+    await params.onSpawnFailed({ beforeSpawnRan, bundle, mintedRawToken })
+    throw error
+  }
+}
+
+async function replaceProjectMainTerminal(params: {
+  deps: ProjectTerminalReplacerDeps
+  detacher: SupersededTerminalDetacher
+  input: HerdrProjectTerminalReplacementInput
+  project: ProjectRecord
+  rawAllowedFlags: readonly string[]
+  effectiveBypass: boolean | undefined
+}): Promise<HerdrTerminal> {
+  const { deps, detacher, input, project, rawAllowedFlags, effectiveBypass } =
+    params
+  const { sourceTerminal } = input
+  const layout = deps.store.layoutFor(project.slug)
+  await ensurePrivateDir(layout.projectDir, {
+    rootBoundary: deps.store.root.projectsRoot,
+    mode: PRIVATE_DIR_MODE,
+  })
+  const linkedFolders = (
+    await deps.libraryService.listLinkedFolders(project.slug).catch(() => [])
+  ).filter((folder) => folder.exists)
+  const localMounts =
+    sourceTerminal.machine === null
+      ? dedupeLocalPaths(
+          [
+            ...project.repos
+              .filter((repo) => repo.machine === null)
+              .map((repo) => repo.path),
+            layout.libraryDir,
+            ...linkedFolders.map((folder) => folder.hostPath),
+          ],
+          layout.workspaceDir,
+          deps.launchHome,
+        )
+      : []
+
+  const argv = buildReplacementArgv({
+    engine: input.engine,
+    sessionId: input.sessionId,
+    piPath: input.piPath,
+    rawAllowedFlags,
+    mountDirs: localMounts,
+    defaultTarget: project.engineDefaults.coordinator,
+    effectiveBypass,
+  })
+  const nextMainThreadId = `main_${deps.idGenerator()}`
+  const callerLabels = buildSanitizedCallerLabels(
+    input.baseRunInput.labels,
+    input.engine,
+    input.sessionId,
+    input.piPath,
+  )
+  const title = sanitizeHerdrTitle(
+    callerLabels[HERDR_TITLE_LABEL]?.trim() ||
+      sourceTerminal.labels[HERDR_TITLE_LABEL]?.trim() ||
+      `${project.name} · Main`,
+  )
+  const labels = mergeProjectLabels(callerLabels, {
+    [PROJECT_LABEL_KEY]: project.slug,
+    [PROJECT_ID_LABEL_KEY]: project.id,
+    [PROJECT_ROLE_LABEL_KEY]: 'main',
+    [PROJECT_THREAD_LABEL_KEY]: nextMainThreadId,
+    ...(title ? { [HERDR_TITLE_LABEL]: title } : {}),
+  })
+
+  const { spawned } = await prepareAndSpawnReplacement({
+    deps,
+    input,
+    project,
+    threadId: nextMainThreadId,
+    role: 'main',
+    argv,
+    cwd: layout.workspaceDir,
+    machine: sourceTerminal.machine,
+    labels,
+    effectiveBypass,
+    managedTrustPolicy: {
+      kind: 'vela_owned_project_dir',
+      projectsRoot: deps.store.root.projectsRoot,
+    },
+    beforeEnv: () =>
+      ensurePrivateDir(layout.workspaceDir, {
+        rootBoundary: deps.store.root.projectsRoot,
+        mode: PRIVATE_DIR_MODE,
+      }),
+    onSpawnFailed: async ({ beforeSpawnRan, bundle }) => {
+      if (bundle) {
+        await disposeProjectSessionBundle(
+          deps.store.root.agentDir,
+          bundle.sessionId,
+        ).catch(() => {})
+      }
+      deps.rpcAuth.revokeThreadTokens(project.slug, nextMainThreadId)
+      if (beforeSpawnRan) {
+        deps.rpcAuth.revokeProjectRoleTokens(project.slug, 'main')
+      }
+    },
+  })
+
+  const updatedProject = await deps.store.updateProject(project.slug, {
+    mainTerminalAddress: spawned.address,
+  })
+  deps.rpcAuth.revokeProjectRoleTokens(project.slug, 'main', nextMainThreadId)
+  deps.onMainTerminalChanged(project.slug, spawned.address)
+  detacher.forgetAddress(spawned.address)
+  await detacher.detach(sourceTerminal, spawned.address)
+  deps.sleepPolicy.touchActivity(spawned.address)
+  deps.emit({ type: 'project_updated', project: updatedProject })
+  return spawned
+}
+
+async function replaceProjectWorkerTerminal(params: {
+  deps: ProjectTerminalReplacerDeps
+  detacher: SupersededTerminalDetacher
+  input: HerdrProjectTerminalReplacementInput
+  project: ProjectRecord
+  thread: ProjectThreadRef
+  rawAllowedFlags: readonly string[]
+  effectiveBypass: boolean | undefined
+}): Promise<HerdrTerminal> {
+  const {
+    deps,
+    detacher,
+    input,
+    project,
+    thread,
+    rawAllowedFlags,
+    effectiveBypass,
+  } = params
+  const { sourceTerminal } = input
+  const layout = deps.store.layoutFor(project.slug)
+  const matchedRepoPath = thread.repoId
+    ? project.repos.find((r) => r.id === thread.repoId)?.path
+    : undefined
+  const activeThread = (
+    await ensureWakeWorktreeReady({
+      project,
+      thread,
+      matchedRepoPath,
+      worktreeService: deps.herdr.worktreeService,
+      patchThread: (patch) =>
+        deps.store.mutateThreads(project.slug, (existing) => {
+          const idx = existing.findIndex((t) => t.id === thread.id)
+          if (idx < 0) return { result: null }
+          const cur = existing[idx]!
+          const nextThread = applyThreadWakePatch(cur, patch, deps.now())
+          if (!nextThread) return { result: cur }
+          const next = [...existing]
+          next[idx] = nextThread
+          return { next, result: nextThread }
+        }),
+    })
+  ).thread
+
+  const machine = activeThread.machine ?? sourceTerminal.machine
+  const wakeCwd =
+    activeThread.worktreePath?.trim() ||
+    activeThread.cwd?.trim() ||
+    input.baseRunInput.cwd?.trim() ||
+    (sourceTerminal.foreground?.cwd || sourceTerminal.cwd).trim() ||
+    matchedRepoPath?.trim() ||
+    layout.workspaceDir
+  if (wakeCwd === layout.workspaceDir) {
+    await ensurePrivateDir(layout.workspaceDir, {
+      rootBoundary: deps.store.root.projectsRoot,
+      mode: PRIVATE_DIR_MODE,
+    })
+  }
+  const localMounts =
+    machine === null
+      ? dedupeLocalPaths([layout.libraryDir], wakeCwd, deps.launchHome)
+      : []
+
+  const argv = buildReplacementArgv({
+    engine: input.engine,
+    sessionId: input.sessionId,
+    piPath: input.piPath,
+    rawAllowedFlags,
+    mountDirs: localMounts,
+    defaultTarget: project.engineDefaults.defaultThread,
+    effectiveBypass,
+  })
+  const sessionLabel =
+    input.sessionId !== null
+      ? formatVelaSessionLabel(input.engine, input.sessionId)
+      : undefined
+  const labels = mergeProjectLabels(
+    buildSanitizedCallerLabels(
+      input.baseRunInput.labels,
+      input.engine,
+      input.sessionId,
+      input.piPath,
+    ),
+    buildProjectThreadLabels(project, activeThread, sessionLabel),
+  )
+  const managedTrustPolicy = resolveProjectThreadWakeTrustPolicy({
+    worktreePath: activeThread.worktreePath,
+    matchedRepoPath,
+    wakeCwd,
+    projectDir: layout.projectDir,
+    workspaceDir: layout.workspaceDir,
+    projectsRoot: deps.store.root.projectsRoot,
+  })
+
+  let prevBundleSnapshot: Awaited<
+    ReturnType<typeof snapshotProjectSessionBundleConfig>
+  > = null
+  const { spawned, mintedRawToken } = await prepareAndSpawnReplacement({
+    deps,
+    input,
+    project,
+    threadId: activeThread.id,
+    role: 'thread',
+    argv,
+    cwd: wakeCwd,
+    machine,
+    labels,
+    effectiveBypass,
+    managedTrustPolicy,
+    beforeEnv: async () => {
+      prevBundleSnapshot = await snapshotProjectSessionBundleConfig(
+        deps.store.root.agentDir,
+        projectSessionIdFor(project.slug, activeThread.id),
+      ).catch(() => null)
+    },
+    onSpawnFailed: async ({ beforeSpawnRan, mintedRawToken: rawToken }) => {
+      if (!beforeSpawnRan) {
+        await restoreProjectSessionBundleConfig(prevBundleSnapshot)
+      }
+      const failedTokenId = deps.tokenTracker.recordRawToken(
+        deps.rpcAuth,
+        rawToken,
+      )
+      if (failedTokenId) {
+        deps.rpcAuth.revokeToken(failedTokenId)
+        deps.tokenTracker.forgetToken(
+          project.slug,
+          activeThread.id,
+          failedTokenId,
+        )
+      }
+      if (beforeSpawnRan) {
+        deps.rpcAuth.revokeThreadTokens(project.slug, activeThread.id)
+      }
+    },
+  })
+
+  const newTokenId = deps.tokenTracker.recordRawToken(
+    deps.rpcAuth,
+    mintedRawToken,
+  )
+  if (newTokenId) {
+    deps.tokenTracker.revokeSupersededThreadTokens(
+      deps.rpcAuth,
+      project.slug,
+      activeThread.id,
+      newTokenId,
+    )
+  } else {
+    deps.rpcAuth.revokeThreadTokens(project.slug, activeThread.id)
+  }
+
+  const timestamp = deps.now()
+  const nextDerived = deriveProjectThreadStatus(
+    spawned,
+    activeThread.status === 'done' ? 'working' : activeThread.status,
+  )
+  const effectiveSessionLabel =
+    spawned.labels[VELA_SESSION_LABEL]?.trim() || sessionLabel
+  const updatedThread = await mutateProjectThreadById(
+    deps.store,
+    project.slug,
+    activeThread.id,
+    (cur): ProjectThreadRef => {
+      const next: ProjectThreadRef = {
+        ...cur,
+        terminalAddress: spawned.address,
+        machine: spawned.machine,
+        engine: input.engine,
+        status: nextDerived.status,
+        updatedAt: Math.max(timestamp, cur.updatedAt + 1),
+      }
+      if (effectiveSessionLabel) next.sessionLabel = effectiveSessionLabel
+      else delete next.sessionLabel
+      delete next.worktreeCleanedAt
+      return next
+    },
+  )
+
+  detacher.forgetAddress(spawned.address)
+  await detacher.detach(sourceTerminal, spawned.address)
+  deps.sleepPolicy.touchActivity(spawned.address, timestamp)
+  deps.emit({
+    type: 'thread_reopened',
+    projectSlug: project.slug,
+    thread: updatedThread,
+  })
+  return spawned
+}
+
+export type ProjectTerminalOwnerLeaseController = {
+  readonly lease: TerminalOwnerLease
+  readonly replacer: HerdrProjectTerminalReplacer
+  readonly prepareReconcileSnapshot: (
+    snapshot: HerdrSnapshot,
+  ) => Promise<HerdrSnapshot>
+  readonly clearPendingDetach: () => void
+}
+
+export function createProjectTerminalOwnerLease(
+  deps: ProjectTerminalReplacerDeps & {
+    wakeTerminal?: (address: string) => Promise<HerdrWakeTerminalResult | null>
+  },
+): ProjectTerminalOwnerLeaseController {
   const detacher = createSupersededTerminalDetacher({
     herdr: deps.herdr,
     sleepPolicy: deps.sleepPolicy,
@@ -307,16 +667,13 @@ export function createProjectTerminalReplacer(deps: {
     }
     assertNotReadonlyMain(sourceTerminal)
 
-    const preSnapshot = deps.herdr.client.getSnapshot()
     const preTarget = await resolveProjectWakeTarget(
       deps.store,
-      preSnapshot,
+      deps.herdr.client.getSnapshot(),
       sourceTerminal.address,
       sourceTerminal,
     )
-    if (!preTarget && !hasProjectLabel) {
-      return null
-    }
+    if (!preTarget && !hasProjectLabel) return null
 
     return await deps.runSerializedWithAuthFlush(async () => {
       if (deps.isDisposed()) {
@@ -329,10 +686,9 @@ export function createProjectTerminalReplacer(deps: {
           `Project terminal "${sourceTerminal.address}" has already been superseded or detached; switch to the active Project session instead.`,
         )
       }
-      const snapshot = deps.herdr.client.getSnapshot()
       const target = await resolveProjectWakeTarget(
         deps.store,
-        snapshot,
+        deps.herdr.client.getSnapshot(),
         sourceTerminal.address,
         sourceTerminal,
       )
@@ -365,380 +721,51 @@ export function createProjectTerminalReplacer(deps: {
         )
       }
 
-      const project = target.project
-      const layout = deps.store.layoutFor(project.slug)
       const sourceArgv = sourceTerminal.foreground?.argv.length
         ? sourceTerminal.foreground.argv
         : sourceTerminal.argv
-      const initialFlags = extractAllowedLaunchFlags(input.engine, sourceArgv)
-      const effectiveBypass = resolveReplacementBypass({
+      const rawAllowedFlags = extractAllowedLaunchFlags(
+        input.engine,
+        sourceArgv,
+      )
+      const effectiveBypass = resolveReplacementBypass(
         input,
-        rawAllowedFlags: initialFlags,
-        defaultBypass: deps.getDefaultBypassPermissions?.(),
-      })
+        rawAllowedFlags,
+        deps.getDefaultBypassPermissions?.(),
+      )
 
       if (target.kind === 'main') {
-        await ensurePrivateDir(layout.projectDir, {
-          rootBoundary: deps.store.root.projectsRoot,
-          mode: PRIVATE_DIR_MODE,
-        })
-        const linkedFolders = (
-          await deps.libraryService
-            .listLinkedFolders(project.slug)
-            .catch(() => [])
-        ).filter((folder) => folder.exists)
-        const localRepos = project.repos.filter((repo) => repo.machine === null)
-        const isLocalMain = sourceTerminal.machine === null
-        const localMounts = isLocalMain
-          ? dedupeLocalPaths(
-              [
-                ...localRepos.map((repo) => repo.path),
-                layout.libraryDir,
-                ...linkedFolders.map((folder) => folder.hostPath),
-              ],
-              layout.workspaceDir,
-              deps.launchHome,
-            )
-          : []
-
-        const coordinatorDefaults = project.engineDefaults.coordinator
-        const sameCoordinatorEngine =
-          coordinatorDefaults.engine === input.engine
-        const { argv } = buildReplacementArgv({
-          engine: input.engine,
-          sessionId: input.sessionId,
-          piPath: input.piPath,
-          sourceTerminal,
-          mountDirs: localMounts,
-          defaultModel: sameCoordinatorEngine
-            ? coordinatorDefaults.model
-            : undefined,
-          defaultEffort: sameCoordinatorEngine
-            ? coordinatorDefaults.effort
-            : undefined,
+        return await replaceProjectMainTerminal({
+          deps,
+          detacher,
+          input,
+          project: target.project,
+          rawAllowedFlags,
           effectiveBypass,
         })
-
-        const nextMainThreadId = `main_${deps.idGenerator()}`
-        const callerLabels = buildSanitizedCallerLabels(
-          input.baseRunInput.labels,
-          input.engine,
-          input.sessionId,
-          input.piPath,
-        )
-        const title = sanitizeHerdrTitle(
-          callerLabels[HERDR_TITLE_LABEL]?.trim() ||
-            sourceTerminal.labels[HERDR_TITLE_LABEL]?.trim() ||
-            `${project.name} · Main`,
-        )
-        const labels = mergeProjectLabels(callerLabels, {
-          [PROJECT_LABEL_KEY]: project.slug,
-          [PROJECT_ID_LABEL_KEY]: project.id,
-          [PROJECT_ROLE_LABEL_KEY]: 'main',
-          [PROJECT_THREAD_LABEL_KEY]: nextMainThreadId,
-          ...(title ? { [HERDR_TITLE_LABEL]: title } : {}),
-        })
-
-        let mainBeforeSpawnRan = false
-        if (input.beforeSpawn) {
-          await input.beforeSpawn()
-          mainBeforeSpawnRan = true
-        }
-        await ensurePrivateDir(layout.workspaceDir, {
-          rootBoundary: deps.store.root.projectsRoot,
-          mode: PRIVATE_DIR_MODE,
-        })
-        const effectiveInjectHostContext =
-          input.baseRunInput.injectHostContext ??
-          deps.getDefaultInjectHostContext?.()
-        let mainBundle: MaterializedProjectSessionBundle | null = null
-        const env = await buildProjectWakeEnv({
-          project,
-          threadId: nextMainThreadId,
-          role: 'main',
-          engine: input.engine,
-          machine: sourceTerminal.machine,
-          agentDir: deps.store.root.agentDir,
-          mcpSessionProvider: deps.mcpSessionProvider,
-          machineExec: deps.herdr.client.machineExec?.bind(deps.herdr.client),
-          injectHostContext: effectiveInjectHostContext,
-          home: deps.launchHome,
-          onBundleReady: (bundle) => {
-            mainBundle = bundle
-          },
-          now: deps.now,
-        })
-        const mainArgv = attachProjectSessionBundleToArgv(
-          argv,
-          input.engine,
-          mainBundle,
-        )
-
-        let spawned: HerdrTerminal
-        try {
-          spawned = await input.spawn(
-            {
-              ...input.baseRunInput,
-              argv: mainArgv,
-              cwd: layout.workspaceDir,
-              ...(sourceTerminal.machine ? { on: sourceTerminal.machine } : {}),
-              env,
-              labels,
-              background: true,
-              keep: true,
-              spaceId: undefined,
-              ...(effectiveBypass !== undefined
-                ? { bypassPermissions: effectiveBypass }
-                : {}),
-            },
-            {
-              managedTrustPolicy: {
-                kind: 'vela_owned_project_dir',
-                projectsRoot: deps.store.root.projectsRoot,
-              },
-            },
-          )
-        } catch (error) {
-          if (mainBundle) {
-            await disposeProjectSessionBundle(
-              deps.store.root.agentDir,
-              (mainBundle as MaterializedProjectSessionBundle).sessionId,
-            ).catch(() => {})
-          }
-          deps.rpcAuth.revokeThreadTokens(project.slug, nextMainThreadId)
-          if (mainBeforeSpawnRan) {
-            deps.rpcAuth.revokeProjectRoleTokens(project.slug, 'main')
-          }
-          throw error
-        }
-
-        const updatedProject = await deps.store.updateProject(project.slug, {
-          mainTerminalAddress: spawned.address,
-        })
-        deps.rpcAuth.revokeProjectRoleTokens(
-          project.slug,
-          'main',
-          nextMainThreadId,
-        )
-        deps.onMainTerminalChanged(project.slug, spawned.address)
-        detacher.forgetAddress(spawned.address)
-        await detacher.detach(sourceTerminal, spawned.address)
-        deps.sleepPolicy.touchActivity(spawned.address)
-        deps.emit({ type: 'project_updated', project: updatedProject })
-        return spawned
       }
-
-      // Worker thread replacement
-      const matchedRepoPath = target.thread.repoId
-        ? project.repos.find((r) => r.id === target.thread.repoId)?.path
-        : undefined
-      const ensured = await ensureWakeWorktreeReady({
-        project,
+      return await replaceProjectWorkerTerminal({
+        deps,
+        detacher,
+        input,
+        project: target.project,
         thread: target.thread,
-        matchedRepoPath,
-        worktreeService: deps.herdr.worktreeService,
-        patchThread: (patch) =>
-          deps.store.mutateThreads(project.slug, (existing) => {
-            const idx = existing.findIndex((t) => t.id === target.thread.id)
-            if (idx < 0) return { result: null }
-            const cur = existing[idx]!
-            const nextThread = applyThreadWakePatch(cur, patch, deps.now())
-            if (!nextThread) return { result: cur }
-            const next = [...existing]
-            next[idx] = nextThread
-            return { next, result: nextThread }
-          }),
-      })
-      const activeThread = ensured.thread
-      const machine = activeThread.machine ?? sourceTerminal.machine
-      const isLocalWorker = machine === null
-      const wakeCwd =
-        activeThread.worktreePath?.trim() ||
-        activeThread.cwd?.trim() ||
-        input.baseRunInput.cwd?.trim() ||
-        (sourceTerminal.foreground?.cwd || sourceTerminal.cwd).trim() ||
-        matchedRepoPath?.trim() ||
-        layout.workspaceDir
-      if (wakeCwd === layout.workspaceDir) {
-        await ensurePrivateDir(layout.workspaceDir, {
-          rootBoundary: deps.store.root.projectsRoot,
-          mode: PRIVATE_DIR_MODE,
-        })
-      }
-      const localMounts = isLocalWorker
-        ? dedupeLocalPaths([layout.libraryDir], wakeCwd, deps.launchHome)
-        : []
-
-      const workerDefaults = project.engineDefaults.defaultThread
-      const sameWorkerEngine = workerDefaults.engine === input.engine
-      const { argv } = buildReplacementArgv({
-        engine: input.engine,
-        sessionId: input.sessionId,
-        piPath: input.piPath,
-        sourceTerminal,
-        mountDirs: localMounts,
-        defaultModel: sameWorkerEngine ? workerDefaults.model : undefined,
-        defaultEffort: sameWorkerEngine ? workerDefaults.effort : undefined,
+        rawAllowedFlags,
         effectiveBypass,
       })
-
-      const sessionLabel =
-        input.sessionId !== null
-          ? formatVelaSessionLabel(input.engine, input.sessionId)
-          : undefined
-      const callerLabels = buildSanitizedCallerLabels(
-        input.baseRunInput.labels,
-        input.engine,
-        input.sessionId,
-        input.piPath,
-      )
-      const labels = mergeProjectLabels(
-        callerLabels,
-        buildProjectThreadLabels(project, activeThread, sessionLabel),
-      )
-      const managedTrustPolicy = resolveProjectThreadWakeTrustPolicy({
-        worktreePath: activeThread.worktreePath,
-        matchedRepoPath,
-        wakeCwd,
-        projectDir: layout.projectDir,
-        workspaceDir: layout.workspaceDir,
-        projectsRoot: deps.store.root.projectsRoot,
-      })
-
-      let workerBeforeSpawnRan = false
-      if (input.beforeSpawn) {
-        await input.beforeSpawn()
-        workerBeforeSpawnRan = true
-      }
-      let mintedRawToken: string | undefined
-      let workerBundle: MaterializedProjectSessionBundle | null = null
-      const prevBundleSnapshot = await snapshotProjectSessionBundleConfig(
-        deps.store.root.agentDir,
-        projectSessionIdFor(project.slug, activeThread.id),
-      ).catch(() => null)
-      const effectiveInjectHostContext =
-        input.baseRunInput.injectHostContext ??
-        deps.getDefaultInjectHostContext?.()
-      const env = await buildProjectWakeEnv({
-        project,
-        threadId: activeThread.id,
-        role: 'thread',
-        engine: input.engine,
-        machine,
-        agentDir: deps.store.root.agentDir,
-        mcpSessionProvider: deps.mcpSessionProvider,
-        machineExec: deps.herdr.client.machineExec?.bind(deps.herdr.client),
-        injectHostContext: effectiveInjectHostContext,
-        home: deps.launchHome,
-        onTokenMinted: (tok) => {
-          mintedRawToken = tok
-        },
-        onBundleReady: (bundle) => {
-          workerBundle = bundle
-        },
-        now: deps.now,
-      })
-      const workerArgv = attachProjectSessionBundleToArgv(
-        argv,
-        input.engine,
-        workerBundle,
-      )
-      const newTokenId = deps.tokenTracker.recordRawToken(
-        deps.rpcAuth,
-        mintedRawToken,
-      )
-
-      let spawned: HerdrTerminal
-      try {
-        spawned = await input.spawn(
-          {
-            ...input.baseRunInput,
-            argv: workerArgv,
-            cwd: wakeCwd,
-            ...(machine ? { on: machine } : {}),
-            env,
-            labels,
-            background: true,
-            keep: true,
-            spaceId: undefined,
-            ...(effectiveBypass !== undefined
-              ? { bypassPermissions: effectiveBypass }
-              : {}),
-          },
-          ...(managedTrustPolicy ? [{ managedTrustPolicy }] : []),
-        )
-      } catch (error) {
-        if (!workerBeforeSpawnRan) {
-          await restoreProjectSessionBundleConfig(prevBundleSnapshot)
-        }
-        if (newTokenId) {
-          deps.rpcAuth.revokeToken(newTokenId)
-          deps.tokenTracker.forgetToken(
-            project.slug,
-            activeThread.id,
-            newTokenId,
-          )
-        }
-        if (workerBeforeSpawnRan) {
-          deps.rpcAuth.revokeThreadTokens(project.slug, activeThread.id)
-        }
-        throw error
-      }
-
-      if (newTokenId) {
-        deps.tokenTracker.revokeSupersededThreadTokens(
-          deps.rpcAuth,
-          project.slug,
-          activeThread.id,
-          newTokenId,
-        )
-      } else {
-        deps.rpcAuth.revokeThreadTokens(project.slug, activeThread.id)
-      }
-
-      const timestamp = deps.now()
-      const nextDerived = deriveProjectThreadStatus(
-        spawned,
-        activeThread.status === 'done' ? 'working' : activeThread.status,
-      )
-      const effectiveSessionLabel =
-        spawned.labels[VELA_SESSION_LABEL]?.trim() || sessionLabel
-      const updatedThread = await mutateProjectThreadById(
-        deps.store,
-        project.slug,
-        activeThread.id,
-        (cur): ProjectThreadRef => {
-          const next: ProjectThreadRef = {
-            ...cur,
-            terminalAddress: spawned.address,
-            machine: spawned.machine,
-            engine: input.engine,
-            status: nextDerived.status,
-            updatedAt: Math.max(timestamp, cur.updatedAt + 1),
-          }
-          if (effectiveSessionLabel) {
-            next.sessionLabel = effectiveSessionLabel
-          } else {
-            delete next.sessionLabel
-          }
-          delete next.worktreeCleanedAt
-          return next
-        },
-      )
-
-      detacher.forgetAddress(spawned.address)
-      await detacher.detach(sourceTerminal, spawned.address)
-      deps.sleepPolicy.touchActivity(spawned.address, timestamp)
-      deps.emit({
-        type: 'thread_reopened',
-        projectSlug: project.slug,
-        thread: updatedThread,
-      })
-      return spawned
     })
   }
 
+  const lease: TerminalOwnerLease = {
+    id: 'projects',
+    ownsTerminal: (terminal) =>
+      Boolean(terminal.labels[PROJECT_LABEL_KEY]?.trim()),
+    replaceTerminal: replacer,
+    ...(deps.wakeTerminal ? { wakeTerminal: deps.wakeTerminal } : {}),
+  }
+
   return {
+    lease,
     replacer,
     prepareReconcileSnapshot: (snapshot) =>
       detacher.prepareReconcileSnapshot(snapshot),

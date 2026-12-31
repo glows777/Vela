@@ -26,8 +26,17 @@ export async function dispatchHerdrOpsRewindRequest(
   transcriptService?: HerdrTranscriptService,
   extras?: HerdrDispatchExtras,
 ): Promise<unknown> {
+  const lifecycle = extras?.replaceProjectTerminal?.terminalLifecycle
   switch (req.method) {
     case 'resumeTerminal': {
+      if (lifecycle) {
+        return resumeHerdrTerminal(client, req.terminal, {
+          transcriptService,
+          getSettings: extras?.getSettings,
+          launchOptions: extras?.launchOptions,
+          lifecycle,
+        })
+      }
       const doResume = () =>
         resumeHerdrTerminal(client, req.terminal, {
           transcriptService,
@@ -41,6 +50,9 @@ export async function dispatchHerdrOpsRewindRequest(
         : doResume()
     }
     case 'sleepTerminal':
+      if (lifecycle) {
+        return lifecycle.sleep(req.terminal, { manual: true })
+      }
       return (
         extras?.sleepService?.sleepTerminal(req.terminal, { manual: true }) ?? {
           slept: false,
@@ -48,6 +60,9 @@ export async function dispatchHerdrOpsRewindRequest(
         }
       )
     case 'wakeTerminal':
+      if (lifecycle) {
+        return lifecycle.wake(req.terminal)
+      }
       return (
         extras?.sleepService?.wakeTerminal(req.terminal) ?? {
           woken: false,
@@ -89,15 +104,16 @@ export async function dispatchHerdrOpsRewindRequest(
       ) {
         extras?.transportRetryService?.cancel(qTerminal)
         extras?.snoozeService?.cancelOnManualInput(qTerminal)
-        if (extras?.sleepService) {
-          const awakeAddr =
-            await extras.sleepService.ensureAwakeForSend(qTerminal)
-          if (inputObj && awakeAddr !== qTerminal) {
-            return dispatchHerdrQueueRequest(extras?.queueService, req.method, {
-              ...rawReq,
-              input: { ...inputObj, terminal: awakeAddr },
-            })
-          }
+        const awakeAddr = lifecycle
+          ? await lifecycle.ensureAwakeForSend(qTerminal)
+          : extras?.sleepService
+            ? await extras.sleepService.ensureAwakeForSend(qTerminal)
+            : qTerminal
+        if (inputObj && awakeAddr !== qTerminal) {
+          return dispatchHerdrQueueRequest(extras?.queueService, req.method, {
+            ...rawReq,
+            input: { ...inputObj, terminal: awakeAddr },
+          })
         }
       }
       return dispatchHerdrQueueRequest(extras?.queueService, req.method, rawReq)
@@ -168,7 +184,8 @@ export async function dispatchHerdrOpsRewindRequest(
         req as unknown as Record<string, unknown>,
       )
       transcriptService?.markTerminalClosed(req.terminal)
-      extras?.sleepService?.forgetTerminal(req.terminal)
+      if (lifecycle) lifecycle.forgetTerminal(req.terminal)
+      else extras?.sleepService?.forgetTerminal(req.terminal)
       extras?.snoozeService?.forgetTerminal(req.terminal)
       extras?.disconnectedService?.forgetTerminal(req.terminal)
       extras?.transportRetryService?.cancel(req.terminal)

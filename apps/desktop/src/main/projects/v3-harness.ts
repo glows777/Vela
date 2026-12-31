@@ -4,7 +4,7 @@
  * Composes `ProjectChannelStore`, `ProjectPresenceTracker`, `ProjectEventWatcher`,
  * `ProjectWakeScheduler`, and loopback `ProjectMcpServer` (`vela-project-mcp`)
  * for `ProjectRuntime`, wiring all 25 MCP tools, Wake delivery (`turn-state.json`
- * reset before `hc send`), P2P/Routine wake serialization, Unclosed Turn Guard,
+ * reset before `lifecycle.deliverText`), P2P/Routine wake serialization, Unclosed Turn Guard,
  * physical `blocked` approval fallback, and human Channel/Thread messaging.
  */
 

@@ -4,6 +4,7 @@
  */
 
 import type { Message } from '../../shared/bridge-messages.ts'
+import { normalizeUserTurnDisplay } from '../../shared/display-projection/plain-preview.ts'
 import type {
   HerdrSnapshot,
   HerdrTerminal,
@@ -22,6 +23,13 @@ import type { HerdrClientPresence } from '../herdr/client-presence.ts'
 import type { HerdrLaunchOptions } from '../herdr/launch.ts'
 import type { SessionBinding } from '../herdr/parsers/types.ts'
 import type { HerdrProjectTerminalReplacer } from '../herdr/project-relaunch.ts'
+import {
+  deliverManagedTerminalText,
+  type HubDeliverTextInput,
+  isTerminalNotFoundError,
+  type ManagedTerminalDeliverTextResult,
+  type ManagedTerminalLifecycle,
+} from '../herdr/terminal-lifecycle/index.ts'
 import type { HerdrTranscriptService } from '../herdr/transcript-service.ts'
 import type { GitWorktreeService } from '../herdr/worktree-service.ts'
 import type { ProjectEventWatcherOptions } from './event-watcher.ts'
@@ -75,7 +83,10 @@ import {
   projectTranscriptTodoSummary,
 } from './todo-projector.ts'
 import type { ProjectWakeSchedulerOptions } from './wake-scheduler.ts'
-import type { ProjectWorktreeGcEvent } from './worktree-gc.ts'
+import type {
+  ProjectWorktreeGcEvent,
+  ProjectWorktreeGcService,
+} from './worktree-gc.ts'
 
 export type ProjectV3HarnessOptions = {
   mcpServer?: { enabled?: boolean; port?: number }
@@ -122,6 +133,7 @@ export type ProjectHarnessCallbacks = {
 export type ProjectRuntimeHerdrHost = {
   readonly client: ProjectHerdrClient
   readonly worktreeService: GitWorktreeService
+  readonly terminalLifecycle?: ManagedTerminalLifecycle | null
   readonly clientPresence?: Pick<
     HerdrClientPresence,
     'activeTerminals' | 'hasGuiDraft'
@@ -155,6 +167,27 @@ export type ProjectRuntimeHerdrHost = {
     replacer: HerdrProjectTerminalReplacer | null,
   ): void
   subscribeSnapshot(listener: (snapshot: HerdrSnapshot) => void): () => void
+}
+
+/**
+ * Routes all Project terminal text deliveries through `ManagedTerminalLifecycle.deliverText`
+ * when mounted on `herdr`, or through the shared `deliverManagedTerminalText` engine for
+ * minimal test hosts — guaranteeing zero raw `herdrClient.send` bypasses in `main/projects/`.
+ */
+export function deliverViaProjectHerdrHost(
+  herdr: Pick<ProjectRuntimeHerdrHost, 'client' | 'terminalLifecycle'>,
+  input: HubDeliverTextInput,
+): Promise<ManagedTerminalDeliverTextResult> {
+  if (herdr.terminalLifecycle) {
+    return herdr.terminalLifecycle.deliverText({
+      ...input,
+      client: input.client ?? herdr.client,
+    })
+  }
+  return deliverManagedTerminalText({
+    ...input,
+    client: input.client ?? herdr.client,
+  })
 }
 
 export type ProjectRuntimeEvent =
@@ -523,5 +556,131 @@ export class ProjectTodoTracker {
 
   clear(): void {
     this.todoByAddress.clear()
+  }
+}
+
+export async function executeDeleteProject(input: {
+  store: ProjectStore
+  worktreeGc: ProjectWorktreeGcService
+  cleanupDeactivatedProject: (slug: string) => Promise<void>
+  emit: (event: ProjectRuntimeEvent) => void
+  slug: string
+  cleanupWorktrees?: boolean
+}) {
+  const capturedProject =
+    input.cleanupWorktrees === true
+      ? await input.store.getProject(input.slug)
+      : null
+  const capturedThreads =
+    capturedProject && input.cleanupWorktrees === true
+      ? await input.store.listThreads(capturedProject.slug).catch(() => [])
+      : []
+  const deleted = await input.store.deleteProject(input.slug)
+  if (!deleted) return { deleted: false }
+  await input.cleanupDeactivatedProject(input.slug)
+  input.emit({ type: 'project_deleted', slug: input.slug })
+  const cleanup =
+    capturedProject && input.cleanupWorktrees === true
+      ? await input.worktreeGc.cleanupCapturedProjectWorktreesOnDelete(
+          capturedProject,
+          capturedThreads,
+        )
+      : undefined
+  return { deleted: true, ...(cleanup ?? {}) }
+}
+
+export async function killProjectThread(input: {
+  store: ProjectStore
+  herdr: ProjectRuntimeHerdrHost
+  rpcAuth: ProjectRpcAuthService
+  slug: string
+  threadId: string
+}): Promise<boolean> {
+  const thread = (await input.store.listThreads(input.slug)).find(
+    (t) => t.id === input.threadId,
+  )
+  if (!thread) return false
+  if (input.herdr.client.kill) {
+    try {
+      await input.herdr.client.kill(thread.terminalAddress)
+    } catch (cause) {
+      if (!isTerminalNotFoundError(cause)) throw cause
+    }
+  }
+  input.rpcAuth.revokeThreadTokens(input.slug, input.threadId)
+  await input.rpcAuth.flush()
+  return true
+}
+
+export async function readProjectThreadView(input: {
+  store: ProjectStore
+  herdr: ProjectRuntimeHerdrHost
+  todoTracker: ProjectTodoTracker
+  slug: string
+  threadId: string
+  limit?: number
+  includeScreen?: boolean
+  fresh?: boolean
+}) {
+  const thread = (await input.store.listThreads(input.slug)).find(
+    (t) => t.id === input.threadId,
+  )
+  if (!thread) {
+    throw new Error(
+      `Thread "${input.threadId}" does not exist in project "${input.slug}".`,
+    )
+  }
+  const snap = input.herdr.client.getSnapshot()
+  const terminal =
+    snap.terminals.find((t) => t.address === thread.terminalAddress) ??
+    (await input.herdr.client.get(thread.terminalAddress).catch(() => null))
+
+  const limit = Math.min(200, Math.max(1, input.limit ?? 20))
+  let messages: Message[] = []
+  let todo: ProjectThreadTodoSummary | null = null
+  if (input.herdr.transcriptService) {
+    const transcript = await input.herdr.transcriptService
+      .getTranscript(thread.terminalAddress, false, input.fresh ?? false)
+      .catch(() => null)
+    if (transcript) {
+      messages = transcript.messages
+        .slice(-limit)
+        .map((m) =>
+          m.role === 'user'
+            ? { ...m, text: normalizeUserTurnDisplay(m.text).displayText }
+            : m,
+        )
+      todo = input.todoTracker.project(transcript)
+    }
+  }
+
+  let screen: string | null = null
+  if (
+    (input.includeScreen || messages.length === 0) &&
+    terminal?.state === 'live' &&
+    input.herdr.client.readScreen
+  ) {
+    const read = await input.herdr.client
+      .readScreen(thread.terminalAddress)
+      .catch(() => null)
+    screen = read?.text ?? null
+  }
+
+  return {
+    projectSlug: input.slug,
+    thread,
+    terminal: terminal
+      ? {
+          address: terminal.address,
+          state: terminal.state,
+          status: terminal.status,
+          turn: terminal.turn,
+          exitCode: terminal.exit_code,
+          signal: terminal.signal,
+        }
+      : null,
+    todo,
+    messages,
+    ...(screen !== null ? { screen } : {}),
   }
 }
