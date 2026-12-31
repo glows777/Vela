@@ -29,9 +29,9 @@ concurrency:
 env:
   TAG: ${{ inputs.tag || github.ref_name }}
   VELA_DESKTOP_UPDATE_PUBLIC_KEY: ${{ vars.VELA_DESKTOP_UPDATE_PUBLIC_KEY }}
-  # Keep '1' as the tag-push default for the bridge release so installed <= 0.17.2 clients auto-update safely.
-  # Flip the push fallback to '0' after the bridge release ships to default to .tar.gz-only releases.
-  VELA_DESKTOP_INCLUDE_DMG: ${{ github.event_name == 'workflow_dispatch' && (inputs.include_dmg && '1' || '0') || '1' }}
+  # Tag pushes default to '0' (.tar.gz-only) after the desktop-v0.17.3 bridge release shipped;
+  # Draft Releases carrying <!-- vela-macos-ready: dmg,tar.gz --> still opt into .dmg, and workflow_dispatch overrides via inputs.include_dmg.
+  VELA_DESKTOP_INCLUDE_DMG: ${{ github.event_name == 'workflow_dispatch' && (inputs.include_dmg && '1' || '0') || '0' }}
 
 jobs:
   package-linux:
