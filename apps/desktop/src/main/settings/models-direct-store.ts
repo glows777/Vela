@@ -3,19 +3,15 @@
  * locking for direct `~/.vela` Models configuration. Strictly Electron-free.
  */
 
-import { randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import {
   chmodSync,
-  closeSync,
   existsSync,
   mkdirSync,
-  openSync,
   readFileSync,
   renameSync,
   rmSync,
-  statSync,
   writeFileSync,
-  writeSync,
 } from 'node:fs'
 import { join } from 'node:path'
 import type {
@@ -24,7 +20,11 @@ import type {
   OAuthCredential,
   OAuthLogin,
 } from '@glows777/vela'
+import { withPrivateFileLockSync } from '@glows777/vela/internal/shared/file-lock'
+import { detectRotatedOAuth } from '@glows777/vela/internal/shared/oauth-rotation'
 import type { ProviderApi } from '../../shared/bridge-settings.ts'
+
+export { detectRotatedOAuth }
 
 const OAUTH_MIN_VALIDITY_MS = 5 * 60 * 1000
 const OAUTH_REFRESH_TIMEOUT_MS = 10_000
@@ -34,10 +34,6 @@ const LEGACY_CONFIG_FILES = [
   'models.json',
   'mcp.json',
 ] as const
-const CONFIG_LOCK_TIMEOUT_MS = 10_000
-const CONFIG_STALE_LOCK_MS = 30_000
-const CONFIG_LOCK_RETRY_MS = 15
-const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4))
 
 export const DIRECT_PROVIDER_APIS: readonly ProviderApi[] = [
   'openai-completions',
@@ -71,65 +67,6 @@ function assertNoLegacyConfig(agentDir: string): void {
     throw new Error(
       `${agentDir}: found legacy config file(s) (${found.join(', ')}) without config.json; migrate to config.json first.`,
     )
-  }
-}
-
-function withLockSync<T>(
-  dir: string,
-  lockPath: string,
-  fn: (assertOwned: () => void) => T,
-): T {
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
-  chmodSync(dir, 0o700)
-  const token = `${process.pid}:${randomUUID()}`
-  const started = Date.now()
-  for (;;) {
-    try {
-      const fd = openSync(lockPath, 'wx', 0o600)
-      try {
-        writeSync(fd, token)
-      } finally {
-        closeSync(fd)
-      }
-      break
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
-      try {
-        if (Date.now() - statSync(lockPath).mtimeMs > CONFIG_STALE_LOCK_MS) {
-          rmSync(lockPath, { force: true })
-        }
-      } catch {
-        // Ignore concurrent unlock.
-      }
-      if (Date.now() - started > CONFIG_LOCK_TIMEOUT_MS) {
-        throw new Error(
-          `Timed out waiting for ${lockPath}; remove it if no other Vela process is modifying settings.`,
-        )
-      }
-      Atomics.wait(SLEEP_BUF, 0, 0, CONFIG_LOCK_RETRY_MS)
-    }
-  }
-  const assertOwned = () => {
-    let holder: string | undefined
-    try {
-      holder = readFileSync(lockPath, 'utf8')
-    } catch {
-      // Missing lockfile means ownership was lost.
-    }
-    if (holder !== token) {
-      throw new Error(`Lost ${lockPath} ownership before committing changes`)
-    }
-  }
-  try {
-    return fn(assertOwned)
-  } finally {
-    try {
-      if (readFileSync(lockPath, 'utf8') === token) {
-        rmSync(lockPath, { force: true })
-      }
-    } catch {
-      // Ignore cleanup race.
-    }
   }
 }
 
@@ -202,11 +139,15 @@ export function updateConfigJson(
 ): void {
   assertNoLegacyConfig(agentDir)
   const configPath = join(agentDir, 'config.json')
-  withLockSync(agentDir, join(agentDir, 'config.json.lock'), (assertOwned) => {
-    const current = readRawConfig(agentDir)
-    const next = updater(current)
-    writePrivateJsonAtomic(agentDir, configPath, next, assertOwned)
-  })
+  withPrivateFileLockSync(
+    agentDir,
+    join(agentDir, 'config.json.lock'),
+    (assertOwned) => {
+      const current = readRawConfig(agentDir)
+      const next = updater(current)
+      writePrivateJsonAtomic(agentDir, configPath, next, assertOwned)
+    },
+  )
 }
 
 export function updateAuthJson(
@@ -214,25 +155,19 @@ export function updateAuthJson(
   updater: (current: Record<string, Credential>) => Record<string, Credential>,
 ): void {
   const authPath = join(agentDir, 'auth.json')
-  withLockSync(agentDir, join(agentDir, 'auth.json.lock'), (assertOwned) => {
-    const current = readRawAuth(agentDir)
-    const next = updater(current)
-    writePrivateJsonAtomic(agentDir, authPath, next, assertOwned)
-  })
+  withPrivateFileLockSync(
+    agentDir,
+    join(agentDir, 'auth.json.lock'),
+    (assertOwned) => {
+      const current = readRawAuth(agentDir)
+      const next = updater(current)
+      writePrivateJsonAtomic(agentDir, authPath, next, assertOwned)
+    },
+  )
 }
 
 function oauthExpiresSoon(credential: OAuthCredential): boolean {
   return Date.now() + OAUTH_MIN_VALIDITY_MS >= credential.expires
-}
-
-export function detectRotatedOAuth(
-  stored: Credential | undefined,
-  checked: Credential | undefined,
-): Credential | undefined {
-  if (stored?.type !== 'oauth' || checked?.type !== 'oauth') return undefined
-  return checked.access === stored.access && checked.refresh === stored.refresh
-    ? undefined
-    : checked
 }
 
 export async function resolveDirectProviderCredential(

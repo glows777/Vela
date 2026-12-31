@@ -23,9 +23,9 @@ import {
   SESSION_IDENTITY_TIER_RANK,
   shouldUpgradeSessionIdentity,
 } from '../../src/main/herdr/session-identity.ts'
-import { resolveSleepSessionRef } from '../../src/main/herdr/sleep-helpers.ts'
 import { HerdrSleepService } from '../../src/main/herdr/sleep-service.ts'
 import { resolveHerdrSocket } from '../../src/main/herdr/socket.ts'
+import { resolveSleepSessionRef } from '../../src/main/herdr/terminal-lifecycle/sleep-records.ts'
 import { HerdrTranscriptService } from '../../src/main/herdr/transcript-service.ts'
 import { buildAppPaletteItems } from '../../src/renderer/frame/app-palette.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../../src/shared/herdr.ts'

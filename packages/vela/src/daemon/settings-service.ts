@@ -2,7 +2,6 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { loadOwnerRuntimeConfig, type VelaSettings } from '../config/index.ts'
 import {
-  type Credential,
   type CredentialStore,
   fileCredentialStore,
   memoryCredentialStore,
@@ -14,6 +13,10 @@ import { ModelRegistry } from '../providers/models/index.ts'
 import { loadModels } from '../providers/models-config.ts'
 import type { VelaRuntime } from '../runtime-sdk-types.ts'
 import { saveLarkSection, saveModelSetup, usableModel } from '../settings.ts'
+import {
+  detectRotatedOAuth,
+  rethrowModelVerifyFailure,
+} from '../shared/oauth-rotation.ts'
 import {
   PROVIDER_APIS,
   type ProviderApi,
@@ -355,16 +358,6 @@ function validateModelSetupInput(raw: unknown): RuntimeModelSetupInput {
   }
 }
 
-function rotatedOAuth(
-  stored: Credential | undefined,
-  checked: Credential | undefined,
-): Credential | undefined {
-  if (stored?.type !== 'oauth' || checked?.type !== 'oauth') return undefined
-  return checked.access === stored.access && checked.refresh === stored.refresh
-    ? undefined
-    : checked
-}
-
 export async function saveRuntimeModelSetup(params: {
   agentDir: string
   hostEnv: Record<string, string | undefined>
@@ -452,29 +445,18 @@ export async function saveRuntimeModelSetup(params: {
       { blockLocalOnlyOAuth: params.blockLocalOnlyOAuth },
     )
   } catch (error) {
-    const kept =
-      key === undefined ? rotatedOAuth(stored, memory.get(provider)) : undefined
-    if (kept) {
-      await activeCredStore.modify(provider, async () => kept)
-    }
-    if (
-      error instanceof Error &&
-      (error.name === 'TimeoutError' || error.name === 'AbortError')
-    ) {
-      throw new Error(
-        kept
-          ? 'The provider did not answer within a minute. The renewed sign-in was saved.'
-          : 'The provider did not answer within a minute',
-      )
-    }
-    const message = error instanceof Error ? error.message : String(error)
-    throw new Error(
-      kept ? `${message}. The renewed sign-in was saved.` : message,
-    )
+    await rethrowModelVerifyFailure({
+      error,
+      keyProvided: key !== undefined,
+      stored,
+      checked: memory.get(provider),
+      saveRotated: (rotated) =>
+        activeCredStore.modify(provider, async () => rotated),
+    })
   }
   const toSave = key
     ? { type: 'api_key' as const, key }
-    : rotatedOAuth(stored, memory.get(provider))
+    : detectRotatedOAuth(stored, memory.get(provider))
   if (toSave && params.hasCustomCredentials && params.credentials) {
     await params.credentials.modify(provider, async () => toSave)
   }

@@ -38,7 +38,6 @@ import {
 } from '../src/main/herdr/past-sessions.ts'
 import { RemotePastSessionsScanner } from '../src/main/herdr/past-sessions-remote.ts'
 import { parsePiPastHead } from '../src/main/herdr/past-sessions-scope.ts'
-import { createTranscriptTailReader } from '../src/main/herdr/transcript-tail.ts'
 import {
   isZstdTranscriptPath,
   MAX_ZSTD_COMPRESSED_BYTES,
@@ -47,7 +46,8 @@ import {
   REMOTE_READ_ZSTD_SCRIPT,
   readLocalZstdTranscriptLines,
   readRemoteZstdTranscriptLines,
-} from '../src/main/herdr/transcript-zstd.ts'
+} from '../src/main/herdr/transcript-store/zstd.ts'
+import { createTranscriptTailReader } from '../src/main/herdr/transcript-tail.ts'
 import type { HerdrArchivedChat, HerdrSnapshot } from '../src/shared/herdr.ts'
 
 const tempDirs: string[] = []

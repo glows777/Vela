@@ -1,2 +1,4 @@
+preload = ["../../scripts/preload-vela-internal.ts"]
+
 [test]
 preload = ["../../scripts/test-guard.ts"]

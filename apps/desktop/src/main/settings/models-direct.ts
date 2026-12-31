@@ -20,6 +20,7 @@ import {
   type ProviderConfig,
   type ProviderDefinition,
 } from '@glows777/vela'
+import { rethrowModelVerifyFailure } from '@glows777/vela/internal/shared/oauth-rotation'
 import {
   type ModelSetup,
   type ProviderApi,
@@ -371,27 +372,14 @@ export async function saveDirectModelSetup(
         signal,
       })
     } catch (error) {
-      const kept =
-        input.key === undefined
-          ? detectRotatedOAuth(stored, memory.get(input.provider))
-          : undefined
-      if (kept) {
-        await activeCredStore.modify(input.provider, async () => kept)
-      }
-      if (
-        error instanceof Error &&
-        (error.name === 'TimeoutError' || error.name === 'AbortError')
-      ) {
-        throw new Error(
-          kept
-            ? 'The provider did not answer within a minute. The renewed sign-in was saved.'
-            : 'The provider did not answer within a minute',
-        )
-      }
-      const message = error instanceof Error ? error.message : String(error)
-      throw new Error(
-        kept ? `${message}. The renewed sign-in was saved.` : message,
-      )
+      await rethrowModelVerifyFailure({
+        error,
+        keyProvided: input.key !== undefined,
+        stored,
+        checked: memory.get(input.provider),
+        saveRotated: (rotated) =>
+          activeCredStore.modify(input.provider, async () => rotated),
+      })
     }
   }
 

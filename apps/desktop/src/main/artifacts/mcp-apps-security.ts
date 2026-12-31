@@ -3,9 +3,12 @@
  * Kept free of Electron imports so unit tests verify every security boundary directly.
  */
 
-import type {
-  McpUiMeta,
-  McpUiResourceContent,
+import {
+  isAllowedMcpUiMimeType,
+  isValidMcpUiUri,
+  MCP_UI_MAX_RESOURCE_BYTES,
+  type McpUiMeta,
+  type McpUiResourceContent,
 } from '@glows777/vela/internal/mcp/ui-meta'
 import type { McpUiCsp } from '../../shared/artifacts.ts'
 import type {
@@ -17,9 +20,6 @@ import type {
 import { isLoopbackHostname } from './csp.ts'
 import type { ArtifactRegistry } from './registry.ts'
 
-const MCP_UI_RESOURCE_SCHEME = 'ui://'
-const MCP_UI_MAX_RESOURCE_BYTES = 4 * 1024 * 1024
-const MAX_UI_URI_LENGTH = 2048
 const MAX_IDENTIFIER_LENGTH = 256
 const MAX_TITLE_LENGTH = 256
 const MAX_CWD_LENGTH = 2048
@@ -29,99 +29,7 @@ const MAX_CSP_DOMAINS_PER_DIRECTIVE = 32
 const MAX_CSP_DOMAIN_LENGTH = 256
 // biome-ignore lint/suspicious/noControlCharactersInRegex: reject ASCII controls in IPC strings and URLs
 const CONTROL_CHARS_RE = /[\x00-\x1f\x7f]/
-const WHITESPACE_RE = /\s/
 const CSP_FORBIDDEN_CHARS_RE = /[\s;,'"*\\]/
-
-function isValidMcpUiUri(value: unknown): value is string {
-  if (
-    typeof value !== 'string' ||
-    value.length <= MCP_UI_RESOURCE_SCHEME.length ||
-    value.length > MAX_UI_URI_LENGTH ||
-    !value.startsWith(MCP_UI_RESOURCE_SCHEME) ||
-    CONTROL_CHARS_RE.test(value) ||
-    WHITESPACE_RE.test(value) ||
-    value.includes('\\')
-  ) {
-    return false
-  }
-  const afterScheme = value.slice(MCP_UI_RESOURCE_SCHEME.length)
-  const pathPart = afterScheme.split(/[?#]/, 1)[0] ?? ''
-  if (/%(?:2f|5c|00)/i.test(pathPart)) return false
-  const slashIdx = pathPart.indexOf('/')
-  const rawAuthority = slashIdx >= 0 ? pathPart.slice(0, slashIdx) : pathPart
-  if (rawAuthority.includes('@')) return false
-  const rawPath = slashIdx >= 0 ? pathPart.slice(slashIdx + 1) : ''
-  if (rawPath.length > 0) {
-    for (const rawSeg of rawPath.split('/')) {
-      if (!rawSeg) continue
-      let decoded: string
-      try {
-        decoded = decodeURIComponent(rawSeg)
-      } catch {
-        return false
-      }
-      if (
-        decoded === '.' ||
-        decoded === '..' ||
-        decoded.includes('/') ||
-        decoded.includes('\\') ||
-        decoded.includes('\0')
-      ) {
-        return false
-      }
-    }
-  }
-  let parsed: URL
-  try {
-    parsed = new URL(value)
-  } catch {
-    return false
-  }
-  return (
-    parsed.protocol === 'ui:' &&
-    parsed.username === '' &&
-    parsed.password === '' &&
-    (parsed.hostname.length > 0 || parsed.pathname.length > 1)
-  )
-}
-
-function isAllowedMcpUiMimeType(value: unknown): value is string {
-  if (
-    typeof value !== 'string' ||
-    value.length === 0 ||
-    value.length > 128 ||
-    CONTROL_CHARS_RE.test(value)
-  ) {
-    return false
-  }
-  const parts = value
-    .split(';')
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0)
-  if (parts.length === 0 || parts[0]!.toLowerCase() !== 'text/html') {
-    return false
-  }
-  const seen = new Set<string>()
-  for (const param of parts.slice(1)) {
-    const eq = param.indexOf('=')
-    if (eq <= 0) return false
-    const key = param.slice(0, eq).trim().toLowerCase()
-    const rawVal = param.slice(eq + 1).trim()
-    const unquoted =
-      rawVal.length >= 2 &&
-      ((rawVal.startsWith('"') && rawVal.endsWith('"')) ||
-        (rawVal.startsWith("'") && rawVal.endsWith("'")))
-        ? rawVal.slice(1, -1).trim()
-        : rawVal
-    const val = unquoted.toLowerCase()
-    if (seen.has(key)) return false
-    seen.add(key)
-    if (key === 'profile' && val === 'mcp-app') continue
-    if (key === 'charset' && val === 'utf-8') continue
-    return false
-  }
-  return true
-}
 
 export interface McpAppsBackend {
   readUiResource(

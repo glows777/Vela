@@ -3,7 +3,7 @@ import { activeBranch } from '../db/active-branch.ts'
 import type { VelaDatabase } from '../db/index.ts'
 import type { ExecutionEnv } from '../shared/execution.ts'
 import { legacyWorktreeDisplay } from '../shared/managed-worktree-message.ts'
-import type { ModelMessage } from '../shared/messages.ts'
+import { extractContentText, type ModelMessage } from '../shared/messages.ts'
 import * as approvals from './approvals.ts'
 import type { BlobStore } from './blobs.ts'
 import {
@@ -47,18 +47,7 @@ function extractMessageText(
   } catch {
     return ''
   }
-  if (typeof parsed.content === 'string') return parsed.content
-  if (!Array.isArray(parsed.content)) return ''
-  return parsed.content
-    .filter(
-      (part): part is { type: string; text: string } =>
-        typeof part === 'object' &&
-        part !== null &&
-        (part as { type?: unknown }).type === 'text' &&
-        typeof (part as { text?: unknown }).text === 'string',
-    )
-    .map((part) => part.text)
-    .join('\n')
+  return extractContentText(parsed.content)
 }
 
 function requireProjectSession(

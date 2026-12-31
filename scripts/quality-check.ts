@@ -3,11 +3,12 @@
  *
  * - knip reports no unused files, exports or dependencies;
  * - madge finds no circular dependencies, including type-only imports;
- * - no owned package or desktop TS/TSX source file passes 800 lines, except files already over it
- *   when the limit landed: each is pinned at its size that day and may only shrink, so a ceiling above its
- *   file must be lowered in the same change;
- * - per-source code duplication (jscpd token clones >=10 lines and >=50 tokens across .ts/.tsx) stays
- *   at or below DUPLICATION_CEILINGS so large files are refactored rather than split into copy-pasted twins;
+ * - no owned package, desktop TS/TSX, or mobile Swift source file (excluding Generated/) passes
+ *   800 lines, except files already over it when the limit landed: each is pinned at its size that
+ *   day and may only shrink, so a ceiling above its file must be lowered in the same change;
+ * - per-source code duplication (jscpd token clones >=10 lines and >=50 tokens across TS/TSX and
+ *   mobile Swift) plus cross-package `packages/vela/src` <-> `apps/desktop/src` duplication stay at
+ *   or below their ceilings so large files are refactored rather than split into copy-pasted twins;
  * - relative links in the Markdown docs point at a file and, with a #fragment, at a heading.
  *
  * The ceilings are numbers in this file. Lowering one is a normal edit; raising one should be
@@ -20,6 +21,7 @@ import { getJscpdReport, type JscpdDuplicate } from 'jscpd'
 // @ts-expect-error madge ships no type definitions
 import madge from 'madge'
 import desktopConfig from '../apps/desktop/tsconfig.json'
+import desktopMainConfig from '../apps/desktop/tsconfig.main.json'
 import { checkBoundaries } from './check-boundaries.ts'
 import { checkDocLinks } from './check-doc-links.ts'
 import { checkDocsConsistency } from './check-docs-consistency.ts'
@@ -33,6 +35,8 @@ const SOURCES = [
   join(ROOT, 'packages/vela/src'),
   join(ROOT, 'apps/desktop/src'),
 ]
+const SWIFT_SOURCES = [join(ROOT, 'apps/mobile/Packages/VelaMobile/Sources')]
+const SWIFT_GENERATED_RE = /(?:^|\/)Generated\/|\.generated\.swift$/
 const LINE_LIMIT = 800
 
 /** Zero since #131 removed the last cycle. */
@@ -48,17 +52,35 @@ const DUPLICATION_IGNORE = [
   '**/*.generated.*',
   '**/catalog.generated.ts',
 ].join(',')
+const SWIFT_DUPLICATION_IGNORE = [
+  '**/Generated/**',
+  '**/*.generated.swift',
+].join(',')
 
 /**
  * Per-source upper ceilings on jscpd token clones (>=10 lines, >=50 tokens across .ts/.tsx).
  * Stops dodging the 800-line file limit via copy-pasted twin files; ceilings only come down.
  */
 const DUPLICATION_CEILINGS: Readonly<Record<string, number>> = {
-  'packages/vela/src': 54,
+  'packages/vela/src': 51,
   'apps/desktop/src': 39,
   'packages/vela/test': 108,
   'apps/desktop/test': 927,
 }
+
+/**
+ * Per-source upper ceilings on Swift jscpd token clones (>=10 lines, >=50 tokens, excluding Generated/).
+ * Ratcheted from the 2026-12-31 baseline; ceilings only come down.
+ */
+const SWIFT_DUPLICATION_CEILINGS: Readonly<Record<string, number>> = {
+  'apps/mobile/Packages/VelaMobile/Sources': 74,
+}
+
+/**
+ * Upper ceiling on cross-package TS/TSX jscpd token clones bridging `packages/vela/src` and
+ * `apps/desktop/src` (lowered from 15 after deduplicating the 5 copied workspace primitives in #1416).
+ */
+const CROSS_PACKAGE_TS_CEILING = 1
 
 interface CheckResult {
   ok: boolean
@@ -120,6 +142,29 @@ async function checkRuntimeDependencies(): Promise<CheckResult> {
   }
 }
 
+async function checkDesktopProductionFiles(): Promise<CheckResult> {
+  const result =
+    await $`bunx --no-install knip --production --workspace apps/desktop --include files`
+      .cwd(ROOT)
+      .quiet()
+      .nothrow()
+  const output = `${result.stdout.toString()}${result.stderr.toString()}`.trim()
+  return {
+    ok: result.exitCode === 0,
+    summary:
+      'desktop production unused files: ' +
+      (result.exitCode === 0 ? 'ok' : 'unused production file(s) found'),
+    details:
+      result.exitCode === 0
+        ? []
+        : [
+            ...output.split('\n'),
+            '',
+            'Delete dead desktop production files instead of keeping them reachable only from test/**/*.test.ts.',
+          ],
+  }
+}
+
 async function checkCycles(): Promise<CheckResult> {
   const paths: Record<string, string[]> = {}
   for (const [alias, targets] of Object.entries(
@@ -127,6 +172,19 @@ async function checkCycles(): Promise<CheckResult> {
   ))
     paths[alias] = targets.map((target) =>
       relative(ROOT, resolve(ROOT, 'apps/desktop', target)),
+    )
+  for (const [alias, targets] of Object.entries(
+    desktopMainConfig.compilerOptions.paths,
+  ))
+    paths[alias] = targets.map((target) =>
+      relative(
+        ROOT,
+        resolve(
+          ROOT,
+          'apps/desktop',
+          target.replace('/dist/', '/src/').replace(/\.d\.ts$/, '.ts'),
+        ),
+      ),
     )
   for (const pkg of await readWorkspaces(ROOT))
     for (const [subpath, entry] of Object.entries(
@@ -179,30 +237,49 @@ async function checkFileSizes(): Promise<CheckResult> {
   const untracked: string[] = []
   let largest: { path: string; lines: number; ceiling: number } | undefined
   let files = 0
+  let swiftFiles = 0
+
+  const inspectFile = async (absPath: string) => {
+    const path = relative(ROOT, absPath).replaceAll('\\', '/')
+    files++
+    const lines = countLines(await Bun.file(absPath).text())
+    const ceiling = LINE_CEILINGS.get(path)
+    if (ceiling === undefined) {
+      if (lines > LINE_LIMIT)
+        untracked.push(
+          `${path}: ${lines} lines, over the ${LINE_LIMIT}-line limit`,
+        )
+      return
+    }
+    if (lines > ceiling)
+      grown.push(
+        `${path}: ${lines} lines, ${lines - ceiling} over its ceiling of ${ceiling}`,
+      )
+    else if (lines < ceiling)
+      shrunk.push(
+        `${path}: ${lines} lines, ${ceiling - lines} under its ceiling of ${ceiling}; lower the ceiling to ${lines}`,
+      )
+    if (!largest || lines > largest.lines) largest = { path, lines, ceiling }
+  }
 
   for (const source of SOURCES)
     for await (const file of new Glob('**/*.{ts,tsx}').scan(source)) {
-      const path = relative(ROOT, join(source, file))
-      files++
-      const lines = countLines(await Bun.file(join(source, file)).text())
-      const ceiling = LINE_CEILINGS.get(path)
-      if (ceiling === undefined) {
-        if (lines > LINE_LIMIT)
-          untracked.push(
-            `${path}: ${lines} lines, over the ${LINE_LIMIT}-line limit`,
-          )
-        continue
-      }
-      if (lines > ceiling)
-        grown.push(
-          `${path}: ${lines} lines, ${lines - ceiling} over its ceiling of ${ceiling}`,
-        )
-      else if (lines < ceiling)
-        shrunk.push(
-          `${path}: ${lines} lines, ${ceiling - lines} under its ceiling of ${ceiling}; lower the ceiling to ${lines}`,
-        )
-      if (!largest || lines > largest.lines) largest = { path, lines, ceiling }
+      await inspectFile(join(source, file))
     }
+
+  for (const source of SWIFT_SOURCES)
+    for await (const file of new Glob('**/*.swift').scan(source)) {
+      const normalized = file.replaceAll('\\', '/')
+      if (SWIFT_GENERATED_RE.test(normalized)) continue
+      swiftFiles++
+      await inspectFile(join(source, file))
+    }
+
+  if (swiftFiles === 0) {
+    untracked.push(
+      'apps/mobile/Packages/VelaMobile/Sources: matched 0 Swift files; check SWIFT_SOURCES path',
+    )
+  }
 
   const outside = [...grown, ...shrunk, ...untracked].sort()
   if (outside.length === 0) {
@@ -269,6 +346,15 @@ async function checkDuplication(): Promise<CheckResult> {
     }
   }
 
+  for (const sourceAbs of SWIFT_SOURCES) {
+    const relSource = relative(ROOT, sourceAbs).replaceAll('\\', '/')
+    if (!Object.hasOwn(SWIFT_DUPLICATION_CEILINGS, relSource)) {
+      errors.push(
+        `${relSource}: missing entry in SWIFT_DUPLICATION_CEILINGS in scripts/quality-check.ts; every SWIFT_SOURCES directory must be tracked`,
+      )
+    }
+  }
+
   for (const [source, ceiling] of Object.entries(DUPLICATION_CEILINGS)) {
     const report = getJscpdReport(
       [
@@ -315,6 +401,104 @@ async function checkDuplication(): Promise<CheckResult> {
     }
   }
 
+  for (const [source, ceiling] of Object.entries(SWIFT_DUPLICATION_CEILINGS)) {
+    const report = getJscpdReport(
+      [
+        '--absolute',
+        '--mode',
+        'mild',
+        '--min-lines',
+        String(DUPLICATION_MIN_LINES),
+        '--min-tokens',
+        String(DUPLICATION_MIN_TOKENS),
+        '--format',
+        'swift',
+        '--pattern',
+        '**/*.swift',
+        '--ignore',
+        SWIFT_DUPLICATION_IGNORE,
+        source,
+      ],
+      { cwd: ROOT },
+    )
+
+    const total = report.statistics.total
+    const clones = report.duplicates.length
+    counts.push(`mobile-swift ${clones}/${ceiling}`)
+
+    if (total.sources === 0) {
+      errors.push(
+        `${source}: jscpd analyzed 0 Swift files; check source path and filter patterns`,
+      )
+      continue
+    }
+
+    if (clones > ceiling) {
+      if (errors.length > 0) errors.push('')
+      errors.push(
+        `${source}: ${clones} Swift clone(s), ${clones - ceiling} over its ceiling of ${ceiling} (${total.duplicatedLines} duplicated lines, ${total.percentage.toFixed(2)}%)`,
+      )
+      const pairs = report.duplicates.map(formatClonePair).sort()
+      for (const pair of pairs) errors.push(`  ${pair}`)
+    } else if (clones < ceiling) {
+      reminders.push(
+        `${source}: ${clones} Swift clone(s), ${ceiling - clones} under its ceiling of ${ceiling}; lower SWIFT_DUPLICATION_CEILINGS in scripts/quality-check.ts to ${clones}`,
+      )
+    }
+  }
+
+  const crossReport = getJscpdReport(
+    [
+      '--absolute',
+      '--mode',
+      'mild',
+      '--min-lines',
+      String(DUPLICATION_MIN_LINES),
+      '--min-tokens',
+      String(DUPLICATION_MIN_TOKENS),
+      '--format',
+      'typescript,tsx',
+      '--pattern',
+      '**/*.{ts,tsx}',
+      '--ignore',
+      DUPLICATION_IGNORE,
+      'packages/vela/src',
+      'apps/desktop/src',
+    ],
+    { cwd: ROOT },
+  )
+  const crossClones = crossReport.duplicates.filter((clone) => {
+    const firstPath = relative(
+      ROOT,
+      resolve(ROOT, clone.firstFile.name),
+    ).replaceAll('\\', '/')
+    const secondPath = relative(
+      ROOT,
+      resolve(ROOT, clone.secondFile.name),
+    ).replaceAll('\\', '/')
+    return (
+      firstPath.startsWith('packages/vela/src/') !==
+      secondPath.startsWith('packages/vela/src/')
+    )
+  })
+  counts.push(`cross-pkg-ts ${crossClones.length}/${CROSS_PACKAGE_TS_CEILING}`)
+  if (crossReport.statistics.total.sources === 0) {
+    errors.push(
+      'cross-package TS: jscpd analyzed 0 files; check packages/vela/src and apps/desktop/src paths',
+    )
+  } else if (crossClones.length > CROSS_PACKAGE_TS_CEILING) {
+    if (errors.length > 0) errors.push('')
+    errors.push(
+      `cross-package (packages/vela/src ↔ apps/desktop/src): ${crossClones.length} clone(s), ${crossClones.length - CROSS_PACKAGE_TS_CEILING} over its ceiling of ${CROSS_PACKAGE_TS_CEILING}`,
+    )
+    const pairs = crossClones.map(formatClonePair).sort()
+    for (const pair of pairs) errors.push(`  ${pair}`)
+  } else if (crossClones.length < CROSS_PACKAGE_TS_CEILING) {
+    reminders.push(
+      `cross-package (packages/vela/src ↔ apps/desktop/src): ${crossClones.length} clone(s), ${CROSS_PACKAGE_TS_CEILING - crossClones.length} under its ceiling of ${CROSS_PACKAGE_TS_CEILING}; lower CROSS_PACKAGE_TS_CEILING in scripts/quality-check.ts to ${crossClones.length}`,
+    )
+  }
+
   const summaryCounts = counts.join(', ')
   if (errors.length === 0) {
     return {
@@ -339,6 +523,7 @@ const started = performance.now()
 const [
   deadCode,
   runtimeDeps,
+  desktopProdFiles,
   cycles,
   fileSizes,
   duplication,
@@ -351,6 +536,7 @@ const [
 ] = await Promise.all([
   checkDeadCode(),
   checkRuntimeDependencies(),
+  checkDesktopProductionFiles(),
   checkCycles(),
   checkFileSizes(),
   checkDuplication(),
@@ -363,6 +549,7 @@ const [
 ])
 report(deadCode)
 report(runtimeDeps)
+report(desktopProdFiles)
 report(cycles)
 report(fileSizes)
 report(duplication)

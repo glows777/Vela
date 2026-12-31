@@ -7,63 +7,14 @@
  */
 
 import type { RuntimeEvent, StreamDeltaEvent } from '../../runtime/events.ts'
+import {
+  encodeOsc7599Frame,
+  OSC_7599_MAX_CHUNK_BYTES,
+  type Osc7599Op,
+  splitUtf8Chunks,
+} from '../../shared/osc-7599.ts'
 
-export const OSC_7599_MAX_CHUNK_BYTES = 384
-const OSC_7599_MAX_ID_BYTES = 64
-
-type Osc7599Op = 's' | 'k' | 't' | 'c' | 'u' | 'v' | 'e'
-
-const INVALID_ID_CHAR_RE = /[^!-~]/g
-
-function utf8CodePointLength(cp: number): number {
-  if (cp <= 0x7f) return 1
-  if (cp <= 0x7ff) return 2
-  if (cp <= 0xffff) return 3
-  return 4
-}
-
-/** Splits UTF-8 text into valid chunks of at most `maxBytes` raw bytes without breaking code points. */
-export function splitOsc7599Chunks(
-  text: string,
-  maxBytes = OSC_7599_MAX_CHUNK_BYTES,
-): string[] {
-  if (!text) return []
-  const limit = Math.max(4, Math.floor(maxBytes))
-  const chunks: string[] = []
-  let start = 0
-  let idx = 0
-  let chunkBytes = 0
-
-  while (idx < text.length) {
-    const cp = text.codePointAt(idx)!
-    const step = cp > 0xffff ? 2 : 1
-    const cpBytes = utf8CodePointLength(cp)
-    if (chunkBytes + cpBytes > limit && idx > start) {
-      chunks.push(text.slice(start, idx))
-      start = idx
-      chunkBytes = 0
-    }
-    chunkBytes += cpBytes
-    idx += step
-  }
-  if (start < text.length) {
-    chunks.push(text.slice(start))
-  }
-  return chunks
-}
-
-function sanitizeControlId(id: string | undefined): string {
-  if (!id) return ''
-  return id.replace(INVALID_ID_CHAR_RE, '').slice(0, OSC_7599_MAX_ID_BYTES)
-}
-
-function formatOsc7599Frame(op: Osc7599Op, seq: number, payload = ''): string {
-  const encoded =
-    op === 'k' || op === 't' || op === 'c'
-      ? Buffer.from(payload, 'utf8').toString('base64url')
-      : sanitizeControlId(payload)
-  return `\x1b]7599;v1:${op}:${seq}:${encoded}\x07`
-}
+export { OSC_7599_MAX_CHUNK_BYTES, splitUtf8Chunks as splitOsc7599Chunks }
 
 /**
  * Translates active interactive TUI `RuntimeEvent` and `StreamDeltaEvent` streams into
@@ -178,14 +129,14 @@ export class VelaOsc7599Emitter {
 
   private emitText(op: 'k' | 't' | 'c', text: string): void {
     if (!text) return
-    for (const chunk of splitOsc7599Chunks(text, OSC_7599_MAX_CHUNK_BYTES)) {
+    for (const chunk of splitUtf8Chunks(text, OSC_7599_MAX_CHUNK_BYTES)) {
       this.emit(op, chunk)
     }
   }
 
   private emit(op: Osc7599Op, payload: string): void {
     try {
-      this.write(formatOsc7599Frame(op, ++this.seq, payload))
+      this.write(encodeOsc7599Frame(op, ++this.seq, payload))
     } catch {
       // Fail-open: never disrupt the interactive TUI if terminal output fails.
     }
