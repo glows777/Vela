@@ -14,13 +14,12 @@ import type {
   HerdrTerminal,
 } from '../../shared/herdr.ts'
 import { getHerdrEngineAdapter } from './adapters/registry.ts'
-import type { AdapterSideChatHost } from './adapters/types.ts'
-import { isTranscriptEngine } from './parsers/normalize.ts'
 import type {
-  FileSessionBinding,
-  SessionBinding,
-  TranscriptEngine,
-} from './parsers/types.ts'
+  AdapterSideChatHost,
+  AdapterSideChatThread as SideChatThread,
+} from './adapters/types.ts'
+import { isTranscriptEngine } from './parsers/normalize.ts'
+import type { FileSessionBinding, SessionBinding } from './parsers/types.ts'
 import type { AgyRunnerHost } from './side-chat-agy.ts'
 import {
   type CleanupExecFn,
@@ -32,7 +31,6 @@ import {
 import {
   resolveLocalBinary,
   SIDE_CHAT_MAX_QUESTION_CHARS,
-  type SideChatExchangeSummary,
 } from './side-chat-engines.ts'
 import {
   type CommandRunResult,
@@ -73,28 +71,6 @@ export type HerdrSideChatServiceOptions = VelaSideServiceOptions & {
   idleMs?: number
   agyOpenMs?: number
   agyPollMs?: number
-}
-
-type SideChatThread = {
-  id: string
-  terminalAddress: string
-  machine: string | null
-  engine: TranscriptEngine | 'vela'
-  parentSessionId: string
-  parentPath: string
-  parentFullPath?: string
-  cwd: string
-  homeDir: string
-  agyDataDir?: string
-  via: HerdrSideChatVia
-  copyId: string
-  copyFile?: string
-  scratchDir?: string
-  cleanup: SideChatCleanupRecord | null
-  exchanges: SideChatExchangeSummary[]
-  inFlight: boolean
-  lastUsedMs: number
-  idleTimer?: ReturnType<typeof setTimeout>
 }
 
 type VelaRpcBinding = Extract<SessionBinding, { kind: 'vela-rpc' }>

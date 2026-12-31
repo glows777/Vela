@@ -1,8 +1,8 @@
 /**
  * Pure CLI composer box extraction, ANSI SGR dim-placeholder detection, and
- * compact draft/paste matching helpers for `submit-screen.ts`.
+ * compact draft/paste matching helpers for `screen-state/`.
  *
- * Leaf module (zero imports from `submit-screen.ts` or Electron) to avoid circular dependencies.
+ * Leaf module (zero imports from `screen-state/` or Electron) to avoid circular dependencies.
  */
 
 import { PLAIN_MARK } from '../../shared/herdr-plain-prompt.ts'

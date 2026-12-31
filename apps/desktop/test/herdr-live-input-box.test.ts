@@ -6,13 +6,7 @@ import {
 import { isScreenDialog } from '../src/main/herdr/approval-prompt-bare.ts'
 import { isClaudeLimitMenuOpen } from '../src/main/herdr/limit-menu.ts'
 import { inputBoxShows } from '../src/main/herdr/live-input-box.ts'
-import {
-  composerDraft,
-  extractCodexComposer,
-  isAgyInputBoxShows,
-  isScreenBlockedOrModal,
-  waitsOnPerson,
-} from '../src/main/herdr/submit-screen.ts'
+import { inspectTerminalScreen } from '../src/main/herdr/screen-state/index.ts'
 
 describe('live-input-box: unified cross-engine composer and dialog-guard boundaries', () => {
   test('recognizes Codex borderless composers without swallowing real Codex choice dialogs or draft continuations', () => {
@@ -27,11 +21,15 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
       '  GPT-6.3 Astra xhigh · ~ · Context 80% used · 5h 33% left · weekly 90% left',
       '  ← for agents · ? for shortcuts                                           ⚠ 2 warnings · f2 to view',
     ].join('\n')
+    const codexIdleFacts = inspectTerminalScreen({
+      screen: codexIdleReply,
+      engine: 'codex',
+    }).facts
     expect(inputBoxShows(codexIdleReply)).toBe(true)
     expect(isScreenDialog(codexIdleReply)).toBe(false)
-    expect(waitsOnPerson(codexIdleReply)).toBe(false)
-    expect(isScreenBlockedOrModal(codexIdleReply)).toBe(false)
-    expect(extractCodexComposer(codexIdleReply)).toBe(
+    expect(codexIdleFacts.waitsOnPerson).toBe(false)
+    expect(codexIdleFacts.blockedOrModal).toBe(false)
+    expect(codexIdleFacts.composer?.text ?? null).toBe(
       'Ask Codex to do anything',
     )
     expect(
@@ -84,7 +82,10 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
       '  my-fast-model · ~/codes/vela',
       '  ? for shortcuts',
     ].join('\n')
-    expect(composerDraft('codex', codexCustomModelEmpty)).toBe('')
+    expect(
+      inspectTerminalScreen({ screen: codexCustomModelEmpty, engine: 'codex' })
+        .facts.draft,
+    ).toBe('')
 
     const codexDraftPlanMode = [
       '› Please explain:',
@@ -92,9 +93,10 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
       '',
       '  gpt-5.4 high · 100% left',
     ].join('\n')
-    expect(composerDraft('codex', codexDraftPlanMode)).toBe(
-      'Please explain:\nplan mode vs normal mode',
-    )
+    expect(
+      inspectTerminalScreen({ screen: codexDraftPlanMode, engine: 'codex' })
+        .facts.draft,
+    ).toBe('Please explain:\nplan mode vs normal mode')
 
     const codexDraftExactPlanMode = [
       '› Please explain:',
@@ -102,9 +104,12 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
       '',
       '  gpt-5.4 high · 100% left',
     ].join('\n')
-    expect(composerDraft('codex', codexDraftExactPlanMode)).toBe(
-      'Please explain:\nplan mode',
-    )
+    expect(
+      inspectTerminalScreen({
+        screen: codexDraftExactPlanMode,
+        engine: 'codex',
+      }).facts.draft,
+    ).toBe('Please explain:\nplan mode')
 
     // Codex multi-line numbered user draft, unindented `· /path` continuation, and head mentioning `Enter to confirm`.
     const codexNumberedDraft = [
@@ -115,8 +120,12 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
       '  GPT-6.3 Astra xhigh · ~ · Context 80% used',
       '  ← for agents · ? for shortcuts',
     ].join('\n')
+    const codexNumberedFacts = inspectTerminalScreen({
+      screen: codexNumberedDraft,
+      engine: 'codex',
+    }).facts
     expect(inputBoxShows(codexNumberedDraft)).toBe(true)
-    expect(composerDraft('codex', codexNumberedDraft)).toBe(
+    expect(codexNumberedFacts.draft).toBe(
       'Which of these should we fix first?\n1. Fix the parser\n2. Add regression tests',
     )
     expect(
@@ -126,7 +135,7 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
         engine: 'codex',
       }).mode,
     ).toBe('inline-terminal')
-    expect(waitsOnPerson(codexNumberedDraft)).toBe(false)
+    expect(codexNumberedFacts.waitsOnPerson).toBe(false)
 
     // Boxed draft containing numbered Yes/No items or a `[Y/n]` prompt must also stay ignored.
     const claudeNumberedYesNoDraft = [
@@ -137,7 +146,10 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
       '────────────────────────────────────────────────────────────',
       '  ? for shortcuts',
     ].join('\n')
-    expect(waitsOnPerson(claudeNumberedYesNoDraft)).toBe(false)
+    expect(
+      inspectTerminalScreen({ screen: claudeNumberedYesNoDraft }).facts
+        .waitsOnPerson,
+    ).toBe(false)
     expect(
       parseApprovalScreen({
         screen: claudeNumberedYesNoDraft,
@@ -152,7 +164,9 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
       '────────────────────────────────────────────────────────────',
       '                       auto · Gemini Neon · xhigh',
     ].join('\n')
-    expect(waitsOnPerson(agyConfirmDraft)).toBe(false)
+    expect(
+      inspectTerminalScreen({ screen: agyConfirmDraft }).facts.waitsOnPerson,
+    ).toBe(false)
     expect(
       parseApprovalScreen({
         screen: agyConfirmDraft,
@@ -167,10 +181,18 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
       '  GPT-6.3 Astra high · /repo',
       '  ? for shortcuts',
     ].join('\n')
-    expect(composerDraft('codex', codexUnindentedPathDraft)).toBe(
-      'files to inspect · /tmp/example',
-    )
-    expect(isAgyInputBoxShows(codexUnindentedPathDraft)).toBe(false)
+    expect(
+      inspectTerminalScreen({
+        screen: codexUnindentedPathDraft,
+        engine: 'codex',
+      }).facts.draft,
+    ).toBe('files to inspect · /tmp/example')
+    expect(
+      inspectTerminalScreen({
+        screen: codexUnindentedPathDraft,
+        engine: 'agy',
+      }).facts.agyInputBoxVisible,
+    ).toBe(false)
 
     const codexDraftMentioningEnter = [
       '› First line of user prompt',
@@ -235,11 +257,12 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
         ['Yes, allow', 'No, cancel'],
       ],
     ] as const) {
-      expect(extractCodexComposer(screen)).toBeNull()
+      const f = inspectTerminalScreen({ screen, engine: 'codex' }).facts
+      expect(f.composer).toBeNull()
       expect(inputBoxShows(screen)).toBe(false)
       expect(isScreenDialog(screen)).toBe(true)
-      expect(waitsOnPerson(screen)).toBe(true)
-      expect(isScreenBlockedOrModal(screen)).toBe(true)
+      expect(f.waitsOnPerson).toBe(true)
+      expect(f.blockedOrModal).toBe(true)
       expect(
         parseUnreportedApprovalScreen({
           screen,
@@ -257,22 +280,32 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
       '────────────────────────────────────────',
     ].join('\n')
     expect(inputBoxShows(agyLoading)).toBe(false)
-    expect(isAgyInputBoxShows(agyLoading)).toBe(false)
+    expect(
+      inspectTerminalScreen({ screen: agyLoading, engine: 'agy' }).facts
+        .agyInputBoxVisible,
+    ).toBe(false)
 
     const agyBulletAboveShortcuts = [
       'Command review',
       '› Check diff carefully',
       '? for shortcuts',
     ].join('\n')
-    expect(isAgyInputBoxShows(agyBulletAboveShortcuts)).toBe(false)
+    expect(
+      inspectTerminalScreen({ screen: agyBulletAboveShortcuts, engine: 'agy' })
+        .facts.agyInputBoxVisible,
+    ).toBe(false)
 
     const effortPicker = [
       'Select effort level',
       '› Effort high · best quality',
       '  Effort low · fastest',
     ].join('\n')
-    expect(extractCodexComposer(effortPicker)).toBeNull()
-    expect(composerDraft('codex', effortPicker)).toBe('')
+    const effortFacts = inspectTerminalScreen({
+      screen: effortPicker,
+      engine: 'codex',
+    }).facts
+    expect(effortFacts.composer).toBeNull()
+    expect(effortFacts.draft).toBe('')
     expect(inputBoxShows(effortPicker)).toBe(false)
   })
 
@@ -287,10 +320,13 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
       '  ⏵⏵ bypass permissions on (shift+tab to cycle)',
       '  esc to cancel',
     ].join('\n')
+    const threeLineFacts = inspectTerminalScreen({
+      screen: claudeThreeLineFooter,
+    }).facts
     expect(inputBoxShows(claudeThreeLineFooter)).toBe(true)
     expect(isScreenDialog(claudeThreeLineFooter)).toBe(false)
-    expect(waitsOnPerson(claudeThreeLineFooter)).toBe(false)
-    expect(isScreenBlockedOrModal(claudeThreeLineFooter)).toBe(false)
+    expect(threeLineFacts.waitsOnPerson).toBe(false)
+    expect(threeLineFacts.blockedOrModal).toBe(false)
     expect(
       parseUnreportedApprovalScreen({
         screen: claudeThreeLineFooter,
@@ -337,7 +373,10 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
     ].join('\n')
     expect(inputBoxShows(claudeVeryTallDraft)).toBe(true)
     expect(isScreenDialog(claudeVeryTallDraft)).toBe(false)
-    expect(waitsOnPerson(claudeVeryTallDraft)).toBe(false)
+    expect(
+      inspectTerminalScreen({ screen: claudeVeryTallDraft }).facts
+        .waitsOnPerson,
+    ).toBe(false)
     expect(
       parseUnreportedApprovalScreen({
         screen: claudeVeryTallDraft,
@@ -355,7 +394,10 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
       '  Working directory: /repo',
       '────────────────────────────────────────',
     ].join('\n')
-    expect(waitsOnPerson(approvalWithInfoBox)).toBe(true)
+    expect(
+      inspectTerminalScreen({ screen: approvalWithInfoBox }).facts
+        .waitsOnPerson,
+    ).toBe(true)
     expect(
       parseApprovalScreen({
         screen: approvalWithInfoBox,
@@ -374,7 +416,10 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
       '│ ────────────────────────────────────── │',
       '╰────────────────────────────────────────╯',
     ].join('\n')
-    expect(waitsOnPerson(boxedApprovalWithDividers)).toBe(true)
+    expect(
+      inspectTerminalScreen({ screen: boxedApprovalWithDividers }).facts
+        .waitsOnPerson,
+    ).toBe(true)
     expect(
       parseApprovalScreen({
         screen: boxedApprovalWithDividers,
@@ -502,11 +547,12 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
       ].join('\n'),
     ]
     for (const screen of agyLiveScreens) {
+      const f = inspectTerminalScreen({ screen, engine: 'agy' }).facts
       expect(inputBoxShows(screen)).toBe(true)
-      expect(isAgyInputBoxShows(screen)).toBe(true)
+      expect(f.agyInputBoxVisible).toBe(true)
       expect(isScreenDialog(screen)).toBe(false)
-      expect(waitsOnPerson(screen)).toBe(false)
-      expect(isScreenBlockedOrModal(screen)).toBe(false)
+      expect(f.waitsOnPerson).toBe(false)
+      expect(f.blockedOrModal).toBe(false)
       expect(
         parseUnreportedApprovalScreen({
           screen,
@@ -530,7 +576,10 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
     ].join('\n')
     expect(inputBoxShows(realCmdBelowOldPrompt)).toBe(false)
     expect(isScreenDialog(realCmdBelowOldPrompt)).toBe(true)
-    expect(waitsOnPerson(realCmdBelowOldPrompt)).toBe(true)
+    expect(
+      inspectTerminalScreen({ screen: realCmdBelowOldPrompt }).facts
+        .waitsOnPerson,
+    ).toBe(true)
     expect(
       parseApprovalScreen({
         screen: realCmdBelowOldPrompt,
@@ -549,7 +598,10 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
     ].join('\n')
     expect(inputBoxShows(realRuleBorderedBareDialog)).toBe(false)
     expect(isScreenDialog(realRuleBorderedBareDialog)).toBe(true)
-    expect(waitsOnPerson(realRuleBorderedBareDialog)).toBe(true)
+    expect(
+      inspectTerminalScreen({ screen: realRuleBorderedBareDialog }).facts
+        .waitsOnPerson,
+    ).toBe(true)
     expect(
       parseUnreportedApprovalScreen({
         screen: realRuleBorderedBareDialog,
@@ -568,10 +620,14 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
       '  ↑/↓ Navigate · enter Select · esc Skip',
       'esc to cancel                   auto · Gemini Neon · xhigh',
     ].join('\n')
+    const agyTwoLineFacts = inspectTerminalScreen({
+      screen: agyTwoLineDialog,
+      engine: 'agy',
+    }).facts
     expect(inputBoxShows(agyTwoLineDialog)).toBe(false)
-    expect(isAgyInputBoxShows(agyTwoLineDialog)).toBe(false)
+    expect(agyTwoLineFacts.agyInputBoxVisible).toBe(false)
     expect(isScreenDialog(agyTwoLineDialog)).toBe(true)
-    expect(waitsOnPerson(agyTwoLineDialog)).toBe(true)
+    expect(agyTwoLineFacts.waitsOnPerson).toBe(true)
     expect(
       parseUnreportedApprovalScreen({
         screen: agyTwoLineDialog,
@@ -591,7 +647,9 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
     ].join('\n')
     expect(inputBoxShows(agyBoxedCheckbox)).toBe(false)
     expect(isScreenDialog(agyBoxedCheckbox)).toBe(true)
-    expect(waitsOnPerson(agyBoxedCheckbox)).toBe(true)
+    expect(
+      inspectTerminalScreen({ screen: agyBoxedCheckbox }).facts.waitsOnPerson,
+    ).toBe(true)
 
     // Checkbox-headed rule box directly under `Select an option` must not be treated as a live input box.
     const checkboxUnderSelectHeader = [
@@ -601,7 +659,10 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
       '  [ ] Billing',
       '──────────────────────────────────────────────────────────',
     ].join('\n')
-    expect(isScreenBlockedOrModal(checkboxUnderSelectHeader)).toBe(true)
+    expect(
+      inspectTerminalScreen({ screen: checkboxUnderSelectHeader }).facts
+        .blockedOrModal,
+    ).toBe(true)
 
     // Agy Plan Review, scrolled numbered menu (`↑ 3. / > 4.`), and `●`-headed dialog below old prompt.
     const agyPlanReviewBelowPrompt = [
@@ -615,7 +676,10 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
       'esc to cancel                   auto · Gemini Neon · xhigh',
     ].join('\n')
     expect(inputBoxShows(agyPlanReviewBelowPrompt)).toBe(false)
-    expect(isAgyInputBoxShows(agyPlanReviewBelowPrompt)).toBe(false)
+    expect(
+      inspectTerminalScreen({ screen: agyPlanReviewBelowPrompt, engine: 'agy' })
+        .facts.agyInputBoxVisible,
+    ).toBe(false)
     expect(
       parseApprovalScreen({
         screen: agyPlanReviewBelowPrompt,
@@ -657,7 +721,10 @@ describe('live-input-box: unified cross-engine composer and dialog-guard boundar
     ].join('\n')
     expect(inputBoxShows(bulletDialogBelowPrompt)).toBe(false)
     expect(isScreenDialog(bulletDialogBelowPrompt)).toBe(true)
-    expect(waitsOnPerson(bulletDialogBelowPrompt)).toBe(true)
+    expect(
+      inspectTerminalScreen({ screen: bulletDialogBelowPrompt }).facts
+        .waitsOnPerson,
+    ).toBe(true)
     expect(
       parseUnreportedApprovalScreen({
         screen: bulletDialogBelowPrompt,

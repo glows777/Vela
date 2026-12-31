@@ -1,5 +1,5 @@
 /**
- * Domain tests for the 5-Engine Capability Driver Registry (`adapters/engine-driver.ts`)
+ * Domain tests for the unified five-engine adapter registry (`adapters/registry.ts`)
  * covering exhaustive registration, title extraction/cleaning, rewind/branch capability
  * dispatch, worktree trust strategy dispatch, oversized-line salvage, and active
  * subagent fold dispatch across `claude`, `codex`, `agy`, `pi`, and `vela`.
@@ -11,14 +11,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { zstdCompressSync } from 'node:zlib'
 import {
-  ENGINE_CAPABILITY_DRIVERS,
-  getEngineCapabilityDriver,
+  ADAPTER_REGISTRY,
+  getHerdrEngineAdapter,
   isHerdrEngineId,
   listConversationRewindEngines,
-  listEngineCapabilityDrivers,
+  listHerdrEngineAdapters,
   REGISTERED_ENGINE_IDS,
-  requireEngineCapabilityDriver,
-} from '../src/main/herdr/adapters/engine-driver.ts'
+  requireHerdrEngineAdapter,
+} from '../src/main/herdr/adapters/registry.ts'
 import type { TranscriptIO } from '../src/main/herdr/parsers/types.ts'
 import { parsePiPastHead } from '../src/main/herdr/past-sessions-scope.ts'
 import { extractSessionTitleForBinding } from '../src/main/herdr/session-title-extract.ts'
@@ -66,18 +66,21 @@ describe('5-Engine Capability Driver Registry completeness', () => {
       'pi',
       'vela',
     ])
-    expect(listEngineCapabilityDrivers().map((d) => d.id)).toEqual(
+    expect(listHerdrEngineAdapters().map((d) => d.id)).toEqual(
       REGISTERED_ENGINE_IDS,
     )
     for (const id of REGISTERED_ENGINE_IDS) {
       expect(isHerdrEngineId(id)).toBe(true)
-      expect(ENGINE_CAPABILITY_DRIVERS[id].id).toBe(id)
-      expect(requireEngineCapabilityDriver(id).id).toBe(id)
+      expect(ADAPTER_REGISTRY[id].id).toBe(id)
+      expect(requireHerdrEngineAdapter(id).id).toBe(id)
+      expect(ADAPTER_REGISTRY[id].capabilities.modelControlMode).toMatch(
+        /^(?:slash|tui-picker-fallback)$/,
+      )
     }
-    expect(getEngineCapabilityDriver('claude-code')?.id).toBe('claude')
-    expect(getEngineCapabilityDriver('antigravity')?.id).toBe('agy')
-    expect(getEngineCapabilityDriver('unknown')).toBeUndefined()
-    expect(getEngineCapabilityDriver(null)).toBeUndefined()
+    expect(getHerdrEngineAdapter('claude-code')?.id).toBe('claude')
+    expect(getHerdrEngineAdapter('antigravity')?.id).toBe('agy')
+    expect(getHerdrEngineAdapter('unknown')).toBeUndefined()
+    expect(getHerdrEngineAdapter(null)).toBeUndefined()
   })
 
   it('derives conversation rewind engine sets and point-mode matrices per driver', () => {
@@ -90,13 +93,13 @@ describe('5-Engine Capability Driver Registry completeness', () => {
 
     // Agy natively offers both & conversation even without Git checkpoints.
     expect(
-      requireEngineCapabilityDriver('agy').rewind.listPointModes({
+      requireHerdrEngineAdapter('agy').rewind.listPointModes({
         canConv: true,
         canCode: false,
       }),
     ).toEqual(['both', 'conversation'])
     expect(
-      requireEngineCapabilityDriver('agy').rewind.listPointModes({
+      requireHerdrEngineAdapter('agy').rewind.listPointModes({
         canConv: true,
         canCode: true,
       }),
@@ -105,13 +108,13 @@ describe('5-Engine Capability Driver Registry completeness', () => {
     // File-fork and RPC engines only offer `both` when code checkpoints exist.
     for (const id of ['claude', 'codex', 'pi', 'vela'] as const) {
       expect(
-        requireEngineCapabilityDriver(id).rewind.listPointModes({
+        requireHerdrEngineAdapter(id).rewind.listPointModes({
           canConv: true,
           canCode: false,
         }),
       ).toEqual(['conversation'])
       expect(
-        requireEngineCapabilityDriver(id).rewind.listPointModes({
+        requireHerdrEngineAdapter(id).rewind.listPointModes({
           canConv: true,
           canCode: true,
         }),
@@ -119,17 +122,17 @@ describe('5-Engine Capability Driver Registry completeness', () => {
     }
 
     // Verify branching & session label capability matrix.
+    expect(requireHerdrEngineAdapter('agy').rewind.supportsBranchLocal).toBe(
+      false,
+    )
+    expect(requireHerdrEngineAdapter('vela').rewind.supportsBranchLocal).toBe(
+      true,
+    )
+    expect(requireHerdrEngineAdapter('vela').rewind.supportsBranchRemote).toBe(
+      false,
+    )
     expect(
-      requireEngineCapabilityDriver('agy').rewind.supportsBranchLocal,
-    ).toBe(false)
-    expect(
-      requireEngineCapabilityDriver('vela').rewind.supportsBranchLocal,
-    ).toBe(true)
-    expect(
-      requireEngineCapabilityDriver('vela').rewind.supportsBranchRemote,
-    ).toBe(false)
-    expect(
-      requireEngineCapabilityDriver('pi').transcript.buildSessionLabels(
+      requireHerdrEngineAdapter('pi').transcript.buildSessionLabels(
         's1',
         '/tmp/s1.jsonl',
       ),
@@ -138,13 +141,13 @@ describe('5-Engine Capability Driver Registry completeness', () => {
       'pi.session_file': '/tmp/s1.jsonl',
     })
     expect(
-      requireEngineCapabilityDriver('pi').rewind.buildResumeRef({
+      requireHerdrEngineAdapter('pi').rewind.buildResumeRef({
         sessionId: 's1',
         file: '/tmp/s1.jsonl',
       }),
     ).toEqual({ sessionId: 's1', path: '/tmp/s1.jsonl' })
     expect(
-      requireEngineCapabilityDriver('codex').rewind.buildResumeRef({
+      requireHerdrEngineAdapter('codex').rewind.buildResumeRef({
         sessionId: 's1',
         file: '/tmp/s1.jsonl',
       }),
@@ -221,33 +224,29 @@ describe('driver title extraction and cleaning across engines', () => {
     })
     expect(title).toBe('Compressed rollout title check')
     expect(
-      requireEngineCapabilityDriver('codex').transcript.idFromPath?.(zstPath),
+      requireHerdrEngineAdapter('codex').transcript.idFromPath?.(zstPath),
     ).toBe(sid)
   })
 })
 
 describe('driver trust, salvage, and active-subagent dispatch', () => {
   it('dispatches worktree trust strategies and CLI flag merging per engine', () => {
-    expect(requireEngineCapabilityDriver('claude').trust.mode).toBe(
-      'config_write',
+    expect(requireHerdrEngineAdapter('claude').trust.mode).toBe('config_write')
+    expect(requireHerdrEngineAdapter('claude').trust.needsRemoteWriteLock).toBe(
+      true,
     )
+    expect(requireHerdrEngineAdapter('codex').trust.mode).toBe('config_write')
     expect(
-      requireEngineCapabilityDriver('claude').trust.needsRemoteWriteLock,
-    ).toBe(true)
-    expect(requireEngineCapabilityDriver('codex').trust.mode).toBe(
-      'config_write',
-    )
-    expect(
-      requireEngineCapabilityDriver('codex').trust.revokesOnWorktreeRemove,
+      requireHerdrEngineAdapter('codex').trust.revokesOnWorktreeRemove,
     ).toBe(true)
 
     const agyFlags =
-      requireEngineCapabilityDriver('agy').trust.buildCliTrustFlags('/wt/a')
+      requireHerdrEngineAdapter('agy').trust.buildCliTrustFlags('/wt/a')
     expect(agyFlags).toEqual([
       '--settings',
       JSON.stringify({ trustedWorkspaces: ['/wt/a'] }),
     ])
-    const mergedAgy = requireEngineCapabilityDriver('agy').trust.applyTrustArgv(
+    const mergedAgy = requireHerdrEngineAdapter('agy').trust.applyTrustArgv(
       ['agy', '--settings', JSON.stringify({ theme: 'dark' }), '--', 'hi'],
       agyFlags,
     )
@@ -256,7 +255,7 @@ describe('driver trust, salvage, and active-subagent dispatch', () => {
       trustedWorkspaces: ['/wt/a'],
     })
 
-    const piDriver = requireEngineCapabilityDriver('pi')
+    const piDriver = requireHerdrEngineAdapter('pi')
     expect(piDriver.trust.buildCliTrustFlags('/wt/a')).toEqual(['--approve'])
     expect(
       piDriver.trust.applyTrustArgv(['pi', '--no-approve'], ['--approve']),

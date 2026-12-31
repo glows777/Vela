@@ -13,10 +13,10 @@ import {
 } from '../../shared/herdr.ts'
 import { getMainTranslator } from '../i18n.ts'
 import {
-  getEngineCapabilityDriver,
-  requireEngineCapabilityDriver,
-} from './adapters/engine-driver.ts'
-import type { HerdrEngineAdapter } from './adapters/types.ts'
+  getHerdrEngineAdapter,
+  type HerdrEngineAdapter,
+  requireHerdrEngineAdapter,
+} from './adapters/registry.ts'
 import {
   applyFileCheckpointPlan,
   buildClaudeFileHistoryPlan,
@@ -132,7 +132,7 @@ export async function loadRewindContext(input: {
     binding && (binding.kind === 'file' || binding.kind === 'vela-rpc')
       ? binding.engine
       : fallbackAgent
-  const driver = getEngineCapabilityDriver(engine)
+  const driver = getHerdrEngineAdapter(engine)
 
   if (
     terminal.machine !== null &&
@@ -181,8 +181,7 @@ export async function loadRewindContext(input: {
       })
       discovered = discoverVelaRewindPoints(page.messages)
     } else if (
-      getEngineCapabilityDriver(binding.engine)?.transcript.storageKind ===
-      'file'
+      getHerdrEngineAdapter(binding.engine)?.transcript.storageKind === 'file'
     ) {
       discovered = await discoverTranscriptPointsForSession({
         machine: terminal.machine,
@@ -251,7 +250,7 @@ export function detectCodeCheckpointSource(
   if (selectCheckpointForWindow(ctx.gitCheckpoints, afterMs, beforeMs)) {
     return 'git-shadow'
   }
-  const driver = getEngineCapabilityDriver(ctx.engine)
+  const driver = getHerdrEngineAdapter(ctx.engine)
   if (
     ctx.terminal.machine !== null ||
     !driver?.rewind.supportsLocalFileCheckpoints
@@ -306,7 +305,7 @@ export function resolveCodeCheckpointForPoint(
   const { afterMs, beforeMs } = checkpointWindowForPoint(point)
   const gitCp = selectCheckpointForWindow(ctx.gitCheckpoints, afterMs, beforeMs)
   if (gitCp) return { kind: 'git-shadow', tree: gitCp.tree }
-  const driver = getEngineCapabilityDriver(ctx.engine)
+  const driver = getHerdrEngineAdapter(ctx.engine)
   if (
     ctx.terminal.machine !== null ||
     !driver?.rewind.supportsLocalFileCheckpoints
@@ -425,7 +424,7 @@ export async function prepareForkedRewindTarget(input: {
         nextArgv: adapter.buildLaunchArgv(''),
       }
     }
-    const driver = requireEngineCapabilityDriver(ctx.binding.engine)
+    const driver = requireHerdrEngineAdapter(ctx.binding.engine)
     if (driver.rewind.fileForkKind === 'tree-entry') {
       forkedFile = await forkTranscriptForSession({
         machine: ctx.terminal.machine,

@@ -118,6 +118,7 @@ export type TerminalScreenFacts = {
   readonly draft: string
   readonly waitsOnPerson: boolean
   readonly pickerOpen: boolean
+  readonly blockedOrModal: boolean
   readonly piDismissiblePickerOpen: boolean
   readonly screenDialog: boolean
   readonly agyModelGoBack: boolean

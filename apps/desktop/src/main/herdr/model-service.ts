@@ -13,7 +13,6 @@ import type {
   HerdrTerminal,
 } from '../../shared/herdr.ts'
 import { getMainTranslator } from '../i18n.ts'
-import { getHerdrAdapterCapabilities } from './adapters/capabilities.ts'
 import {
   detectAdapterOpenModal,
   extractAdapterComposerBodyText,
@@ -22,6 +21,7 @@ import {
   hasAdapterComposerDraft,
   parseAdapterModelScreen,
 } from './adapters/fallback-model-dispatch.ts'
+import { getHerdrEngineAdapter } from './adapters/registry.ts'
 import { readAttachSnapshot } from './attach-snapshot.ts'
 import type { HerdrClient } from './client.ts'
 import {
@@ -665,7 +665,7 @@ export class HerdrModelControlService {
       return fail(gate.code, gate.message, fresh ?? undefined)
     }
     const via = gate.via
-    const viaCaps = getHerdrAdapterCapabilities(via)
+    const viaCaps = getHerdrEngineAdapter(via)?.capabilities
 
     const earlyUnsupported = unsupportedChangeHint(
       viaCaps,
@@ -754,7 +754,7 @@ export class HerdrModelControlService {
     if (!verified.ok) return verified.result
 
     const verifiedUnsupported = unsupportedChangeHint(
-      getHerdrAdapterCapabilities(verified.via),
+      getHerdrEngineAdapter(verified.via)?.capabilities,
       verified.via,
       input.change.kind,
     )

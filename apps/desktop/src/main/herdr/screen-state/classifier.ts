@@ -11,7 +11,10 @@
 import type { HerdrTerminal } from '../../../shared/herdr.ts'
 import { inputBoxShowsLines } from '../live-input-box.ts'
 import { parseScreenRateLimitPrepared } from '../snooze-parse.ts'
-import { isPlaceholderForEngine } from '../submit-composer-extract.ts'
+import {
+  isPlaceholderForEngine,
+  matchesComposerHeldText,
+} from '../submit-composer-extract.ts'
 import {
   detectBlockingDialogOn,
   detectDismissibleOverlayOn,
@@ -122,6 +125,7 @@ function classifyUncached(
         draft: '',
         waitsOnPerson: false,
         pickerOpen: false,
+        blockedOrModal: false,
         piDismissiblePickerOpen: false,
         screenDialog: false,
         agyModelGoBack: false,
@@ -278,6 +282,7 @@ function classifyUncached(
       draft,
       waitsOnPerson,
       pickerOpen,
+      blockedOrModal,
       piDismissiblePickerOpen,
       screenDialog,
       agyModelGoBack,
@@ -336,4 +341,22 @@ export function classifyTerminalScreen(
   input: ClassifyTerminalScreenInput,
 ): TerminalScreenState {
   return inspectTerminalScreen(input).state
+}
+
+/**
+ * Reports whether the CLI composer box still holds `text` (or a paste/image
+ * placeholder), returning `false` when empty, dimmed, or behind a modal/dialog.
+ */
+export function screenComposerHolds(
+  screen: string,
+  text: string,
+  engine?: string | null,
+): boolean {
+  if (!screen || !text.trim()) return false
+  const { facts } = inspectTerminalScreen({ screen, engine })
+  if (facts.blockedOrModal) return false
+  const box = facts.composer
+  if (!box?.text || box.dimmed) return false
+  if (isPlaceholderForEngine(box.text, box.engine)) return false
+  return matchesComposerHeldText(box, text)
 }

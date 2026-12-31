@@ -30,10 +30,25 @@ import type {
   SideChatFileReader,
 } from '../side-chat-io.ts'
 import type { VelaSideServiceOptions } from '../side-chat-vela.ts'
-import type { HerdrAdapterCapabilities } from './capabilities.ts'
-import type { HerdrEngineId } from './engine-driver-types.ts'
+import type {
+  EngineCapabilityDriver,
+  HerdrEngineId,
+} from './engine-driver-types.ts'
 
 export type { HerdrEngineId }
+
+type HerdrAdapterCapabilities = {
+  readonly liveStreamMode: 'osc-7599' | 'jsonl'
+  readonly modelControlMode: 'slash' | 'tui-picker-fallback'
+  readonly supportsSideChat: boolean
+  readonly supportsBypassPermissions: boolean
+  readonly bypassFlag?: string
+  readonly closesMention: boolean
+  readonly supportsModes: boolean
+  readonly supportsModelSwitch: boolean
+  readonly supportsEffortSwitch: boolean
+  readonly unsupportedModelHint?: string
+}
 
 type AdapterCommandScanSpec = {
   readonly baseDir: string
@@ -68,7 +83,7 @@ type AdapterCandidateContext = {
   readonly listLocalVelaCandidates?: LocalVelaCandidatesLister
 }
 
-type AdapterSideChatThread = {
+export type AdapterSideChatThread = {
   id: string
   terminalAddress: string
   machine: string | null
@@ -139,8 +154,7 @@ type AdapterLaunchPrepResult = {
   readonly labels: Record<string, string>
 }
 
-export type HerdrEngineAdapter = {
-  readonly id: HerdrEngineId
+export type HerdrEngineAdapter = EngineCapabilityDriver & {
   readonly capabilities: HerdrAdapterCapabilities
   readonly builtinCommands: readonly HerdrSlashCommand[]
   readonly prefixDiscoveredSkills?: boolean
@@ -158,7 +172,6 @@ export type HerdrEngineAdapter = {
     io: TranscriptIO,
     remoteLook?: RemoteMachineLook,
   ): Promise<FileSessionBinding | null>
-  idFromPath?(filePath: string): string | null
   argvHint?(
     argv: readonly string[],
   ): { sessionId?: string; path?: string } | null
@@ -166,7 +179,6 @@ export type HerdrEngineAdapter = {
     lines: readonly IndexedLine[],
     sessionId: string,
   ): EngineParseResult
-  extractTitleFromHead?(headText: string): string | undefined
   listCandidates?(ctx: AdapterCandidateContext): Promise<SessionCandidate[]>
   runSideChatFirstTurn?(
     host: AdapterSideChatHost,

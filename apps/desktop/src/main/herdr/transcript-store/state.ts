@@ -28,17 +28,9 @@ import { hydrateLocalAgyTruncatedLines } from '../transcript-byte-io.ts'
 import { hydrateAgyLines } from '../transcript-line-io.ts'
 import { resolveDefaultTranscriptIdMode } from './addressing.ts'
 import { toBindingTerminal } from './io.ts'
-import type { TranscriptIdMode } from './types.ts'
+import type { ResolvedActiveBinding, TranscriptIdMode } from './types.ts'
 
-export { type TranscriptIdMode, toBindingTerminal }
-
-export type ResolvedActiveBinding = {
-  terminal: HerdrTerminal
-  binding: SessionBinding
-  homeDir: string
-  agyDataDir?: string
-  idMode?: TranscriptIdMode
-}
+export { type ResolvedActiveBinding, type TranscriptIdMode, toBindingTerminal }
 
 const LEADING_TITLE_SPINNER_RE = /^[\u2800-\u28ff✳✻✽✶✢·•⏳\s]+/
 

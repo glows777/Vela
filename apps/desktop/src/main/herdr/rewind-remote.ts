@@ -7,9 +7,9 @@
 import { randomUUID } from 'node:crypto'
 import { rmSync } from 'node:fs'
 import {
-  getEngineCapabilityDriver,
-  requireEngineCapabilityDriver,
-} from './adapters/engine-driver.ts'
+  getHerdrEngineAdapter,
+  requireHerdrEngineAdapter,
+} from './adapters/registry.ts'
 import type { RemoteCheckpointExecFn } from './checkpoints-remote.ts'
 import { allowedRootRelative, isValidSessionId } from './parsers/normalize.ts'
 import type { TranscriptEngine } from './parsers/types.ts'
@@ -372,7 +372,7 @@ export async function forkTranscriptForSession(input: {
       now: input.now,
     })
   }
-  const driver = requireEngineCapabilityDriver(input.engine)
+  const driver = requireHerdrEngineAdapter(input.engine)
   if (!driver.rewind.forkLocalFile) {
     throw new Error(`Engine ${input.engine} does not support local file fork`)
   }
@@ -398,7 +398,7 @@ export async function cleanupForkedSessionFile(input: {
     rmSync(input.forkedFile.file, { force: true })
     return
   }
-  const driver = getEngineCapabilityDriver(input.engine)
+  const driver = getHerdrEngineAdapter(input.engine)
   if (
     !input.machineExec ||
     !driver ||

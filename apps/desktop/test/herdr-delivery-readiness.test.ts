@@ -1,18 +1,11 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { HerdrClient } from '../src/main/herdr/client.ts'
 import { deliverTerminalPrompt } from '../src/main/herdr/commands.ts'
+import { inspectTerminalScreen } from '../src/main/herdr/screen-state/index.ts'
 import {
   HerdrAgentStartupBlockedError,
   markTerminalAgentStarted,
 } from '../src/main/herdr/startup-readiness.ts'
-import {
-  extractPiComposer,
-  isAgyInputBoxShows,
-  isPickerOpen,
-  isPiDismissiblePickerOpen,
-  isScreenBlockedOrModal,
-  waitsOnPerson,
-} from '../src/main/herdr/submit-screen.ts'
 import {
   FakeHerdrCore,
   makeTerminalRecord,
@@ -155,11 +148,15 @@ describe('Slice 2 Round 2 regressions: startup marker preservation, screen modal
       '~/repo (main)',
       '0.0%/200k   claude-sonnet-4-5 • medium',
     ].join('\n')
-    expect(isPickerOpen(piProseAndSpinner)).toBe(false)
-    expect(isPiDismissiblePickerOpen(piProseAndSpinner)).toBe(false)
-    expect(waitsOnPerson(piProseAndSpinner)).toBe(false)
-    expect(isScreenBlockedOrModal(piProseAndSpinner)).toBe(false)
-    expect(extractPiComposer(piProseAndSpinner)).toBe('')
+    const piProseFacts = inspectTerminalScreen({
+      screen: piProseAndSpinner,
+      engine: 'pi',
+    }).facts
+    expect(piProseFacts.pickerOpen).toBe(false)
+    expect(piProseFacts.piDismissiblePickerOpen).toBe(false)
+    expect(piProseFacts.waitsOnPerson).toBe(false)
+    expect(piProseFacts.blockedOrModal).toBe(false)
+    expect(piProseFacts.composer?.text ?? null).toBe('')
 
     // Numbered question with 5-space indented descriptions and `space Toggle · enter Submit` (cursor on 1st or 2nd, plus checkboxes).
     const indentedQuestionCursor1 = [
@@ -190,9 +187,10 @@ describe('Slice 2 Round 2 regressions: startup marker preservation, screen modal
       indentedQuestionCursor2,
       checkboxMultiSelect,
     ]) {
-      expect(waitsOnPerson(q)).toBe(true)
-      expect(isScreenBlockedOrModal(q)).toBe(true)
-      expect(isPiDismissiblePickerOpen(q)).toBe(false)
+      const qFacts = inspectTerminalScreen({ screen: q, engine: 'pi' }).facts
+      expect(qFacts.waitsOnPerson).toBe(true)
+      expect(qFacts.blockedOrModal).toBe(true)
+      expect(qFacts.piDismissiblePickerOpen).toBe(false)
     }
 
     // Pi approval dialog must NOT be treated as a dismissible model picker.
@@ -203,8 +201,12 @@ describe('Slice 2 Round 2 regressions: startup marker preservation, screen modal
       '',
       '  ↑↓ navigate  enter select  escape cancel',
     ].join('\n')
-    expect(waitsOnPerson(piApproval)).toBe(true)
-    expect(isPiDismissiblePickerOpen(piApproval)).toBe(false)
+    const piApprovalFacts = inspectTerminalScreen({
+      screen: piApproval,
+      engine: 'pi',
+    }).facts
+    expect(piApprovalFacts.waitsOnPerson).toBe(true)
+    expect(piApprovalFacts.piDismissiblePickerOpen).toBe(false)
 
     // Agy live input box with 14 inner rows (span 15 <= 16) above `esc to cancel` is recognized as a live input box.
     const tallAgyBox = [
@@ -214,9 +216,13 @@ describe('Slice 2 Round 2 regressions: startup marker preservation, screen modal
       '────────────────────────────────────────',
       'esc to cancel   Gemini 4 Neon · high',
     ].join('\n')
-    expect(isAgyInputBoxShows(tallAgyBox)).toBe(true)
-    expect(isPickerOpen(tallAgyBox)).toBe(false)
-    expect(isScreenBlockedOrModal(tallAgyBox)).toBe(false)
+    const tallAgyFacts = inspectTerminalScreen({
+      screen: tallAgyBox,
+      engine: 'agy',
+    }).facts
+    expect(tallAgyFacts.agyInputBoxVisible).toBe(true)
+    expect(tallAgyFacts.pickerOpen).toBe(false)
+    expect(tallAgyFacts.blockedOrModal).toBe(false)
 
     // Verify FakeHerdrCore sends 0 Esc bytes on piProseAndSpinner / piApproval and G4 refuses force:true on indentedQuestionCursor1.
     let currentPiScreen = piProseAndSpinner

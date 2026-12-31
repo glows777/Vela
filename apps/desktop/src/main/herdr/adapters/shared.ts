@@ -35,7 +35,7 @@ import {
   identityToSessionBinding,
   resolveSessionIdentity,
 } from '../session-identity.ts'
-import { extractSessionTitleForBinding } from '../session-title-extract.ts'
+import type { EngineCapabilityDriver } from './engine-driver-types.ts'
 
 const FIND_TIMEOUT_SEC = 5
 const MAX_CWD_CHARS = 512
@@ -336,24 +336,15 @@ export async function listEngineFileCandidates(input: {
   depth: number
   localFilter: (name: string) => boolean
   remoteGlob: string
-  idFromPath: (filePath: string) => string | null
-  extractTitleFromHead: (headText: string) => string | undefined
+  driver: Pick<EngineCapabilityDriver, 'transcript' | 'title'>
   on: string | null
   io: TranscriptIO
   limit: number
 }): Promise<SessionCandidate[]> {
-  const {
-    engine,
-    depth,
-    localFilter,
-    remoteGlob,
-    idFromPath,
-    extractTitleFromHead,
-    on,
-    io,
-    limit,
-  } = input
-  if (limit <= 0) return []
+  const { engine, depth, localFilter, remoteGlob, driver, on, io, limit } =
+    input
+  const idFromPath = driver.transcript.idFromPath
+  if (limit <= 0 || !idFromPath) return []
   const raw: { sessionId: string; path: string; updatedAtMs?: number }[] = []
 
   if (io.isLocal(on)) {
@@ -392,11 +383,13 @@ export async function listEngineFileCandidates(input: {
         path: item.path,
         source: 'manual',
       }
-      const extractedTitle = await extractSessionTitleForBinding({
-        binding,
-        on,
-        io,
-      }).catch(() => undefined)
+      const extractedTitle = await driver.title
+        .resolveTitle({
+          binding,
+          on,
+          io,
+        })
+        .catch(() => undefined)
       let head: string | null = null
       if (!extractedTitle || engine !== 'agy') {
         if (io.isLocal(on)) {
@@ -409,7 +402,8 @@ export async function listEngineFileCandidates(input: {
         }
       }
       const title =
-        extractedTitle ?? (head ? extractTitleFromHead(head) : undefined)
+        extractedTitle ??
+        (head ? driver.title.extractFromHead(head) : undefined)
       const cwd = head ? extractCwdFromJsonlHead(engine, head) : undefined
       return {
         engine,
@@ -423,6 +417,18 @@ export async function listEngineFileCandidates(input: {
       }
     }),
   )
+}
+
+export function commandScanSpec(
+  baseDir: string,
+  segments: readonly string[],
+  kind: 'markdown' | 'skills',
+): {
+  readonly baseDir: string
+  readonly segments: readonly string[]
+  readonly kind: 'markdown' | 'skills'
+} {
+  return { baseDir, segments, kind }
 }
 
 export function builtinCommand(

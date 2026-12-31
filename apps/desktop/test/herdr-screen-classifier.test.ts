@@ -14,6 +14,7 @@ import {
   inspectTerminalScreen,
   resolveTerminalScreenEngine,
   type ScreenEngine,
+  screenComposerHolds,
   screenEngineDisplayName,
   type TerminalScreenState,
 } from '../src/main/herdr/screen-state/index.ts'
@@ -21,11 +22,6 @@ import {
   ensureTerminalStartupReady,
   markTerminalAgentStarted,
 } from '../src/main/herdr/startup-readiness.ts'
-import {
-  composerDraft,
-  composerHolds,
-  waitsOnPerson,
-} from '../src/main/herdr/submit-screen.ts'
 import { setMainLocale } from '../src/main/i18n.ts'
 import type { HerdrTerminal } from '../src/shared/herdr.ts'
 import {
@@ -838,12 +834,14 @@ describe('delivery gate & startup-blocked localization: zero cross-engine copy l
       '────────────────────────────────────────',
       '  ? for shortcuts',
     ].join('\n')
-    expect(waitsOnPerson(claudeDraftScreen)).toBe(false)
-    expect(composerDraft('claude', claudeDraftScreen)).toBe(
-      'Explain how to sign in with ChatGPT',
-    )
+    const claudeDraftFacts = inspectTerminalScreen({
+      screen: claudeDraftScreen,
+      engine: 'claude',
+    }).facts
+    expect(claudeDraftFacts.waitsOnPerson).toBe(false)
+    expect(claudeDraftFacts.draft).toBe('Explain how to sign in with ChatGPT')
     expect(
-      composerHolds(
+      screenComposerHolds(
         claudeDraftScreen,
         'Explain how to sign in with ChatGPT',
         'claude',
@@ -862,12 +860,16 @@ describe('delivery gate & startup-blocked localization: zero cross-engine copy l
       '────────────────────────────────────────',
       '~/repo',
     ].join('\n')
-    expect(waitsOnPerson(piDraftScreen)).toBe(false)
-    expect(composerDraft('pi', piDraftScreen)).toBe(
+    const piDraftFacts = inspectTerminalScreen({
+      screen: piDraftScreen,
+      engine: 'pi',
+    }).facts
+    expect(piDraftFacts.waitsOnPerson).toBe(false)
+    expect(piDraftFacts.draft).toBe(
       'Explain how to sign in with ChatGPT or provide your own api key',
     )
     expect(
-      composerHolds(
+      screenComposerHolds(
         piDraftScreen,
         'Explain how to sign in with ChatGPT or provide your own api key',
         'pi',

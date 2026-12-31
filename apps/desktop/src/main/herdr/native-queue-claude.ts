@@ -22,12 +22,8 @@ import {
 import { asRecord, assertUnderAllowedRoot } from './parsers/normalize.ts'
 import type { SessionBinding } from './parsers/types.ts'
 import { readLocalBoundedNoFollow } from './safe-fs.ts'
+import { inspectTerminalScreen } from './screen-state/index.ts'
 import { clearDraftBytes } from './submit-guard.ts'
-import {
-  composerDraft,
-  extractClaudeComposer,
-  isScreenBlockedOrModal,
-} from './submit-screen.ts'
 
 const CLAUDE_QUEUE_TAIL_BYTES = 512 * 1024
 const CLAUDE_REMOTE_TAIL_LINES = 400
@@ -341,7 +337,9 @@ export async function takeClaudeNativeQueue(
     let held = false
     for (let attempt = 0; attempt < CLAUDE_CLEAR_DRAFT_ATTEMPTS; attempt++) {
       const sc = await io.readScreen()
-      const draft = composerDraft('claude', sc)
+      const draft = sc
+        ? inspectTerminalScreen({ screen: sc, engine: 'claude' }).facts.draft
+        : ''
       if (!draft) return held
       held = true
       await io.sendText(clearDraftBytes(draft, false))
@@ -363,7 +361,8 @@ export async function takeClaudeNativeQueue(
   }
 
   const sc = await io.readScreen()
-  if (extractClaudeComposer(sc) === null || isScreenBlockedOrModal(sc)) {
+  const { facts } = inspectTerminalScreen({ screen: sc, engine: 'claude' })
+  if (!sc || facts.composer === null || facts.blockedOrModal) {
     throw msg('agent_blocked')
   }
 

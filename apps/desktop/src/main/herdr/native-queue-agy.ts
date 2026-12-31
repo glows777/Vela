@@ -432,12 +432,7 @@ export async function takeAgyNativeQueue(
     screen: sc,
     engine: 'agy',
   })
-  if (
-    !initial.ok ||
-    initialFacts.waitsOnPerson ||
-    initialFacts.pickerOpen ||
-    initialFacts.codexGoalPromptOpen
-  ) {
+  if (!initial.ok || initialFacts.blockedOrModal) {
     throw msg('agent_blocked')
   }
   if (initial.items.length === 0) {
