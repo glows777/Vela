@@ -30,6 +30,7 @@ import {
 } from '../../../shared/herdr.ts'
 import { extractAllowedLaunchFlags } from '../../../shared/herdr-ops.ts'
 import type { ResumableEngineId } from '../../../shared/herdr-resume.ts'
+import type { HerdrOverlayPatch } from '../client-snapshot.ts'
 import {
   assertUnderAllowedRoot,
   isValidSessionId,
@@ -63,8 +64,9 @@ export type HerdrSleepClient = {
     opts: HerdrAttachOptions,
     handlers: { onData: (data: Uint8Array) => void },
   ): Promise<HerdrAttachHandle>
-  setSleeping(next: Readonly<Record<string, HerdrSleepState>>): void
-  setPtyHeadroom(headroom: HerdrPtyHeadroom | undefined): void
+  setOverlays?(patch: HerdrOverlayPatch): void
+  setSleeping?(next: Readonly<Record<string, HerdrSleepState>>): void
+  setPtyHeadroom?(headroom: HerdrPtyHeadroom | undefined): void
 }
 
 export type StoredSleepRecord = {

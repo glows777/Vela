@@ -13,6 +13,7 @@ import {
 } from '../../shared/herdr.ts'
 import { resolveSessionBinding } from './binding.ts'
 import type { HerdrClient } from './client.ts'
+import type { HerdrOverlayPatch } from './client-snapshot.ts'
 import {
   detectTerminalEngine,
   isTranscriptEngine,
@@ -22,6 +23,10 @@ import {
   extractSessionTitleForBinding,
   type VelaSessionTitleFetcher,
 } from './session-title-extract.ts'
+import {
+  type ManagedTerminalLifecycle,
+  publishTerminalFacet,
+} from './terminal-lifecycle/index.ts'
 import {
   bindingKeyOf,
   createClientIO,
@@ -35,10 +40,11 @@ const DEFAULT_MAX_CONCURRENCY = 2
 const PUBLISH_COALESCE_MS = 40
 
 export type HerdrSessionTitleServiceOptions = {
-  client: Pick<
-    HerdrClient,
-    'getSnapshot' | 'fileRead' | 'machineExec' | 'setSessionTitles'
-  >
+  client: Pick<HerdrClient, 'getSnapshot' | 'fileRead' | 'machineExec'> & {
+    setOverlays?: (patch: HerdrOverlayPatch) => void
+    setSessionTitles?: (next: Readonly<Record<string, string>>) => void
+  }
+  lifecycle?: Pick<ManagedTerminalLifecycle, 'replaceFacetMap'>
   fetchVelaSessionTitle?: VelaSessionTitleFetcher
   homeDir?: string
   agyDataDir?: string
@@ -96,6 +102,7 @@ type ProbeJob = {
  */
 export class HerdrSessionTitleService {
   private readonly client: HerdrSessionTitleServiceOptions['client']
+  private readonly lifecycle?: Pick<ManagedTerminalLifecycle, 'replaceFacetMap'>
   private readonly fetchVelaSessionTitle?: VelaSessionTitleFetcher
   private readonly io: TranscriptIO
   private readonly maxConcurrency: number
@@ -115,6 +122,7 @@ export class HerdrSessionTitleService {
 
   constructor(options: HerdrSessionTitleServiceOptions) {
     this.client = options.client
+    this.lifecycle = options.lifecycle
     this.fetchVelaSessionTitle = options.fetchVelaSessionTitle
     this.maxConcurrency = Math.max(
       1,
@@ -230,6 +238,14 @@ export class HerdrSessionTitleService {
     this.observeSnapshot(this.client.getSnapshot())
   }
 
+  forgetTerminal(address: string): void {
+    if (this.disposed) return
+    this.cache.delete(address)
+    this.queued.delete(address)
+    this.inFlight.delete(address)
+    if (this.titles.delete(address)) this.publishTitlesNow()
+  }
+
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
@@ -343,7 +359,11 @@ export class HerdrSessionTitleService {
     this.publishDirty = false
     if (this.disposed) return
     const record = this.getTitles()
-    this.client.setSessionTitles(record)
+    publishTerminalFacet('sessionTitle', record, {
+      lifecycle: this.lifecycle,
+      setOverlays: this.client.setOverlays?.bind(this.client),
+      legacySetter: this.client.setSessionTitles?.bind(this.client),
+    })
     this.onTitlesChanged?.(record)
   }
 }

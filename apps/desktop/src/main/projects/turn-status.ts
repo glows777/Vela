@@ -11,6 +11,7 @@ import {
   type ProjectTurnStatus,
   STARTUP_BLOCKED_RECOVERING_REASON,
 } from '../../shared/projects.ts'
+import type { ManagedTerminalLifecycle } from '../herdr/terminal-lifecycle/index.ts'
 import { mutateProjectTurnState } from './mcp-tools.ts'
 import type { ProjectWakeReason } from './presence.ts'
 import { projectTurnStateLocation } from './session-bundle.ts'
@@ -623,6 +624,7 @@ export async function openWakeTurnStateLocked(params: {
 export function createV3WakeWatchdogHooks(params: {
   agentDir: string
   getSnapshot: () => Pick<HerdrSnapshot, 'connection' | 'terminals'>
+  terminalLifecycle?: ManagedTerminalLifecycle | null
   now: () => number
 }) {
   return {
@@ -633,6 +635,17 @@ export function createV3WakeWatchdogHooks(params: {
     ): InspectedWakeTerminal | null => {
       const snap = params.getSnapshot()
       if (snap.connection !== 'connected') return null
+      const rec = params.terminalLifecycle?.getTerminal?.(terminalAddress)
+      if (rec?.raw) {
+        return {
+          state:
+            rec.phase === 'exited' || rec.raw.state !== 'live'
+              ? 'finished'
+              : 'live',
+          statusState: rec.effectiveStatusState,
+          turn: rec.turn,
+        }
+      }
       const term = snap.terminals.find((t) => t.address === terminalAddress)
       return term
         ? {

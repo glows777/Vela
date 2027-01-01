@@ -217,6 +217,7 @@ export class ProjectSleepPolicy {
     this.pendingWakeOverlays.clear()
   }
   isTerminalSleeping = (addr: string) =>
+    this.lifecycle?.getPhase(addr) === 'sleeping' ||
     Boolean(
       this.backend?.isSleeping(addr) ||
         this.opts.herdrClient.getSnapshot().sleeping?.[addr],
@@ -241,10 +242,12 @@ export class ProjectSleepPolicy {
   observeSnapshot(snapshot: HerdrSnapshot): void {
     if (this.sweeper.isDisposed() || snapshot.connection !== 'connected') return
     this.pendingWakeOverlays.observeSnapshot(snapshot)
-    this.activity.observeSnapshot(snapshot, this.now(), {
-      filter: (t) => Boolean(t.labels[PROJECT_LABEL_KEY]?.trim()),
-      includeOngoingAsActive: true,
-    })
+    if (!this.lifecycle) {
+      this.activity.observeSnapshot(snapshot, this.now(), {
+        filter: (t) => Boolean(t.labels[PROJECT_LABEL_KEY]?.trim()),
+        includeOngoingAsActive: true,
+      })
+    }
   }
   augmentReconcileSnapshot = (s: HerdrSnapshot) =>
     this.pendingWakeOverlays.augmentSnapshot(s)
@@ -459,12 +462,17 @@ export class ProjectSleepPolicy {
           if (thread.status !== 'done') continue
           const addr = thread.terminalAddress
           const term = byAddr.get(addr)
-          const active =
-            term?.status?.state === 'working' ||
-            term?.status?.state === 'blocked' ||
-            term?.status?.state === 'error' ||
-            snapshot.ongoing?.[addr]?.blocksAutoSleep === true ||
-            (snapshot.activeSubagents?.[addr]?.count ?? 0) > 0
+          const rec = this.lifecycle?.getTerminal(addr) ?? null
+          const active = rec
+            ? rec.phase !== 'idle' ||
+              rec.effectiveStatusState === 'error' ||
+              rec.ongoing?.blocksAutoSleep === true ||
+              (rec.activeSubagents?.count ?? 0) > 0
+            : term?.status?.state === 'working' ||
+              term?.status?.state === 'blocked' ||
+              term?.status?.state === 'error' ||
+              snapshot.ongoing?.[addr]?.blocksAutoSleep === true ||
+              (snapshot.activeSubagents?.[addr]?.count ?? 0) > 0
           if (
             this.isTerminalSleeping(addr) ||
             term?.state !== 'live' ||
@@ -474,6 +482,7 @@ export class ProjectSleepPolicy {
           }
           const last = Math.max(
             this.activity.get(addr),
+            rec?.lastActiveAtMs ?? 0,
             term.status_ms ?? 0,
             term.created_ms ?? 0,
             thread.updatedAt,

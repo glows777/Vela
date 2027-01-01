@@ -97,6 +97,7 @@ import {
 import {
   deliverProjectWakePacket,
   forwardRemoteReconcileWakes,
+  observeV3LifecycleEvent,
   observeV3Snapshot,
   type PrevTerminalStateEntry,
   type V3WakeDeliveryState,
@@ -154,6 +155,7 @@ export class ProjectV3Harness {
   >()
   private mcpServer: ProjectMcpServerHandle | null = null
   private mcpPorts: ProjectMcpRuntimePorts | null = null
+  private unsubscribeLifecycle: (() => void) | null = null
 
   constructor(deps: ProjectV3HarnessDeps) {
     const emit = wrapProjectMessageEmitter(deps.emit)
@@ -216,6 +218,7 @@ export class ProjectV3Harness {
       ...createV3WakeWatchdogHooks({
         agentDir: deps.store.root.agentDir,
         getSnapshot: () => deps.herdr.client.getSnapshot(),
+        terminalLifecycle: deps.herdr.terminalLifecycle,
         now: deps.now,
       }),
       onTurnStatus: (status) => {
@@ -372,6 +375,24 @@ export class ProjectV3Harness {
     ) {
       this.mcpServer = null
       await startedHere.close().catch(() => {})
+      return
+    }
+    const lifecycle = this.context.herdr.terminalLifecycle
+    if (
+      lifecycle &&
+      typeof lifecycle.subscribe === 'function' &&
+      !this.unsubscribeLifecycle
+    ) {
+      this.unsubscribeLifecycle = lifecycle.subscribe(
+        (event) =>
+          observeV3LifecycleEvent(
+            this.context,
+            this.deliveryState,
+            event,
+            lifecycle,
+          ),
+        'broadcast',
+      )
     }
   }
 
@@ -396,6 +417,8 @@ export class ProjectV3Harness {
     forwardRemoteReconcileWakes(this.context, events)
 
   async dispose(): Promise<void> {
+    this.unsubscribeLifecycle?.()
+    this.unsubscribeLifecycle = null
     this.blockedWakeRecovery.dispose()
     this.routineCoordinator.dispose()
     this.wakeScheduler.dispose()
@@ -534,8 +557,20 @@ export class ProjectV3Harness {
     })
   }
 
-  observeSnapshot = (snapshot: HerdrSnapshot) =>
+  observeSnapshot = (snapshot: HerdrSnapshot) => {
+    const lifecycle = this.context.herdr.terminalLifecycle
+    if (lifecycle && this.unsubscribeLifecycle) {
+      lifecycle.observeSnapshot(snapshot)
+      return
+    }
     observeV3Snapshot(this.context, this.deliveryState, snapshot)
+  }
+
+  handleTerminalForgotten(address: string): void {
+    for (const [key, entry] of [...this.stalledThreads.entries()]) {
+      if (entry.terminalAddress === address) this.stalledThreads.delete(key)
+    }
+  }
 
   async handleRoutineNonSilentRun(
     project: ProjectRecord,

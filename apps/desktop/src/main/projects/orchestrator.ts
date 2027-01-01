@@ -16,6 +16,10 @@ import {
   type ProjectThreadRef,
   type ProjectThreadStatus,
 } from '../../shared/projects.ts'
+import type {
+  ManagedTerminalLifecycle,
+  TerminalLifecycleEvent,
+} from '../herdr/terminal-lifecycle/index.ts'
 import {
   computeApprovalFingerprint,
   type ProjectApprovalAdapter,
@@ -188,6 +192,35 @@ export class ProjectOrchestrator {
       }
     }
     this.approvalLock.syncBlockedTerminals(liveBlocked)
+  }
+
+  syncApprovalLocksFromLifecycle(
+    lifecycle: Pick<ManagedTerminalLifecycle, 'listByPhase'>,
+  ): void {
+    const liveBlocked = new Set<string>()
+    for (const rec of lifecycle.listByPhase('awaiting_approval')) {
+      if (rec.ownership) liveBlocked.add(rec.address)
+    }
+    this.approvalLock.syncBlockedTerminals(liveBlocked)
+  }
+
+  observeLifecycleEvent(
+    event: TerminalLifecycleEvent,
+    lifecycle: Pick<ManagedTerminalLifecycle, 'listByPhase'>,
+  ): void {
+    if (
+      (event.type === 'phase_changed' &&
+        (event.phase === 'awaiting_approval' ||
+          event.previousPhase === 'awaiting_approval')) ||
+      (event.type === 'terminal_appeared' &&
+        event.record.phase === 'awaiting_approval') ||
+      event.type === 'terminal_removed' ||
+      event.type === 'terminal_migrated' ||
+      (event.type === 'snapshot_reconciled' &&
+        event.snapshot.connection === 'connected')
+    ) {
+      this.syncApprovalLocksFromLifecycle(lifecycle)
+    }
   }
 
   async listProposals(slug: string, options?: { pendingOnly?: boolean }) {

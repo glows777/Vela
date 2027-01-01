@@ -6,6 +6,7 @@
 
 import type { HerdrConnectionState, HerdrSnapshot } from '../../shared/herdr.ts'
 import type { ProjectRecord, ProjectThreadRef } from '../../shared/projects.ts'
+import type { ManagedTerminalLifecycle } from '../herdr/terminal-lifecycle/index.ts'
 import type { GitWorktreeService } from '../herdr/worktree-service.ts'
 import type { ProjectChannelStore } from './channel-store.ts'
 import type { ProjectEventWatcher } from './event-watcher.ts'
@@ -95,6 +96,8 @@ export class ProjectRuntime {
   private readonly v3: ProjectV3Harness
   private readonly todoTracker: ProjectTodoTracker
   private readonly tokenTracker: ProjectThreadTokenTracker
+  private readonly terminalLifecycle: ManagedTerminalLifecycle
+  private readonly disposeOwnedLifecycle: () => void
   private readonly attachHerdrLifecycle: () => () => void
   private readonly prepareReconcileSnapshot: (
     s: HerdrSnapshot,
@@ -111,6 +114,7 @@ export class ProjectRuntime {
 
   private remoteApiBaseUrl: string | null
   private releaseHerdrLease: (() => void) | null = null
+  private unsubscribeOrchestratorLifecycle: (() => void) | null = null
   private resolveSessionIdentity: ProjectSessionIdentityResolver | null
   private lock: ProjectsControllerLock | null = null
   private unsubscribeSnapshot: (() => void) | null = null
@@ -167,6 +171,8 @@ export class ProjectRuntime {
     this.p2pGateway = s.p2pGateway
     this.todoTracker = s.todoTracker
     this.tokenTracker = s.tokenTracker
+    this.terminalLifecycle = s.terminalLifecycle
+    this.disposeOwnedLifecycle = s.disposeOwnedLifecycle
     this.attachHerdrLifecycle = s.attachHerdrLifecycle
     this.prepareReconcileSnapshot = s.prepareReconcileSnapshot
     this.clearPendingDetach = s.clearPendingDetach
@@ -232,12 +238,18 @@ export class ProjectRuntime {
     this.started = true
     await this.v3.start()
     this.releaseHerdrLease = this.attachHerdrLifecycle()
+    this.unsubscribeOrchestratorLifecycle = this.terminalLifecycle.subscribe(
+      (event) =>
+        this.orchestrator.observeLifecycleEvent(event, this.terminalLifecycle),
+      'broadcast',
+    )
     this.emit({ type: 'started', lock: { ...acquiredLock.info } })
 
     const snap = this.herdr.client.getSnapshot()
     this.lastConnection = snap.connection
+    this.terminalLifecycle.observeSnapshot(snap)
+    this.orchestrator.syncApprovalLocksFromLifecycle(this.terminalLifecycle)
     this.sleepPolicy.observeSnapshot(snap)
-    this.v3.observeSnapshot(snap)
     this.sleepPolicy.start()
     this.worktreeGc.start()
     this.routines.start()
@@ -262,6 +274,8 @@ export class ProjectRuntime {
       this.started = false
       this.releaseHerdrLease?.()
       this.releaseHerdrLease = null
+      this.unsubscribeOrchestratorLifecycle?.()
+      this.unsubscribeOrchestratorLifecycle = null
       this.unsubscribeSnapshot?.()
       this.unsubscribeSnapshot = null
       this.unsubscribeTranscript?.()
@@ -272,6 +286,7 @@ export class ProjectRuntime {
       await this.v3.dispose()
       this.worktreeGc.dispose()
       this.sleepPolicy.dispose()
+      this.disposeOwnedLifecycle()
       await this.startPromise?.catch(() => {})
       await this.opQueue.catch(() => {})
       await Promise.allSettled([...this.pendingAuthMutations])
@@ -355,9 +370,8 @@ export class ProjectRuntime {
 
   private handleSnapshot(snapshot: HerdrSnapshot): void {
     if (this.disposed) return
+    this.terminalLifecycle.observeSnapshot(snapshot)
     this.sleepPolicy.observeSnapshot(snapshot)
-    this.orchestrator.observeSnapshot(snapshot)
-    this.v3.observeSnapshot(snapshot)
     const prev = this.lastConnection
     this.lastConnection = snapshot.connection
     if (snapshot.connection !== 'connected') {

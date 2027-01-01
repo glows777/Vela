@@ -24,6 +24,7 @@ import {
   HerdrStepSummaryService,
   type SettledStepGroupJob,
 } from './step-summary-service.ts'
+import type { TerminalLifecycleEvent } from './terminal-lifecycle/index.ts'
 import type { HerdrTranscriptService } from './transcript-service.ts'
 import {
   createDirectUtilityModelRunner,
@@ -42,6 +43,8 @@ export type HerdrIntelligenceService = {
     keys: readonly string[],
   ): HerdrStepSummariesResult
   observeSnapshot(snapshot: HerdrSnapshot): void
+  observeLifecycleEvent(event: TerminalLifecycleEvent): void
+  forgetTerminal(address: string): void
   subscribeReplySuggestions(
     listener: (state: HerdrReplySuggestionsState) => void,
   ): () => void
@@ -289,6 +292,29 @@ export function createHerdrIntelligenceServices(params: {
     }
   }
 
+  const observeLifecycleEvent = (event: TerminalLifecycleEvent): void => {
+    if (disposed) return
+    if (event.type === 'terminal_removed') {
+      replySuggestionService.cancelTerminal(event.address)
+      return
+    }
+    if (
+      event.type === 'phase_changed' &&
+      (event.phase === 'working' ||
+        event.phase === 'awaiting_approval' ||
+        event.phase === 'blocked_startup' ||
+        event.phase === 'exited' ||
+        event.phase === 'sleeping' ||
+        event.phase === 'bare_shell')
+    ) {
+      replySuggestionService.cancelTerminal(event.address)
+      return
+    }
+    if (event.type === 'snapshot_reconciled') {
+      observeSnapshot(event.snapshot)
+    }
+  }
+
   return {
     replySuggestionService,
     stepSummaryService,
@@ -296,6 +322,10 @@ export function createHerdrIntelligenceServices(params: {
     getReplySuggestions,
     getStepSummaries,
     observeSnapshot,
+    observeLifecycleEvent,
+    forgetTerminal(address: string) {
+      replySuggestionService.cancelTerminal(address)
+    },
     subscribeReplySuggestions(listener) {
       if (disposed) return () => {}
       replyListeners.add(listener)

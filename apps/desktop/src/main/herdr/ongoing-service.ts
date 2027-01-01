@@ -24,8 +24,13 @@ import type {
   OngoingFileScanner,
 } from './adapters/types.ts'
 import type { HerdrClient } from './client.ts'
+import type { HerdrOverlayPatch } from './client-snapshot.ts'
 import { MAX_ONGOING_LINE_BYTES } from './ongoing-cron.ts'
 import type { SessionBinding } from './parsers/types.ts'
+import {
+  type ManagedTerminalLifecycle,
+  publishTerminalFacet,
+} from './terminal-lifecycle/index.ts'
 
 const DEFAULT_POLL_INTERVAL_MS = 15_000
 const SCREEN_CACHE_TTL_MS = 5_000
@@ -44,11 +49,15 @@ type FileScanEntry = {
 
 export type HerdrOngoingClient = Pick<
   HerdrClient,
-  'getSnapshot' | 'readScreen' | 'setOngoing'
->
+  'getSnapshot' | 'readScreen'
+> & {
+  setOverlays?: (patch: HerdrOverlayPatch) => void
+  setOngoing?: (next: Readonly<Record<string, HerdrOngoingState>>) => void
+}
 
 export type HerdrOngoingServiceOptions = {
   client: HerdrOngoingClient
+  lifecycle?: Pick<ManagedTerminalLifecycle, 'replaceFacetMap'>
   resolveActiveBinding?: (
     address: string,
   ) => Promise<{ binding: SessionBinding } | null>
@@ -448,6 +457,11 @@ export class HerdrOngoingService {
   }
 
   private publish(): void {
-    if (!this.disposed) this.opts.client.setOngoing(this.getSnapshot())
+    if (this.disposed) return
+    publishTerminalFacet('ongoing', this.getSnapshot(), {
+      lifecycle: this.opts.lifecycle,
+      setOverlays: this.opts.client.setOverlays?.bind(this.opts.client),
+      legacySetter: this.opts.client.setOngoing?.bind(this.opts.client),
+    })
   }
 }

@@ -223,7 +223,23 @@ export type HerdrMapOverlayKey =
   | 'disconnected'
   | 'statusOverrides'
 
-export function applyHerdrMapOverlay<K extends HerdrMapOverlayKey>(
+export type HerdrOverlayPatch = Partial<HerdrClientOverlays>
+
+const MAP_OVERLAY_KEYS: ReadonlyArray<readonly [HerdrMapOverlayKey, boolean]> =
+  [
+    ['sessionTitles', false],
+    ['queues', true],
+    ['sleeping', false],
+    ['transportRetries', false],
+    ['scheduledSends', true],
+    ['snoozed', true],
+    ['ongoing', true],
+    ['activeSubagents', true],
+    ['disconnected', true],
+    ['statusOverrides', true],
+  ]
+
+function applyHerdrMapOverlay<K extends HerdrMapOverlayKey>(
   overlays: HerdrClientOverlays,
   key: K,
   next: Readonly<HerdrClientOverlays[K]>,
@@ -240,7 +256,7 @@ export function applyHerdrMapOverlay<K extends HerdrMapOverlayKey>(
   return true
 }
 
-export function applyHerdrArchivedChats(
+function applyHerdrArchivedChats(
   overlays: HerdrClientOverlays,
   next: readonly HerdrArchivedChat[],
 ): boolean {
@@ -249,15 +265,55 @@ export function applyHerdrArchivedChats(
   return true
 }
 
-export function applyHerdrPastChatsCount(
+function applyHerdrPastChatsCount(
   overlays: HerdrClientOverlays,
-  count: number,
+  count: number | undefined,
 ): boolean {
   const normalized =
-    Number.isFinite(count) && count > 0 ? Math.trunc(count) : undefined
+    count !== undefined && Number.isFinite(count) && count > 0
+      ? Math.trunc(count)
+      : undefined
   if (overlays.pastChatsCount === normalized) return false
   overlays.pastChatsCount = normalized
   return true
+}
+
+/**
+ * Applies an atomic multi-facet overlay patch to `HerdrClientOverlays`,
+ * returning `true` only when at least one field changed and requires a
+ * reconciled snapshot rebuild.
+ */
+export function applyHerdrOverlayPatch(
+  overlays: HerdrClientOverlays,
+  patch: HerdrOverlayPatch,
+): boolean {
+  let changed = false
+  for (const [key, skipEmpty] of MAP_OVERLAY_KEYS) {
+    const next = patch[key]
+    if (
+      next !== undefined &&
+      applyHerdrMapOverlay(overlays, key, next, skipEmpty)
+    ) {
+      changed = true
+    }
+  }
+  if ('ptyHeadroom' in patch) {
+    overlays.ptyHeadroom = patch.ptyHeadroom
+    changed = true
+  }
+  if (
+    patch.archivedChats !== undefined &&
+    applyHerdrArchivedChats(overlays, patch.archivedChats)
+  ) {
+    changed = true
+  }
+  if (
+    'pastChatsCount' in patch &&
+    applyHerdrPastChatsCount(overlays, patch.pastChatsCount)
+  ) {
+    changed = true
+  }
+  return changed
 }
 
 export type HerdrSnapshotBuildState = {

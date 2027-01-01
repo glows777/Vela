@@ -21,12 +21,17 @@ import {
   MAX_TRANSPORT_RETRIES,
   TRANSPORT_RETRY_DELAYS_MS,
 } from '../../shared/herdr-ops.ts'
+import {
+  type ManagedTerminalLifecycle,
+  publishTerminalFacet,
+} from './terminal-lifecycle/index.ts'
 
 export type TransportRetryDeps = {
   getSnapshot(): HerdrSnapshot
-  setTransportRetries(
+  setTransportRetries?: (
     next: Readonly<Record<string, HerdrTransportRetryState>>,
-  ): void
+  ) => void
+  lifecycle?: Pick<ManagedTerminalLifecycle, 'replaceFacetMap'>
   readLatestAssistantText(address: string): Promise<string | null>
   deliverRetryPrompt(address: string, prompt: string): Promise<void>
   isEnabled?: () => boolean
@@ -179,6 +184,12 @@ export class HerdrTransportRetryService {
     }
     this.slots.clear()
     if (hadState) this.publish()
+  }
+
+  forgetTerminal(address: string): void {
+    this.prevStatus.delete(address)
+    this.cancel(address)
+    this.cancelEpoch.delete(address)
   }
 
   dispose(): void {
@@ -366,6 +377,9 @@ export class HerdrTransportRetryService {
 
   private publish(): void {
     if (this.disposed) return
-    this.deps.setTransportRetries(this.getStateSnapshot())
+    publishTerminalFacet('transportRetry', this.getStateSnapshot(), {
+      lifecycle: this.deps.lifecycle,
+      legacySetter: this.deps.setTransportRetries,
+    })
   }
 }

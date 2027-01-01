@@ -35,6 +35,10 @@ import {
   resolveHerdrTerminalSpaceKeys,
 } from './notifications-format.ts'
 import { normalizeRelativeResetText } from './snooze-parse.ts'
+import {
+  type TerminalLifecycleEvent,
+  updateConnectedMachines,
+} from './terminal-lifecycle/index.ts'
 
 export {
   type HerdrNotificationPayload,
@@ -206,6 +210,30 @@ export class HerdrNotificationController {
     }
   }
 
+  /** Atomically clears all remembered alert state and active cards for a removed terminal. */
+  forgetTerminal(address: string): void {
+    this.prevStates.delete(address)
+    this.notifiedKeys.delete(address)
+    this.lastNotifiedErrors.delete(address)
+    this.dismissTerminal(address)
+  }
+
+  /** Observes unified lifecycle bus events (`snoozed` dismiss, removal teardown, and reconciled snapshots). */
+  observeLifecycleEvent(event: TerminalLifecycleEvent): void {
+    if (this.disposed) return
+    if (event.type === 'phase_changed' && event.phase === 'snoozed') {
+      this.dismissTerminal(event.address)
+      return
+    }
+    if (event.type === 'terminal_removed') {
+      this.forgetTerminal(event.address)
+      return
+    }
+    if (event.type === 'snapshot_reconciled') {
+      this.observeSnapshot(event.snapshot)
+    }
+  }
+
   private dismissActiveTerminals(): void {
     if (this.disposed || this.activeTerminals.size === 0) return
     if (!this.options.isWindowFocused()) return
@@ -225,19 +253,11 @@ export class HerdrNotificationController {
 
     const isBaseline = !this.wasConnected
     this.wasConnected = true
-    const reconnectedMachines = new Set<string>()
-    const nextConnectedMachines = new Set<string>()
-    for (const machine of snapshot.machines) {
-      if (machine.state !== 'connected') continue
-      nextConnectedMachines.add(machine.name)
-      if (!isBaseline && !this.connectedMachines.has(machine.name)) {
-        reconnectedMachines.add(machine.name)
-      }
-    }
-    this.connectedMachines.clear()
-    for (const name of nextConnectedMachines) {
-      this.connectedMachines.add(name)
-    }
+    const reconnectedMachines = updateConnectedMachines(
+      snapshot.machines,
+      this.connectedMachines,
+      isBaseline,
+    )
     const settings = this.currentSettings()
 
     const seenAddresses = new Set<string>()

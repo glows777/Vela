@@ -1,13 +1,8 @@
 /**
  * Main-process Rate-Limit `Snoozed` Auto-Resume service for Herdr terminals.
- *
- * Persists active snoozes and incident/backoff dedup state atomically at
- * `<userDataDir>/herdr-snoozed.json` (zero Core `vela.db` writes), parses
- * multi-engine rate-limit notices across transcript + live PTY screens,
- * schedules wakes at `resetAt + 30s` or tiered `[5m, 15m, 30m]` backoff
- * (max 3 auto attempts) with a `60s` bounce guard, dismisses Claude's limit
- * menu with `Esc`, wakes sleeping terminals, and submits a gentle `"continue"`
- * nudge while suppressing noisy error/blocked HUD & mobile push alerts.
+ * Persists state at `<userDataDir>/herdr-snoozed.json`, parses rate-limit
+ * notices, schedules `resetAt + 30s` or `[5m, 15m, 30m]` backoff wakes with
+ * a `60s` bounce guard, and suppresses noisy alerts via `ManagedTerminalLifecycle`.
  */
 
 import type {
@@ -17,6 +12,7 @@ import type {
   HerdrTerminal,
 } from '../../shared/herdr.ts'
 import type { HerdrClient } from './client.ts'
+import type { HerdrOverlayPatch } from './client-snapshot.ts'
 import { deliverTerminalPrompt } from './commands.ts'
 import { closeMention, shouldCloseMentionForAddress } from './slash-commands.ts'
 import {
@@ -28,6 +24,7 @@ import {
   buildPersistedSnoozeDoc,
   captureSuspendedWorkingSnooze,
   checkBlockedScreenIsRateLimit,
+  computeNextSnoozeWakeDelayMs,
   computeSnoozeSchedule,
   type IncidentMark,
   isDismissedIncident,
@@ -35,9 +32,11 @@ import {
   loadPersistedSnoozeDoc,
   MAX_SNOOZED_ENTRIES,
   migrateSnoozeAddressMarks,
+  migrateSnoozeSlotState,
   normalizeSnoozeDetail,
   performSnoozeWake,
   probeRateLimitForTerminal,
+  pruneMissingSnoozeItems,
   resolveSnoozeStorePath,
   resolveSuspendedWorkingSnooze,
   SNOOZE_STATE_TTL_MS,
@@ -46,6 +45,10 @@ import {
   savePersistedSnoozeDoc,
   toPublicSnoozeState,
 } from './snooze-store.ts'
+import {
+  type ManagedTerminalLifecycle,
+  publishTerminalFacet,
+} from './terminal-lifecycle/index.ts'
 
 export const SNOOZE_RESET_MARGIN_MS = 30_000
 export const SNOOZE_UNKNOWN_BACKOFF_MS = [
@@ -61,11 +64,15 @@ const DEFAULT_RESUME_PROMPT = 'continue'
 
 export type HerdrSnoozeClient = Pick<
   HerdrClient,
-  'getSnapshot' | 'get' | 'send' | 'keys' | 'readScreen' | 'setSnoozed'
->
+  'getSnapshot' | 'get' | 'send' | 'keys' | 'readScreen'
+> & {
+  setOverlays?: (patch: HerdrOverlayPatch) => void
+  setSnoozed?: (next: Readonly<Record<string, HerdrSnoozeState>>) => void
+}
 
 export type HerdrSnoozeServiceOptions = {
   client: HerdrSnoozeClient
+  lifecycle?: Pick<ManagedTerminalLifecycle, 'replaceFacetMap'>
   userDataDir?: string
   readLatestAssistantText?: (address: string) => Promise<string | null>
   ensureAwakeForSend?: (address: string) => Promise<string>
@@ -135,28 +142,22 @@ export class HerdrSnoozeService {
   }
 
   getSnapshot(): Record<string, HerdrSnoozeState> {
-    const out: Record<string, HerdrSnoozeState> = {}
-    for (const [addr, item] of this.items) {
-      out[addr] = toPublicSnoozeState(item)
-    }
-    return out
+    return Object.fromEntries(
+      [...this.items].map(([addr, item]) => [addr, toPublicSnoozeState(item)]),
+    )
   }
 
   isSnoozed(address: string): boolean {
     return this.items.has(address)
   }
 
-  /** True when a snoozed terminal is scheduled to wake within `windowMs`. */
   isWakeImminent(address: string, windowMs = 5 * 60_000): boolean {
     const item = this.items.get(address)
-    if (!item || item.lastError) return false
-    return item.resumeAtMs - this.now() <= windowMs
+    return Boolean(
+      item && !item.lastError && item.resumeAtMs - this.now() <= windowMs,
+    )
   }
 
-  /**
-   * Awaits any in-flight rate-limit evaluation for `address` (bounded by
-   * `timeoutMs`) so notification controllers do not race async screen probes.
-   */
   async awaitPendingEvaluation(
     address: string,
     timeoutMs = 350,
@@ -176,9 +177,7 @@ export class HerdrSnoozeService {
 
   /** Manually snoozes a terminal until `untilMs` (with optional resume prompt). */
   snoozeTerminal(input: HerdrSnoozeTerminalInput): HerdrSnoozeState {
-    if (this.disposed) {
-      throw new Error('Herdr snooze service is disposed')
-    }
+    if (this.disposed) throw new Error('Herdr snooze service is disposed')
     const nowMs = this.now()
     const targetMs = Math.max(nowMs + 1_000, Math.round(input.untilMs))
     if (
@@ -211,17 +210,12 @@ export class HerdrSnoozeService {
     return toPublicSnoozeState(item)
   }
 
-  /**
-   * Immediately wakes a snoozed terminal: clears the snooze entry, marks any
-   * rate-limit incident dismissed, wakes sleeping terminals, dismisses Claude's
-   * limit menu via `Esc` if open, and sends the resume prompt (when applicable).
-   */
+  /** Immediately wakes a snoozed terminal, dismisses any limit menu, and sends the resume prompt. */
   async resumeSnoozedNow(terminal: string): Promise<boolean> {
     if (this.disposed || this.inFlightWakes.has(terminal)) return false
     this.suspendedOnWorking.delete(terminal)
     const existing = this.clearSnoozeEntry(terminal, true)
     if (!existing) return false
-
     const shouldPrompt =
       existing.reason !== 'manual' || Boolean(existing.prompt?.trim())
     const prompt = existing.prompt?.trim() || DEFAULT_RESUME_PROMPT
@@ -229,14 +223,12 @@ export class HerdrSnoozeService {
     return true
   }
 
-  /** Cancels an active snooze and remembers its incident so it does not re-arm. */
   cancelSnooze(terminal: string): boolean {
     if (this.disposed) return false
     this.suspendedOnWorking.delete(terminal)
     return this.clearSnoozeEntry(terminal, true, true) !== null
   }
 
-  /** Clears active snooze when the user manually sends input to `terminal`. */
   cancelOnManualInput(terminal: string): void {
     if (this.disposed) return
     this.suspendedOnWorking.delete(terminal)
@@ -428,21 +420,7 @@ export class HerdrSnoozeService {
     if (this.disposed || this.publishing) return
     if (snapshot.connection !== 'connected') return
 
-    const liveOrSleeping = new Set<string>(Object.keys(snapshot.sleeping ?? {}))
-    for (const t of snapshot.terminals) {
-      if (t.state === 'live') {
-        liveOrSleeping.add(t.address)
-      }
-    }
-
-    let pruned = false
-    for (const addr of [...this.items.keys()]) {
-      if (!liveOrSleeping.has(addr) && !this.inFlightWakes.has(addr)) {
-        this.items.delete(addr)
-        pruned = true
-      }
-    }
-    if (pruned) {
+    if (pruneMissingSnoozeItems(snapshot, this.items, this.inFlightWakes)) {
       this.persist()
       this.publish()
     }
@@ -537,6 +515,27 @@ export class HerdrSnoozeService {
     }
   }
 
+  migrateTerminal(oldAddress: string, newAddress: string): void {
+    if (this.disposed || oldAddress === newAddress) return
+    const { dirty, itemMoved } = migrateSnoozeSlotState({
+      oldAddress,
+      newAddress,
+      items: this.items,
+      fired: this.fired,
+      autoRuns: this.autoRuns,
+      inFlightWakes: this.inFlightWakes,
+      prevStatus: this.prevStatus,
+      evaluatedSig: this.evaluatedSig,
+      snoozedBlockedSig: this.snoozedBlockedSig,
+      suspendedOnWorking: this.suspendedOnWorking,
+    })
+    if (itemMoved) {
+      this.publish()
+      this.armTimer()
+    }
+    if (dirty) this.persist()
+  }
+
   checkDue(): void {
     if (this.disposed || this.items.size === 0) return
     const snapshot = this.client.getSnapshot()
@@ -554,12 +553,16 @@ export class HerdrSnoozeService {
     this.disposed = true
     if (this.timer !== undefined) clearTimeout(this.timer)
     this.timer = undefined
-    this.inFlightWakes.clear()
-    this.inFlightEvaluations.clear()
-    this.prevStatus.clear()
-    this.evaluatedSig.clear()
-    this.snoozedBlockedSig.clear()
-    this.suspendedOnWorking.clear()
+    for (const c of [
+      this.inFlightWakes,
+      this.inFlightEvaluations,
+      this.prevStatus,
+      this.evaluatedSig,
+      this.snoozedBlockedSig,
+      this.suspendedOnWorking,
+    ]) {
+      c.clear()
+    }
   }
 
   private enqueueEvaluation(addr: string, run: () => Promise<void>): void {
@@ -733,23 +736,18 @@ export class HerdrSnoozeService {
     })
   }
 
-  private nextWakeDelayMs(nowMs: number): number | null {
-    let minDelay: number | null = null
-    for (const item of this.items.values()) {
-      if (item.lastError || this.inFlightWakes.has(item.terminal)) continue
-      const remaining = Math.max(10, item.resumeAtMs - nowMs)
-      if (minDelay === null || remaining < minDelay) minDelay = remaining
-    }
-    return minDelay === null ? null : Math.min(MAX_TIMER_DELAY_MS, minDelay)
-  }
-
   private armTimer(): void {
     if (this.timer !== undefined) {
       clearTimeout(this.timer)
       this.timer = undefined
     }
     if (this.disposed || this.items.size === 0) return
-    const delay = this.nextWakeDelayMs(this.now())
+    const delay = computeNextSnoozeWakeDelayMs(
+      this.items.values(),
+      this.inFlightWakes,
+      this.now(),
+      MAX_TIMER_DELAY_MS,
+    )
     if (delay === null) return
     const handle = setTimeout(() => {
       if (this.timer === handle) this.timer = undefined
@@ -782,7 +780,11 @@ export class HerdrSnoozeService {
     if (this.disposed) return
     this.publishing = true
     try {
-      this.client.setSnoozed(this.getSnapshot())
+      publishTerminalFacet('snooze', this.getSnapshot(), {
+        lifecycle: this.opts.lifecycle,
+        setOverlays: this.client.setOverlays?.bind(this.client),
+        legacySetter: this.client.setSnoozed?.bind(this.client),
+      })
     } finally {
       this.publishing = false
     }

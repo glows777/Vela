@@ -65,6 +65,44 @@ export function markTerminalAgentStarted(
   startedAt.set(trimmed, nowMs)
 }
 
+export function markTerminalStartupBlocked(
+  address: string,
+  blocked: boolean,
+  nowMs = Date.now(),
+): void {
+  const trimmed = address.trim()
+  if (!trimmed) return
+  if (blocked) {
+    blockedStartup.add(trimmed)
+    markTerminalAgentStarted(trimmed, nowMs)
+  } else {
+    blockedStartup.delete(trimmed)
+  }
+}
+
+export function forgetTerminalStartupState(address: string): void {
+  const trimmed = address.trim()
+  if (!trimmed) return
+  startedAt.delete(trimmed)
+  blockedStartup.delete(trimmed)
+  piKeeperPid.delete(trimmed)
+  const prefix = `${trimmed}:`
+  for (const key of [...consumedCreated.keys()]) {
+    if (key.startsWith(prefix)) consumedCreated.delete(key)
+  }
+}
+
+export function migrateTerminalStartupState(
+  oldAddress: string,
+  newAddress: string,
+  nowMs = Date.now(),
+): void {
+  const prev = oldAddress.trim()
+  const next = newAddress.trim()
+  if (prev && prev !== next) forgetTerminalStartupState(prev)
+  if (next) markTerminalAgentStarted(next, nowMs)
+}
+
 export type StartupScreenIO = {
   readScreen(): Promise<string | null>
   sleep?: (ms: number) => Promise<void>

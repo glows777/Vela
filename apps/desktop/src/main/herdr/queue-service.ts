@@ -30,6 +30,7 @@ import {
   type HerdrTerminalQueueState,
 } from '../../shared/herdr.ts'
 import type { HerdrClient } from './client.ts'
+import type { HerdrOverlayPatch } from './client-snapshot.ts'
 import {
   type HerdrNativeQueueBindings,
   HerdrNativeQueueController,
@@ -53,18 +54,25 @@ import {
   takeStoredQueueItem,
   upsertRestoredQueueItem,
 } from './queue-dispatch.ts'
+import {
+  type ManagedTerminalLifecycle,
+  publishTerminalFacet,
+} from './terminal-lifecycle/index.ts'
 
 export type HerdrQueueClient = Pick<
   HerdrClient,
-  'getSnapshot' | 'get' | 'send' | 'keys' | 'put' | 'attach' | 'setQueues'
+  'getSnapshot' | 'get' | 'send' | 'keys' | 'put' | 'attach'
 > & {
   readScreen?: HerdrClient['readScreen']
   fileRead?: HerdrClient['fileRead']
   machineExec?: HerdrClient['machineExec']
+  setOverlays?: (patch: HerdrOverlayPatch) => void
+  setQueues?: (next: Readonly<Record<string, HerdrTerminalQueueState>>) => void
 }
 
 export type HerdrQueueServiceOptions = {
   client: HerdrQueueClient
+  lifecycle?: Pick<ManagedTerminalLifecycle, 'replaceFacetMap'>
   bindings?: HerdrNativeQueueBindings
   notifySent?: (address: string) => void
   homeDir?: string
@@ -96,6 +104,7 @@ type ActiveSendTracker = {
 
 export class HerdrQueueService {
   private readonly client: HerdrQueueClient
+  private readonly lifecycle?: Pick<ManagedTerminalLifecycle, 'replaceFacetMap'>
   private readonly notifySent?: (address: string) => void
   private readonly now: () => number
   private readonly maxItemsPerTerminal: number
@@ -116,6 +125,7 @@ export class HerdrQueueService {
 
   constructor(options: HerdrQueueServiceOptions) {
     this.client = options.client
+    this.lifecycle = options.lifecycle
     this.notifySent = options.notifySent
     this.now = options.now ?? (() => Date.now())
     this.maxItemsPerTerminal = Math.max(
@@ -164,7 +174,10 @@ export class HerdrQueueService {
   }
 
   forgetTerminal(address: string): void {
+    this.clearQueue(address)
     this.nativeQueue.forgetTerminal(address)
+    this.generations.delete(address)
+    this.interruptEpochs.delete(address)
   }
 
   enqueueMessage(input: HerdrEnqueueMessageInput): HerdrQueuedItemSummary {
@@ -566,7 +579,11 @@ export class HerdrQueueService {
     if (this.disposed) return
     this.publishing = true
     try {
-      this.client.setQueues(this.getQueuesSnapshot())
+      publishTerminalFacet('queue', this.getQueuesSnapshot(), {
+        lifecycle: this.lifecycle,
+        setOverlays: this.client.setOverlays?.bind(this.client),
+        legacySetter: this.client.setQueues?.bind(this.client),
+      })
     } finally {
       this.publishing = false
     }

@@ -576,3 +576,73 @@ export async function performSnoozeWake(params: {
   params.notifySent?.(targetAddr)
   return targetAddr
 }
+
+export function migrateSnoozeSlotState(params: {
+  oldAddress: string
+  newAddress: string
+  items: Map<string, StoredSnoozeItem>
+  fired: Map<string, IncidentMark>
+  autoRuns: Map<string, AutoRunMark>
+  inFlightWakes: ReadonlySet<string>
+  prevStatus: Map<string, string>
+  evaluatedSig: Map<string, string>
+  snoozedBlockedSig: Map<string, string>
+  suspendedOnWorking: Map<string, SuspendedWorkingSnooze>
+}): { dirty: boolean; itemMoved: boolean } {
+  const { oldAddress, newAddress } = params
+  params.prevStatus.delete(oldAddress)
+  params.evaluatedSig.delete(oldAddress)
+  params.snoozedBlockedSig.delete(oldAddress)
+  params.suspendedOnWorking.delete(oldAddress)
+  let dirty = false
+  if (params.fired.has(oldAddress) || params.autoRuns.has(oldAddress)) {
+    migrateSnoozeAddressMarks(
+      oldAddress,
+      newAddress,
+      params.fired,
+      params.autoRuns,
+    )
+    dirty = true
+  }
+  const existing = params.items.get(oldAddress)
+  if (existing && !params.inFlightWakes.has(oldAddress)) {
+    params.items.delete(oldAddress)
+    params.items.set(newAddress, { ...existing, terminal: newAddress })
+    return { dirty: true, itemMoved: true }
+  }
+  return { dirty, itemMoved: false }
+}
+
+export function computeNextSnoozeWakeDelayMs(
+  items: Iterable<StoredSnoozeItem>,
+  inFlightWakes: ReadonlySet<string>,
+  nowMs: number,
+  maxDelayMs: number,
+): number | null {
+  let minDelay: number | null = null
+  for (const item of items) {
+    if (item.lastError || inFlightWakes.has(item.terminal)) continue
+    const remaining = Math.max(10, item.resumeAtMs - nowMs)
+    if (minDelay === null || remaining < minDelay) minDelay = remaining
+  }
+  return minDelay === null ? null : Math.min(maxDelayMs, minDelay)
+}
+
+export function pruneMissingSnoozeItems(
+  snapshot: HerdrSnapshot,
+  items: Map<string, StoredSnoozeItem>,
+  inFlightWakes: ReadonlySet<string>,
+): boolean {
+  const liveOrSleeping = new Set<string>(Object.keys(snapshot.sleeping ?? {}))
+  for (const t of snapshot.terminals) {
+    if (t.state === 'live') liveOrSleeping.add(t.address)
+  }
+  let pruned = false
+  for (const addr of [...items.keys()]) {
+    if (!liveOrSleeping.has(addr) && !inFlightWakes.has(addr)) {
+      items.delete(addr)
+      pruned = true
+    }
+  }
+  return pruned
+}

@@ -34,6 +34,7 @@ import {
   writeArchiveStoreAtomic,
 } from './archive-store.ts'
 import type { HerdrClient } from './client.ts'
+import type { HerdrOverlayPatch } from './client-snapshot.ts'
 import type { HerdrLaunchOptions } from './launch.ts'
 import type { SessionBinding, TranscriptIO } from './parsers/types.ts'
 import {
@@ -76,9 +77,10 @@ export type HerdrArchiveClient = Pick<
   | 'label'
   | 'fileRead'
   | 'machineExec'
-  | 'setArchivedChats'
 > & {
-  setPastChatsCount?: HerdrClient['setPastChatsCount']
+  setOverlays?: (patch: HerdrOverlayPatch) => void
+  setArchivedChats?: (next: readonly HerdrArchivedChat[]) => void
+  setPastChatsCount?: (count: number) => void
 }
 
 export type PastSessionsProviders = {
@@ -281,7 +283,7 @@ export class HerdrArchiveService {
     await this.ensurePastChatsFresh(options?.force === true)
     if (this.disposed) return 0
     const filtered = this.filteredPastChats(this.client.getSnapshot())
-    this.client.setPastChatsCount?.(filtered.length)
+    this.writePastChatsCount(filtered.length)
     return filtered.length
   }
 
@@ -291,7 +293,7 @@ export class HerdrArchiveService {
     await this.ensurePastChatsFresh(false)
     if (this.disposed) return manual
     const filteredPast = this.filteredPastChats(this.client.getSnapshot())
-    this.client.setPastChatsCount?.(filteredPast.length)
+    this.writePastChatsCount(filteredPast.length)
     return [...manual, ...filteredPast]
       .sort(compareChatsNewestFirst)
       .map((item) => ({ ...item }))
@@ -752,7 +754,20 @@ export class HerdrArchiveService {
 
   private publishManual(): void {
     if (this.disposed) return
-    this.client.setArchivedChats(this.listManualArchivedChats())
+    const next = this.listManualArchivedChats()
+    if (this.client.setOverlays) {
+      this.client.setOverlays({ archivedChats: next })
+    } else {
+      this.client.setArchivedChats?.(next)
+    }
+  }
+
+  private writePastChatsCount(count: number): void {
+    if (this.client.setOverlays) {
+      this.client.setOverlays({ pastChatsCount: count })
+    } else {
+      this.client.setPastChatsCount?.(count)
+    }
   }
 
   private publishPastCount(snapshot?: HerdrSnapshot): void {
@@ -760,6 +775,6 @@ export class HerdrArchiveService {
     const filtered = this.filteredPastChats(
       snapshot ?? this.client.getSnapshot(),
     )
-    this.client.setPastChatsCount?.(filtered.length)
+    this.writePastChatsCount(filtered.length)
   }
 }

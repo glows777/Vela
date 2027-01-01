@@ -12,7 +12,12 @@ import type {
   ProjectThreadRef,
   ProjectThreadTodoSummary,
 } from '../../shared/projects.ts'
-import { isTerminalNotFoundError } from '../herdr/terminal-lifecycle/index.ts'
+import { launchHerdrTerminal } from '../herdr/launch.ts'
+import {
+  createManagedTerminalLifecycle,
+  isTerminalNotFoundError,
+  type ManagedTerminalLifecycle,
+} from '../herdr/terminal-lifecycle/index.ts'
 import { ProjectHandoffService } from './handoff.ts'
 import {
   type LaunchMainOptions,
@@ -62,6 +67,24 @@ export function composeProjectRuntimeServices(
 ) {
   const { options, now, emit, onError, serializeAuth } = input
   const herdr = options.herdr
+  const ownedLifecycle: ManagedTerminalLifecycle | null =
+    herdr.terminalLifecycle
+      ? null
+      : createManagedTerminalLifecycle({
+          client: herdr.client,
+          launchTerminal: (runInput, extra) =>
+            launchHerdrTerminal(herdr.client, runInput, {
+              ...options.launchOptions,
+              worktreeService: herdr.worktreeService,
+              ...extra,
+            }),
+          now,
+        })
+  const terminalLifecycle: ManagedTerminalLifecycle =
+    herdr.terminalLifecycle ?? ownedLifecycle!
+  const effectiveHerdr: ProjectRuntimeHerdrHost = herdr.terminalLifecycle
+    ? herdr
+    : { ...herdr, terminalLifecycle }
   const idGenerator =
     options.idGenerator ?? (() => randomUUID().replaceAll('-', '').slice(0, 12))
   const tokenTracker = new ProjectThreadTokenTracker()
@@ -171,7 +194,7 @@ export function composeProjectRuntimeServices(
     libraryService,
     getP2PGateway: () => p2pGateway,
     rpcAuth,
-    herdr,
+    herdr: effectiveHerdr,
     sleepPolicy,
     getOrchestrator: () => orchestrator,
     launchMain: input.launchMain,
@@ -258,6 +281,9 @@ export function composeProjectRuntimeServices(
     idGenerator,
     now,
     wakeTerminal,
+    onTerminalForgotten: (address) => {
+      v3.handleTerminalForgotten(address)
+    },
     onMainTerminalChanged: (slug) => {
       queueMicrotask(() => {
         void v3.onMainSessionChanged(slug).catch(onError)
@@ -271,9 +297,13 @@ export function composeProjectRuntimeServices(
     if (herdr.terminalLifecycle) {
       return herdr.terminalLifecycle.registerOwnerLease(ownerLeaseCtrl.lease)
     }
+    const releaseOwned = terminalLifecycle.registerOwnerLease(
+      ownerLeaseCtrl.lease,
+    )
     herdr.sleepService?.setWakeDelegate?.(wakeTerminal)
     herdr.setProjectTerminalReplacer?.(ownerLeaseCtrl.replacer)
     return () => {
+      releaseOwned()
       herdr.sleepService?.setWakeDelegate?.(null)
       herdr.setProjectTerminalReplacer?.(null)
     }
@@ -303,6 +333,10 @@ export function composeProjectRuntimeServices(
     p2pGateway,
     todoTracker,
     tokenTracker,
+    terminalLifecycle,
+    disposeOwnedLifecycle: () => {
+      ownedLifecycle?.dispose()
+    },
     attachHerdrLifecycle,
     prepareReconcileSnapshot: async (snapshot: HerdrSnapshot) =>
       sleepPolicy.augmentReconcileSnapshot(

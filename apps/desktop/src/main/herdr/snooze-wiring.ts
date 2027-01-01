@@ -14,7 +14,6 @@ import type {
   HerdrTerminal,
 } from '../../shared/herdr.ts'
 import { DEFAULT_AUTO_SLEEP_MINUTES } from '../../shared/herdr-ops.ts'
-import type { SupportedLocale } from '../../shared/i18n/index.ts'
 import type { MdxPreviewRenderer } from '../../shared/intelligent-ui/mdx-preview.ts'
 import { extractLatestAssistantPreviewAsync } from '../notification-hud-model.ts'
 import { isGenericApprovalTitle } from './approval-parser.ts'
@@ -31,7 +30,7 @@ import type { HerdrClient } from './client.ts'
 import type { HerdrClientPresence } from './client-presence.ts'
 import { deliverTerminalPrompt } from './commands.ts'
 import { HerdrDisconnectedService } from './disconnected-service.ts'
-import { type HerdrLaunchOptions, launchHerdrTerminal } from './launch.ts'
+import type { HerdrLaunchOptions } from './launch.ts'
 import {
   HerdrNotificationController,
   type HerdrNotificationControllerOptions,
@@ -39,7 +38,6 @@ import {
 import { HerdrOngoingService } from './ongoing-service.ts'
 import type { SessionBinding } from './parsers/types.ts'
 import { HerdrPermissionService } from './permission-service.ts'
-import { runWithPtyReclamation } from './pty-headroom.ts'
 import type { HerdrQueueService } from './queue-service.ts'
 import { resumeHerdrTerminal } from './resume-terminal.ts'
 import { HerdrRewindService } from './rewind.ts'
@@ -50,10 +48,7 @@ import {
 } from './sleep-service.ts'
 import { HerdrSnoozeService } from './snooze-service.ts'
 import { HerdrActiveSubagentsService } from './subagent-active-service.ts'
-import {
-  createManagedTerminalLifecycle,
-  type ManagedTerminalLifecycle,
-} from './terminal-lifecycle/index.ts'
+import type { ManagedTerminalLifecycle } from './terminal-lifecycle/index.ts'
 import type {
   HerdrTranscriptService,
   VelaMessagesFetcher,
@@ -69,6 +64,7 @@ import {
 
 export function createHerdrLifecycleServices(params: {
   client: HerdrClient
+  terminalLifecycle: ManagedTerminalLifecycle
   registry: HerdrAttachRegistry
   presence: HerdrClientPresence
   transcriptService: HerdrTranscriptService
@@ -86,10 +82,12 @@ export function createHerdrLifecycleServices(params: {
   readLatestAssistantText: (address: string) => Promise<string | null>
   getSettings: () => HerdrSettings
   launchOptions: HerdrLaunchOptions
-  onSnoozed: (address: string) => void
-  onSyncNotificationActiveTerminals: () => void
-  onNavigateTerminal?: (address: string) => void
-  getNotificationLocale?: () => SupportedLocale | undefined
+  withPtyReclamation: <T>(action: () => Promise<T>) => Promise<T>
+  launchTerminalWithReclamation: (
+    input: HerdrRunInput,
+    extra?: { managedTrustPolicy?: ManagedTrustPolicy },
+  ) => Promise<HerdrTerminal>
+  handleRelaunched: (oldAddress: string, newAddress: string) => void
   sleepOptions?: Partial<
     Pick<
       HerdrSleepServiceOptions,
@@ -113,7 +111,6 @@ export function createHerdrLifecycleServices(params: {
   env?: NodeJS.ProcessEnv
   velaAgentDir?: string
 }): {
-  terminalLifecycle: ManagedTerminalLifecycle
   sleepService: HerdrSleepService
   ongoingService: HerdrOngoingService
   activeSubagentsService: HerdrActiveSubagentsService
@@ -124,15 +121,10 @@ export function createHerdrLifecycleServices(params: {
   rewindService: HerdrRewindService
   branchService: ReturnType<typeof createHerdrBranchService>
   transportRetryService: HerdrTransportRetryService
-  withPtyReclamation: <T>(action: () => Promise<T>) => Promise<T>
-  launchTerminalWithReclamation: (
-    input: HerdrRunInput,
-    extra?: { managedTrustPolicy?: ManagedTrustPolicy },
-  ) => Promise<HerdrTerminal>
-  handleRelaunched: (oldAddress: string, newAddress: string) => void
 } {
   const {
     client,
+    terminalLifecycle,
     registry,
     presence,
     transcriptService,
@@ -146,10 +138,9 @@ export function createHerdrLifecycleServices(params: {
     readLatestAssistantText,
     getSettings,
     launchOptions,
-    onSnoozed,
-    onSyncNotificationActiveTerminals,
-    onNavigateTerminal,
-    getNotificationLocale,
+    withPtyReclamation,
+    launchTerminalWithReclamation,
+    handleRelaunched,
     sleepOptions,
     retryOptions,
     userDataDir,
@@ -162,6 +153,7 @@ export function createHerdrLifecycleServices(params: {
 
   const ongoingService = new HerdrOngoingService({
     client,
+    lifecycle: terminalLifecycle,
     resolveActiveBinding,
     getCachedBinding: (address) => transcriptService.getCachedBinding(address),
     homeDir: transcriptHomeDir ?? homeDir,
@@ -171,6 +163,7 @@ export function createHerdrLifecycleServices(params: {
 
   const activeSubagentsService = new HerdrActiveSubagentsService({
     client,
+    lifecycle: terminalLifecycle,
     resolveActiveBinding,
     getCachedBinding: (address) => transcriptService.getCachedBinding(address),
     homeDir: transcriptHomeDir ?? homeDir,
@@ -180,40 +173,15 @@ export function createHerdrLifecycleServices(params: {
 
   const agyStatusArbitrator = new HerdrAgyStatusArbitrator({
     client,
+    lifecycle: terminalLifecycle,
     transcriptService,
   })
 
-  let sleepService!: HerdrSleepService
-  let snoozeService!: HerdrSnoozeService
   let disconnectedService!: HerdrDisconnectedService
-  const withPtyReclamation = <T>(action: () => Promise<T>): Promise<T> =>
-    runWithPtyReclamation(action, {
-      reclaimForLaunch: (need, reason) =>
-        sleepService.reclaimIdleSleepingPtys(need, reason),
-      readUsage: sleepOptions?.readPtyUsage,
-      locale: getNotificationLocale,
-    })
-  const launchTerminalWithReclamation = (
-    input: HerdrRunInput,
-    extra?: { managedTrustPolicy?: ManagedTrustPolicy },
-  ): Promise<HerdrTerminal> =>
-    withPtyReclamation(() =>
-      launchHerdrTerminal(client, input, {
-        ...launchOptions,
-        ...(extra?.managedTrustPolicy
-          ? { managedTrustPolicy: extra.managedTrustPolicy }
-          : {}),
-      }),
-    )
 
-  const handleRelaunched = (oldAddress: string, newAddress: string) => {
-    const res = presence.handleRelaunched(oldAddress, newAddress)
-    if (res.activeChanged) onSyncNotificationActiveTerminals()
-    if (res.wasViewed) onNavigateTerminal?.(newAddress)
-  }
-
-  sleepService = new HerdrSleepService({
+  const sleepService = new HerdrSleepService({
     client,
+    lifecycle: terminalLifecycle,
     launchTerminal: launchTerminalWithReclamation,
     prepareShellWakeArgv: launchOptions.worktreeService
       ?.prepareManagedDirectoryTrust
@@ -243,31 +211,18 @@ export function createHerdrLifecycleServices(params: {
       presence.isViewed(address, (a) => registry.hasActiveAttach(a)),
     hasDraftOrTyping: (address) =>
       registry.hasActiveAttach(address, true) || presence.hasGuiDraft(address),
-    hasQueuedMessages: (address) =>
-      Boolean(queueService.getQueuesSnapshot()[address]?.items.length),
-    isOngoing: (address) => ongoingService.isOngoing(address),
     checkOngoingBeforeSleep: (address) =>
       ongoingService.checkIsOngoingFresh(address),
-    hasActiveSubagents: (address) =>
-      activeSubagentsService.hasActiveSubagents(address),
     checkActiveSubagentsBeforeSleep: (address) =>
       activeSubagentsService.checkHasActiveSubagentsFresh(address),
-    isSnoozeWakeImminent: (address) => snoozeService.isWakeImminent(address),
     getAutoSleepMinutes: () =>
       getSettings().autoSleepMinutes ?? DEFAULT_AUTO_SLEEP_MINUTES,
     getInjectHostContext: () => getSettings().injectHostContext,
-    onRelaunched: handleRelaunched,
     stateDir: userDataDir,
     homeDir,
     ...sleepOptions,
   })
-
-  const terminalLifecycle = createManagedTerminalLifecycle({
-    client,
-    sleepBackend: sleepService,
-    launchTerminal: launchTerminalWithReclamation,
-    onRelaunched: handleRelaunched,
-  })
+  terminalLifecycle.attachSleepBackend(sleepService)
 
   const rewindBackupDir = userDataDir
     ? join(userDataDir, 'herdr-rewind-backups')
@@ -304,8 +259,9 @@ export function createHerdrLifecycleServices(params: {
     homeDir,
   })
 
-  snoozeService = new HerdrSnoozeService({
+  const snoozeService = new HerdrSnoozeService({
     client,
+    lifecycle: terminalLifecycle,
     userDataDir,
     readLatestAssistantText,
     ensureAwakeForSend: (address) =>
@@ -334,7 +290,6 @@ export function createHerdrLifecycleServices(params: {
       )
     },
     notifySent,
-    onSnoozed,
   })
 
   disconnectedService = new HerdrDisconnectedService({
@@ -357,7 +312,7 @@ export function createHerdrLifecycleServices(params: {
 
   const transportRetryService = new HerdrTransportRetryService({
     getSnapshot: () => client.getSnapshot(),
-    setTransportRetries: (next) => client.setTransportRetries(next),
+    lifecycle: terminalLifecycle,
     isEnabled: () => getSettings().autoRetryTransport !== false,
     readLatestAssistantText,
     deliverRetryPrompt: async (address, prompt) => {
@@ -371,7 +326,6 @@ export function createHerdrLifecycleServices(params: {
   })
 
   return {
-    terminalLifecycle,
     sleepService,
     ongoingService,
     activeSubagentsService,
@@ -382,9 +336,6 @@ export function createHerdrLifecycleServices(params: {
     rewindService,
     branchService,
     transportRetryService,
-    withPtyReclamation,
-    launchTerminalWithReclamation,
-    handleRelaunched,
   }
 }
 
@@ -533,6 +484,7 @@ export function createHerdrNotificationPreviewResolver(
 
 export function createHerdrNotificationController(params: {
   client: HerdrClient
+  terminalLifecycle?: ManagedTerminalLifecycle
   transcriptService: HerdrTranscriptService
   renderMdxPreview?: MdxPreviewRenderer
   notifications?: Omit<
@@ -546,6 +498,7 @@ export function createHerdrNotificationController(params: {
 }): HerdrNotificationController | undefined {
   const {
     client,
+    terminalLifecycle,
     transcriptService,
     renderMdxPreview,
     notifications,
@@ -564,11 +517,14 @@ export function createHerdrNotificationController(params: {
     resolvePreview,
     ...notifications,
     isDedupEnabled: () => getSettings().suppressWhenHerdrFrontmost,
-    isTerminalSnoozed: (address) => snoozeService.isSnoozed(address),
+    isTerminalSnoozed: (address) =>
+      Boolean(terminalLifecycle?.getTerminal?.(address)?.snooze) ||
+      snoozeService.isSnoozed(address),
     awaitSnoozeCheck: (address) =>
       snoozeService.awaitPendingEvaluation(address),
     isTerminalActiveSubagents: (address) =>
-      activeSubagentsService.hasActiveSubagents(address),
+      (terminalLifecycle?.getTerminal?.(address)?.activeSubagents?.count ?? 0) >
+        0 || activeSubagentsService.hasActiveSubagents(address),
     awaitActiveSubagentsCheck: (address) =>
       activeSubagentsService.checkHasActiveSubagentsFresh(address),
     classifyBlockedAlert: (terminal, snapshot) =>

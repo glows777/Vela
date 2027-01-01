@@ -18,7 +18,6 @@ import type {
 } from '../../shared/herdr.ts'
 import type { HerdrContractRequest } from '../../shared/protocol/herdr-contract.ts'
 import type { HerdrArchiveService } from './archive-service.ts'
-import { isCheckpointTurnEdge } from './checkpoints.ts'
 import { HerdrClient, type HerdrClientOptions } from './client.ts'
 import { HerdrClientPresence } from './client-presence.ts'
 import type { HerdrSnapshotDeltaUpdate } from './client-snapshot.ts'
@@ -163,7 +162,6 @@ export function createHerdrRuntime(
   >()
   const livePreviewListeners = new Set<(preview: HerdrLivePreview) => void>()
 
-  let knownAddresses = new Set<string>()
   let paused = false
   let disposed = false
 
@@ -200,12 +198,14 @@ export function createHerdrRuntime(
 
   services = createHerdrRuntimeServices({
     client,
+    seenTracker,
     registry,
     presence,
     options,
     extras,
     watchTranscript,
     unwatchTranscript,
+    unwatchAddress,
   })
 
   const {
@@ -215,7 +215,6 @@ export function createHerdrRuntime(
     sideChatService,
     queueService,
     rewindService,
-    checkpointStore,
     terminalLifecycle,
     sleepService,
     snoozeService,
@@ -267,94 +266,18 @@ export function createHerdrRuntime(
   const unsubscribeLivePreview =
     transcriptService.onLivePreview(emitLivePreview)
 
-  let lastConnection = client.getSnapshot().connection
-  const lastStatusByAddress = new Map<string, string>()
-  if (lastConnection === 'connected') {
+  if (client.getSnapshot().connection === 'connected') {
     void sideChatService.sweepStale('remote').catch(() => {})
   }
+  const unsubscribeLifecycleBroadcast = terminalLifecycle.subscribe((event) => {
+    if (event.type === 'snapshot_reconciled') emitSnapshot(event.snapshot)
+  }, 'broadcast')
   const unsubscribeClientRemoved = client.onTerminalRemoved((address) => {
-    registry.evictParked(address)
-    transcriptService.markTerminalClosed(address)
-    queueService.forgetTerminal(address)
-    sleepService.forgetTerminal(address)
-    snoozeService.forgetTerminal(address)
-    ongoingService.forgetTerminal(address)
-    activeSubagentsService.forgetTerminal(address)
-    agyStatusArbitrator.forgetTerminal(address)
-    disconnectedService.forgetTerminal(address)
-    transportRetryService.cancel(address)
-    intelligenceService.replySuggestionService.cancelTerminal(address)
+    terminalLifecycle.forgetTerminal(address, { reason: 'removed' })
   })
   const unsubscribeClientDelta = client.subscribeDelta(emitSnapshotDelta)
   const unsubscribeClient = client.subscribe((snapshot) => {
-    const prevConnection = lastConnection
-    lastConnection = snapshot.connection
-    if (snapshot.connection !== 'connected') {
-      registry.clearParked()
-    }
-    if (snapshot.connection === 'connected' && prevConnection !== 'connected') {
-      void sideChatService.sweepStale('remote').catch(() => {})
-    }
-    const nextAddresses = new Set<string>()
-    for (const terminal of snapshot.terminals) {
-      nextAddresses.add(terminal.address)
-      if (terminal.state !== 'live') {
-        registry.evictParked(terminal.address)
-      }
-      seenTracker.observe(terminal)
-      if (terminal.state === 'live') {
-        const nextStatus = terminal.status?.state ?? ''
-        const prevStatus = lastStatusByAddress.get(terminal.address)
-        lastStatusByAddress.set(terminal.address, nextStatus)
-        const cwd = (terminal.foreground?.cwd || terminal.cwd).trim()
-        const eligible =
-          terminal.machine === null ||
-          snapshot.machines.some(
-            (m) => m.name === terminal.machine && m.state === 'connected',
-          )
-        if (
-          cwd &&
-          eligible &&
-          prevStatus !== undefined &&
-          isCheckpointTurnEdge(prevStatus, nextStatus)
-        ) {
-          void checkpointStore
-            .snapshot(cwd, { machine: terminal.machine })
-            .catch(() => {})
-        }
-      }
-    }
-    for (const address of knownAddresses) {
-      if (!nextAddresses.has(address)) {
-        registry.evictParked(address)
-        seenTracker.forget(address)
-        services.forgetTranscriptMeta(address)
-        lastStatusByAddress.delete(address)
-      }
-    }
-    if (snapshot.connection === 'connected') {
-      const activeChanged = presence.pruneMissing(
-        nextAddresses,
-        (addr) => transcriptService.hasPendingMissGrace(addr),
-        unwatchAddress,
-      )
-      if (activeChanged) services.syncNotificationActiveTerminals()
-    }
-    knownAddresses = nextAddresses
-    intelligenceService.observeSnapshot(snapshot)
-    sleepService.observeSnapshot(snapshot)
-    snoozeService.observeSnapshot(snapshot)
-    ongoingService.observeSnapshot(snapshot)
-    activeSubagentsService.observeSnapshot(snapshot)
-    agyStatusArbitrator.observeSnapshot(snapshot)
-    disconnectedService.observeSnapshot(snapshot)
-    transportRetryService.observeSnapshot(snapshot)
-    sessionTitleService.observeSnapshot(snapshot)
-    notificationController?.observeSnapshot(snapshot)
-    emitSnapshot(snapshot)
-    queueService.observeSnapshot(snapshot)
-    scheduledSendService.observeSnapshot(snapshot)
-    archiveService.observeSnapshot(snapshot)
+    terminalLifecycle.observeSnapshot(snapshot)
   })
 
   client.start()
@@ -514,6 +437,7 @@ export function createHerdrRuntime(
       unsubscribeClient()
       unsubscribeClientDelta()
       unsubscribeClientRemoved()
+      unsubscribeLifecycleBroadcast()
       unsubscribeTranscript()
       unsubscribeLivePreview()
       snapshotListeners.clear()

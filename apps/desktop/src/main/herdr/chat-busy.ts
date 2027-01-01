@@ -29,9 +29,16 @@ import {
   extractPendingToolCalls,
   hasUnansweredAskUserQuestion,
 } from './approval-prompt-align.ts'
-import type { HerdrArbitratedStatusOverride } from './client-snapshot.ts'
+import type {
+  HerdrArbitratedStatusOverride,
+  HerdrOverlayPatch,
+} from './client-snapshot.ts'
 import { normalizeEngine } from './parsers/normalize.ts'
 import { inspectTerminalScreen } from './screen-state/index.ts'
+import {
+  type ManagedTerminalLifecycle,
+  publishTerminalFacet,
+} from './terminal-lifecycle/index.ts'
 
 export {
   CHAT_BUSY_STALE_MS,
@@ -50,7 +57,8 @@ const DEFAULT_AGY_BOX_RECHECK_MS = 2_000
 type HerdrAgyStatusArbitratorClient = {
   getRawTerminals: () => Iterable<HerdrTerminal>
   readScreen: (terminal: string) => Promise<HerdrReadResult>
-  setStatusOverrides: (
+  setOverlays?: (patch: HerdrOverlayPatch) => void
+  setStatusOverrides?: (
     next: Readonly<Record<string, HerdrArbitratedStatusOverride>>,
   ) => void
 }
@@ -65,6 +73,7 @@ type HerdrAgyStatusArbitratorTranscriptReader = {
 
 export type HerdrAgyStatusArbitratorOptions = {
   client: HerdrAgyStatusArbitratorClient
+  lifecycle?: Pick<ManagedTerminalLifecycle, 'replaceFacetMap'>
   transcriptService?: HerdrAgyStatusArbitratorTranscriptReader
   recheckMs?: number
   now?: () => number
@@ -318,7 +327,11 @@ export class HerdrAgyStatusArbitrator {
     if (this.disposed) return
     const next: Record<string, HerdrArbitratedStatusOverride> = {}
     for (const [addr, val] of this.overrides) next[addr] = val
-    this.opts.client.setStatusOverrides(next)
+    publishTerminalFacet('statusOverride', next, {
+      lifecycle: this.opts.lifecycle,
+      setOverlays: this.opts.client.setOverlays?.bind(this.opts.client),
+      legacySetter: this.opts.client.setStatusOverrides?.bind(this.opts.client),
+    })
   }
 
   private syncRecheckTimer(hasRawBlocked: boolean): void {
