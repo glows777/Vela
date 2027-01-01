@@ -25,6 +25,7 @@ import type { HomeHerdrLaunchPayload } from '../home/home-helpers.ts'
 import type { MemoryScopeFilter } from '../memory/memory-model.ts'
 import { MemoryPage } from '../memory/memory-page.tsx'
 import { ProjectWorkspacePage } from '../projects/project-workspace-page.tsx'
+import { RemoteScreenView } from '../remote-screen/remote-screen-view.tsx'
 import { RoutinesPage } from '../routines/routines-page.tsx'
 import {
   SettingsPage,
@@ -60,6 +61,8 @@ export function AppStage({
   onOpenProject,
   onOpenProjectSettings,
   onOpenRemoteHostsSettings,
+  onOpenRemoteScreen,
+  onGoBack,
   projectInitialThreadRequest,
   onToggleSidebar,
 }: {
@@ -89,6 +92,8 @@ export function AppStage({
   onOpenProject?: (slug: string, threadId?: string) => void
   onOpenProjectSettings?: (slug: string) => void
   onOpenRemoteHostsSettings?: () => void
+  onOpenRemoteScreen?: (hostId: string) => void
+  onGoBack?: () => void
   projectInitialThreadRequest?: {
     threadId: string | null
     seq: number
@@ -152,6 +157,20 @@ export function AppStage({
     )
   }
 
+  if (view.name === 'remote-screen') {
+    return (
+      <RemoteScreenView
+        key={view.hostId}
+        hostId={view.hostId}
+        sidebarCollapsed={sidebarCollapsed}
+        isMac={isMac}
+        onBack={onGoBack ?? onNavigateHome}
+        onToggleSidebar={onToggleSidebar}
+        onOpenRemoteHostsSettings={onOpenRemoteHostsSettings}
+      />
+    )
+  }
+
   return (
     <div className={styles.main}>
       {headerBar}
@@ -169,6 +188,7 @@ export function AppStage({
           <SettingsPage
             settings={snapshot.settings!}
             requestedSection={settingsRequest}
+            onOpenRemoteScreen={onOpenRemoteScreen}
           />
         ) : (
           <Home

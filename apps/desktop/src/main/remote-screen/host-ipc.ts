@@ -133,6 +133,7 @@ export type ScreenHostSupervisor = {
 export type ViewerRecord = {
   transport: ScreenViewerTransport
   backpressure: FrameBackpressureQueue
+  audio?: boolean
   view?: ScreenViewSize
   quality?: ScreenQualityPreset
   background: boolean
@@ -176,6 +177,7 @@ export function prepareViewerRtcStart(params: {
   nowFn: () => number
 }): ScreenHostCommandMeta {
   const { record, message, metrics } = params
+  if (message.audio !== undefined) record.audio = message.audio
   if (message.view) record.view = message.view
   if (message.quality) record.quality = message.quality
   const limits = computeScreenVideoLimits(
@@ -249,6 +251,9 @@ export function buildCodecFallbackDispatch(params: {
   return {
     message: {
       type: 'rtc_start',
+      ...(params.record.audio !== undefined
+        ? { audio: params.record.audio }
+        : {}),
       view: params.record.view,
       quality: params.record.quality,
       codecs: [params.nextProfile.codec],

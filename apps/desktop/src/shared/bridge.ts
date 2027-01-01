@@ -93,6 +93,7 @@ export interface DesktopBridge extends MaintenanceBridge, UpdateBridge {
   modelsConfig: import('./models-config.ts').ModelsConfigBridge
   mobileBridge: import('./mobile-bridge.ts').MobileBridgeApi
   remoteHosts: import('./remote-hosts.ts').RemoteHostsBridge
+  remoteScreen: import('./remote-screen-bridge.ts').RemoteScreenBridge
   workspaceInspector: import('./workspace-inspector.ts').WorkspaceInspectorBridge
   artifacts: import('./artifacts.ts').ArtifactBridge
   intelligentUi: import('./intelligent-ui/types.ts').IntelligentUiBridge

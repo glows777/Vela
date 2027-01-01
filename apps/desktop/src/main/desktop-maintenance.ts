@@ -298,6 +298,7 @@ export function applyDesktopPreferences(
     notificationStyle: prefs.notificationStyle ?? 'hud',
     keepAwakeWhileAgentsWork: prefs.keepAwakeWhileAgentsWork !== false,
     keepAwakeForMobile: prefs.keepAwakeForMobile === true,
+    remoteScreenAutoRelock: prefs.remoteScreenAutoRelock !== false,
     theme: prefs.theme,
     ...(prefs.themePreset ? { themePreset: prefs.themePreset } : {}),
     ...(prefs.themeAccent ? { themeAccent: prefs.themeAccent } : {}),

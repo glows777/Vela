@@ -15,6 +15,7 @@ import { LayoutGroup, motion, useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SettingsState } from '../../shared/bridge.ts'
 import { isMacPlatform } from '../../shared/platform.ts'
+import type { RemoteHostId } from '../../shared/remote-hosts.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { velaMotion } from '../ui/motion.ts'
@@ -60,9 +61,11 @@ const isMac = isMacPlatform()
 export function SettingsPage({
   settings,
   requestedSection,
+  onOpenRemoteScreen,
 }: {
   settings: SettingsState
   requestedSection?: { section: SettingsSection; rowId?: string; seq: number }
+  onOpenRemoteScreen?: (hostId: RemoteHostId) => void
 }) {
   const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
@@ -451,7 +454,11 @@ export function SettingsPage({
                 highlightRowId={highlightRowId}
               />
             ) : section === 'devices' ? (
-              <SettingsDevices highlightRowId={highlightRowId} />
+              <SettingsDevices
+                settings={settings}
+                highlightRowId={highlightRowId}
+                onOpenRemoteScreen={onOpenRemoteScreen}
+              />
             ) : section === 'integrations' ? (
               <SettingsIntegrations highlightRowId={highlightRowId} />
             ) : section === 'about' ? (

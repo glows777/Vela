@@ -57,6 +57,7 @@ import { useHerdrLaunch } from './herdr/use-herdr-launch.ts'
 import { buildHomeHerdrLaunch } from './home/home-helpers.ts'
 import { useI18n } from './i18n.tsx'
 import type { MemoryScopeFilter } from './memory/memory-model.ts'
+import { useRemoteHostsSelector } from './projects/remote-hosts-store.ts'
 import {
   needsHerdrForView,
   sidebarCurrentForView,
@@ -110,6 +111,11 @@ export function App({ resume }: { resume?: Resume }) {
   )
   const herdrNeedsCount = useHerdrSelector((s) => herdrNeedsYou(s).length)
   const projects = useAppProjects({ view, navigate })
+  const remoteHosts = useRemoteHostsSelector((s) => s.hosts, shallowEqual)
+  const openRemoteScreen = useCallback(
+    (hostId: string) => navigate({ name: 'remote-screen', hostId }),
+    [navigate],
+  )
   const herdrSnapshot = useHerdrSelector((s) =>
     needsHerdrForView(
       view,
@@ -366,6 +372,8 @@ export function App({ resume }: { resume?: Resume }) {
     : buildAppPaletteItems({
         locale,
         projects: projects.paletteContext,
+        remoteHosts,
+        openRemoteScreen,
         herdrSnapshot,
         ...archived.paletteProps,
         activeAgent,
@@ -458,6 +466,7 @@ export function App({ resume }: { resume?: Resume }) {
             sidebarCurrent,
             showJumpBadges,
             openNewProject,
+            openRemoteScreen,
           )}
           projectsJumpCount={projects.projects.length}
           agentsSection={
@@ -510,6 +519,10 @@ export function App({ resume }: { resume?: Resume }) {
           onOpenProject={projects.openProject}
           onOpenProjectSettings={projects.openProjectSettings}
           onOpenRemoteHostsSettings={settingsNav.openRemoteHosts}
+          onOpenRemoteScreen={openRemoteScreen}
+          onGoBack={() => {
+            if (!goBack()) navigate({ name: 'home' })
+          }}
           projectInitialThreadRequest={projects.initialThreadRequestForView(
             view,
           )}

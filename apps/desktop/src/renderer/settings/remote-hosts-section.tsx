@@ -76,11 +76,13 @@ export function RemoteHostsSection({
   copiedId,
   highlighted = false,
   onCopy,
+  onOpenRemoteScreen,
 }: {
   herdrSnapshot: HerdrSnapshot | null
   copiedId: string | null
   highlighted?: boolean
   onCopy: (id: string, value: string, message?: string) => void
+  onOpenRemoteScreen?: (hostId: RemoteHostId) => void
 }) {
   const { t } = useI18n()
   const remoteHostsApi = vela?.remoteHosts
@@ -508,6 +510,11 @@ export function RemoteHostsSection({
               reauthSubmitting={isReauthOpen && reauthSubmitting}
               reauthError={isReauthOpen ? reauthError : null}
               onReconnect={() => void handleReconnect(host)}
+              onOpenRemoteScreen={
+                onOpenRemoteScreen
+                  ? () => onOpenRemoteScreen(host.id)
+                  : undefined
+              }
               onReimportFromHc={() => void handleReimportFromHc(host)}
               onToggleReauth={() => handleToggleReauth(host.id)}
               onReauthInputChange={(value) => {

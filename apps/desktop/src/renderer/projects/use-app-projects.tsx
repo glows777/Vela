@@ -320,6 +320,7 @@ export function useAppProjects({
       sidebarCurrent: string,
       showJumpBadges: boolean,
       onNewProject: (hostId?: string) => void,
+      onOpenRemoteScreen?: (hostId: string) => void,
     ) =>
       enabled ? (
         <SidebarProjects
@@ -329,6 +330,7 @@ export function useAppProjects({
           herdrContext={herdrStatusSlice}
           onSelectProject={(projectKey) => openProject(projectKey)}
           onNewProject={onNewProject}
+          onOpenRemoteScreen={onOpenRemoteScreen}
           onOpenProjectSettings={openProjectSettings}
           onProjectRemoved={handleProjectRemoved}
         />
@@ -370,6 +372,7 @@ export function sidebarCurrentForView(view: View): string {
   if (view.name === 'project') return `project:${view.slug}`
   if (view.name === 'agent') return `agent:${view.address}`
   if (view.name === 'archived-agent') return `archived:${view.archiveId}`
+  if (view.name === 'remote-screen') return `remote-screen:${view.hostId}`
   return view.name
 }
 

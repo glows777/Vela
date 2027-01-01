@@ -59,6 +59,10 @@ import {
   createRemoteHostRegistry,
   type RemoteHostRegistry,
 } from '../remote-hosts/registry.ts'
+import {
+  type RemoteScreenIpcController,
+  setupRemoteScreenIpc,
+} from '../remote-screen/client-ipc.ts'
 import { listLocalVelaModelsDirect } from '../settings/models-direct.ts'
 import {
   type ModelsConfigIpcController,
@@ -262,6 +266,7 @@ export type SingleCoreDesktopSubsystems = {
   readonly workspaceInspectorController: WorkspaceInspectorIpcController
   readonly mobileBridgeController: MobileBridgeIpcController
   readonly remoteHostsController: RemoteHostsIpcController
+  readonly remoteScreenController: RemoteScreenIpcController
   readonly modelsConfigController: ModelsConfigIpcController
   readonly usageController: UsageIpcController
   readonly getWorkspaceResolver: () => {
@@ -297,8 +302,11 @@ export async function setupSingleCoreDesktopSubsystems(options: {
     keepAwakeForMobile: initialPrefs.keepAwakeForMobile,
   })
 
+  let syncMobileBridgeRelock: ((enabled: boolean) => void) | null = null
+
   const handlePreferencesChanged = (saved: DesktopPreferences) => {
     powerAwake.updatePreferences(saved)
+    syncMobileBridgeRelock?.(saved.remoteScreenAutoRelock !== false)
     options.onPreferencesChanged(saved)
   }
 
@@ -453,6 +461,14 @@ export async function setupSingleCoreDesktopSubsystems(options: {
       powerAwake.setMobileBridgeActive(active)
     },
   })
+  syncMobileBridgeRelock = (relockEnabled) => {
+    mobileBridgeController.controller.setScreenRelockEnabled(relockEnabled)
+  }
+
+  const remoteScreenController = setupRemoteScreenIpc({
+    registry: remoteHostRegistry,
+    mobileBridgeController: mobileBridgeController.controller,
+  })
 
   return {
     herdrController,
@@ -460,6 +476,7 @@ export async function setupSingleCoreDesktopSubsystems(options: {
     workspaceInspectorController,
     mobileBridgeController,
     remoteHostsController,
+    remoteScreenController,
     modelsConfigController,
     usageController,
     getWorkspaceResolver,
@@ -469,6 +486,7 @@ export async function setupSingleCoreDesktopSubsystems(options: {
       powerAwake.dispose()
       modelsConfigController.dispose()
       shellIpc.dispose()
+      remoteScreenController.dispose()
       await mobileBridgeController.dispose()
       remoteHostsController.dispose()
       usageController.dispose()

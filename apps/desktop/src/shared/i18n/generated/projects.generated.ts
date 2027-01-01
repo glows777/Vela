@@ -80,6 +80,27 @@ export type SimpleMessageKey =
   | "projects.remote.openSettings" | "projects.remote.statusAuthRequired"
   | "projects.remote.statusConnected" | "projects.remote.statusConnecting"
   | "projects.remote.statusOffline" | "projects.remote.statusReconnecting"
+  | "projects.remoteScreen.audioMuteAria" | "projects.remoteScreen.audioUnmuteAria"
+  | "projects.remoteScreen.backAria" | "projects.remoteScreen.displayLabel"
+  | "projects.remoteScreen.errorHostUnknown" | "projects.remoteScreen.errorSelfMirror"
+  | "projects.remoteScreen.fullscreenEnterAria" | "projects.remoteScreen.fullscreenExitAria"
+  | "projects.remoteScreen.fullscreenExitLabel" | "projects.remoteScreen.lockButton"
+  | "projects.remoteScreen.lockedBanner" | "projects.remoteScreen.openSettingsButton"
+  | "projects.remoteScreen.privacyButton" | "projects.remoteScreen.privacyEscapeHint"
+  | "projects.remoteScreen.privacyOn" | "projects.remoteScreen.privacyProving"
+  | "projects.remoteScreen.privacyUnsupported" | "projects.remoteScreen.qualityBalanced"
+  | "projects.remoteScreen.qualityHigh" | "projects.remoteScreen.qualityHold"
+  | "projects.remoteScreen.qualityLabel" | "projects.remoteScreen.qualitySaver"
+  | "projects.remoteScreen.reconnectButton" | "projects.remoteScreen.statsAria"
+  | "projects.remoteScreen.statusConnected" | "projects.remoteScreen.statusConnecting"
+  | "projects.remoteScreen.statusDisconnected" | "projects.remoteScreen.statusError"
+  | "projects.remoteScreen.statusLocked" | "projects.remoteScreen.statusReconnecting"
+  | "projects.remoteScreen.unavailable" | "projects.remoteScreen.unlockButton"
+  | "projects.remoteScreen.unlockPasswordLabel" | "projects.remoteScreen.unlockPasswordPlaceholder"
+  | "projects.remoteScreen.unlockStillLocked" | "projects.remoteScreen.unlockSubmit"
+  | "projects.remoteScreen.unlockSubmitting" | "projects.remoteScreen.unlockTitle"
+  | "projects.remoteScreen.windowsButton" | "projects.remoteScreen.windowsEmpty"
+  | "projects.remoteScreen.windowsFullDisplay" | "projects.remoteScreen.windowsPrevious"
   | "projects.rename.fieldLabel" | "projects.rename.title" | "projects.routines.addButton"
   | "projects.routines.cronExprLabel" | "projects.routines.cronExprPlaceholder"
   | "projects.routines.cronPresetDaily" | "projects.routines.cronPresetHourly"
@@ -240,9 +261,24 @@ export interface ParameterizedMessageParams {
   readonly "projects.remote.disconnectedWithError": { readonly error: string | number; readonly host: string | number }
   readonly "projects.remote.hostOfflineTitle": { readonly host: string | number }
   readonly "projects.remote.newProjectAria": { readonly host: string | number }
+  readonly "projects.remote.openScreenAria": { readonly host: string | number }
   readonly "projects.remote.projectsError": { readonly error: string | number; readonly host: string | number }
   readonly "projects.remote.reconnecting": { readonly host: string | number }
   readonly "projects.remote.toggleHostAria": { readonly host: string | number }
+  readonly "projects.remoteScreen.displayPrimary": { readonly name: string | number }
+  readonly "projects.remoteScreen.errorAuthRequired": { readonly host: string | number }
+  readonly "projects.remoteScreen.errorForbidden": { readonly host: string | number }
+  readonly "projects.remoteScreen.errorNotFound": { readonly host: string | number }
+  readonly "projects.remoteScreen.stageAria": { readonly host: string | number }
+  readonly "projects.remoteScreen.statsFps": { readonly fps: string | number }
+  readonly "projects.remoteScreen.statsKbps": { readonly kbps: string | number }
+  readonly "projects.remoteScreen.statsRtt": { readonly rtt: string | number }
+  readonly "projects.remoteScreen.unlockDesc": { readonly host: string | number }
+  readonly "projects.remoteScreen.unlockFailed": { readonly detail: string | number }
+  readonly "projects.remoteScreen.waitingForFrame": { readonly host: string | number }
+  readonly "projects.remoteScreen.windowsCloseAria": { readonly title: string | number }
+  readonly "projects.remoteScreen.windowsCropAria": { readonly title: string | number }
+  readonly "projects.remoteScreen.windowsFocusAria": { readonly title: string | number }
   readonly "projects.routines.deleteAria": { readonly name: string | number }
   readonly "projects.routines.editAria": { readonly name: string | number }
   readonly "projects.routines.heroCount": { readonly count: number; readonly label: string | number }

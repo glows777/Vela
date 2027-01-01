@@ -17,8 +17,8 @@ export type SimpleMessageKey =
   | "nav.home.noSessionsYet" | "nav.home.nothingNeedsYou" | "nav.home.projectLabel"
   | "nav.home.showLess" | "nav.home.showMore" | "nav.home.startSession" | "nav.markDone.allCaughtUp"
   | "nav.markDone.jumpedNext" | "nav.markDone.noneRemaining" | "nav.newProject.chooseFolder"
-  | "nav.newProject.createProject" | "nav.page.home" | "nav.page.memory" | "nav.page.routines"
-  | "nav.page.settings" | "nav.page.usage" | "nav.palette.cmd.checkoutPr"
+  | "nav.newProject.createProject" | "nav.page.home" | "nav.page.memory" | "nav.page.remoteScreen"
+  | "nav.page.routines" | "nav.page.settings" | "nav.page.usage" | "nav.palette.cmd.checkoutPr"
   | "nav.palette.cmd.checkoutPrKeywords" | "nav.palette.cmd.goHome"
   | "nav.palette.cmd.goHomeKeywords" | "nav.palette.cmd.handoffMainKeywords"
   | "nav.palette.cmd.hideSidebar" | "nav.palette.cmd.markDoneJumpNext" | "nav.palette.cmd.newAgent"
@@ -35,14 +35,14 @@ export type SimpleMessageKey =
   | "nav.palette.cmd.prevAgentKeywords" | "nav.palette.cmd.previousWorktree"
   | "nav.palette.cmd.previousWorktreeKeywords" | "nav.palette.cmd.projectMemoryKeywords"
   | "nav.palette.cmd.projectRepositoriesKeywords" | "nav.palette.cmd.projectSettingsKeywords"
-  | "nav.palette.cmd.resumeAgentKeywords" | "nav.palette.cmd.settingsAbout"
-  | "nav.palette.cmd.settingsAboutKeywords" | "nav.palette.cmd.settingsAgents"
-  | "nav.palette.cmd.settingsAgentsKeywords" | "nav.palette.cmd.settingsAppearance"
-  | "nav.palette.cmd.settingsAppearanceKeywords" | "nav.palette.cmd.settingsDevices"
-  | "nav.palette.cmd.settingsDevicesKeywords" | "nav.palette.cmd.settingsIntegrations"
-  | "nav.palette.cmd.settingsIntegrationsKeywords" | "nav.palette.cmd.settingsNotifications"
-  | "nav.palette.cmd.settingsNotificationsKeywords" | "nav.palette.cmd.showSidebar"
-  | "nav.palette.cmd.sidebarKeywords" | "nav.palette.cmd.themeDark"
+  | "nav.palette.cmd.remoteScreenKeywords" | "nav.palette.cmd.resumeAgentKeywords"
+  | "nav.palette.cmd.settingsAbout" | "nav.palette.cmd.settingsAboutKeywords"
+  | "nav.palette.cmd.settingsAgents" | "nav.palette.cmd.settingsAgentsKeywords"
+  | "nav.palette.cmd.settingsAppearance" | "nav.palette.cmd.settingsAppearanceKeywords"
+  | "nav.palette.cmd.settingsDevices" | "nav.palette.cmd.settingsDevicesKeywords"
+  | "nav.palette.cmd.settingsIntegrations" | "nav.palette.cmd.settingsIntegrationsKeywords"
+  | "nav.palette.cmd.settingsNotifications" | "nav.palette.cmd.settingsNotificationsKeywords"
+  | "nav.palette.cmd.showSidebar" | "nav.palette.cmd.sidebarKeywords" | "nav.palette.cmd.themeDark"
   | "nav.palette.cmd.themeDarkKeywords" | "nav.palette.cmd.themeHighContrast"
   | "nav.palette.cmd.themeHighContrastKeywords" | "nav.palette.cmd.themeLight"
   | "nav.palette.cmd.themeLightKeywords" | "nav.palette.cmd.themePresetKeywords"
@@ -119,6 +119,7 @@ export interface ParameterizedMessageParams {
   readonly "nav.palette.cmd.projectMemory": { readonly project: string | number }
   readonly "nav.palette.cmd.projectRepositories": { readonly project: string | number }
   readonly "nav.palette.cmd.projectSettings": { readonly project: string | number }
+  readonly "nav.palette.cmd.remoteScreenHost": { readonly host: string | number }
   readonly "nav.palette.cmd.themePreset": { readonly label: string | number }
   readonly "nav.palette.cmd.toggleProjectOverview": { readonly project: string | number }
   readonly "nav.palette.footerHintsWithAction": { readonly action: string | number; readonly shortcut: string | number }

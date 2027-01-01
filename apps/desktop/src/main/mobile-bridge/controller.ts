@@ -42,6 +42,7 @@ import type {
   MobileBridgeTailscaleState,
   MobileBridgeTestResult,
 } from '../../shared/mobile-bridge.ts'
+import type { ScreenPermissionsStatus } from '../../shared/screen-protocol.ts'
 import type { HerdrRuntime } from '../herdr/runtime.ts'
 import { loadPreferences, savePreferences } from '../preferences.ts'
 import type { ProjectRuntime } from '../projects/runtime.ts'
@@ -92,8 +93,17 @@ export type MobileBridgeControllerOptions = {
   notificationEnv?: Record<string, string | undefined>
 }
 
+export type LocalScreenSelfMirrorInfo = {
+  serverId: string
+  localPort: number | null
+  endpoint: string | null
+}
+
 export type MobileBridgeController = Omit<MobileBridgeApi, 'onState'> & {
   startIfEnabled(): Promise<void>
+  setScreenRelockEnabled(enabled: boolean): void
+  probeLocalScreenPermissions(): Promise<ScreenPermissionsStatus> | null
+  getLocalScreenSelfMirrorInfo(): LocalScreenSelfMirrorInfo
   subscribe(listener: (state: MobileBridgeState) => void): () => void
   dispose(): Promise<void>
 }
@@ -164,6 +174,8 @@ export function createMobileBridgeController(
       disableTailscaleServe(port, targetHttpsPort))
 
   let enabled = readPrefs(options.userDataDir).mobileBridgeEnabled === true
+  let screenRelockEnabled =
+    readPrefs(options.userDataDir).remoteScreenAutoRelock !== false
   let status: MobileBridgeStatus = 'stopped'
   let errorCode: MobileBridgeErrorCode | undefined
   let errorMessage: string | undefined
@@ -352,6 +364,9 @@ export function createMobileBridgeController(
           if (!disposed) emitState()
         },
         onError: options.onError,
+        screenHost: {
+          relockEnabled: screenRelockEnabled,
+        },
       })
 
       if (disposed) {
@@ -360,6 +375,7 @@ export function createMobileBridgeController(
       }
 
       server = handle
+      handle.screenSupervisor.setRelockEnabled(screenRelockEnabled)
       status = 'running'
       errorCode = undefined
       errorMessage = undefined
@@ -547,6 +563,27 @@ export function createMobileBridgeController(
       listeners.add(listener)
       return () => {
         listeners.delete(listener)
+      }
+    },
+
+    setScreenRelockEnabled(nextRelock: boolean): void {
+      screenRelockEnabled = nextRelock
+      server?.screenSupervisor.setRelockEnabled(nextRelock)
+    },
+
+    probeLocalScreenPermissions(): Promise<ScreenPermissionsStatus> | null {
+      if (disposed || !server) return null
+      return server.screenSupervisor.probePermissions()
+    },
+
+    getLocalScreenSelfMirrorInfo(): LocalScreenSelfMirrorInfo {
+      const summary = readConfigSummary()
+      const endpoint =
+        tailscaleState.status === 'connected' ? tailscaleState.httpsUrl : null
+      return {
+        serverId: summary.serverId,
+        localPort: server ? server.port : null,
+        endpoint,
       }
     },
 

@@ -6,8 +6,10 @@
 
 import { Check, ChevronRight, RefreshCw } from 'lucide-react'
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import type { SettingsState } from '../../shared/bridge.ts'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
 import type { MobileBridgeState } from '../../shared/mobile-bridge.ts'
+import type { RemoteHostId } from '../../shared/remote-hosts.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
@@ -19,6 +21,7 @@ import { TurningText } from '../ui/turning-text.tsx'
 import { vela } from '../vela.ts'
 import { HerdrMachinesSection } from './herdr-machines-section.tsx'
 import { RemoteHostsSection } from './remote-hosts-section.tsx'
+import { RemoteScreenHostSection } from './remote-screen-host-section.tsx'
 import { renderRichText, richToken } from './rich-text.tsx'
 import { MobilePairingStep } from './settings-mobile-pairing.tsx'
 import { styles } from './settings-page-styles.ts'
@@ -136,9 +139,13 @@ function formatBridgeStatus(
 }
 
 export function SettingsDevices({
+  settings,
   highlightRowId,
+  onOpenRemoteScreen,
 }: {
+  settings?: SettingsState
   highlightRowId?: string | null
+  onOpenRemoteScreen?: (hostId: RemoteHostId) => void
 }) {
   const { t } = useI18n()
   const mobileBridge = vela?.mobileBridge
@@ -687,6 +694,12 @@ export function SettingsDevices({
         copiedId={copiedId}
         highlighted={highlightRowId === 'row-remote-hosts'}
         onCopy={(id, val, msg) => void handleCopy(id, val, msg)}
+        onOpenRemoteScreen={onOpenRemoteScreen}
+      />
+
+      <RemoteScreenHostSection
+        settings={settings}
+        highlighted={highlightRowId === 'row-remote-screen-host'}
       />
     </div>
   )

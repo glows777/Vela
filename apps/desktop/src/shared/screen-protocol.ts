@@ -55,13 +55,17 @@ export type {
   ScreenDiagSnapshot,
   ScreenHostMessage,
   ScreenHostState,
+  ScreenKeyAction,
+  ScreenKeyModifier,
   ScreenMode,
   ScreenPermissionsStatus,
   ScreenPrivacyState,
   ScreenPrivacyStatus,
   ScreenQualityPreset,
+  ScreenUnlockStatus,
   ScreenViewerMessage,
   ScreenViewSize,
+  ScreenWindowSummary,
   ScreenWsConnectParams,
 } from './screen-protocol-types.ts'
 

@@ -3,7 +3,7 @@
  * `Settings › Devices & Mobile › Remote Hosts`.
  */
 
-import { KeyRound, Trash2 } from 'lucide-react'
+import { KeyRound, Monitor, Trash2 } from 'lucide-react'
 import { type FormEvent, useEffect, useId, useState } from 'react'
 import type { HerdrMachine, HerdrSnapshot } from '../../shared/herdr.ts'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
@@ -287,6 +287,7 @@ export function RemoteHostRow({
   reauthSubmitting,
   reauthError,
   onReconnect,
+  onOpenRemoteScreen,
   onReimportFromHc,
   onToggleReauth,
   onReauthInputChange,
@@ -303,6 +304,7 @@ export function RemoteHostRow({
   reauthSubmitting: boolean
   reauthError: string | null
   onReconnect: () => void
+  onOpenRemoteScreen?: () => void
   onReimportFromHc: () => void
   onToggleReauth: () => void
   onReauthInputChange: (value: string) => void
@@ -426,6 +428,20 @@ export function RemoteHostRow({
         </div>
 
         <div className={styles.rowActions}>
+          {host.status.state === 'connected' && onOpenRemoteScreen ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              disabled={busy}
+              data-remote-host-screen={host.id}
+              onClick={onOpenRemoteScreen}
+            >
+              <Monitor size={12} aria-hidden="true" />
+              <span>{t('settings.remoteHosts.screenButton')}</span>
+            </Button>
+          ) : null}
+
           {canReimportHc ? (
             <Button
               type="button"

@@ -11,6 +11,7 @@ import {
   getProjectsStoreSnapshot,
   projectRecordKey,
 } from '../projects/projects-store.ts'
+import { getRemoteHostsStoreSnapshot } from '../projects/remote-hosts-store.ts'
 import {
   loadLastView,
   type PersistedViewState,
@@ -34,7 +35,9 @@ export const errorViewFor = (view: View): string =>
       ? `agent:${view.address}`
       : view.name === 'archived-agent'
         ? `archived:${view.archiveId}`
-        : view.name
+        : view.name === 'remote-screen'
+          ? `remote-screen:${view.hostId}`
+          : view.name
 
 export function pageHeadingFor(
   view: View,
@@ -48,6 +51,9 @@ export function pageHeadingFor(
   if (view.name === 'agent') return { title: view.address }
   if (view.name === 'archived-agent') {
     return { title: t('herdr.archive.shelfTitle') }
+  }
+  if (view.name === 'remote-screen') {
+    return { title: t('nav.page.remoteScreen') }
   }
   return {}
 }
@@ -90,6 +96,12 @@ function isHistoryEntryValid(entry: HistoryEntry): boolean {
   if (entry.view.name === 'archived-agent') {
     const { archiveId } = entry.view
     return Boolean(findCachedArchivedChat(archiveId, getHerdrSnapshot()))
+  }
+  if (entry.view.name === 'remote-screen') {
+    const { hostId } = entry.view
+    return getRemoteHostsStoreSnapshot().hosts.some(
+      (host) => host.id === hostId,
+    )
   }
   return true
 }
