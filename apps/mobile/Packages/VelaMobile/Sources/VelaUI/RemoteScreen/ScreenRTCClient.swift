@@ -296,13 +296,56 @@ extension ScreenRTCClient: RTCDataChannelDelegate {
 
 // MARK: - Hardware-Accelerated Metal Video Renderer
 
+/// Lightweight `RTCVideoRenderer` proxy forwarding directly to `RTCMTLVideoView` while edge-triggering
+/// a MainActor callback when a fresh decoded frame arrives (so same-resolution lock -> unlock transitions
+/// recover immediately without waiting for `videoView(_:didChangeVideoSize:)`).
+private final class ScreenVideoRendererProxy: NSObject, RTCVideoRenderer, @unchecked Sendable {
+    private let lock = NSLock()
+    private weak var targetRenderer: (any RTCVideoRenderer)?
+    private var wantsFrameNotification = false
+    private let onFrameRendered: @MainActor (CGSize?) -> Void
+
+    init(targetRenderer: any RTCVideoRenderer, onFrameRendered: @escaping @MainActor (CGSize?) -> Void) {
+        self.targetRenderer = targetRenderer
+        self.onFrameRendered = onFrameRendered
+        super.init()
+    }
+
+    func setWantsFrameNotification(_ wants: Bool) {
+        lock.withLock {
+            wantsFrameNotification = wants
+        }
+    }
+
+    func setSize(_ size: CGSize) {
+        targetRenderer?.setSize(size)
+    }
+
+    func renderFrame(_ frame: RTCVideoFrame?) {
+        targetRenderer?.renderFrame(frame)
+        guard let frame else { return }
+        let shouldNotify = lock.withLock { () -> Bool in
+            guard wantsFrameNotification else { return false }
+            wantsFrameNotification = false
+            return true
+        }
+        guard shouldNotify else { return }
+        let frameSize = CGSize(width: Int(frame.width), height: Int(frame.height))
+        let callback = onFrameRendered
+        Task { @MainActor in
+            callback(frameSize.width > 0 && frameSize.height > 0 ? frameSize : nil)
+        }
+    }
+}
+
 /// Pure UIKit Metal WebRTC video renderer (`RTCMTLVideoView`, 0 WKWebView).
 struct ScreenMetalVideoView: UIViewRepresentable {
     let track: RTCVideoTrack?
-    let onVideoSizeChange: @MainActor (CGSize) -> Void
+    let wantsFrameNotification: Bool
+    let onVideoFrameRendered: @MainActor (CGSize?) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onVideoSizeChange: onVideoSizeChange)
+        Coordinator(onVideoFrameRendered: onVideoFrameRendered)
     }
 
     func makeUIView(context: Context) -> RTCMTLVideoView {
@@ -311,11 +354,13 @@ struct ScreenMetalVideoView: UIViewRepresentable {
         view.backgroundColor = .clear
         view.isUserInteractionEnabled = false
         view.delegate = context.coordinator
+        context.coordinator.configure(view: view, wantsFrameNotification: wantsFrameNotification)
         return view
     }
 
     func updateUIView(_ uiView: RTCMTLVideoView, context: Context) {
-        context.coordinator.onVideoSizeChange = onVideoSizeChange
+        context.coordinator.onVideoFrameRendered = onVideoFrameRendered
+        context.coordinator.setWantsFrameNotification(wantsFrameNotification)
         context.coordinator.attach(track: track, to: uiView)
     }
 
@@ -325,34 +370,53 @@ struct ScreenMetalVideoView: UIViewRepresentable {
 
     @MainActor
     final class Coordinator: NSObject, RTCVideoViewDelegate {
-        var onVideoSizeChange: @MainActor (CGSize) -> Void
+        var onVideoFrameRendered: @MainActor (CGSize?) -> Void
         private var attachedTrack: RTCVideoTrack?
+        private var proxy: ScreenVideoRendererProxy?
 
-        init(onVideoSizeChange: @escaping @MainActor (CGSize) -> Void) {
-            self.onVideoSizeChange = onVideoSizeChange
+        init(onVideoFrameRendered: @escaping @MainActor (CGSize?) -> Void) {
+            self.onVideoFrameRendered = onVideoFrameRendered
+        }
+
+        func configure(view: RTCMTLVideoView, wantsFrameNotification: Bool) {
+            let proxy = ScreenVideoRendererProxy(targetRenderer: view) { [weak self] size in
+                self?.onVideoFrameRendered(size)
+            }
+            proxy.setWantsFrameNotification(wantsFrameNotification)
+            self.proxy = proxy
+        }
+
+        func setWantsFrameNotification(_ wants: Bool) {
+            proxy?.setWantsFrameNotification(wants)
         }
 
         func attach(track: RTCVideoTrack?, to view: RTCMTLVideoView) {
-            guard attachedTrack !== track else { return }
+            if proxy == nil {
+                configure(view: view, wantsFrameNotification: true)
+            }
+            guard attachedTrack !== track, let proxy else { return }
             if let old = attachedTrack {
-                old.remove(view)
+                old.remove(proxy)
             }
             attachedTrack = track
             if let track {
-                track.add(view)
+                track.add(proxy)
             }
         }
 
         func detach(from view: RTCMTLVideoView) {
-            attachedTrack?.remove(view)
+            if let proxy {
+                attachedTrack?.remove(proxy)
+            }
             attachedTrack = nil
+            proxy = nil
             view.delegate = nil
         }
 
         nonisolated func videoView(_ videoView: RTCVideoRenderer, didChangeVideoSize size: CGSize) {
             Task { @MainActor [weak self] in
                 guard let self, size.width > 0, size.height > 0 else { return }
-                self.onVideoSizeChange(size)
+                self.onVideoFrameRendered(size)
             }
         }
     }

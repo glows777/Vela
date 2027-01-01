@@ -24,15 +24,24 @@ public final class ScreenLiveModel {
     private static let fitToPhoneKey = "vela.screen.fitToPhone"
     private static let hudVisibleKey = "vela.screen.hudVisible"
 
+    public static let maxUnlockPasswordCharacters = 1_024
+    public static let maxClipboardCharacters = 65_536
+    public static let defaultUnlockTimeoutSeconds: Double = 25.0
+
     @ObservationIgnored let transport: any ScreenTransport
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored let backgroundDisconnectSeconds: Double
+    @ObservationIgnored let unlockTimeoutSeconds: Double
     @ObservationIgnored let fitDebounceEnabled: Bool
     @ObservationIgnored var eventTask: Task<Void, Never>?
     @ObservationIgnored var fitDebounceTask: Task<Void, Never>?
     @ObservationIgnored var backgroundTimerTask: Task<Void, Never>?
+    @ObservationIgnored var unlockTimeoutTask: Task<Void, Never>?
     @ObservationIgnored var clipboardNoticeTask: Task<Void, Never>?
     @ObservationIgnored var pendingSendTask: Task<Void, Never>?
+    @ObservationIgnored var motionFlushTask: Task<Void, Never>?
+    @ObservationIgnored var pendingMotionMessage: ScreenViewerMessage?
+    @ObservationIgnored var sessionGeneration: UInt64 = 0
     @ObservationIgnored private var credentials: BridgeCredentials?
     @ObservationIgnored private var motionSeq: UInt32 = 0
     @ObservationIgnored var phoneFitPlanner = ScreenPhoneFitPlanner()
@@ -43,6 +52,7 @@ public final class ScreenLiveModel {
 
     #if os(iOS)
     @ObservationIgnored var rtcClient: ScreenRTCClient?
+    @ObservationIgnored var backgroundTaskID: UIBackgroundTaskIdentifier = .invalid
     public internal(set) var videoTrack: RTCVideoTrack?
     public internal(set) var fallbackImage: UIImage?
     #endif
@@ -77,6 +87,8 @@ public final class ScreenLiveModel {
     public internal(set) var rtcState: ScreenRtcConnectionState = .closed
     public internal(set) var rtcStats: ScreenHostRtcStatsPayload?
     public internal(set) var isVideoReady = false
+    public internal(set) var hasActiveVideoTrack = false
+    public internal(set) var awaitingPostUnlockVideoFrame = false
     public internal(set) var videoNaturalSize: CGSize = .zero
     public internal(set) var latestFrameSeq: UInt32 = 0
     public internal(set) var latestJpegData: Data?
@@ -140,12 +152,30 @@ public final class ScreenLiveModel {
         isFullScreenPresented || isMinimized
     }
 
+    /// Whether the hardware WebRTC video layer should be presented over the binary JPEG layer.
+    /// Explicitly hides frozen WebRTC video during lock-screen, post-unlock frame wait, stalls,
+    /// and JPEG fallback without resetting `isVideoReady`, so same-resolution unlocks recover
+    /// as soon as the first fresh post-unlock frame renders.
+    public var showsLiveVideo: Bool {
+        isVideoReady
+            && hasActiveVideoTrack
+            && !isLocked
+            && !awaitingPostUnlockVideoFrame
+            && rtcState != .fallbackJpeg
+            && rtcState != .stalled
+            && rtcState != .failed
+            && rtcState != .closed
+    }
+
     public var contentAspectSize: CGSize {
-        if isVideoReady, videoNaturalSize.width > 0, videoNaturalSize.height > 0 {
+        if showsLiveVideo, videoNaturalSize.width > 0, videoNaturalSize.height > 0 {
             return videoNaturalSize
         }
         if latestFrameSize.width > 0, latestFrameSize.height > 0 {
             return latestFrameSize
+        }
+        if isVideoReady, videoNaturalSize.width > 0, videoNaturalSize.height > 0 {
+            return videoNaturalSize
         }
         if let status = hostStatus, status.width > 0, status.height > 0 {
             return CGSize(width: status.width, height: status.height)
@@ -154,13 +184,13 @@ public final class ScreenLiveModel {
     }
 
     public var hasPicture: Bool {
-        isVideoReady || latestJpegData != nil
+        showsLiveVideo || latestJpegData != nil
     }
 
     public var hudSummaryText: String {
         ScreenHudFormatter.summaryLine(
             stats: rtcStats,
-            fallbackCodec: isVideoReady ? (rtcStats?.codec ?? .h264High) : .jpeg
+            fallbackCodec: showsLiveVideo ? (rtcStats?.codec ?? .h264High) : .jpeg
         )
     }
 
@@ -168,11 +198,13 @@ public final class ScreenLiveModel {
         transport: any ScreenTransport = ScreenWebSocketClient(),
         defaults: UserDefaults = .standard,
         backgroundDisconnectSeconds: Double = ScreenBackgroundPolicy.autoDisconnectSeconds,
+        unlockTimeoutSeconds: Double = ScreenLiveModel.defaultUnlockTimeoutSeconds,
         fitDebounceEnabled: Bool = true
     ) {
         self.transport = transport
         self.defaults = defaults
         self.backgroundDisconnectSeconds = max(0.05, backgroundDisconnectSeconds)
+        self.unlockTimeoutSeconds = max(0.05, unlockTimeoutSeconds)
         self.fitDebounceEnabled = fitDebounceEnabled
 
         self.touchMode = defaults.string(forKey: Self.touchModeKey)
@@ -191,8 +223,10 @@ public final class ScreenLiveModel {
         eventTask?.cancel()
         fitDebounceTask?.cancel()
         backgroundTimerTask?.cancel()
+        unlockTimeoutTask?.cancel()
         clipboardNoticeTask?.cancel()
         pendingSendTask?.cancel()
+        motionFlushTask?.cancel()
     }
 
     // MARK: - Session Lifecycle
@@ -230,7 +264,10 @@ public final class ScreenLiveModel {
         isMinimized = false
         isWindowPickerPresented = false
         isUnlockPromptPresented = false
+        isInBackground = false
+        didAutoDisconnectInBackground = false
         disconnectTransport(reason: "viewer_closed")
+        clearHostSessionState()
     }
 
     public func reconnect() {
@@ -245,6 +282,9 @@ public final class ScreenLiveModel {
         if isBackground {
             guard !isInBackground else { return }
             isInBackground = true
+            #if os(iOS)
+            beginBackgroundDisconnectTask()
+            #endif
             sendMessage(.rtcQuality(
                 quality: ScreenBackgroundPolicy.backgroundQualityPreset,
                 background: true
@@ -253,11 +293,20 @@ public final class ScreenLiveModel {
         } else {
             backgroundTimerTask?.cancel()
             backgroundTimerTask = nil
+            #if os(iOS)
+            endBackgroundDisconnectTask()
+            ScreenAudioOut.shared.resumeIfPlaying()
+            #endif
             let wasBackground = isInBackground
             isInBackground = false
             if didAutoDisconnectInBackground, isSessionActive, let credentials {
                 didAutoDisconnectInBackground = false
                 connectTransport(with: credentials)
+            } else if case .reconnecting = transportStatus {
+                let transport = self.transport
+                Task {
+                    await transport.reconnectNow()
+                }
             } else if wasBackground, transportStatus.isConnected {
                 sendCurrentQuality(background: false)
             }
@@ -318,12 +367,19 @@ public final class ScreenLiveModel {
     }
 
     /// Sends a one-shot unlock password purely in memory. Never persists to UserDefaults,
-    /// Keychain, logs, or error strings. Surfaces send failures so the unlock card never hangs.
+    /// Keychain, logs, or error strings. Enforces length ceiling, surfaces send failures,
+    /// and arms a timeout so the unlock sheet never sticks indefinitely.
     public func unlock(password: String) {
         guard !password.isEmpty, unlockState != .unlocking else { return }
+        guard password.count <= Self.maxUnlockPasswordCharacters else {
+            unlockState = .failed("Password exceeds the \(Self.maxUnlockPasswordCharacters)-character limit.")
+            return
+        }
         unlockState = .unlocking
+        armUnlockTimeout()
         sendMessage(.unlock(password: password)) { [weak self] error in
             guard let self, self.unlockState == .unlocking else { return }
+            self.cancelUnlockTimeout()
             self.unlockState = .failed(error.localizedDescription)
         }
     }
@@ -335,15 +391,17 @@ public final class ScreenLiveModel {
     }
 
     public func sendClipboardText(_ text: String) {
-        sendReliableInput(.clipboard(text: text))
+        let bounded = String(text.prefix(Self.maxClipboardCharacters))
+        sendReliableInput(.clipboard(text: bounded))
     }
 
     /// Writes `text` to the remote clipboard and issues `⌘V` on the exact same ordered transport
     /// path so the host never processes the paste keystroke before the clipboard update arrives.
     public func pasteClipboardTextToHost(_ text: String) {
         guard !text.isEmpty else { return }
+        let bounded = String(text.prefix(Self.maxClipboardCharacters))
         let batch: [ScreenViewerMessage] = [
-            .clipboard(text: text),
+            .clipboard(text: bounded),
             makeKeyMessage("v", extraModifiers: [.cmd]),
         ]
         #if os(iOS)
@@ -428,20 +486,43 @@ public final class ScreenLiveModel {
 
     public func sendText(_ text: String) {
         guard !text.isEmpty else { return }
-        if stickyModifiers.hasActive, text.count == 1 {
+        if stickyModifiers.hasActive, Self.isSinglePrintableASCII(text) {
             sendKey(text)
             return
         }
         sendReliableInput(.text(text))
     }
 
+    private static func isSinglePrintableASCII(_ text: String) -> Bool {
+        guard text.count == 1,
+              text.unicodeScalars.count == 1,
+              let scalar = text.unicodeScalars.first
+        else {
+            return false
+        }
+        return scalar.value >= 0x20 && scalar.value <= 0x7E
+    }
+
     public func resetZoom() {
         viewport = .identity
     }
 
+    public func setVideoTrackActive(_ active: Bool) {
+        hasActiveVideoTrack = active
+    }
+
     public func markVideoFrameReady(size: CGSize) {
         guard size.width > 0, size.height > 0 else { return }
-        videoNaturalSize = size
+        noteVideoFrameRendered(size: size)
+    }
+
+    public func noteVideoFrameRendered(size: CGSize? = nil) {
+        if let size, size.width > 0, size.height > 0 {
+            videoNaturalSize = size
+        }
         isVideoReady = true
+        if !isLocked {
+            awaitingPostUnlockVideoFrame = false
+        }
     }
 }

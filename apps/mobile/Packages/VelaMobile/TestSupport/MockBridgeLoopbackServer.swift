@@ -50,6 +50,19 @@ public final class MockBridgeLoopbackServer: @unchecked Sendable {
             let frame = MockBridgeLoopbackServer.encodePTYFrame(kind: kind, streamId: streamId, payload: payload)
             sendBinary(frame)
         }
+
+        public func close(code: UInt16, reason: String = "") {
+            var payload = Data([UInt8((code >> 8) & 0xFF), UInt8(code & 0xFF)])
+            if !reason.isEmpty {
+                payload.append(Data(reason.utf8))
+            }
+            raw.send(
+                content: MockBridgeLoopbackServer.encodeFrame(opcode: 0x8, payload: payload),
+                completion: .contentProcessed { [raw] _ in
+                    raw.cancel()
+                }
+            )
+        }
     }
 
     public typealias RequestHandler = @Sendable (RPCRequest, Connection) -> RPCResponse?

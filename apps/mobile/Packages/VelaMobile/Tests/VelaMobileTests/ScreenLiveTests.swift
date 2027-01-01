@@ -6,16 +6,22 @@ import VelaTestSupport
 @testable import VelaProtocol
 @testable import VelaUI
 
-private actor StubScreenTransport: ScreenTransport {
+actor StubScreenTransport: ScreenTransport {
     private var continuations: [UUID: AsyncStream<ScreenTransportEvent>.Continuation] = [:]
     private(set) var sentMessages: [ScreenViewerMessage] = []
     private(set) var connectCount = 0
     private(set) var disconnectCount = 0
+    private(set) var reconnectNowCount = 0
     private(set) var lastParams: ScreenConnectParams?
     private var nextSendError: Error?
+    private var sendDelayMilliseconds: Int = 0
 
     func setNextSendError(_ error: Error?) {
         nextSendError = error
+    }
+
+    func setSendDelayMilliseconds(_ ms: Int) {
+        sendDelayMilliseconds = ms
     }
 
     func events() -> AsyncStream<ScreenTransportEvent> {
@@ -40,6 +46,9 @@ private actor StubScreenTransport: ScreenTransport {
     }
 
     func send(_ message: ScreenViewerMessage) async throws {
+        if sendDelayMilliseconds > 0 {
+            try? await Task.sleep(for: .milliseconds(sendDelayMilliseconds))
+        }
         if let err = nextSendError {
             nextSendError = nil
             throw err
@@ -48,6 +57,7 @@ private actor StubScreenTransport: ScreenTransport {
     }
 
     func reconnectNow() {
+        reconnectNowCount += 1
         connectCount += 1
         emit(.statusChanged(.connected))
     }
@@ -67,24 +77,23 @@ private actor StubScreenTransport: ScreenTransport {
     }
 }
 
-@Suite("Remote Screen Core, WebSocket Transport & Live Model")
-struct ScreenLiveTests {
-    private static let sampleJpeg = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0xFF, 0xD9])
-
-    @MainActor
-    private func waitUntil(
-        timeoutSeconds: Double = 2.0,
-        condition: @MainActor () async -> Bool
-    ) async -> Bool {
-        let deadline = ContinuousClock.now + .seconds(timeoutSeconds)
-        while !(await condition()) {
-            if ContinuousClock.now >= deadline { return false }
-            try? await Task.sleep(for: .milliseconds(10))
-        }
-        return true
+@MainActor
+func screenTestWaitUntil(
+    timeoutSeconds: Double = 2.0,
+    condition: @MainActor () async -> Bool
+) async -> Bool {
+    let deadline = ContinuousClock.now + .seconds(timeoutSeconds)
+    while !(await condition()) {
+        if ContinuousClock.now >= deadline { return false }
+        try? await Task.sleep(for: .milliseconds(10))
     }
+    return true
+}
 
-    private static func makeStatus(
+enum ScreenTestFixtures {
+    static let sampleJpeg = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0xFF, 0xD9])
+
+    static func makeStatus(
         locked: Bool = false,
         phoneSupported: Bool = true,
         phoneActive: Bool = false,
@@ -107,7 +116,36 @@ struct ScreenLiveTests {
             phoneDisplay: ScreenPhoneDisplayState(active: phoneActive, supported: phoneSupported),
             privacyScreen: ScreenPrivacyStatus(state: privacyState, supported: privacySupported),
             audio: true,
-            codecs: [.h264Conhigh, .h264High, .h265, .jpeg]
+            codecs: [.h264Conhigh, .h264High, .h264Main, .h264Baseline, .jpeg]
+        )
+    }
+}
+
+@Suite("Remote Screen Core, WebSocket Transport & Live Model")
+struct ScreenLiveTests {
+    private static let sampleJpeg = ScreenTestFixtures.sampleJpeg
+
+    @MainActor
+    private func waitUntil(
+        timeoutSeconds: Double = 2.0,
+        condition: @MainActor () async -> Bool
+    ) async -> Bool {
+        await screenTestWaitUntil(timeoutSeconds: timeoutSeconds, condition: condition)
+    }
+
+    private static func makeStatus(
+        locked: Bool = false,
+        phoneSupported: Bool = true,
+        phoneActive: Bool = false,
+        privacyState: ScreenPrivacyState = .off,
+        privacySupported: Bool = true
+    ) -> ScreenHostStatusPayload {
+        ScreenTestFixtures.makeStatus(
+            locked: locked,
+            phoneSupported: phoneSupported,
+            phoneActive: phoneActive,
+            privacyState: privacyState,
+            privacySupported: privacySupported
         )
     }
 

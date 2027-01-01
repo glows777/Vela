@@ -10,7 +10,23 @@ import WebRTC
 // MARK: - Transport, WebRTC & Ordered Send Pipeline
 
 extension ScreenLiveModel {
+    private static let supportedRTCVideoCodecs: [ScreenCodecId] = [
+        .h264Conhigh,
+        .h264High,
+        .h264Main,
+        .h264Baseline,
+        .jpeg,
+    ]
+    private static let maxViewSide = 16_384
+
     func connectTransport(with credentials: BridgeCredentials) {
+        sessionGeneration &+= 1
+        pendingSendTask?.cancel()
+        pendingSendTask = nil
+        motionFlushTask?.cancel()
+        motionFlushTask = nil
+        pendingMotionMessage = nil
+        cancelUnlockTimeout()
         closeRTC()
         phoneFitPlanner.resetForReconnect()
         rtcStartedForConnection = false
@@ -35,31 +51,91 @@ extension ScreenLiveModel {
         }
     }
 
-    func disconnectTransport(reason: String) {
+    func disconnectTransport(reason: String, onComplete: (@MainActor () -> Void)? = nil) {
+        sessionGeneration &+= 1
         backgroundTimerTask?.cancel()
         backgroundTimerTask = nil
         fitDebounceTask?.cancel()
         fitDebounceTask = nil
+        cancelUnlockTimeout()
         pendingSendTask?.cancel()
         pendingSendTask = nil
+        motionFlushTask?.cancel()
+        motionFlushTask = nil
+        pendingMotionMessage = nil
         closeRTC()
         let shouldNotifyStop = transportStatus.isConnected
         let transport = self.transport
-        Task {
+        Task { @MainActor in
             if shouldNotifyStop {
                 try? await transport.send(.rtcStop(reason: reason))
             }
             await transport.disconnect()
+            onComplete?()
         }
         rtcState = .closed
         isVideoReady = false
+        awaitingPostUnlockVideoFrame = false
         latestJpegData = nil
+        latestFrameSize = .zero
         #if os(iOS)
         fallbackImage = nil
         #endif
         stickyModifiers.clearAll()
         unlockState = .idle
     }
+
+    func clearHostSessionState() {
+        hostStatus = nil
+        displays = []
+        activeDisplayId = nil
+        windows = []
+        windowsSupported = false
+        activeWindow = nil
+        phoneDisplay = ScreenPhoneDisplayState(active: false, supported: false)
+        privacyScreen = ScreenPrivacyStatus(state: .off, supported: false)
+        isLocked = false
+        awaitingPostUnlockVideoFrame = false
+        audioSupported = false
+        availableCodecs = []
+        rtcStats = nil
+        lastError = nil
+        lastReceivedClipboard = nil
+        clipboardNoticeVisible = false
+        pulseSeq = 0
+        viewport = .identity
+        #if os(iOS)
+        endBackgroundDisconnectTask()
+        #endif
+    }
+
+    #if os(iOS)
+    func beginBackgroundDisconnectTask() {
+        endBackgroundDisconnectTask()
+        backgroundTaskID = UIApplication.shared.beginBackgroundTask(
+            withName: "VelaRemoteScreenBackgroundDisconnect"
+        ) { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.isInBackground {
+                    self.didAutoDisconnectInBackground = true
+                    self.disconnectTransport(reason: "background_expired") { [weak self] in
+                        self?.endBackgroundDisconnectTask()
+                    }
+                } else {
+                    self.endBackgroundDisconnectTask()
+                }
+            }
+        }
+    }
+
+    func endBackgroundDisconnectTask() {
+        guard backgroundTaskID != .invalid else { return }
+        let id = backgroundTaskID
+        backgroundTaskID = .invalid
+        UIApplication.shared.endBackgroundTask(id)
+    }
+    #endif
 
     func armBackgroundDisconnectTimer() {
         backgroundTimerTask?.cancel()
@@ -72,8 +148,34 @@ extension ScreenLiveModel {
             }
             guard let self, self.isInBackground else { return }
             self.didAutoDisconnectInBackground = true
-            self.disconnectTransport(reason: "background_timeout")
+            self.disconnectTransport(reason: "background_timeout") { [weak self] in
+                #if os(iOS)
+                self?.endBackgroundDisconnectTask()
+                #else
+                _ = self
+                #endif
+            }
         }
+    }
+
+    func armUnlockTimeout() {
+        cancelUnlockTimeout()
+        let timeout = unlockTimeoutSeconds
+        let gen = sessionGeneration
+        unlockTimeoutTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(timeout))
+            } catch {
+                return
+            }
+            guard let self, self.sessionGeneration == gen, self.unlockState == .unlocking else { return }
+            self.unlockState = .failed("Unlock request timed out.")
+        }
+    }
+
+    func cancelUnlockTimeout() {
+        unlockTimeoutTask?.cancel()
+        unlockTimeoutTask = nil
     }
 
     func startTransportEventLoop() {
@@ -150,11 +252,16 @@ extension ScreenLiveModel {
             }
             let wasLocked = isLocked
             isLocked = payload.locked
-            if payload.locked && !wasLocked {
-                isUnlockPromptPresented = true
-                unlockState = .idle
-            } else if !payload.locked {
+            if payload.locked {
+                awaitingPostUnlockVideoFrame = true
+                if !wasLocked {
+                    isUnlockPromptPresented = true
+                    cancelUnlockTimeout()
+                    unlockState = .idle
+                }
+            } else {
                 isUnlockPromptPresented = false
+                cancelUnlockTimeout()
                 unlockState = .idle
             }
             if fitToPhoneEnabled && payload.phoneDisplay.supported {
@@ -197,6 +304,7 @@ extension ScreenLiveModel {
             showClipboardNotice()
 
         case .unlockResult(let status, let message):
+            cancelUnlockTimeout()
             switch status {
             case .unlocked, .notLocked:
                 isLocked = false
@@ -211,17 +319,22 @@ extension ScreenLiveModel {
     }
 
     func startRTCNegotiation() {
-        let view = lastStageSize.width > 0 && lastStageSize.height > 0
-            ? ScreenViewSize(
-                w: Int((lastStageSize.width * lastScreenScale).rounded()),
-                h: Int((lastStageSize.height * lastScreenScale).rounded())
+        let view: ScreenViewSize?
+        if lastStageSize.width > 0, lastStageSize.height > 0 {
+            let rawW = Int((lastStageSize.width * lastScreenScale).rounded())
+            let rawH = Int((lastStageSize.height * lastScreenScale).rounded())
+            view = ScreenViewSize(
+                w: min(max(rawW, 1), Self.maxViewSide),
+                h: min(max(rawH, 1), Self.maxViewSide)
             )
-            : nil
+        } else {
+            view = nil
+        }
         sendMessage(.rtcStart(
             audio: true,
             view: view,
             quality: qualityTier.preset(hold: qualityHold),
-            codecs: [.h264Conhigh, .h264High, .h265, .jpeg],
+            codecs: Self.supportedRTCVideoCodecs,
             hevc444: false
         ))
     }
@@ -257,6 +370,7 @@ extension ScreenLiveModel {
             }
         case .videoTrack(let track):
             videoTrack = track
+            hasActiveVideoTrack = true
         case .audioTrack(let track):
             track.isEnabled = !isAudioMuted
         case .inputChannelOpen:
@@ -271,6 +385,7 @@ extension ScreenLiveModel {
         rtcClient = nil
         videoTrack = nil
         #endif
+        hasActiveVideoTrack = false
         isVideoReady = false
     }
 
@@ -306,7 +421,8 @@ extension ScreenLiveModel {
             supported: phoneDisplay.supported,
             stageSize: lastStageSize,
             screenScale: lastScreenScale,
-            keyboardVisible: lastKeyboardVisible
+            keyboardVisible: lastKeyboardVisible,
+            hostActive: phoneDisplay.active
         ) else {
             return
         }
@@ -334,6 +450,7 @@ extension ScreenLiveModel {
     }
 
     func failPendingUnlockIfNeeded(_ reason: String) {
+        cancelUnlockTimeout()
         if unlockState == .unlocking {
             unlockState = .failed(reason)
         }
@@ -343,7 +460,25 @@ extension ScreenLiveModel {
         #if os(iOS)
         if rtcClient?.sendMotion(message) == true { return }
         #endif
-        sendMessage(message, surfaceErrors: false)
+        // Coalesce high-frequency pointer moves to latest-only over WS fallback so 60-120Hz drags
+        // never build multi-second send backlogs.
+        pendingMotionMessage = message
+        guard motionFlushTask == nil else { return }
+        let transport = self.transport
+        let gen = sessionGeneration
+        motionFlushTask = Task { @MainActor [weak self] in
+            defer {
+                if let self, self.sessionGeneration == gen {
+                    self.motionFlushTask = nil
+                }
+            }
+            while let self, !Task.isCancelled, self.sessionGeneration == gen,
+                  let next = self.pendingMotionMessage
+            {
+                self.pendingMotionMessage = nil
+                try? await transport.send(next)
+            }
+        }
     }
 
     func sendReliableInput(_ message: ScreenViewerMessage) {
@@ -367,18 +502,20 @@ extension ScreenLiveModel {
         onFailure: (@MainActor (Error) -> Void)? = nil
     ) {
         let transport = self.transport
+        let gen = sessionGeneration
         let previous = pendingSendTask
         pendingSendTask = Task { @MainActor [weak self] in
             if let previous {
                 await previous.value
             }
             for message in messages {
-                guard !Task.isCancelled else { return }
+                guard let self, !Task.isCancelled, self.sessionGeneration == gen else { return }
                 do {
                     try await transport.send(message)
                 } catch {
+                    guard self.sessionGeneration == gen else { return }
                     if surfaceErrors {
-                        self?.lastError = error.localizedDescription
+                        self.lastError = error.localizedDescription
                     }
                     onFailure?(error)
                     return

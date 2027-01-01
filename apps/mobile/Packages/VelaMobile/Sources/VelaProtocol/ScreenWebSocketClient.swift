@@ -223,10 +223,35 @@ public actor ScreenWebSocketClient: ScreenTransport {
                 guard token == connectionToken else { return }
                 let detail = error.localizedDescription
                 Self.logger.warning("Screen WebSocket receive ended: \(detail, privacy: .public)")
+                if let fatalReason = Self.fatalDisconnectMessage(for: task) {
+                    shouldReconnect = false
+                    teardownSocket()
+                    updateStatus(.failed(fatalReason))
+                    return
+                }
                 handleDisconnect(reason: detail, token: token)
                 return
             }
         }
+    }
+
+    private static func fatalDisconnectMessage(for task: URLSessionWebSocketTask) -> String? {
+        if let http = task.response as? HTTPURLResponse {
+            switch http.statusCode {
+            case 401, 403:
+                return "Authentication rejected (HTTP \(http.statusCode)). Re-pair your Host Bridge."
+            case 404:
+                return "Remote screen endpoint unavailable (HTTP 404). Update your Host Bridge."
+            case 400, 426:
+                return "Remote screen handshake rejected (HTTP \(http.statusCode))."
+            default:
+                break
+            }
+        }
+        if task.closeCode.rawValue == 4001 {
+            return "Host Bridge token was rotated or revoked (code 4001). Re-pair your Host Bridge."
+        }
+        return nil
     }
 
     private func handleIncoming(_ message: URLSessionWebSocketTask.Message) {

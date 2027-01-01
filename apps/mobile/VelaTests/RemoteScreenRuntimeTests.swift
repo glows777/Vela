@@ -17,6 +17,23 @@ final class RemoteScreenRuntimeTests: XCTestCase {
         XCTAssertEqual(audio.outputNumberOfChannels, 2)
     }
 
+    func testScreenAudioOutRollsBackPlayingOnStartFailureAndStopIsIdempotent() {
+        let audio = ScreenAudioOut.shared
+        XCTAssertTrue(audio.terminateDevice())
+        XCTAssertFalse(audio.isInitialized)
+        XCTAssertFalse(audio.isPlaying)
+
+        // Without an initialized WebRTC delegate, startPlayout must fail cleanly and roll back `isPlaying`.
+        XCTAssertFalse(audio.startPlayout())
+        XCTAssertFalse(audio.isPlaying)
+
+        // Repeated stopPlayout and resumeIfPlaying while stopped are safe no-ops.
+        XCTAssertTrue(audio.stopPlayout())
+        XCTAssertTrue(audio.stopPlayout())
+        audio.resumeIfPlaying(forceRestart: true)
+        XCTAssertFalse(audio.isPlaying)
+    }
+
     func testScreenRTCClientLifecycleAndCleanTeardown() {
         var events: [String] = []
         let client = ScreenRTCClient { event in

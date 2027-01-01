@@ -20,13 +20,16 @@ final class ScreenAudioOut: NSObject, RTCAudioDevice, @unchecked Sendable {
 
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "si.velab.Vela.screen-audio")
+    private let admNotifyQueue = DispatchQueue(label: "si.velab.Vela.screen-audio-adm")
     private var delegate: RTCAudioDeviceDelegate?
     private var initialized = false
     private var playoutInitialized = false
     private var playing = false
+    private var restartGeneration: UInt64 = 0
     private var engine: AVAudioEngine?
     private var configObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
+    private var routeChangeObserver: NSObjectProtocol?
     private let scratch = UnsafeMutablePointer<Int16>.allocate(capacity: maxFrames * channels)
 
     private override init() {
@@ -84,8 +87,14 @@ final class ScreenAudioOut: NSObject, RTCAudioDevice, @unchecked Sendable {
 
     func startPlayout() -> Bool {
         lock.withLock { playing = true }
-        installObserversIfNeeded()
-        return queue.sync { startEngineLocked() }
+        let started = queue.sync { startEngineLocked() }
+        if started {
+            installSessionObserversIfNeeded()
+        } else {
+            lock.withLock { playing = false }
+            removeObservers()
+        }
+        return started
     }
 
     func stopPlayout() -> Bool {
@@ -96,6 +105,7 @@ final class ScreenAudioOut: NSObject, RTCAudioDevice, @unchecked Sendable {
         }
         removeObservers()
         queue.sync {
+            restartGeneration &+= 1
             stopEngineLocked()
             if wasPlaying {
                 try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -104,33 +114,41 @@ final class ScreenAudioOut: NSObject, RTCAudioDevice, @unchecked Sendable {
         return true
     }
 
-    func resumeIfPlaying() {
+    func resumeIfPlaying(forceRestart: Bool = false) {
         queue.async { [self] in
             guard isPlaying else { return }
             let session = AVAudioSession.sharedInstance()
-            if engine?.isRunning == true, session.category == .playback { return }
+            if !forceRestart, engine?.isRunning == true, session.category == .playback {
+                return
+            }
+            restartGeneration &+= 1
+            let generation = restartGeneration
             stopEngineLocked()
-            _ = startEngineLocked()
+            // Notify WebRTC ADM synchronously outside `self.queue` and `self.lock` so ADM thread
+            // calls into `stopPlayout()` can never deadlock against this recovery path.
+            admNotifyQueue.async { [self] in
+                if let delegate = lock.withLock({ self.delegate }) {
+                    delegate.dispatchSync {
+                        delegate.notifyAudioOutputInterrupted()
+                    }
+                }
+                queue.async { [self] in
+                    guard isPlaying, restartGeneration == generation else { return }
+                    _ = startEngineLocked()
+                }
+            }
         }
     }
 
     // MARK: - Observers & AVAudioEngine Lifecycle
 
-    private func installObserversIfNeeded() {
+    private func installSessionObserversIfNeeded() {
         queue.sync {
-            if configObserver == nil {
-                configObserver = NotificationCenter.default.addObserver(
-                    forName: .AVAudioEngineConfigurationChange,
-                    object: nil,
-                    queue: nil
-                ) { [weak self] _ in
-                    self?.resumeIfPlaying()
-                }
-            }
+            let session = AVAudioSession.sharedInstance()
             if interruptionObserver == nil {
                 interruptionObserver = NotificationCenter.default.addObserver(
                     forName: AVAudioSession.interruptionNotification,
-                    object: AVAudioSession.sharedInstance(),
+                    object: session,
                     queue: nil
                 ) { [weak self] note in
                     guard let self,
@@ -139,10 +157,31 @@ final class ScreenAudioOut: NSObject, RTCAudioDevice, @unchecked Sendable {
                     else { return }
                     switch type {
                     case .began:
-                        self.queue.async { self.stopEngineLocked() }
+                        self.queue.async {
+                            self.restartGeneration &+= 1
+                            self.stopEngineLocked()
+                        }
                     case .ended:
-                        self.resumeIfPlaying()
+                        self.resumeIfPlaying(forceRestart: true)
                     @unknown default:
+                        break
+                    }
+                }
+            }
+            if routeChangeObserver == nil {
+                routeChangeObserver = NotificationCenter.default.addObserver(
+                    forName: AVAudioSession.routeChangeNotification,
+                    object: session,
+                    queue: nil
+                ) { [weak self] note in
+                    guard let self,
+                          let rawReason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+                          let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason)
+                    else { return }
+                    switch reason {
+                    case .newDeviceAvailable, .oldDeviceUnavailable, .categoryChange, .override, .wakeFromSleep:
+                        self.resumeIfPlaying(forceRestart: true)
+                    default:
                         break
                     }
                 }
@@ -160,10 +199,16 @@ final class ScreenAudioOut: NSObject, RTCAudioDevice, @unchecked Sendable {
                 NotificationCenter.default.removeObserver(obs)
                 interruptionObserver = nil
             }
+            if let obs = routeChangeObserver {
+                NotificationCenter.default.removeObserver(obs)
+                routeChangeObserver = nil
+            }
         }
     }
 
     private func startEngineLocked() -> Bool {
+        // Stop any existing engine first so two AVAudioEngine render callbacks can never share `scratch`.
+        stopEngineLocked()
         guard let getPlayoutData = lock.withLock({ delegate?.getPlayoutData }) else {
             return false
         }
@@ -233,10 +278,21 @@ final class ScreenAudioOut: NSObject, RTCAudioDevice, @unchecked Sendable {
             return false
         }
         engine = newEngine
+        configObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange,
+            object: newEngine,
+            queue: nil
+        ) { [weak self] _ in
+            self?.resumeIfPlaying(forceRestart: true)
+        }
         return true
     }
 
     private func stopEngineLocked() {
+        if let obs = configObserver {
+            NotificationCenter.default.removeObserver(obs)
+            configObserver = nil
+        }
         engine?.stop()
         engine = nil
     }

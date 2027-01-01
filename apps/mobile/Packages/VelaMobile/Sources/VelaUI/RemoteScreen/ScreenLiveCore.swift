@@ -254,13 +254,21 @@ public struct ScreenPhoneFitPlanner: Equatable, Sendable {
         stageSize: CGSize,
         screenScale: Double,
         keyboardVisible: Bool,
+        hostActive: Bool = false,
         now: Date = Date()
     ) -> ScreenPhoneFitDecision? {
         guard supported else { return nil }
         if !enabled {
-            guard case .some(.some) = lastSent else { return nil }
-            lastSent = .some(nil)
-            return .disable
+            switch lastSent {
+            case .some(.some):
+                lastSent = .some(nil)
+                return .disable
+            case .none where hostActive:
+                lastSent = .some(nil)
+                return .disable
+            default:
+                return nil
+            }
         }
         guard let target = Self.computeTarget(stageSize: stageSize, screenScale: screenScale) else {
             return nil

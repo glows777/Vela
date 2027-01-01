@@ -22,7 +22,7 @@ struct ScreenTouchStageView: View {
                 Color.black
 
                 ZStack {
-                    if let fallback = model.fallbackImage, !model.isVideoReady {
+                    if let fallback = model.fallbackImage, !model.showsLiveVideo {
                         Image(uiImage: fallback)
                             .resizable()
                             .aspectRatio(contentMode: .fit)
@@ -31,11 +31,14 @@ struct ScreenTouchStageView: View {
                     }
 
                     if let track = model.videoTrack {
-                        ScreenMetalVideoView(track: track) { size in
-                            model.markVideoFrameReady(size: size)
+                        ScreenMetalVideoView(
+                            track: track,
+                            wantsFrameNotification: !model.showsLiveVideo && !model.isLocked
+                        ) { size in
+                            model.noteVideoFrameRendered(size: size)
                         }
                         .frame(width: fitRect.width, height: fitRect.height)
-                        .opacity(model.isVideoReady ? 1 : 0)
+                        .opacity(model.showsLiveVideo ? 1 : 0)
                         .accessibilityIdentifier("remoteScreenMetalVideo")
                     }
                 }
@@ -190,8 +193,24 @@ private struct ScreenGestureCaptureView: UIViewRepresentable {
         private var lastScrollPoint: CGPoint = .zero
         private var lastDragPoint: CGPoint = .zero
         private var isDraggingTrackpad = false
+        private var isPinching = false
+        private var pinchEndedAt: ContinuousClock.Instant?
         private var pinchStartViewport = ScreenViewportTransform.identity
         private var pinchStartCenter: CGPoint = .zero
+        private weak var oneFingerPanRecognizer: UIPanGestureRecognizer?
+        private weak var twoFingerPanRecognizer: UIPanGestureRecognizer?
+        private weak var pinchRecognizer: UIPinchGestureRecognizer?
+
+        private var isPinchSuppressingPan: Bool {
+            if isPinching { return true }
+            if let state = pinchRecognizer?.state, state == .began || state == .changed {
+                return true
+            }
+            if let ended = pinchEndedAt, ended.duration(to: ContinuousClock.now) < .milliseconds(180) {
+                return true
+            }
+            return false
+        }
 
         init(parent: ScreenGestureCaptureView) {
             self.parent = parent
@@ -214,6 +233,7 @@ private struct ScreenGestureCaptureView: UIViewRepresentable {
             let oneFingerPan = UIPanGestureRecognizer(target: self, action: #selector(handleOneFingerPan(_:)))
             oneFingerPan.minimumNumberOfTouches = 1
             oneFingerPan.maximumNumberOfTouches = 1
+            oneFingerPan.delegate = self
 
             let twoFingerPan = UIPanGestureRecognizer(target: self, action: #selector(handleTwoFingerPan(_:)))
             twoFingerPan.minimumNumberOfTouches = 2
@@ -227,6 +247,10 @@ private struct ScreenGestureCaptureView: UIViewRepresentable {
             longPress.minimumPressDuration = 0.35
             longPress.allowableMovement = 18
 
+            self.oneFingerPanRecognizer = oneFingerPan
+            self.twoFingerPanRecognizer = twoFingerPan
+            self.pinchRecognizer = pinch
+
             for gesture in [singleTap, doubleTap, twoFingerTap, oneFingerPan, twoFingerPan, pinch, longPress] {
                 view.addGestureRecognizer(gesture)
             }
@@ -236,8 +260,9 @@ private struct ScreenGestureCaptureView: UIViewRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
-            (gestureRecognizer is UIPinchGestureRecognizer && otherGestureRecognizer is UIPanGestureRecognizer)
-                || (gestureRecognizer is UIPanGestureRecognizer && otherGestureRecognizer is UIPinchGestureRecognizer)
+            // Never run pinch zoom simultaneously with one- or two-finger pan; `handlePinch` already
+            // translates the viewport by `center - pinchStartCenter` so remote scroll/cursor stays clean.
+            false
         }
 
         private func mapPoint(_ point: CGPoint) -> CGPoint? {
@@ -276,6 +301,7 @@ private struct ScreenGestureCaptureView: UIViewRepresentable {
         }
 
         @objc private func handleOneFingerPan(_ g: UIPanGestureRecognizer) {
+            guard !isPinchSuppressingPan else { return }
             let loc = g.location(in: g.view)
             switch g.state {
             case .began:
@@ -304,6 +330,7 @@ private struct ScreenGestureCaptureView: UIViewRepresentable {
         }
 
         @objc private func handleTwoFingerPan(_ g: UIPanGestureRecognizer) {
+            guard !isPinchSuppressingPan else { return }
             let loc = g.location(in: g.view)
             switch g.state {
             case .began:
@@ -328,6 +355,9 @@ private struct ScreenGestureCaptureView: UIViewRepresentable {
             let center = g.location(in: g.view)
             switch g.state {
             case .began:
+                isPinching = true
+                pinchEndedAt = nil
+                cancelActivePanRecognizers()
                 pinchStartViewport = parent.viewport
                 pinchStartCenter = center
             case .changed:
@@ -342,8 +372,19 @@ private struct ScreenGestureCaptureView: UIViewRepresentable {
                     )
                 )
                 parent.onViewportChange(next.clamped(content: parent.contentSize, in: parent.stageSize))
+            case .ended, .cancelled, .failed:
+                isPinching = false
+                pinchEndedAt = ContinuousClock.now
             default:
                 break
+            }
+        }
+
+        private func cancelActivePanRecognizers() {
+            for recognizer in [oneFingerPanRecognizer, twoFingerPanRecognizer] {
+                guard let recognizer, recognizer.state == .began || recognizer.state == .changed else { continue }
+                recognizer.isEnabled = false
+                recognizer.isEnabled = true
             }
         }
 
