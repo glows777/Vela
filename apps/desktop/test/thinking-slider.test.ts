@@ -1,13 +1,14 @@
 import { describe, expect, test } from 'bun:test'
 import type { Page } from 'playwright'
+import { assertSurfaceLayoutInvariants } from '../scripts/verify-layout-invariants.ts'
 import {
-  computeIdealSliderWidth,
-  computeQuickPopoverCaretX,
-  computeStopLayout,
+  computeAnchoredPopoverCaretX,
+  computeCollisionFreeStopLayout,
+  computeIntrinsicTrackWidth,
   IDEAL_STOP_GAP,
-  MIN_SLIDER_WIDTH,
+  MIN_TRACK_WIDTH,
   MIN_VISIBLE_GAP,
-} from '../src/renderer/components/thinking-slider-layout.ts'
+} from '../src/renderer/ui/intrinsic-popover.ts'
 import type { SettingsState } from '../src/shared/bridge.ts'
 import type {
   HerdrSnapshot,
@@ -230,34 +231,38 @@ const { openRenderer } = setupRendererHarness((p) => {
   page = p
 })
 
-describe('thinking-slider-layout pure geometry', () => {
-  test('computeIdealSliderWidth guarantees non-overlapping adjacent pairs and edge containment across 2..10 levels', () => {
+describe('intrinsic-popover pure geometry', () => {
+  test('computeIntrinsicTrackWidth guarantees non-overlapping adjacent pairs and edge containment across 2..10 levels', () => {
     const astraWidths = [26, 46, 29, 36, 26, 30, 58]
-    const ideal = computeIdealSliderWidth(astraWidths)
+    const ideal = computeIntrinsicTrackWidth(astraWidths)
     expect(ideal).toBeGreaterThanOrEqual(6 * (15 + 58 + IDEAL_STOP_GAP))
-    const layout = computeStopLayout(astraWidths, ideal, 5)
+    const layout = computeCollisionFreeStopLayout(astraWidths, ideal, 5)
     expect(layout.crowded).toBe(false)
     expect(layout.visible.every(Boolean)).toBe(true)
 
     // Short 2-level slider respects comfortable tactile floor.
-    expect(computeIdealSliderWidth([20, 22])).toBe(MIN_SLIDER_WIDTH)
+    expect(computeIntrinsicTrackWidth([20, 22])).toBe(MIN_TRACK_WIDTH)
 
     // Wide interior stop must never bleed past left or right slider edges.
     const wideInterior = [14, 140, 14, 14]
-    const wideIdeal = computeIdealSliderWidth(wideInterior)
+    const wideIdeal = computeIntrinsicTrackWidth(wideInterior)
     expect(wideIdeal / 3 - 70).toBeGreaterThanOrEqual(0)
-    expect(computeStopLayout(wideInterior, wideIdeal, 1).crowded).toBe(false)
+    expect(
+      computeCollisionFreeStopLayout(wideInterior, wideIdeal, 1).crowded,
+    ).toBe(false)
 
     // 10-level arbitrary effort set also resolves uncrowded at its computed ideal width.
     const tenLevels = [24, 38, 30, 44, 32, 36, 28, 34, 42, 62]
-    const tenIdeal = computeIdealSliderWidth(tenLevels)
-    expect(computeStopLayout(tenLevels, tenIdeal, 8).crowded).toBe(false)
+    const tenIdeal = computeIntrinsicTrackWidth(tenLevels)
+    expect(computeCollisionFreeStopLayout(tenLevels, tenIdeal, 8).crowded).toBe(
+      false,
+    )
   })
 
-  test('computeStopLayout prevents collision in constrained containers and clamps overflowing active stops', () => {
+  test('computeCollisionFreeStopLayout prevents collision in constrained containers and clamps overflowing active stops', () => {
     const astraWidths = [26, 46, 29, 36, 26, 30, 58]
     for (let active = 0; active < astraWidths.length; active++) {
-      const layout = computeStopLayout(astraWidths, 318, active)
+      const layout = computeCollisionFreeStopLayout(astraWidths, 318, active)
       expect(layout.crowded).toBe(true)
       expect(layout.visible[active]).toBe(true)
       // Verify every pair of visible stops strictly satisfies MIN_VISIBLE_GAP.
@@ -283,43 +288,37 @@ describe('thinking-slider-layout pure geometry', () => {
       }
     }
     // Ultra (index 5) collides with Persistent (index 6) at 318px -> Persistent yields.
-    expect(computeStopLayout(astraWidths, 318, 5).visible[6]).toBe(false)
+    expect(computeCollisionFreeStopLayout(astraWidths, 318, 5).visible[6]).toBe(
+      false,
+    )
     // High (index 2) keeps both Low and Persistent endpoints visible.
-    expect(computeStopLayout(astraWidths, 318, 2).visible).toEqual([
-      true,
-      false,
-      true,
-      false,
-      false,
-      false,
-      true,
-    ])
+    expect(computeCollisionFreeStopLayout(astraWidths, 318, 2).visible).toEqual(
+      [true, false, true, false, false, false, true],
+    )
     // Unset selection (-1) keeps non-colliding boundary endpoints visible.
-    expect(computeStopLayout(astraWidths, 318, -1).visible).toEqual([
-      true,
-      false,
-      false,
-      false,
-      false,
-      false,
-      true,
-    ])
+    expect(
+      computeCollisionFreeStopLayout(astraWidths, 318, -1).visible,
+    ).toEqual([true, false, false, false, false, false, true])
     // Oversized interior active label on narrow container clamps cleanly inside bounds.
-    const clampedStart = computeStopLayout([24, 112, 24, 24], 150, 1)
+    const clampedStart = computeCollisionFreeStopLayout(
+      [24, 112, 24, 24],
+      150,
+      1,
+    )
     expect(clampedStart.crowded).toBe(true)
     expect(clampedStart.visible[1]).toBe(true)
     expect(clampedStart.clamp[1]).toBe('start')
-    const clampedEnd = computeStopLayout([24, 24, 112, 24], 150, 2)
+    const clampedEnd = computeCollisionFreeStopLayout([24, 24, 112, 24], 150, 2)
     expect(clampedEnd.crowded).toBe(true)
     expect(clampedEnd.visible[2]).toBe(true)
     expect(clampedEnd.clamp[2]).toBe('end')
   })
 
-  test('computeQuickPopoverCaretX tracks trigger center and clamps inside rounded corners', () => {
-    expect(computeQuickPopoverCaretX(500, 300, 400)).toBe(200)
-    expect(computeQuickPopoverCaretX(22, 10, 400)).toBe(18)
-    expect(computeQuickPopoverCaretX(405, 10, 400)).toBe(382)
-    expect(computeQuickPopoverCaretX(100, 10, 0)).toBeNull()
+  test('computeAnchoredPopoverCaretX tracks trigger center and clamps inside rounded corners', () => {
+    expect(computeAnchoredPopoverCaretX(500, 300, 400)).toBe(200)
+    expect(computeAnchoredPopoverCaretX(22, 10, 400)).toBe(18)
+    expect(computeAnchoredPopoverCaretX(405, 10, 400)).toBe(382)
+    expect(computeAnchoredPopoverCaretX(100, 10, 0)).toBeNull()
   })
 })
 
@@ -555,6 +554,11 @@ test('ThinkingSlider quick-popover adapts width to effort labels across 2..7 lev
       minGap: 4,
       context: '7-level Astra quick popover (en)',
     })
+    await assertSurfaceLayoutInvariants(page, {
+      surface: 'thinking-slider-astra-quick',
+      locale: 'en',
+      viewport: '1280x800',
+    })
     // Clicking Persistent commits cleanly without hitting Ultra
     await page
       .locator(`${astraDialogSel} [data-stop]`, { hasText: /^Persistent$/ })
@@ -650,6 +654,11 @@ test('ThinkingSlider quick-popover adapts width to effort labels across 2..7 lev
       expectAllVisible: true,
       context: '7-level classic quick popover (zh-Hans)',
     })
+    await assertSurfaceLayoutInvariants(page, {
+      surface: 'thinking-slider-classic-quick',
+      locale: 'zh-Hans',
+      viewport: '1280x800',
+    })
     await closePopovers()
 
     // 5. Narrow viewport (360px): quick popover clamps within viewport with zero overlap
@@ -701,6 +710,11 @@ test('ThinkingSlider quick-popover adapts width to effort labels across 2..7 lev
     assertNonOverlappingAndContained(narrowGeo, {
       expectAllVisible: false,
       context: '7-level Astra narrow viewport (360px)',
+    })
+    await assertSurfaceLayoutInvariants(page, {
+      surface: 'thinking-slider-astra-narrow',
+      locale: 'en',
+      viewport: '360x800',
     })
     if (narrowGeo.trigger) {
       const parsedCaret = Number.parseFloat(narrowGeo.popover.caretX)

@@ -8,6 +8,7 @@ import {
 } from 'react'
 import type { DesktopUpdate, UpdateAction } from '../../shared/update.ts'
 import { useI18n } from '../i18n.tsx'
+import { AdaptiveActionRow } from '../ui/adaptive-action-row.tsx'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
@@ -173,49 +174,48 @@ export function UpdateControls({
     </>
   )
 
+  const blockedFooter = (
+    <Collapsible open={Boolean(blocked && available)} animateOnMount>
+      {blocked ? (
+        <div className="pt-3">
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-[var(--vela-radius-md)] border-[0.5px] border-accent/25 bg-accent-soft px-3 py-2 text-[length:var(--vela-text-xs)] leading-[1.45] text-accent-ink"
+          >
+            <AlertCircle
+              size={14}
+              className="mt-[1.5px] flex-none"
+              aria-hidden="true"
+            />
+            <span className="min-w-0 flex-1">{blocked}</span>
+          </div>
+        </div>
+      ) : null}
+    </Collapsible>
+  )
+
   if (dialog) {
     return (
       <div className="flex flex-col gap-3.5">
-        <div className="flex flex-col rounded-paper border-[0.5px] border-hairline bg-canvas p-4">
-          <div className="flex min-w-0 flex-col gap-1.5">
-            <div className="flex flex-wrap items-center gap-2 text-ink text-[13.5px] font-semibold leading-[1.35] tracking-[-0.01em] tabular-nums">
-              {titleContent}
-            </div>
-            <p
-              role="status"
-              className={cn(
-                'm-0 w-full text-[12.5px] leading-[1.5] text-pretty wrap-anywhere',
-                state.phase === 'failed' ? 'text-accent-ink' : 'text-muted',
-              )}
-            >
-              {state.message}
-            </p>
+        <AdaptiveActionRow
+          density="comfortable"
+          rowClassName="rounded-paper border-[0.5px] border-hairline bg-canvas p-4"
+          actions={hasActions ? actionButtons : undefined}
+          footer={blockedFooter}
+        >
+          <div className="flex flex-wrap items-center gap-2 text-ink text-[13.5px] font-semibold leading-[1.35] tracking-[-0.01em] tabular-nums">
+            {titleContent}
           </div>
-
-          {hasActions ? (
-            <div className="mt-3.5 flex flex-wrap items-center justify-end gap-2">
-              {actionButtons}
-            </div>
-          ) : null}
-
-          <Collapsible open={Boolean(blocked && available)} animateOnMount>
-            {blocked ? (
-              <div className="pt-3">
-                <div
-                  role="alert"
-                  className="flex items-start gap-2 rounded-[var(--vela-radius-md)] border-[0.5px] border-accent/25 bg-accent-soft px-3 py-2 text-[length:var(--vela-text-xs)] leading-[1.45] text-accent-ink"
-                >
-                  <AlertCircle
-                    size={14}
-                    className="mt-[1.5px] flex-none"
-                    aria-hidden="true"
-                  />
-                  <span className="min-w-0 flex-1">{blocked}</span>
-                </div>
-              </div>
-            ) : null}
-          </Collapsible>
-        </div>
+          <p
+            role="status"
+            className={cn(
+              'm-0 w-full text-[12.5px] leading-[1.5] text-pretty wrap-anywhere',
+              state.phase === 'failed' ? 'text-accent-ink' : 'text-muted',
+            )}
+          >
+            {state.message}
+          </p>
+        </AdaptiveActionRow>
 
         {!state.disabled ? (
           <div className="flex flex-col gap-0.5">
@@ -241,30 +241,24 @@ export function UpdateControls({
     <>
       <p className={styles.groupLabel}>{t('settings.updates.group')}</p>
       <div className={styles.card}>
-        <div
+        <AdaptiveActionRow
           id="row-updates"
           data-search-hit={highlighted ? 'true' : undefined}
-          className={cn(styles.cardRow, 'flex-wrap gap-y-2.5')}
+          className={styles.disclosureWrap}
+          rowClassName="min-h-[48px] py-[10px] px-[16px]"
+          actions={hasActions ? actionButtons : undefined}
         >
-          <div className={cn(styles.cardMain, 'min-w-[min(100%,240px)]')}>
-            <div className={styles.cardTitle}>{titleContent}</div>
-            <span
-              role="status"
-              className={
-                state.phase === 'failed' ? styles.error : styles.cardSub
-              }
-            >
-              {state.message}
-              {state.core
-                ? ` · ${t('settings.about.updateBundledCore', { core: state.core })}`
-                : ''}
-            </span>
-          </div>
-
-          {hasActions ? (
-            <div className={styles.rowActions}>{actionButtons}</div>
-          ) : null}
-        </div>
+          <div className={styles.cardTitle}>{titleContent}</div>
+          <span
+            role="status"
+            className={state.phase === 'failed' ? styles.error : styles.cardSub}
+          >
+            {state.message}
+            {state.core
+              ? ` · ${t('settings.about.updateBundledCore', { core: state.core })}`
+              : ''}
+          </span>
+        </AdaptiveActionRow>
 
         {!state.disabled ? (
           <div className={styles.cardRow}>

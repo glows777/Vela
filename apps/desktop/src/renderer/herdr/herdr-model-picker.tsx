@@ -23,8 +23,11 @@ import { createPortal, flushSync } from 'react-dom'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
 import { AgentIcon } from '../components/agent-icon.tsx'
 import { ThinkingSlider } from '../components/thinking-slider.tsx'
-import { computeQuickPopoverCaretX } from '../components/thinking-slider-layout.ts'
 import { useI18n } from '../i18n.tsx'
+import {
+  syncAnchoredPopoverCaret,
+  syncIntrinsicPopoverSize,
+} from '../ui/intrinsic-popover.ts'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { Select } from '../ui/select.tsx'
 import {
@@ -137,52 +140,14 @@ export function HerdrModelControl({
 
       const sliderWidth = quickSliderWidthRef.current
       if (sliderWidth !== null) {
-        const cs = getComputedStyle(dialog)
-        const chromeX =
-          (Number.parseFloat(cs.paddingLeft) || 0) +
-          (Number.parseFloat(cs.paddingRight) || 0) +
-          (Number.parseFloat(cs.borderLeftWidth) || 0) +
-          (Number.parseFloat(cs.borderRightWidth) || 0)
-        const minWidth = hasModelError ? QUICK_EFFORT_ERROR_MIN_WIDTH : 0
-        const targetSize = `${Math.ceil(Math.max(sliderWidth + chromeX, minWidth))}px`
-        if (
-          dialog.style.getPropertyValue('--vela-picker-size') !== targetSize
-        ) {
-          dialog.style.setProperty('--vela-picker-size', targetSize)
-        }
+        syncIntrinsicPopoverSize(dialog, sliderWidth, {
+          minWidth: hasModelError ? QUICK_EFFORT_ERROR_MIN_WIDTH : 0,
+        })
       }
 
       const trigger = effortTriggerRef.current
-      if (!trigger) return
-      const trigRect = trigger.getBoundingClientRect()
-      const trigCenter = trigRect.left + trigRect.width / 2
-      const popWidth = dialog.offsetWidth
-      const popRect = dialog.getBoundingClientRect()
-      const isScaled = popWidth > 0 && Math.abs(popRect.width - popWidth) >= 0.5
-      let popLeft = popRect.left
-      if (isScaled && popWidth > 0) {
-        const viewportW =
-          document.documentElement.clientWidth || window.innerWidth
-        popLeft =
-          dialog.offsetParent === null && dialog.offsetLeft > 0
-            ? dialog.offsetLeft
-            : Math.max(
-                10,
-                Math.min(viewportW - popWidth - 10, trigCenter - popWidth / 2),
-              )
-      }
-      const caretX = computeQuickPopoverCaretX(
-        trigCenter,
-        popLeft,
-        popWidth || popRect.width,
-      )
-      if (caretX !== null) {
-        const caretVal = `${caretX}px`
-        if (
-          dialog.style.getPropertyValue('--vela-picker-caret-x') !== caretVal
-        ) {
-          dialog.style.setProperty('--vela-picker-caret-x', caretVal)
-        }
+      if (trigger) {
+        syncAnchoredPopoverCaret(dialog, trigger)
       }
     },
     [hasModelError],

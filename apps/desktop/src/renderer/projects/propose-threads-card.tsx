@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react'
 import { motion, useReducedMotion } from 'motion/react'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   formatProposalItemSummary,
   type ProjectThreadProposal,
@@ -29,41 +29,9 @@ import { getClipboardCopyFn } from '../intelligent-ui/intelligent-ui-lifecycle.t
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { CopyIcon } from '../ui/copy-icon.tsx'
+import { MeasuredOverflowText } from '../ui/measured-overflow-text.tsx'
 import { velaFadeSlide } from '../ui/motion.ts'
 import { projectStyles as styles } from './project-styles.ts'
-
-const SUMMARY_FALLBACK_WIDTH_THRESHOLD = 96
-const useIsomorphicLayoutEffect =
-  typeof window === 'undefined' ? useEffect : useLayoutEffect
-
-function isWideCodePoint(codePoint: number): boolean {
-  return (
-    codePoint >= 0x1100 &&
-    (codePoint <= 0x115f ||
-      codePoint === 0x2329 ||
-      codePoint === 0x232a ||
-      (codePoint >= 0x2e80 && codePoint <= 0xa4cf && codePoint !== 0x303f) ||
-      (codePoint >= 0xac00 && codePoint <= 0xd7a3) ||
-      (codePoint >= 0xf900 && codePoint <= 0xfaff) ||
-      (codePoint >= 0xfe10 && codePoint <= 0xfe19) ||
-      (codePoint >= 0xfe30 && codePoint <= 0xfe6f) ||
-      (codePoint >= 0xff00 && codePoint <= 0xff60) ||
-      (codePoint >= 0xffe0 && codePoint <= 0xffe6) ||
-      (codePoint >= 0x1f300 && codePoint <= 0x1f9ff) ||
-      (codePoint >= 0x20000 && codePoint <= 0x3fffd))
-  )
-}
-
-function estimateSummaryOverflow(text: string): boolean {
-  if (!text) return false
-  if (text.includes('\n')) return true
-  let width = 0
-  for (const ch of text) {
-    width += isWideCodePoint(ch.codePointAt(0) ?? 0) ? 2 : 1
-    if (width > SUMMARY_FALLBACK_WIDTH_THRESHOLD) return true
-  }
-  return false
-}
 
 export function ProposeThreadsCard({
   proposal,
@@ -91,10 +59,8 @@ export function ProposeThreadsCard({
     ReadonlySet<string>
   >(() => new Set())
   const [copiedPromptId, setCopiedPromptId] = useState<string | null>(null)
-  const [summaryExpanded, setSummaryExpanded] = useState(false)
   const [detailsExpanded, setDetailsExpanded] = useState(false)
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const summaryRef = useRef<HTMLParagraphElement | null>(null)
 
   const visibleItems = proposal.items.filter(
     (item) => item.status !== 'dismissed',
@@ -110,10 +76,6 @@ export function ProposeThreadsCard({
     visibleItems.length > 0 && startedCount === visibleItems.length
   const trimmedSummary = proposal.summary?.trim() ?? ''
 
-  const [summaryOverflows, setSummaryOverflows] = useState(() =>
-    estimateSummaryOverflow(trimmedSummary),
-  )
-
   useEffect(
     () => () => {
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
@@ -121,53 +83,7 @@ export function ProposeThreadsCard({
     [],
   )
 
-  useIsomorphicLayoutEffect(() => {
-    if (!trimmedSummary) {
-      setSummaryOverflows(false)
-      return
-    }
-    if (summaryExpanded) return
-    const el = summaryRef.current
-    if (!el) return
-
-    let cancelled = false
-    const measure = () => {
-      if (cancelled) return
-      if (el.clientHeight > 0 || el.clientWidth > 0) {
-        setSummaryOverflows(
-          el.scrollHeight > el.clientHeight + 1 ||
-            el.scrollWidth > el.clientWidth + 1,
-        )
-      } else {
-        setSummaryOverflows(estimateSummaryOverflow(trimmedSummary))
-      }
-    }
-
-    measure()
-    const observer =
-      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null
-    observer?.observe(el)
-    if (typeof document !== 'undefined') {
-      void document.fonts?.ready?.then(() => {
-        if (!cancelled) measure()
-      })
-    }
-    return () => {
-      cancelled = true
-      observer?.disconnect()
-    }
-  }, [
-    trimmedSummary,
-    summaryExpanded,
-    allStarted,
-    detailsExpanded,
-    visibleItems.length,
-    locale,
-  ])
-
   if (visibleItems.length === 0) return null
-
-  const showSummaryToggle = summaryExpanded || summaryOverflows
 
   const runAction = async (key: string, fn: () => Promise<void>) => {
     setBusyKey(key)
@@ -322,32 +238,20 @@ export function ProposeThreadsCard({
           </div>
         </div>
         {trimmedSummary ? (
-          <div className={styles.proposalSummaryWrap}>
-            <p
-              ref={summaryRef}
-              className={cn(
-                styles.proposalSummary,
-                !summaryExpanded && 'line-clamp-1',
-              )}
-              title={summaryExpanded ? undefined : trimmedSummary}
-              data-proposal-summary="true"
-            >
-              {trimmedSummary}
-            </p>
-            {showSummaryToggle ? (
-              <button
-                type="button"
-                className={styles.proposalSummaryToggle}
-                aria-expanded={summaryExpanded}
-                data-proposal-summary-toggle={proposal.id}
-                onClick={() => setSummaryExpanded((prev) => !prev)}
-              >
-                {summaryExpanded
-                  ? t('projects.proposal.collapseSummary')
-                  : t('projects.proposal.expandSummary')}
-              </button>
-            ) : null}
-          </div>
+          <MeasuredOverflowText
+            text={trimmedSummary}
+            lines={1}
+            expandLabel={t('projects.proposal.expandSummary')}
+            collapseLabel={t('projects.proposal.collapseSummary')}
+            measureKey={`${locale}:${visibleItems.length}:${detailsExpanded ? 1 : 0}`}
+            className={styles.proposalSummaryWrap}
+            textClassName={styles.proposalSummary}
+            toggleClassName={styles.proposalSummaryToggle}
+            textDataAttributes={{ 'data-proposal-summary': 'true' }}
+            toggleDataAttributes={{
+              'data-proposal-summary-toggle': proposal.id,
+            }}
+          />
         ) : null}
       </header>
 
