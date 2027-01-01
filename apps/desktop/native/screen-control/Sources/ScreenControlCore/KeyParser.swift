@@ -55,6 +55,18 @@ public enum KeyParser {
         let targetKey: String
         if trimmed == "+" {
             targetKey = "+"
+        } else if trimmed.hasSuffix("++") {
+            // Handle combos whose final key is literal "+" (e.g. "cmd++", "cmd+shift++").
+            let prefix = String(trimmed.dropLast(2))
+            if !prefix.isEmpty {
+                let mods = prefix.split(separator: "+", omittingEmptySubsequences: false).map {
+                    $0.trimmingCharacters(in: .whitespaces)
+                }
+                for mod in mods {
+                    try applyModifier(mod, to: &flags, context: trimmed)
+                }
+            }
+            targetKey = "+"
         } else if trimmed.contains("+") {
             let parts = trimmed.split(separator: "+", omittingEmptySubsequences: false).map {
                 $0.trimmingCharacters(in: .whitespaces)

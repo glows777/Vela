@@ -5,7 +5,11 @@ import (
 	"sync"
 )
 
-// ChannelCounters tracks DataChannel event handling metrics (Slice 2 safe no-op).
+// MaxDataChannelMessageBytes mirrors SCREEN_MAX_CLIENT_JSON_BYTES (128 KiB)
+// from apps/desktop/src/shared/screen-protocol.ts for inbound DataChannel payloads.
+const MaxDataChannelMessageBytes = 128 * 1024
+
+// ChannelCounters tracks DataChannel event handling metrics.
 type ChannelCounters struct {
 	MotionAccepted     uint64 `json:"motionAccepted"`
 	MotionDroppedStale uint64 `json:"motionDroppedStale"`
@@ -15,9 +19,9 @@ type ChannelCounters struct {
 }
 
 // ChannelTracker parses incoming JSON messages on the `motion` (unordered,
-// id=100) and `input` (ordered) DataChannels, filters out-of-order stale
-// `motion` packets by `seq`, echoes `ping` probes for RTT verification, and
-// reports accepted payloads for HID control dispatch.
+// id=100) and `input` (ordered) DataChannels, enforces the 128 KiB message
+// limit, filters out-of-order stale `motion` packets by `seq`, echoes `ping`
+// probes for RTT verification, and reports accepted payloads for HID dispatch.
 type ChannelTracker struct {
 	mu           sync.Mutex
 	hasMotionSeq bool
@@ -40,6 +44,12 @@ type dcPong struct {
 // HandleMotion processes one message received on the unordered `motion` DataChannel.
 // Returns (reply, isPing, acceptedForDispatch).
 func (t *ChannelTracker) HandleMotion(raw []byte) ([]byte, bool, bool) {
+	if len(raw) == 0 || len(raw) > MaxDataChannelMessageBytes {
+		t.mu.Lock()
+		t.counters.InvalidDropped++
+		t.mu.Unlock()
+		return nil, false, false
+	}
 	var msg dcEnvelope
 	if err := json.Unmarshal(raw, &msg); err != nil || msg.Type == "" {
 		t.mu.Lock()
@@ -73,6 +83,12 @@ func (t *ChannelTracker) HandleMotion(raw []byte) ([]byte, bool, bool) {
 // HandleInput processes one message received on the ordered `input` DataChannel.
 // Returns (reply, isPing, acceptedForDispatch).
 func (t *ChannelTracker) HandleInput(raw []byte) ([]byte, bool, bool) {
+	if len(raw) == 0 || len(raw) > MaxDataChannelMessageBytes {
+		t.mu.Lock()
+		t.counters.InvalidDropped++
+		t.mu.Unlock()
+		return nil, false, false
+	}
 	var msg dcEnvelope
 	if err := json.Unmarshal(raw, &msg); err != nil || msg.Type == "" {
 		t.mu.Lock()

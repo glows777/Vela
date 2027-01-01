@@ -834,3 +834,144 @@ func TestHostCloseWindowFailurePreservesWindowCaptureAndSerializesMotion(t *test
 	_ = wr.WriteJSON(ipc.AdapterEnvelope{Type: "shutdown"})
 	<-done
 }
+
+func TestHostBoundaryValidationClipboardDedupAndLockCaptureRace(t *testing.T) {
+	serverConn, clientConn := newLoopbackPair(t)
+	defer serverConn.Close()
+	defer clientConn.Close()
+
+	backend := &fakeBackend{
+		failFirstStarts: 1,
+		startDelay:      80 * time.Millisecond,
+	}
+	ctrl := newMockController()
+	h := New(clientConn, Config{
+		Token:                 "audit-fixes-token",
+		Version:               "0.18.0-test",
+		Backend:               backend,
+		Controller:            ctrl,
+		PulseInterval:         500 * time.Millisecond,
+		StatsInterval:         500 * time.Millisecond,
+		ClipboardPollInterval: 20 * time.Millisecond,
+		LockPollInterval:      25 * time.Millisecond,
+		LockFrameInterval:     40 * time.Millisecond,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- h.Run(ctx) }()
+
+	rd := ipc.NewReader(serverConn)
+	wr := ipc.NewWriter(serverConn)
+
+	var rxMu sync.Mutex
+	var jsonFrames []string
+	go func() {
+		for {
+			fr, err := rd.ReadFrame()
+			if err != nil {
+				return
+			}
+			if fr.Kind == ipc.FrameKindJSON {
+				rxMu.Lock()
+				jsonFrames = append(jsonFrames, string(fr.Payload))
+				rxMu.Unlock()
+			}
+		}
+	}()
+
+	// 1. Concurrent lock transition while StartCapture is in-flight failing:
+	//    must NOT set lastError or leave watchdog active once locked!
+	time.Sleep(15 * time.Millisecond)
+	ctrl.mu.Lock()
+	ctrl.locked = true
+	ctrl.mu.Unlock()
+	time.Sleep(130 * time.Millisecond)
+
+	h.mu.Lock()
+	lockedNow := h.locked
+	modeNow := h.mode
+	errNow := h.lastError
+	h.mu.Unlock()
+	if !lockedNow || modeNow != "locked" || errNow != "" {
+		t.Fatalf("expected clean locked state with empty lastError, got locked=%v mode=%q err=%q", lockedNow, modeNow, errNow)
+	}
+
+	// Unlock cleanly so clipboard & input checks can proceed.
+	ctrl.mu.Lock()
+	ctrl.locked = false
+	ctrl.mu.Unlock()
+	time.Sleep(80 * time.Millisecond)
+
+	// 2. Direct boundary validation on malformed / missing-field DC/WS commands:
+	//    none of these invalid payloads may reach Controller!
+	invalidInputs := []string{
+		`{"type":"pointer","action":"click"}`,                       // missing x/y -> must NOT click (0,0)
+		`{"type":"pointer","action":"click","x":1.5,"y":0.5}`,       // out-of-range x
+		`{"type":"pointer","action":"teleport","x":0.5,"y":0.5}`,    // invalid action
+		`{"type":"clipboard"}`,                                      // missing text -> must NOT clear clipboard
+		`{"type":"scroll","dx":10}`,                                 // missing dy
+		`{"type":"scroll_to","value":1.5}`,                          // out-of-range value
+		`{"type":"scroll_to","value":0.5,"axis":"diagonal"}`,        // invalid axis
+		`{"type":"key","key":"a","modifiers":["hyper"]}`,            // invalid modifier
+		`{"type":"key","key":"a","action":"hold"}`,                  // invalid key action
+		`{"type":"text","text":""}`,                                 // empty text
+		`{"type":"text","text":"` + strings.Repeat("a", 16385) + `"}`, // > 16384 chars
+	}
+	for _, raw := range invalidInputs {
+		h.onInputDataChannel("viewer-1", []byte(raw))
+	}
+	h.onMotionDataChannel([]byte(`{"type":"pointer","action":"move"}`))
+	h.onMotionDataChannel([]byte(`{"type":"pointer","action":"move","x":-0.1,"y":0.5}`))
+	// Empty viewerID unlock must be rejected (defense in depth against broadcast).
+	h.handleUnlock(ctx, "", json.RawMessage(`{"type":"unlock","password":"never-broadcast"}`))
+
+	time.Sleep(80 * time.Millisecond)
+	ctrl.mu.Lock()
+	if len(ctrl.pointers) != 0 || len(ctrl.scrolls) != 0 || len(ctrl.scrollTos) != 0 ||
+		len(ctrl.keys) != 0 || len(ctrl.texts) != 0 || len(ctrl.clipSetTexts) != 0 || ctrl.unlockPass != "" {
+		t.Fatalf("invalid inputs leaked to Controller: ptr=%d scr=%d scrTo=%d key=%d txt=%d clip=%d unlock=%q",
+			len(ctrl.pointers), len(ctrl.scrolls), len(ctrl.scrollTos), len(ctrl.keys), len(ctrl.texts), len(ctrl.clipSetTexts), ctrl.unlockPass)
+	}
+	ctrl.mu.Unlock()
+
+	// 3. Clipboard dedup suppresses IME 0.8s restore echo (changeCount bumps with same text)
+	//    and suppresses empty-string clipboard broadcasts.
+	h.handleClipboardSet(ctx, "same-after-ime-restore")
+	time.Sleep(40 * time.Millisecond)
+
+	// Simulate IME restore bumping changeCount with identical text.
+	ctrl.mu.Lock()
+	ctrl.clipSnap = control.ClipboardSnapshot{
+		ChangeCount: ctrl.clipSnap.ChangeCount + 1,
+		Transient:   false,
+		Text:        "same-after-ime-restore",
+		HasText:     true,
+	}
+	ctrl.mu.Unlock()
+	time.Sleep(60 * time.Millisecond)
+
+	// Simulate empty-string clipboard change.
+	ctrl.mu.Lock()
+	ctrl.clipSnap = control.ClipboardSnapshot{
+		ChangeCount: ctrl.clipSnap.ChangeCount + 1,
+		Transient:   false,
+		Text:        "",
+		HasText:     true,
+	}
+	ctrl.mu.Unlock()
+	time.Sleep(60 * time.Millisecond)
+
+	rxMu.Lock()
+	for _, s := range jsonFrames {
+		if strings.Contains(s, `"type":"clipboard"`) {
+			rxMu.Unlock()
+			t.Fatalf("unexpected clipboard broadcast on IME restore echo or empty string: %s", s)
+		}
+	}
+	rxMu.Unlock()
+
+	_ = wr.WriteJSON(ipc.AdapterEnvelope{Type: "shutdown"})
+	<-done
+}

@@ -146,6 +146,11 @@ export async function verifyPackagedScreenHost(
       `vela-screen-control --version returned invalid metadata: ${JSON.stringify(ctrlRec)}`,
     )
   }
+  if (ctrlRec.version !== hostRec.version || ctrlRec.arch !== hostRec.arch) {
+    throw new Error(
+      `vela-screen-host (${hostRec.version}/${hostRec.arch}) and vela-screen-control (${ctrlRec.version}/${ctrlRec.arch}) metadata mismatch`,
+    )
+  }
 
   return {
     path: hostPath,

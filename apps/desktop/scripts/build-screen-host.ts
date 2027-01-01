@@ -20,6 +20,15 @@ const controlOutPath = resolve(controlOutDir, 'vela-screen-control')
 const desktopPkg = JSON.parse(
   readFileSync(resolve(desktopRoot, 'package.json'), 'utf8'),
 ) as { version: string }
+const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/
+if (
+  typeof desktopPkg.version !== 'string' ||
+  !SEMVER_RE.test(desktopPkg.version)
+) {
+  throw new Error(
+    `Invalid semver version in apps/desktop/package.json: "${String(desktopPkg.version)}"`,
+  )
+}
 const versionFlag = `-X github.com/glows777/vela/apps/desktop/native/screen-host/internal/host.Version=${desktopPkg.version}`
 
 if (process.platform !== 'darwin') {

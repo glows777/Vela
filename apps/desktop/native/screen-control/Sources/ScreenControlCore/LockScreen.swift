@@ -85,7 +85,7 @@ public enum LockScreen {
         }
 
         let scaled = scaleImage(full, maxWidth: maxWidth)
-        let clampedQuality = min(max(quality, 0.1), 1.0)
+        let clampedQuality = quality.isFinite ? min(max(quality, 0.1), 1.0) : 0.72
         let buf = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(
             buf as CFMutableData,
@@ -144,15 +144,21 @@ public enum LockScreen {
         }
     }
 
-    /// Locks the active macOS session immediately via `SACLockScreenImmediate`.
-    public static func lockNow() throws {
+    private typealias SACLockScreenImmediateFn = @convention(c) () -> Int32
+
+    private static let cachedSACLockScreenImmediate: SACLockScreenImmediateFn? = {
         guard let handle = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_NOW),
               let sym = dlsym(handle, "SACLockScreenImmediate")
-        else {
+        else { return nil }
+        return unsafeBitCast(sym, to: SACLockScreenImmediateFn.self)
+    }()
+
+    /// Locks the active macOS session immediately via `SACLockScreenImmediate`.
+    public static func lockNow() throws {
+        guard let fn = cachedSACLockScreenImmediate else {
             throw ScreenControlError.unsupported("sac_lock_screen_unavailable")
         }
-        typealias LockFn = @convention(c) () -> Int32
-        _ = unsafeBitCast(sym, to: LockFn.self)()
+        _ = fn()
     }
 
     /// One-shot remote unlock: wakes display, raises macOS 26 idle lock prompt,

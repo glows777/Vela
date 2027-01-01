@@ -180,6 +180,8 @@ public enum SecretRedactor {
 /// Decodes, validates, and dispatches single NDJSON lines for `--stdio-bridge`.
 /// Guarantees that malformed requests or errors NEVER echo `password`.
 public final class BridgeRouter {
+    public static let oversizeErrorResponseData = Data("{\"id\":0,\"ok\":false,\"error\":\"request_line_too_large\"}".utf8)
+
     private let backend: ControlBackend
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
@@ -191,7 +193,7 @@ public final class BridgeRouter {
     /// Processes a single UTF-8 NDJSON request payload and returns a JSON line (without trailing `\n`).
     public func handleLineData(_ lineData: Data) -> Data {
         if lineData.count > bridgeMaxLineBytes {
-            return encodeResponse(.failure(id: 0, error: "request_line_too_large"))
+            return Self.oversizeErrorResponseData
         }
 
         let req: BridgeRequest

@@ -90,4 +90,14 @@ public enum CoordinateMapper {
             y: bounds.minY + cy * bounds.height
         )
     }
+
+    /// Safely clamps an arbitrary `Double` into `Int32` range without trapping on
+    /// NaN, infinity, or out-of-Int64 values (e.g. `1e20`).
+    public static func clampInt32(_ value: Double) -> Int32 {
+        guard value.isFinite else { return 0 }
+        let rounded = value.rounded()
+        if rounded >= Double(Int32.max) { return Int32.max }
+        if rounded <= Double(Int32.min) { return Int32.min }
+        return Int32(rounded)
+    }
 }

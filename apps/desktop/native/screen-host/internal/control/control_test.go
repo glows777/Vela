@@ -79,6 +79,9 @@ func TestHelperProcess(t *testing.T) {
 				Data: &bridgeResponseData{Width: 640, Height: 360, JPEGBase64: jpg},
 			})
 		case "unlock":
+			if os.Getenv("HELPER_SLOW_UNLOCK") == "1" {
+				time.Sleep(250 * time.Millisecond)
+			}
 			if echoSecret {
 				_ = enc.Encode(bridgeResponse{
 					ID:    req.ID,
@@ -236,5 +239,49 @@ func TestStdioClientRoundTripAutoRestartAndSecretRedaction(t *testing.T) {
 	}
 	if err := c.Pointer(ctx, PointerRequest{Action: "move", X: 0.1, Y: 0.2}); err == nil {
 		t.Fatal("expected error after Close")
+	}
+}
+
+func TestStdioClientUnlockDoesNotBlockLockCaptureOrLockNow(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	c := newFakeHelperClient(t, "HELPER_SLOW_UNLOCK=1")
+
+	// Warm up persistent child first.
+	if _, err := c.LockStatus(ctx); err != nil {
+		t.Fatalf("warmup LockStatus: %v", err)
+	}
+
+	unlockDone := make(chan error, 1)
+	go func() {
+		res, err := c.Unlock(ctx, "slow-unlock-secret")
+		if err != nil {
+			unlockDone <- err
+			return
+		}
+		if res.Status != "not_locked" {
+			unlockDone <- err
+			return
+		}
+		unlockDone <- nil
+	}()
+
+	// Give Unlock a head start so its dedicated child is sleeping inside unlock.
+	time.Sleep(30 * time.Millisecond)
+
+	t0 := time.Now()
+	if frame, err := c.LockCapture(ctx, 1, 640, 0.72); err != nil || frame.Width != 640 {
+		t.Fatalf("LockCapture blocked or failed during Unlock: frame=%+v err=%v", frame, err)
+	}
+	if err := c.LockNow(ctx); err != nil {
+		t.Fatalf("LockNow blocked or failed during Unlock: %v", err)
+	}
+	if elapsed := time.Since(t0); elapsed >= 180*time.Millisecond {
+		t.Fatalf("LockCapture + LockNow were blocked by slow Unlock (%v >= 180ms)", elapsed)
+	}
+
+	if err := <-unlockDone; err != nil {
+		t.Fatalf("slow Unlock failed: %v", err)
 	}
 }

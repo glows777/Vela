@@ -103,6 +103,26 @@ public enum WindowManager {
         "TextInputMenuAgent",
     ]
 
+    /// Bundle identifiers for macOS system chrome (locale-independent, works on
+    /// Chinese and other localized macOS installations where owner names translate).
+    public static let ignoredBundleIdentifiers: Set<String> = [
+        "com.apple.dock",
+        "com.apple.controlcenter",
+        "com.apple.notificationcenterui",
+        "com.apple.Spotlight",
+        "com.apple.systemuiserver",
+        "com.apple.loginwindow",
+        "com.apple.WindowManager",
+        "com.apple.screencaptureui",
+        "com.apple.TextInputMenuAgent",
+    ]
+
+    public static func isSystemChrome(app: String, bundleId: String?) -> Bool {
+        if ignoredOwners.contains(app) { return true }
+        if let bid = bundleId, ignoredBundleIdentifiers.contains(bid) { return true }
+        return false
+    }
+
     public static func displayID(for rect: CGRect) -> CGDirectDisplayID {
         var did: CGDirectDisplayID = 0
         var count: UInt32 = 0
@@ -129,7 +149,7 @@ public enum WindowManager {
             guard raw.pid != me else { continue }
             guard raw.layer == 0, raw.alpha > 0.05 else { continue }
             guard raw.bounds.width >= 120, raw.bounds.height >= 80 else { continue }
-            guard !ignoredOwners.contains(raw.app) else { continue }
+            guard !isSystemChrome(app: raw.app, bundleId: raw.bundleId) else { continue }
 
             let isFocused = !markedFocused && frontPid != nil && raw.pid == frontPid
             if isFocused { markedFocused = true }

@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import ScreenControlCore
@@ -7,7 +8,9 @@ import ScreenControlCore
 /// Strictly private human-remote-control helper:
 /// - Accepts ONLY `--version` or `--stdio-bridge`.
 /// - Opens ZERO network ports or filesystem sockets.
-/// - Releases any held mouse button and exits cleanly on stdin EOF.
+/// - Runs a headless `.prohibited` AppKit main run loop (no Dock icon, no focus steal)
+///   so `CFRunLoopGetMain()` pumps Carbon TSM input-source notifications and `NSWorkspace`.
+/// - Releases any held mouse button and exits cleanly on stdin EOF, SIGTERM, or SIGINT.
 private func writeUsageAndExit() -> Never {
     let msg = "Usage: vela-screen-control (--version | --stdio-bridge)\n"
     FileHandle.standardError.write(Data(msg.utf8))
@@ -50,6 +53,11 @@ private func wipeBytes(_ buffer: inout [UInt8]) {
     buffer.removeAll(keepingCapacity: true)
 }
 
+private func shutdownCleanly() -> Never {
+    RemoteInput.releaseHeldButtonIfNeeded()
+    Foundation.exit(0)
+}
+
 private func runStdioBridgeLoop() {
     let router = BridgeRouter(backend: LiveControlBackend())
     let stdinFD = STDIN_FILENO
@@ -62,8 +70,7 @@ private func runStdioBridgeLoop() {
         defer { wipeBytes(&lineBuf) }
         if droppingOversize {
             droppingOversize = false
-            let errData = router.handleLineData(Data(repeating: 0x20, count: bridgeMaxLineBytes + 1))
-            writeLineToStdout(errData)
+            writeLineToStdout(BridgeRouter.oversizeErrorResponseData)
             return
         }
         if lineBuf.isEmpty { return }
@@ -80,7 +87,7 @@ private func runStdioBridgeLoop() {
         }
         if n == 0 {
             // Stdin EOF (parent exited or closed pipe).
-            if !lineBuf.isEmpty {
+            if !lineBuf.isEmpty || droppingOversize {
                 processLine()
             }
             break
@@ -104,8 +111,7 @@ private func runStdioBridgeLoop() {
         }
     }
 
-    RemoteInput.releaseHeldButtonIfNeeded()
-    Foundation.exit(0)
+    shutdownCleanly()
 }
 
 let args = Array(CommandLine.arguments.dropFirst())
@@ -122,9 +128,24 @@ _ = CGMainDisplayID()
 // Ignore SIGPIPE so a closed parent pipe exits cleanly via stdin EOF instead of crashing.
 signal(SIGPIPE, SIG_IGN)
 
-// Run the blocking stdin NDJSON loop on a dedicated worker queue while the main thread
-// drains DispatchQueue.main (required by Carbon TIS keyboard layout & IME APIs).
+// Catch SIGTERM and SIGINT so any held mouse button is released before terminating.
+signal(SIGTERM, SIG_IGN)
+signal(SIGINT, SIG_IGN)
+let signalQueue = DispatchQueue(label: "dev.vela.screen-control.signals")
+let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: signalQueue)
+termSource.setEventHandler { shutdownCleanly() }
+termSource.resume()
+let intSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: signalQueue)
+intSource.setEventHandler { shutdownCleanly() }
+intSource.resume()
+
+// Headless AppKit main loop (zero Dock icon, zero focus steal) pumps CFRunLoopGetMain()
+// so Carbon TSM input-method updates and NSWorkspace state stay fresh on macOS 26+.
+let app = NSApplication.shared
+app.setActivationPolicy(.prohibited)
+
 DispatchQueue(label: "dev.vela.screen-control.stdio", qos: .userInteractive).async {
     runStdioBridgeLoop()
 }
-dispatchMain()
+
+app.run()

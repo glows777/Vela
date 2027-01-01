@@ -54,29 +54,101 @@ public enum ClipboardFilter {
     }
 }
 
-/// Live NSPasteboard.general reader/writer using `ClipboardFilter`.
+/// Live NSPasteboard reader/writer synchronized via a shared lock with
+/// `RemoteInput`'s transient IME paste and restore timer.
 public enum ClipboardManager {
-    public static func get() -> ClipboardSnapshot {
-        let pb = NSPasteboard.general
-        let changeCount = pb.changeCount
+    /// Shared lock coordinating all `NSPasteboard.general` reads, writes,
+    /// transient IME pastes, and delayed clipboard restorations.
+    public static let pasteboardLock = NSLock()
 
+    /// Collects all declared type identifiers on the pasteboard AND across all
+    /// pasteboard items (including marker types whose `data(forType:)` is `nil`).
+    public static func collectAllTypes(from pb: NSPasteboard) -> [String] {
         var allTypes: [String] = (pb.types ?? []).map(\.rawValue)
         if let items = pb.pasteboardItems {
             for item in items {
                 allTypes.append(contentsOf: item.types.map(\.rawValue))
             }
         }
+        return allTypes
+    }
 
-        if ClipboardFilter.shouldSkip(typeIdentifiers: allTypes) {
-            return ClipboardSnapshot(changeCount: changeCount, transient: true, text: nil)
+    public static func get() -> ClipboardSnapshot {
+        pasteboardLock.lock()
+        defer { pasteboardLock.unlock() }
+        return readSnapshotLocked(from: .general)
+    }
+
+    /// Reads a pasteboard snapshot with TOCTOU protection (requires `pasteboardLock`
+    /// when called on `.general`; also testable directly on isolated unique pasteboards).
+    public static func readSnapshotLocked(from pb: NSPasteboard) -> ClipboardSnapshot {
+        let ccBefore = pb.changeCount
+        if ClipboardFilter.shouldSkip(typeIdentifiers: collectAllTypes(from: pb)) {
+            return ClipboardSnapshot(changeCount: ccBefore, transient: true, text: nil)
         }
 
         let text = pb.string(forType: .string)
-        return ClipboardSnapshot(changeCount: changeCount, transient: false, text: text)
+
+        // TOCTOU re-verify: if another process (e.g. a password manager) mutated the
+        // pasteboard between type inspection and string read, treat as transient and drop.
+        let ccAfter = pb.changeCount
+        if ccAfter != ccBefore || ClipboardFilter.shouldSkip(typeIdentifiers: collectAllTypes(from: pb)) {
+            return ClipboardSnapshot(changeCount: ccAfter, transient: true, text: nil)
+        }
+
+        return ClipboardSnapshot(changeCount: ccBefore, transient: false, text: text)
+    }
+
+    /// Snapshots existing pasteboard items for IME paste restoration.
+    /// Returns `nil` whenever the pasteboard carries any transient, concealed,
+    /// or auto-generated marker (even if the marker type has `nil` data), so
+    /// secrets are NEVER stripped of markers and restored as plaintext.
+    public static func snapshotItemsForRestoreLocked(from pb: NSPasteboard) -> [[NSPasteboard.PasteboardType: Data]]? {
+        if ClipboardFilter.shouldSkip(typeIdentifiers: collectAllTypes(from: pb)) {
+            return nil
+        }
+        let items = pb.pasteboardItems ?? []
+        if items.isEmpty { return nil }
+        return items.map { item in
+            var copy: [NSPasteboard.PasteboardType: Data] = [:]
+            for t in item.types {
+                if let d = item.data(forType: t) {
+                    copy[t] = d
+                }
+            }
+            return copy
+        }
+    }
+
+    /// Restores a previously captured non-transient clipboard snapshot only if
+    /// `pb.changeCount == expectedChangeCount`. When `saved` is `nil` (e.g. the
+    /// prior entry was concealed/transient), clears the temporary IME paste
+    /// cleanly instead of restoring plaintext.
+    public static func restoreIfUnchangedLocked(
+        pb: NSPasteboard,
+        saved: [[NSPasteboard.PasteboardType: Data]]?,
+        expectedChangeCount: Int
+    ) {
+        guard pb.changeCount == expectedChangeCount else { return }
+        pb.clearContents()
+        guard let saved, !saved.isEmpty else { return }
+        let items = saved.compactMap { entry -> NSPasteboardItem? in
+            guard !entry.isEmpty else { return nil }
+            let item = NSPasteboardItem()
+            for (t, d) in entry {
+                item.setData(d, forType: t)
+            }
+            return item
+        }
+        if !items.isEmpty {
+            pb.writeObjects(items)
+        }
     }
 
     public static func set(_ text: String) throws -> Int {
         try ClipboardFilter.validateWritePayload(text)
+        pasteboardLock.lock()
+        defer { pasteboardLock.unlock() }
         let pb = NSPasteboard.general
         pb.clearContents()
         guard pb.setString(text, forType: .string) else {

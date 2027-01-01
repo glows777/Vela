@@ -207,37 +207,37 @@ type ViewerTypeProbe struct {
 	Type string `json:"type"`
 }
 
-// PointerCommand mirrors Viewer -> Host pointer input.
+// PointerCommand mirrors Viewer -> Host pointer input (X/Y required via pointers).
 type PointerCommand struct {
-	Type    string  `json:"type"`
-	Action  string  `json:"action"`
-	X       float64 `json:"x"`
-	Y       float64 `json:"y"`
-	Seq     *uint32 `json:"seq,omitempty"`
-	Fresh   bool    `json:"fresh,omitempty"`
-	Channel string  `json:"channel,omitempty"`
+	Type    string   `json:"type"`
+	Action  string   `json:"action"`
+	X       *float64 `json:"x"`
+	Y       *float64 `json:"y"`
+	Seq     *uint32  `json:"seq,omitempty"`
+	Fresh   bool     `json:"fresh,omitempty"`
+	Channel string   `json:"channel,omitempty"`
 }
 
-// ScrollCommand mirrors Viewer -> Host scroll wheel input.
+// ScrollCommand mirrors Viewer -> Host scroll wheel input (DX/DY required via pointers).
 type ScrollCommand struct {
 	Type string   `json:"type"`
-	DX   float64  `json:"dx"`
-	DY   float64  `json:"dy"`
+	DX   *float64 `json:"dx"`
+	DY   *float64 `json:"dy"`
 	X    *float64 `json:"x,omitempty"`
 	Y    *float64 `json:"y,omitempty"`
 }
 
-// ScrollToCommand mirrors Viewer -> Host Accessibility scrollbar jump.
+// ScrollToCommand mirrors Viewer -> Host Accessibility scrollbar jump (Value required via pointer).
 type ScrollToCommand struct {
-	Type  string  `json:"type"`
-	Value float64 `json:"value"`
-	Axis  string  `json:"axis,omitempty"`
+	Type  string   `json:"type"`
+	Value *float64 `json:"value"`
+	Axis  string   `json:"axis,omitempty"`
 }
 
-// TextCommand mirrors Viewer -> Host text input.
+// TextCommand mirrors Viewer -> Host text input (Text required via pointer).
 type TextCommand struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
+	Type string  `json:"type"`
+	Text *string `json:"text"`
 }
 
 // KeyCommand mirrors Viewer -> Host keyboard event.
@@ -246,6 +246,12 @@ type KeyCommand struct {
 	Key       string   `json:"key"`
 	Action    string   `json:"action,omitempty"`
 	Modifiers []string `json:"modifiers,omitempty"`
+}
+
+// ClipboardCommand mirrors Viewer -> Host clipboard write (Text required via pointer).
+type ClipboardCommand struct {
+	Type string  `json:"type"`
+	Text *string `json:"text"`
 }
 
 // FocusWindowCommand mirrors focus_window.

@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import XCTest
@@ -356,5 +357,88 @@ final class ScreenControlTests: XCTestCase {
             encoding: .utf8
         ) ?? ""
         XCTAssertTrue(oversizeResp.contains("request_line_too_large"))
+    }
+
+    func testRealPasteboardNilDataConcealedTypeNeverRestoredAsPlaintext() {
+        let pb = NSPasteboard.withUniqueName()
+        defer { pb.releaseGlobally() }
+
+        // Reproduce password-manager standard: declare ConcealedType with nil data + secret string.
+        pb.clearContents()
+        pb.declareTypes([.string, ClipboardFilter.concealedPasteboardType], owner: nil)
+        pb.setString("1Password-NilData-Secret!", forType: .string)
+
+        // Reading must detect concealed marker and suppress text.
+        let concealedSnap = ClipboardManager.readSnapshotLocked(from: pb)
+        XCTAssertTrue(concealedSnap.transient)
+        XCTAssertNil(concealedSnap.text)
+
+        // Snapshot for IME paste restoration MUST return nil instead of stripping ConcealedType.
+        let savedSecret = ClipboardManager.snapshotItemsForRestoreLocked(from: pb)
+        XCTAssertNil(savedSecret)
+
+        // Simulate transient IME paste overwriting pb, then delayed restore:
+        // must clear pb cleanly and NEVER restore plaintext password!
+        pb.clearContents()
+        pb.declareTypes([.string, ClipboardFilter.transientPasteboardType, ClipboardFilter.concealedPasteboardType], owner: nil)
+        pb.setString("ime-text", forType: .string)
+        let pastedCC = pb.changeCount
+        ClipboardManager.restoreIfUnchangedLocked(pb: pb, saved: savedSecret, expectedChangeCount: pastedCC)
+        XCTAssertNil(pb.string(forType: .string))
+
+        // Contrast: normal non-transient clipboard IS snapshotted and restored losslessly.
+        pb.clearContents()
+        pb.setString("normal-user-clip", forType: .string)
+        let normalSnap = ClipboardManager.readSnapshotLocked(from: pb)
+        XCTAssertFalse(normalSnap.transient)
+        XCTAssertEqual(normalSnap.text, "normal-user-clip")
+
+        let savedNormal = ClipboardManager.snapshotItemsForRestoreLocked(from: pb)
+        XCTAssertNotNil(savedNormal)
+        pb.clearContents()
+        pb.setString("temp-ime", forType: .string)
+        let tempCC = pb.changeCount
+        ClipboardManager.restoreIfUnchangedLocked(pb: pb, saved: savedNormal, expectedChangeCount: tempCC)
+        XCTAssertEqual(pb.string(forType: .string), "normal-user-clip")
+
+        // If user copied something else during the 0.8s window (changeCount differs), do NOT overwrite it.
+        pb.clearContents()
+        pb.setString("newer-user-copy", forType: .string)
+        ClipboardManager.restoreIfUnchangedLocked(pb: pb, saved: savedNormal, expectedChangeCount: tempCC)
+        XCTAssertEqual(pb.string(forType: .string), "newer-user-copy")
+    }
+
+    func testScrollDeltaInt32ClampingUTF16ChunkingLocalizedChromeAndCmdPlus() throws {
+        // Scroll delta clamping must never trap on 1e20, -1e20, NaN, or infinity.
+        XCTAssertEqual(CoordinateMapper.clampInt32(1e20), Int32.max)
+        XCTAssertEqual(CoordinateMapper.clampInt32(-1e20), Int32.min)
+        XCTAssertEqual(CoordinateMapper.clampInt32(Double(Int64.max)), Int32.max)
+        XCTAssertEqual(CoordinateMapper.clampInt32(.infinity), 0)
+        XCTAssertEqual(CoordinateMapper.clampInt32(-.infinity), 0)
+        XCTAssertEqual(CoordinateMapper.clampInt32(.nan), 0)
+        XCTAssertEqual(CoordinateMapper.clampInt32(-160.4), -160)
+
+        // UTF-16 safe chunking keeps every chunk <= 20 code units without splitting surrogate pairs.
+        let emojiRun = String(repeating: "🚀", count: 15) + "你好世界" + String(repeating: "🎉", count: 12)
+        let chunks = RemoteInput.chunkUTF16Safe(emojiRun, maxUTF16Units: 20)
+        XCTAssertGreaterThan(chunks.count, 1)
+        for chunk in chunks {
+            XCTAssertLessThanOrEqual(chunk.utf16.count, 20)
+        }
+        XCTAssertEqual(chunks.joined(), emojiRun)
+
+        // Localized Chinese macOS system chrome filtered by bundleIdentifier.
+        XCTAssertTrue(WindowManager.isSystemChrome(app: "控制中心", bundleId: "com.apple.controlcenter"))
+        XCTAssertTrue(WindowManager.isSystemChrome(app: "程序坞", bundleId: "com.apple.dock"))
+        XCTAssertFalse(WindowManager.isSystemChrome(app: "Vela", bundleId: "dev.vela.desktop"))
+
+        // KeyParser handles trailing literal '+' combos such as "cmd++" and "cmd+shift++".
+        let cmdPlus = try KeyParser.parse(key: "cmd++")
+        XCTAssertEqual(cmdPlus.keyCode, 0x18)
+        XCTAssertEqual(cmdPlus.flags, [.maskCommand, .maskShift])
+
+        let cmdShiftPlus = try KeyParser.parse(key: "cmd+shift++")
+        XCTAssertEqual(cmdShiftPlus.keyCode, 0x18)
+        XCTAssertEqual(cmdShiftPlus.flags, [.maskCommand, .maskShift])
     }
 }

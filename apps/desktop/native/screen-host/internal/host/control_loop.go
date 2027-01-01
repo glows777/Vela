@@ -3,23 +3,71 @@ package host
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/control"
 	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/ipc"
+	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/rtc"
 )
 
 const (
-	// Matches MAX_CLIPBOARD_CHARS in apps/desktop/src/shared/screen-protocol.ts.
-	maxOutboundClipboardChars = 65_536
-	maxInputQueueDepth        = 256
+	// Wire limits mirrored 1:1 from apps/desktop/src/shared/screen-protocol.ts.
+	maxInboundTextChars      = 16_384
+	maxInboundKeyChars       = 64
+	maxClipboardChars        = 65_536
+	maxInputQueueDepth       = 256
 )
 
 type queuedInput struct {
 	viewerID string
 	raw      json.RawMessage
+}
+
+func isValidPointerAction(action string) bool {
+	switch action {
+	case "move", "down", "up", "click", "double", "right", "middle":
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidKeyAction(action string) bool {
+	switch action {
+	case "", "press", "down", "up":
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidKeyModifier(mod string) bool {
+	switch mod {
+	case "cmd", "ctrl", "alt", "shift", "fn":
+		return true
+	default:
+		return false
+	}
+}
+
+func isValidScrollAxis(axis string) bool {
+	switch axis {
+	case "", "vertical", "horizontal":
+		return true
+	default:
+		return false
+	}
+}
+
+func isFiniteFloat(p *float64) bool {
+	return p != nil && !math.IsNaN(*p) && !math.IsInf(*p, 0)
+}
+
+func isUnitFloat(p *float64) bool {
+	return isFiniteFloat(p) && *p >= 0 && *p <= 1
 }
 
 func (h *Host) currentInputTarget() (displayID uint32, windowID uint32) {
@@ -32,21 +80,21 @@ func (h *Host) currentInputTarget() (displayID uint32, windowID uint32) {
 }
 
 func (h *Host) enqueueMotion(raw []byte) {
-	if h.ctrl == nil {
+	if h.ctrl == nil || len(raw) == 0 || len(raw) > rtc.MaxDataChannelMessageBytes {
 		return
 	}
 	var cmd ipc.PointerCommand
 	if err := json.Unmarshal(raw, &cmd); err != nil {
 		return
 	}
-	if cmd.Type != "pointer" || cmd.Action != "move" {
+	if cmd.Type != "pointer" || cmd.Action != "move" || !isUnitFloat(cmd.X) || !isUnitFloat(cmd.Y) {
 		return
 	}
 	displayID, windowID := h.currentInputTarget()
 	req := control.PointerRequest{
 		Action:    "move",
-		X:         cmd.X,
-		Y:         cmd.Y,
+		X:         *cmd.X,
+		Y:         *cmd.Y,
 		DisplayID: displayID,
 		WindowID:  windowID,
 	}
@@ -76,7 +124,7 @@ func (h *Host) clearPendingMotion() {
 }
 
 func (h *Host) enqueueInput(viewerID string, raw json.RawMessage) {
-	if h.ctrl == nil {
+	if h.ctrl == nil || len(raw) == 0 || len(raw) > rtc.MaxDataChannelMessageBytes {
 		return
 	}
 	cp := append(json.RawMessage(nil), raw...)
@@ -129,7 +177,7 @@ func (h *Host) inputLoop(ctx context.Context) {
 }
 
 func (h *Host) executeInputCommand(ctx context.Context, _ string, raw json.RawMessage) {
-	if h.ctrl == nil {
+	if h.ctrl == nil || len(raw) == 0 || len(raw) > rtc.MaxDataChannelMessageBytes {
 		return
 	}
 	var probe ipc.ViewerTypeProbe
@@ -144,16 +192,19 @@ func (h *Host) executeInputCommand(ctx context.Context, _ string, raw json.RawMe
 		if json.Unmarshal(raw, &cmd) != nil {
 			return
 		}
+		if !isValidPointerAction(cmd.Action) || !isUnitFloat(cmd.X) || !isUnitFloat(cmd.Y) {
+			return
+		}
 		if cmd.Action == "move" {
 			h.enqueueMotion(raw)
 			return
 		}
-		// Prevent a queued stale move from firing after a click/up.
+		// Prevent a queued stale move from firing after a click/down/up.
 		h.clearPendingMotion()
 		_ = h.ctrl.Pointer(ctx, control.PointerRequest{
 			Action:    cmd.Action,
-			X:         cmd.X,
-			Y:         cmd.Y,
+			X:         *cmd.X,
+			Y:         *cmd.Y,
 			DisplayID: displayID,
 			WindowID:  windowID,
 			Fresh:     cmd.Fresh,
@@ -163,9 +214,18 @@ func (h *Host) executeInputCommand(ctx context.Context, _ string, raw json.RawMe
 		if json.Unmarshal(raw, &cmd) != nil {
 			return
 		}
+		if !isFiniteFloat(cmd.DX) || !isFiniteFloat(cmd.DY) {
+			return
+		}
+		if cmd.X != nil && !isUnitFloat(cmd.X) {
+			return
+		}
+		if cmd.Y != nil && !isUnitFloat(cmd.Y) {
+			return
+		}
 		_ = h.ctrl.Scroll(ctx, control.ScrollRequest{
-			DX:        cmd.DX,
-			DY:        cmd.DY,
+			DX:        *cmd.DX,
+			DY:        *cmd.DY,
 			X:         cmd.X,
 			Y:         cmd.Y,
 			DisplayID: displayID,
@@ -176,8 +236,11 @@ func (h *Host) executeInputCommand(ctx context.Context, _ string, raw json.RawMe
 		if json.Unmarshal(raw, &cmd) != nil {
 			return
 		}
+		if !isUnitFloat(cmd.Value) || !isValidScrollAxis(cmd.Axis) {
+			return
+		}
 		_ = h.ctrl.ScrollTo(ctx, control.ScrollToRequest{
-			Value:     cmd.Value,
+			Value:     *cmd.Value,
 			Axis:      cmd.Axis,
 			DisplayID: displayID,
 			WindowID:  windowID,
@@ -186,6 +249,14 @@ func (h *Host) executeInputCommand(ctx context.Context, _ string, raw json.RawMe
 		var cmd ipc.KeyCommand
 		if json.Unmarshal(raw, &cmd) != nil {
 			return
+		}
+		if len(cmd.Key) == 0 || utf8.RuneCountInString(cmd.Key) > maxInboundKeyChars || !isValidKeyAction(cmd.Action) {
+			return
+		}
+		for _, m := range cmd.Modifiers {
+			if !isValidKeyModifier(m) {
+				return
+			}
 		}
 		action := cmd.Action
 		if action == "" {
@@ -198,28 +269,35 @@ func (h *Host) executeInputCommand(ctx context.Context, _ string, raw json.RawMe
 		})
 	case "text":
 		var cmd ipc.TextCommand
-		if json.Unmarshal(raw, &cmd) != nil {
+		if json.Unmarshal(raw, &cmd) != nil || cmd.Text == nil {
+			return
+		}
+		runeCount := utf8.RuneCountInString(*cmd.Text)
+		if runeCount == 0 || runeCount > maxInboundTextChars {
 			return
 		}
 		_ = h.ctrl.Text(ctx, control.TextRequest{
-			Text:     cmd.Text,
+			Text:     *cmd.Text,
 			WindowID: windowID,
 		})
 	case "clipboard":
-		var cmd ipc.ClipboardMessage
-		if json.Unmarshal(raw, &cmd) != nil {
+		var cmd ipc.ClipboardCommand
+		if json.Unmarshal(raw, &cmd) != nil || cmd.Text == nil {
 			return
 		}
-		h.handleClipboardSet(ctx, cmd.Text)
+		if utf8.RuneCountInString(*cmd.Text) > maxClipboardChars {
+			return
+		}
+		h.handleClipboardSet(ctx, *cmd.Text)
 	case "focus_window":
 		var cmd ipc.FocusWindowCommand
-		if json.Unmarshal(raw, &cmd) != nil {
+		if json.Unmarshal(raw, &cmd) != nil || cmd.WindowID == 0 {
 			return
 		}
 		h.handleFocusWindow(ctx, cmd.WindowID)
 	case "close_window":
 		var cmd ipc.CloseWindowCommand
-		if json.Unmarshal(raw, &cmd) != nil {
+		if json.Unmarshal(raw, &cmd) != nil || cmd.WindowID == 0 {
 			return
 		}
 		h.handleCloseWindow(ctx, cmd.WindowID)
@@ -355,6 +433,7 @@ func (h *Host) handleClipboardSet(ctx context.Context, text string) {
 	h.clipInitialized = true
 	h.clipLastChangeCount = cc
 	h.clipLastRemoteSetCount = cc
+	h.clipLastText = text
 }
 
 func (h *Host) pollClipboardOnce(ctx context.Context) {
@@ -378,6 +457,9 @@ func (h *Host) pollClipboardOnce(ctx context.Context) {
 	if !h.clipInitialized {
 		h.clipInitialized = true
 		h.clipLastChangeCount = snap.ChangeCount
+		if !snap.Transient && snap.HasText {
+			h.clipLastText = snap.Text
+		}
 		h.clipMu.Unlock()
 		return
 	}
@@ -390,7 +472,12 @@ func (h *Host) pollClipboardOnce(ctx context.Context) {
 		h.clipMu.Unlock()
 		return
 	}
-	text := truncateUTF8Runes(snap.Text, maxOutboundClipboardChars)
+	text := truncateUTF8Runes(snap.Text, maxClipboardChars)
+	if text == "" || text == h.clipLastText {
+		h.clipMu.Unlock()
+		return
+	}
+	h.clipLastText = text
 	h.clipMu.Unlock()
 
 	_ = h.sendHostMessage("", ipc.ClipboardMessage{
@@ -459,7 +546,7 @@ func (h *Host) syncLockState(ctx context.Context) {
 	if isLocked && !wasLocked {
 		h.enterLockedStateLocked(ctx)
 	} else if !isLocked && wasLocked {
-		h.exitLockedStateLocked()
+		h.exitLockedStateLocked(ctx)
 	}
 }
 
@@ -477,12 +564,12 @@ func (h *Host) enterLockedStateLocked(parentCtx context.Context) {
 	}
 	h.locked = true
 	h.mode = "locked"
+	h.lastError = ""
+	h.watchdog.SetActive(false)
 	oldStream := h.stream
 	h.stream = nil
 	h.mu.Unlock()
 
-	// Pause SCStream and watchdog cleanly while locked.
-	h.watchdog.SetActive(false)
 	if oldStream != nil {
 		oldStream.Stop()
 	}
@@ -491,7 +578,7 @@ func (h *Host) enterLockedStateLocked(parentCtx context.Context) {
 	h.startLockCaptureLoopLocked(parentCtx)
 }
 
-func (h *Host) exitLockedStateLocked() {
+func (h *Host) exitLockedStateLocked(ctx context.Context) {
 	h.stopLockCaptureLoopLocked()
 
 	h.mu.Lock()
@@ -514,6 +601,7 @@ func (h *Host) exitLockedStateLocked() {
 		// Rebuild SCStream and force IDR keyframe recovery on all active WebRTC viewers.
 		_ = h.restartCaptureLocked(true)
 	}
+	h.refreshAndBroadcastWindows(ctx)
 }
 
 func (h *Host) startLockCaptureLoopLocked(parentCtx context.Context) {
@@ -582,6 +670,12 @@ func (h *Host) captureAndEmitLockFrame(ctx context.Context) {
 }
 
 func (h *Host) handleUnlock(ctx context.Context, viewerID string, raw json.RawMessage) {
+	defer clear(raw)
+	// Defense in depth: never process or broadcast unlock results without an explicit target viewer.
+	if viewerID == "" {
+		return
+	}
+
 	var cmd ipc.UnlockCommand
 	if err := json.Unmarshal(raw, &cmd); err != nil || cmd.Password == "" {
 		_ = h.sendHostMessage(viewerID, ipc.UnlockResultMessage{
@@ -593,7 +687,6 @@ func (h *Host) handleUnlock(ctx context.Context, viewerID string, raw json.RawMe
 	}
 	password := cmd.Password
 	cmd.Password = ""
-	clear(raw)
 
 	if h.ctrl == nil {
 		password = ""

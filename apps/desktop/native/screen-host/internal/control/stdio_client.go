@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -19,12 +20,13 @@ import (
 )
 
 const (
-	// MaxResponseLineBytes caps NDJSON stdout lines from vela-screen-control (4 MiB for lock-screen JPEG).
-	MaxResponseLineBytes = 4 * 1024 * 1024
-	defaultCallTimeout = 5 * time.Second
-	textChunkMaxRunes  = 256
-	textChunkTimeout   = 10 * time.Second
-	unlockCallTimeout  = 20 * time.Second
+	// MaxResponseLineBytes caps NDJSON stdout lines from vela-screen-control
+	// (12 MiB accommodates base64 encoding of up to 8 MiB lock-screen JPEGs).
+	MaxResponseLineBytes = 12 * 1024 * 1024
+	defaultCallTimeout   = 5 * time.Second
+	textChunkMaxRunes    = 256
+	textChunkTimeout     = 10 * time.Second
+	unlockCallTimeout    = 20 * time.Second
 	gracefulExitWait     = 350 * time.Millisecond
 	sigtermExitWait      = 1000 * time.Millisecond
 )
@@ -75,13 +77,17 @@ type bridgeResponse struct {
 }
 
 type childProc struct {
-	cmd    *exec.Cmd
-	stdin  io.WriteCloser
-	doneCh chan struct{}
+	cmd     *exec.Cmd
+	stdin   io.WriteCloser
+	stdoutR *os.File
+	doneCh  chan struct{}
 }
 
-// StdioClient manages a persistent `vela-screen-control --stdio-bridge` child process.
-// It auto-restarts on unexpected helper exits and tears down cleanly (stdin EOF -> SIGTERM -> SIGKILL).
+// StdioClient manages a persistent `vela-screen-control --stdio-bridge` child
+// process for fast HID/window/clipboard/lock-capture RPCs, and spawns an
+// isolated one-shot helper process for `Unlock` so long unlocks (up to 15s)
+// never block lock-screen capture or auto-relock and OS memory is reclaimed
+// immediately upon unlock completion.
 type StdioClient struct {
 	binaryPath string
 	extraArgs  []string
@@ -89,9 +95,9 @@ type StdioClient struct {
 
 	nextID atomic.Uint64
 
-	// ioMu serializes NDJSON request/response round-trips over stdin/stdout so
-	// concurrent callers never interleave lines and latency stays predictable.
-	ioMu sync.Mutex
+	// ioSem is a 1-slot channel semaphore serializing persistent helper I/O
+	// while respecting ctx.Done() immediately.
+	ioSem chan struct{}
 
 	mu      sync.Mutex
 	closed  bool
@@ -104,7 +110,55 @@ func NewStdioClient(binaryPath string, extraArgs ...string) *StdioClient {
 	return &StdioClient{
 		binaryPath: binaryPath,
 		extraArgs:  append([]string(nil), extraArgs...),
+		ioSem:      make(chan struct{}, 1),
 	}
+}
+
+func (c *StdioClient) spawnChild() (*childProc, *bufio.Scanner, error) {
+	args := append(append([]string(nil), c.extraArgs...), "--stdio-bridge")
+	cmd := exec.Command(c.binaryPath, args...)
+	if len(c.env) > 0 {
+		cmd.Env = c.env
+	}
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, nil, fmt.Errorf("screen-control stdin pipe: %w", err)
+	}
+	// Use explicit os.Pipe() for stdout so cmd.Wait() never races with bufio.Scanner
+	// by closing the parent read FD prematurely.
+	stdoutR, stdoutW, err := os.Pipe()
+	if err != nil {
+		_ = stdin.Close()
+		return nil, nil, fmt.Errorf("screen-control stdout pipe: %w", err)
+	}
+	cmd.Stdout = stdoutW
+	// Discard helper stderr so transient OS logs never pollute host stderr or leak secrets.
+	cmd.Stderr = io.Discard
+
+	if err := cmd.Start(); err != nil {
+		_ = stdin.Close()
+		_ = stdoutR.Close()
+		_ = stdoutW.Close()
+		return nil, nil, fmt.Errorf("start vela-screen-control: %w", err)
+	}
+	// Parent closes write end immediately so EOF propagates to stdoutR as soon as child exits.
+	_ = stdoutW.Close()
+
+	doneCh := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(doneCh)
+	}()
+
+	sc := bufio.NewScanner(stdoutR)
+	sc.Buffer(make([]byte, 64*1024), MaxResponseLineBytes)
+
+	return &childProc{
+		cmd:     cmd,
+		stdin:   stdin,
+		stdoutR: stdoutR,
+		doneCh:  doneCh,
+	}, sc, nil
 }
 
 func (c *StdioClient) ensureStartedLocked() (*childProc, *bufio.Scanner, error) {
@@ -116,6 +170,7 @@ func (c *StdioClient) ensureStartedLocked() (*childProc, *bufio.Scanner, error) 
 	if c.proc != nil {
 		select {
 		case <-c.proc.doneCh:
+			_ = c.proc.stdoutR.Close()
 			c.proc = nil
 			c.scanner = nil
 		default:
@@ -123,41 +178,9 @@ func (c *StdioClient) ensureStartedLocked() (*childProc, *bufio.Scanner, error) 
 		}
 	}
 
-	args := append(append([]string(nil), c.extraArgs...), "--stdio-bridge")
-	cmd := exec.Command(c.binaryPath, args...)
-	if len(c.env) > 0 {
-		cmd.Env = c.env
-	}
-	stdin, err := cmd.StdinPipe()
+	p, sc, err := c.spawnChild()
 	if err != nil {
-		return nil, nil, fmt.Errorf("screen-control stdin pipe: %w", err)
-	}
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		_ = stdin.Close()
-		return nil, nil, fmt.Errorf("screen-control stdout pipe: %w", err)
-	}
-	// Discard helper stderr so transient OS logs never pollute host stderr or leak secrets.
-	cmd.Stderr = io.Discard
-
-	if err := cmd.Start(); err != nil {
-		_ = stdin.Close()
-		return nil, nil, fmt.Errorf("start vela-screen-control: %w", err)
-	}
-
-	doneCh := make(chan struct{})
-	go func() {
-		_ = cmd.Wait()
-		close(doneCh)
-	}()
-
-	sc := bufio.NewScanner(stdout)
-	sc.Buffer(make([]byte, 64*1024), MaxResponseLineBytes)
-
-	p := &childProc{
-		cmd:    cmd,
-		stdin:  stdin,
-		doneCh: doneCh,
+		return nil, nil, err
 	}
 	c.proc = p
 	c.scanner = sc
@@ -183,6 +206,7 @@ func terminateChild(p *childProc) {
 	_ = p.stdin.Close()
 	select {
 	case <-p.doneCh:
+		_ = p.stdoutR.Close()
 		return
 	case <-time.After(gracefulExitWait):
 	}
@@ -191,6 +215,7 @@ func terminateChild(p *childProc) {
 	}
 	select {
 	case <-p.doneCh:
+		_ = p.stdoutR.Close()
 		return
 	case <-time.After(sigtermExitWait):
 	}
@@ -201,6 +226,7 @@ func terminateChild(p *childProc) {
 	case <-p.doneCh:
 	case <-time.After(500 * time.Millisecond):
 	}
+	_ = p.stdoutR.Close()
 }
 
 func redactSecret(msg, secret string) string {
@@ -210,14 +236,24 @@ func redactSecret(msg, secret string) string {
 	return strings.ReplaceAll(msg, secret, "[REDACTED]")
 }
 
+func (c *StdioClient) acquireIOSem(ctx context.Context) error {
+	select {
+	case c.ioSem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (c *StdioClient) releaseIOSem() {
+	<-c.ioSem
+}
+
 func (c *StdioClient) call(ctx context.Context, req bridgeRequest, secret string) (*bridgeResponse, error) {
 	req.ID = c.nextID.Add(1)
 
 	timeout := defaultCallTimeout
-	switch req.Op {
-	case "unlock":
-		timeout = unlockCallTimeout
-	case "text":
+	if req.Op == "text" {
 		timeout = textChunkTimeout
 	}
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
@@ -226,8 +262,10 @@ func (c *StdioClient) call(ctx context.Context, req bridgeRequest, secret string
 		defer cancel()
 	}
 
-	c.ioMu.Lock()
-	defer c.ioMu.Unlock()
+	if err := c.acquireIOSem(ctx); err != nil {
+		return nil, err
+	}
+	defer c.releaseIOSem()
 
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -244,13 +282,24 @@ func (c *StdioClient) call(ctx context.Context, req bridgeRequest, secret string
 	}
 	raw = append(raw, '\n')
 	_, writeErr := proc.stdin.Write(raw)
-	// Immediately scrub serialized request bytes (critical for unlock password).
 	clear(raw)
 	if writeErr != nil {
 		c.dropProc(proc)
 		return nil, fmt.Errorf("write %s request failed", req.Op)
 	}
 
+	return c.readSingleResponse(ctx, proc, sc, req.ID, req.Op, secret, true)
+}
+
+func (c *StdioClient) readSingleResponse(
+	ctx context.Context,
+	proc *childProc,
+	sc *bufio.Scanner,
+	reqID uint64,
+	op string,
+	secret string,
+	isPersistent bool,
+) (*bridgeResponse, error) {
 	type scanResult struct {
 		line []byte
 		ok   bool
@@ -266,31 +315,41 @@ func (c *StdioClient) call(ctx context.Context, req bridgeRequest, secret string
 		resCh <- scanResult{ok: false, err: sc.Err()}
 	}()
 
+	cleanup := func() {
+		if isPersistent {
+			c.dropProc(proc)
+		} else {
+			terminateChild(proc)
+		}
+	}
+
 	var sr scanResult
 	select {
 	case <-ctx.Done():
-		// Terminate unresponsive helper so scanner goroutine unblocks immediately.
-		c.dropProc(proc)
+		cleanup()
 		<-resCh
 		return nil, ctx.Err()
 	case sr = <-resCh:
 	}
 
 	if !sr.ok {
-		c.dropProc(proc)
+		cleanup()
 		if sr.err != nil {
-			return nil, fmt.Errorf("read %s response failed: %s", req.Op, redactSecret(sr.err.Error(), secret))
+			return nil, fmt.Errorf("read %s response failed: %s", op, redactSecret(sr.err.Error(), secret))
 		}
-		return nil, fmt.Errorf("vela-screen-control exited during %s", req.Op)
+		return nil, fmt.Errorf("vela-screen-control exited during %s", op)
 	}
 
 	var resp bridgeResponse
 	if err := json.Unmarshal(sr.line, &resp); err != nil {
-		return nil, fmt.Errorf("decode %s response failed", req.Op)
+		if isPersistent {
+			c.dropProc(proc)
+		}
+		return nil, fmt.Errorf("decode %s response failed", op)
 	}
-	if resp.ID != 0 && resp.ID != req.ID {
-		c.dropProc(proc)
-		return nil, fmt.Errorf("mismatched response id for %s", req.Op)
+	if resp.ID != 0 && resp.ID != reqID {
+		cleanup()
+		return nil, fmt.Errorf("mismatched response id for %s", op)
 	}
 	if !resp.OK {
 		errMsg := redactSecret(resp.Error, secret)
@@ -501,8 +560,51 @@ func (c *StdioClient) LockNow(ctx context.Context) error {
 	return err
 }
 
+// Unlock runs inside a dedicated short-lived one-shot `vela-screen-control --stdio-bridge`
+// process completely outside `ioSem` so:
+// 1. Long macOS unlock cycles (8-15s) NEVER stall `LockCapture` (400ms) or `LockNow` auto-relock.
+// 2. Closing stdin immediately after sending the single unlock line causes the helper to exit
+//    right after replying so the OS reclaims its password-handling address space immediately.
 func (c *StdioClient) Unlock(ctx context.Context, password string) (UnlockResult, error) {
-	resp, err := c.call(ctx, bridgeRequest{Op: "unlock", Password: password}, password)
+	c.mu.Lock()
+	closed := c.closed
+	c.mu.Unlock()
+	if closed {
+		return UnlockResult{Status: "error", Message: "unlock_failed"}, ErrClientClosed
+	}
+
+	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, unlockCallTimeout)
+		defer cancel()
+	}
+
+	proc, sc, err := c.spawnChild()
+	if err != nil {
+		return UnlockResult{Status: "error", Message: "unlock_failed"}, errors.New(redactSecret(err.Error(), password))
+	}
+	defer terminateChild(proc)
+
+	reqID := c.nextID.Add(1)
+	raw, err := json.Marshal(bridgeRequest{
+		ID:       reqID,
+		Op:       "unlock",
+		Password: password,
+	})
+	if err != nil {
+		return UnlockResult{Status: "error", Message: "unlock_failed"}, errors.New("marshal unlock request failed")
+	}
+	raw = append(raw, '\n')
+	_, writeErr := proc.stdin.Write(raw)
+	// Scrub serialized password bytes immediately and close stdin so the one-shot
+	// helper exits immediately after replying.
+	clear(raw)
+	_ = proc.stdin.Close()
+	if writeErr != nil {
+		return UnlockResult{Status: "error", Message: "unlock_failed"}, errors.New("write unlock request failed")
+	}
+
+	resp, err := c.readSingleResponse(ctx, proc, sc, reqID, "unlock", password, false)
 	if err != nil {
 		return UnlockResult{Status: "error", Message: "unlock_failed"}, errors.New(redactSecret(err.Error(), password))
 	}
@@ -515,7 +617,7 @@ func (c *StdioClient) Unlock(ctx context.Context, password string) (UnlockResult
 	}, nil
 }
 
-// Close gracefully terminates the helper child process (stdin EOF -> SIGTERM -> SIGKILL).
+// Close gracefully terminates the persistent helper child process (stdin EOF -> SIGTERM -> SIGKILL).
 func (c *StdioClient) Close() error {
 	c.mu.Lock()
 	if c.closed {

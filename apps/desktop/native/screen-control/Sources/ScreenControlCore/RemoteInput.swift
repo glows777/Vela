@@ -29,6 +29,7 @@ public enum RemoteInput {
 
     private static var savedClipboard: [[NSPasteboard.PasteboardType: Data]]?
     private static var pastedChangeCount = 0
+    private static var pasteGeneration: UInt64 = 0
     private static var restoreWork: DispatchWorkItem?
 
     private static let modifierKeys: [(flag: CGEventFlags, keyCode: CGKeyCode)] = [
@@ -243,8 +244,8 @@ public enum RemoteInput {
            abs(p.x - tracker.lastPoint.x) > 1 || abs(p.y - tracker.lastPoint.y) > 1 {
             try moveLocked(src, to: p)
         }
-        let clampedY = Int32(clamping: Int64(dy.rounded()))
-        let clampedX = Int32(clamping: Int64(dx.rounded()))
+        let clampedY = CoordinateMapper.clampInt32(dy)
+        let clampedX = CoordinateMapper.clampInt32(dx)
         guard let ev = CGEvent(
             scrollWheelEvent2Source: src,
             units: .pixel,
@@ -293,6 +294,7 @@ public enum RemoteInput {
 
         if let range = scrollRange(area: area, visible: now.visible, horizontal: horizontal), range > 0 {
             let px = (target - now.value) * range
+            guard px.isFinite else { return now }
             lock.lock()
             defer { lock.unlock() }
             if horizontal {
@@ -326,16 +328,52 @@ public enum RemoteInput {
     public static var isPasswordEntryActive: Bool {
         if LockScreen.isLocked { return true }
         guard IsSecureEventInputEnabled() else { return false }
+        // Fail closed when Secure Event Input is active and Accessibility cannot
+        // positively confirm a non-secure focused element (never fall back to clipboard paste).
+        guard AXIsProcessTrusted() else { return true }
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.2)
         var focused: CFTypeRef?
         guard AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
               let focused,
               CFGetTypeID(focused) == AXUIElementGetTypeID()
-        else { return false }
+        else { return true }
+        let focusedEl = focused as! AXUIElement
+        AXUIElementSetMessagingTimeout(focusedEl, 0.2)
         var sub: CFTypeRef?
-        AXUIElementCopyAttributeValue(focused as! AXUIElement, kAXSubroleAttribute as CFString, &sub)
-        return (sub as? String) == (kAXSecureTextFieldSubrole as String)
+        let err = AXUIElementCopyAttributeValue(focusedEl, kAXSubroleAttribute as CFString, &sub)
+        if err == .success {
+            return (sub as? String) == (kAXSecureTextFieldSubrole as String)
+        }
+        // Attribute unsupported / noValue means normal non-secure element; IPC/timeout errors fail closed.
+        if err == .attributeUnsupported || err == .noValue {
+            return false
+        }
+        return true
+    }
+
+    /// Splits text into chunks of at most `maxUTF16Units` UTF-16 code units
+    /// without splitting surrogate pairs (required by CGEventKeyboardSetUnicodeString's
+    /// 20-UniChar limit).
+    public static func chunkUTF16Safe(_ text: String, maxUTF16Units: Int = 20) -> [String] {
+        guard !text.isEmpty, maxUTF16Units >= 2 else { return text.isEmpty ? [] : [text] }
+        var chunks: [String] = []
+        var current = String.UnicodeScalarView()
+        var currentUnits = 0
+        for scalar in text.unicodeScalars {
+            let units = scalar.utf16.count
+            if currentUnits > 0 && currentUnits + units > maxUTF16Units {
+                chunks.append(String(current))
+                current = String.UnicodeScalarView()
+                currentUnits = 0
+            }
+            current.append(scalar)
+            currentUnits += units
+        }
+        if !current.isEmpty {
+            chunks.append(String(current))
+        }
+        return chunks
     }
 
     public static func key(
@@ -460,12 +498,9 @@ public enum RemoteInput {
             return
         }
 
-        // Non-layout characters (CJK, emoji): chunk unicode payload events (20 scalars per event).
-        let scalars = Array(input.unicodeScalars)
-        var idx = 0
-        while idx < scalars.count {
-            let end = min(idx + 20, scalars.count)
-            let chunk = String(String.UnicodeScalarView(scalars[idx..<end]))
+        // Non-layout characters (CJK, emoji): chunk unicode payload events
+        // within CGEvent's 20-UniChar (UTF-16 code unit) limit without splitting surrogate pairs.
+        for chunk in chunkUTF16Safe(input, maxUTF16Units: 20) {
             guard let down = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: true),
                   let up = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: false)
             else {
@@ -476,7 +511,6 @@ public enum RemoteInput {
             setUnicodeCharacters(chunk, on: down, up)
             postSyntheticEvent(down)
             postSyntheticEvent(up)
-            idx = end
         }
     }
 
@@ -553,15 +587,16 @@ public enum RemoteInput {
 
     private static func transientPasteLocked(_ text: String, src: CGEventSource) throws {
         let pb = NSPasteboard.general
+        let myGen: UInt64
+
+        // Coordinate all NSPasteboard.general access under ClipboardManager.pasteboardLock.
+        ClipboardManager.pasteboardLock.lock()
         restoreWork?.cancel()
-        if savedClipboard == nil || pb.changeCount != pastedChangeCount {
-            savedClipboard = (pb.pasteboardItems ?? []).map { item in
-                var copy: [NSPasteboard.PasteboardType: Data] = [:]
-                for t in item.types {
-                    if let d = item.data(forType: t) { copy[t] = d }
-                }
-                return copy
-            }
+        restoreWork = nil
+        if pb.changeCount != pastedChangeCount {
+            // Never snapshot concealed/transient/auto-generated pasteboards (e.g. password managers);
+            // snapshotItemsForRestoreLocked returns nil so secrets are never stripped and restored.
+            savedClipboard = ClipboardManager.snapshotItemsForRestoreLocked(from: pb)
         }
         pb.clearContents()
         pb.declareTypes(
@@ -572,6 +607,9 @@ public enum RemoteInput {
         pb.setData(Data(), forType: ClipboardFilter.transientPasteboardType)
         pb.setData(Data(), forType: ClipboardFilter.concealedPasteboardType)
         pastedChangeCount = pb.changeCount
+        pasteGeneration &+= 1
+        myGen = pasteGeneration
+        ClipboardManager.pasteboardLock.unlock()
 
         guard let down = CGEvent(keyboardEventSource: src, virtualKey: 0x09, keyDown: true),
               let up = CGEvent(keyboardEventSource: src, virtualKey: 0x09, keyDown: false)
@@ -585,22 +623,24 @@ public enum RemoteInput {
         usleep(40_000)
 
         let work = DispatchWorkItem {
-            lock.lock()
-            defer { lock.unlock() }
+            ClipboardManager.pasteboardLock.lock()
+            defer { ClipboardManager.pasteboardLock.unlock() }
+            guard pasteGeneration == myGen else { return }
             restoreWork = nil
-            guard let saved = savedClipboard else { return }
+            let saved = savedClipboard
             savedClipboard = nil
-            guard pb.changeCount == pastedChangeCount else { return }
-            pb.clearContents()
-            let items = saved.map { entry -> NSPasteboardItem in
-                let item = NSPasteboardItem()
-                for (t, d) in entry { item.setData(d, forType: t) }
-                return item
-            }
-            if !items.isEmpty { pb.writeObjects(items) }
+            ClipboardManager.restoreIfUnchangedLocked(
+                pb: pb,
+                saved: saved,
+                expectedChangeCount: pastedChangeCount
+            )
         }
-        restoreWork = work
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.8, execute: work)
+        ClipboardManager.pasteboardLock.lock()
+        if pasteGeneration == myGen {
+            restoreWork = work
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.8, execute: work)
+        }
+        ClipboardManager.pasteboardLock.unlock()
     }
 
     private static func postMediaKey(_ code: Int) {

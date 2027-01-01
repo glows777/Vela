@@ -176,6 +176,7 @@ type Host struct {
 	clipInitialized        bool
 	clipLastChangeCount    int
 	clipLastRemoteSetCount int
+	clipLastText           string
 
 	lockStateMu       sync.Mutex
 	lockCaptureCancel context.CancelFunc
@@ -269,7 +270,7 @@ func (h *Host) Run(ctx context.Context) error {
 	canCapture := h.initDisplays()
 	initiallyLocked := false
 	if h.ctrl != nil {
-		probeCtx, probeCancel := context.WithTimeout(ctx, 1*time.Second)
+		probeCtx, probeCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
 		locked, err := h.ctrl.LockStatus(probeCtx)
 		probeCancel()
 		if err == nil && locked {
@@ -993,14 +994,14 @@ func (h *Host) restartCaptureLocked(forceKey bool) error {
 	st, err := h.backend.StartCapture(opts)
 	if err != nil {
 		h.mu.Lock()
-		closed := h.closed
-		canRetry := !closed && h.hasScreenPerm
-		h.lastError = err.Error()
+		canRetry := !h.closed && !h.locked && h.hasScreenPerm
+		if canRetry {
+			h.lastError = err.Error()
+			// Re-arm watchdog under lock so concurrent lock entry cannot be overridden.
+			h.watchdog.SetActive(true)
+		}
 		h.mu.Unlock()
 		if canRetry {
-			// Re-arm watchdog so transient StartCapture errors (sleep/display switch)
-			// automatically retry after cooldown instead of stranding h.stream == nil.
-			h.watchdog.SetActive(true)
 			_ = h.sendStatus("")
 		}
 		return err
@@ -1019,9 +1020,9 @@ func (h *Host) restartCaptureLocked(forceKey bool) error {
 			sess.forceKey.Store(true)
 		}
 	}
+	h.watchdog.SetActive(true)
 	h.mu.Unlock()
 
-	h.watchdog.SetActive(true)
 	if hadErr {
 		_ = h.sendStatus("")
 	}
@@ -1080,14 +1081,13 @@ func (h *Host) triggerRebuild(_ string) {
 }
 
 func (h *Host) onCaptureFrame(f capture.Frame) {
-	h.watchdog.MarkFrame()
-	h.totalFrames.Add(1)
-
 	h.mu.Lock()
-	if h.closed {
+	if h.closed || h.locked {
 		h.mu.Unlock()
 		return
 	}
+	h.watchdog.MarkFrame()
+	h.totalFrames.Add(1)
 	activeSessions := make([]*viewerSession, 0, len(h.sessions))
 	anyConnected := false
 	for _, sess := range h.sessions {

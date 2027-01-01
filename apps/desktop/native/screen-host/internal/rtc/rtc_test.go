@@ -73,8 +73,17 @@ func TestChannelTrackerFiltersStaleMotionAndEchoesPing(t *testing.T) {
 		t.Fatal("expected malformed json to be rejected")
 	}
 
+	// Oversized (> 128 KiB) payloads on both motion and input DataChannels must be dropped.
+	oversized := []byte(`{"type":"text","text":"` + strings.Repeat("x", MaxDataChannelMessageBytes) + `"}`)
+	if _, _, acc := tr.HandleMotion(oversized); acc {
+		t.Fatal("expected oversized motion payload to be dropped")
+	}
+	if _, _, acc := tr.HandleInput(oversized); acc {
+		t.Fatal("expected oversized input payload to be dropped")
+	}
+
 	snap := tr.Snapshot()
-	if snap.MotionAccepted != 2 || snap.MotionDroppedStale != 2 || snap.InputAccepted != 1 || snap.PingsResponded != 2 || snap.InvalidDropped != 1 {
+	if snap.MotionAccepted != 2 || snap.MotionDroppedStale != 2 || snap.InputAccepted != 1 || snap.PingsResponded != 2 || snap.InvalidDropped != 3 {
 		t.Fatalf("unexpected counters: %+v", snap)
 	}
 }
