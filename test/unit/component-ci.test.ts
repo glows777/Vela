@@ -334,6 +334,14 @@ test('PR path filters route Desktop, Core, CLI, Docs, and macOS changes cleanly 
       'apps/desktop/src/main/remote-hosts/registry.ts',
       ['CI Desktop', 'CI macOS'],
     ],
+    [
+      'apps/desktop/src/main/remote-screen/native-host-adapter.ts',
+      ['CI Desktop', 'CI macOS'],
+    ],
+    [
+      'apps/desktop/native/screen-host/cmd/vela-screen-host/main.go',
+      ['CI Desktop', 'CI macOS'],
+    ],
     ['apps/desktop/src/main/updates/controller.ts', ['CI Desktop', 'CI macOS']],
     ['apps/desktop/src/main/updates/macos.ts', ['CI Desktop', 'CI macOS']],
     ['apps/desktop/scripts/check.ts', ['CI Desktop', 'CI macOS']],

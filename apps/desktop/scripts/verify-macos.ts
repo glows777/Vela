@@ -4,6 +4,7 @@ import core from '../../../packages/vela/package.json'
 import { resolveDesktopInstallation } from '../../../packages/vela/src/shared/desktop-installation.ts'
 import desktop from '../package.json'
 import { verifyMacBundle } from '../src/main/updates/macos.ts'
+import { verifyPackagedScreenHost } from './verify-screen-host.ts'
 
 if (!process.argv[2]) throw Error('Pass the path to the packaged Vela.app.')
 const root = await realpath(process.argv[2])
@@ -27,3 +28,4 @@ await verifyMacBundle(
   process.env.VELA_DESKTOP_UPDATE_PUBLIC_KEY ?? '',
   team,
 )
+await verifyPackagedScreenHost(join(root, 'Contents/Resources'))

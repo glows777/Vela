@@ -1,6 +1,12 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
-  "ignoreBinaries": ["taskkill.exe", "where.exe", "osascript", "lsappinfo"],
+  "ignoreBinaries": [
+    "taskkill.exe",
+    "where.exe",
+    "osascript",
+    "lsappinfo",
+    "go"
+  ],
   "workspaces": {
     ".": {
       "entry": [

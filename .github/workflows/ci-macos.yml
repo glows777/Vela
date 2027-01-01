@@ -10,8 +10,10 @@ on:
     paths:
       - 'apps/desktop/src/main/index.ts'
       - 'apps/desktop/src/main/remote-hosts/**'
+      - 'apps/desktop/src/main/remote-screen/**'
       - 'apps/desktop/src/main/updates/**'
       - 'apps/desktop/src/main/terminal-profile/parsers-macos.ts'
+      - 'apps/desktop/native/**'
       - 'apps/desktop/scripts/**'
       - 'apps/desktop/package.json'
       - 'apps/desktop/forge.config.*'
@@ -40,6 +42,15 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           electron: 'true'
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: 'stable'
+          cache-dependency-path: apps/desktop/native/screen-host/go.sum
+      - name: Run vela-screen-host Go unit tests
+        working-directory: apps/desktop/native/screen-host
+        env:
+          CGO_ENABLED: '0'
+        run: go test -race ./...
       - run: bun run desktop:check ./test/macos-update.test.ts
         env:
           VELA_TEST_SKIP_STATIC: '1'

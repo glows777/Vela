@@ -1,0 +1,1044 @@
+package host
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"runtime"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/pion/webrtc/v4"
+
+	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/audio"
+	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/capture"
+	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/encoder"
+	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/ipc"
+	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/permissions"
+	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/rtc"
+)
+
+// Version is the semantic version reported by --version and hello.
+const Version = "0.18.0"
+
+// SupportedCodecs returns the codec list supported by this platform/architecture.
+func SupportedCodecs() []string {
+	if runtime.GOOS == "darwin" {
+		if runtime.GOARCH == "arm64" {
+			return []string{"h265_444", "h265", "h264_high", "h264_conhigh", "h264_main", "h264_baseline", "jpeg"}
+		}
+		return []string{"h265", "h264_high", "h264_conhigh", "h264_main", "h264_baseline", "jpeg"}
+	}
+	return []string{"jpeg"}
+}
+
+// Backend abstracts OS capture, video/audio encoding, and permission probing for testing.
+type Backend interface {
+	ProbePermissions() (permissions.Status, error)
+	ListDisplays() ([]capture.DisplayInfo, error)
+	MainDisplayID() uint32
+	StartCapture(opts capture.Options) (capture.Stream, error)
+	NewEncoder(cfg encoder.Config) (encoder.VideoEncoder, error)
+	NewOpus(bitrate int) (audio.Encoder, error)
+}
+
+type nativeBackend struct{}
+
+func (nativeBackend) ProbePermissions() (permissions.Status, error) { return permissions.Probe() }
+func (nativeBackend) ListDisplays() ([]capture.DisplayInfo, error)  { return capture.ListDisplays() }
+func (nativeBackend) MainDisplayID() uint32                         { return capture.MainDisplayID() }
+func (nativeBackend) StartCapture(opts capture.Options) (capture.Stream, error) {
+	return capture.Start(opts)
+}
+func (nativeBackend) NewEncoder(cfg encoder.Config) (encoder.VideoEncoder, error) {
+	return encoder.New(cfg)
+}
+func (nativeBackend) NewOpus(bitrate int) (audio.Encoder, error) {
+	return audio.NewOpusEncoder(bitrate)
+}
+
+// Config configures a Host session.
+type Config struct {
+	Token           string
+	Version         string
+	Backend         Backend
+	PulseInterval   time.Duration
+	StatsInterval   time.Duration
+	JPEGInterval    time.Duration
+	StallAfter      time.Duration
+	WatchdogCheck   time.Duration
+	WatchdogCoolOff time.Duration
+}
+
+// Host coordinates IPC messaging, ScreenCaptureKit, VideoToolbox, Opus audio,
+// pion/webrtc/v4 streaming, JPEG fallback frames, and the capture watchdog.
+type Host struct {
+	cfg     Config
+	backend Backend
+	wr      *ipc.Writer
+	rd      *ipc.Reader
+
+	mu              sync.Mutex
+	closed          bool
+	displays        []capture.DisplayInfo
+	displayID       uint32
+	windowID        uint32
+	mode            string
+	stream          capture.Stream
+	streamPixFmt    uint32
+	streamAudio     bool
+	targetW         int
+	targetH         int
+	targetFPS       int
+	targetBitrate   int
+	maxBitrate      int
+	enc             encoder.VideoEncoder
+	encMode         encoder.CodecMode
+	encW            int
+	encH            int
+	encStart        time.Time
+	opus            audio.Encoder
+	sender          *rtc.Sender
+	rtcViewerID     string
+	rtcCodecMode    encoder.CodecMode
+	rtcHEVC444      bool
+	lastError       string
+	lastJPEGSent    time.Time
+	hasScreenPerm   bool
+	rebuildScheduled atomic.Bool
+
+	forceKey    atomic.Bool
+	jpegSeq     atomic.Uint32
+	pulseSeq    atomic.Uint32
+	totalFrames atomic.Uint32
+	watchdog    *capture.Watchdog
+}
+
+// New constructs a Host over a bidirectional IPC stream.
+func New(rw io.ReadWriter, cfg Config) *Host {
+	if cfg.Backend == nil {
+		cfg.Backend = nativeBackend{}
+	}
+	if cfg.Version == "" {
+		cfg.Version = Version
+	}
+	if cfg.PulseInterval <= 0 {
+		cfg.PulseInterval = 1 * time.Second
+	}
+	if cfg.StatsInterval <= 0 {
+		cfg.StatsInterval = 2 * time.Second
+	}
+	if cfg.JPEGInterval <= 0 {
+		cfg.JPEGInterval = 250 * time.Millisecond
+	}
+	if cfg.StallAfter <= 0 {
+		cfg.StallAfter = 4 * time.Second
+	}
+	if cfg.WatchdogCheck <= 0 {
+		cfg.WatchdogCheck = 1 * time.Second
+	}
+	if cfg.WatchdogCoolOff <= 0 {
+		cfg.WatchdogCoolOff = 5 * time.Second
+	}
+
+	h := &Host{
+		cfg:           cfg,
+		backend:       cfg.Backend,
+		wr:            ipc.NewWriter(rw),
+		rd:            ipc.NewReader(rw),
+		mode:          "display",
+		targetFPS:     30,
+		targetBitrate: 4_000_000,
+		maxBitrate:    12_000_000,
+		rtcCodecMode:  encoder.CodecH264High,
+		streamPixFmt:  capture.Pix420v,
+	}
+	h.watchdog = capture.NewWatchdog(cfg.WatchdogCheck, cfg.StallAfter, cfg.WatchdogCoolOff, func(_ time.Duration) {
+		h.triggerRebuild("watchdog_stall")
+	})
+	return h
+}
+
+// Run executes the authenticated IPC lifecycle until ctx cancels, shutdown is
+// received, or the IPC peer disconnects.
+func (h *Host) Run(ctx context.Context) error {
+	defer h.Close()
+
+	if err := h.wr.WriteJSON(ipc.HelloMessage{
+		Type:    "hello",
+		Token:   h.cfg.Token,
+		Version: h.cfg.Version,
+		PID:     os.Getpid(),
+	}); err != nil {
+		return fmt.Errorf("send hello: %w", err)
+	}
+
+	h.initDisplaysAndCapture()
+	if err := h.sendStatus(""); err != nil {
+		return fmt.Errorf("send initial status: %w", err)
+	}
+
+	h.watchdog.Start()
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		h.pulseLoop(runCtx)
+	}()
+	go func() {
+		defer wg.Done()
+		h.statsLoop(runCtx)
+	}()
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- h.readLoop(runCtx)
+	}()
+
+	var runErr error
+	select {
+	case <-runCtx.Done():
+		runErr = nil
+	case err := <-errCh:
+		if err != nil && !errors.Is(err, io.EOF) {
+			runErr = err
+		}
+	}
+	cancel()
+	h.Close()
+	wg.Wait()
+	return runErr
+}
+
+func (h *Host) initDisplaysAndCapture() {
+	perm, err := h.backend.ProbePermissions()
+	hasPerm := err == nil && perm.ScreenRecording == permissions.StateGranted
+	displays, dispErr := h.backend.ListDisplays()
+
+	h.mu.Lock()
+	h.hasScreenPerm = hasPerm
+	if dispErr == nil && len(displays) > 0 {
+		h.displays = displays
+		h.displayID = h.backend.MainDisplayID()
+		if h.displayID == 0 {
+			h.displayID = displays[0].DisplayID
+		}
+	}
+	if !hasPerm {
+		h.lastError = "Screen Recording permission is not granted for vela-screen-host."
+	}
+	h.mu.Unlock()
+
+	if hasPerm && h.displayID != 0 {
+		if startErr := h.restartCaptureLocked(false); startErr != nil {
+			h.mu.Lock()
+			h.lastError = startErr.Error()
+			h.mu.Unlock()
+		}
+	}
+}
+
+func (h *Host) readLoop(ctx context.Context) error {
+	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+		frame, err := h.rd.ReadFrame()
+		if err != nil {
+			return err
+		}
+		if frame.Kind != ipc.FrameKindJSON {
+			continue
+		}
+		var env ipc.AdapterEnvelope
+		if err := json.Unmarshal(frame.Payload, &env); err != nil {
+			continue
+		}
+		switch env.Type {
+		case "shutdown":
+			return nil
+		case "cmd":
+			h.handleCommand(env.ViewerID, env.Message, env.Meta)
+		}
+	}
+}
+
+func (h *Host) handleCommand(viewerID string, raw json.RawMessage, meta *ipc.CommandMeta) {
+	var probe ipc.ViewerTypeProbe
+	if err := json.Unmarshal(raw, &probe); err != nil {
+		return
+	}
+	switch probe.Type {
+	case "select_display":
+		var cmd ipc.SelectDisplayCommand
+		if json.Unmarshal(raw, &cmd) == nil {
+			h.handleSelectDisplay(cmd.DisplayID)
+		}
+	case "select_window":
+		var cmd ipc.SelectWindowCommand
+		if json.Unmarshal(raw, &cmd) == nil {
+			h.handleSelectWindow(cmd.WindowID)
+		}
+	case "rtc_start":
+		var cmd ipc.RtcStartCommand
+		if json.Unmarshal(raw, &cmd) == nil {
+			h.handleRTCStart(viewerID, cmd, meta)
+		}
+	case "rtc_answer":
+		var cmd ipc.RtcAnswerCommand
+		if json.Unmarshal(raw, &cmd) == nil {
+			h.handleRTCAnswer(cmd.SDP)
+		}
+	case "rtc_ice":
+		var cmd ipc.RtcIceMessage
+		if json.Unmarshal(raw, &cmd) == nil {
+			h.handleRTCICE(cmd)
+		}
+	case "rtc_quality":
+		var cmd ipc.RtcQualityCommand
+		if json.Unmarshal(raw, &cmd) == nil {
+			h.handleRTCQuality(cmd, meta)
+		}
+	case "rtc_stop":
+		h.handleRTCStop()
+	case "unlock":
+		// Slice 3 implements LockScreen unlock; NEVER log or echo the password.
+		_ = h.sendHostMessage(viewerID, ipc.UnlockResultMessage{
+			Type:    "unlock_result",
+			Status:  "error",
+			Message: "unlock_not_implemented_yet",
+		})
+	case "privacy_screen", "phone_display":
+		// Slice 4 implements Privacy Curtain and Virtual Display; report honest status.
+		_ = h.sendStatus(viewerID)
+	default:
+		// Slice 3 implements HID injection / window actions / clipboard / lock.
+	}
+}
+
+func (h *Host) handleSelectDisplay(displayID uint32) {
+	h.mu.Lock()
+	if displayID == 0 {
+		displayID = h.backend.MainDisplayID()
+	}
+	h.displayID = displayID
+	h.windowID = 0
+	h.mode = "display"
+	h.lastError = ""
+	hasPerm := h.hasScreenPerm
+	h.mu.Unlock()
+
+	if hasPerm {
+		if err := h.restartCaptureLocked(false); err != nil {
+			h.mu.Lock()
+			h.lastError = err.Error()
+			h.mu.Unlock()
+		}
+	}
+	_ = h.sendStatus("")
+}
+
+func (h *Host) handleSelectWindow(windowID *uint32) {
+	if windowID == nil || *windowID == 0 {
+		h.handleSelectDisplay(h.backend.MainDisplayID())
+		return
+	}
+	h.mu.Lock()
+	h.windowID = *windowID
+	h.mode = "window"
+	h.lastError = ""
+	hasPerm := h.hasScreenPerm
+	h.mu.Unlock()
+
+	if !hasPerm {
+		_ = h.sendStatus("")
+		return
+	}
+	if err := h.restartCaptureLocked(false); err != nil {
+		// Window missing/closed -> automatically fall back to main display.
+		h.mu.Lock()
+		h.windowID = 0
+		h.mode = "display"
+		h.displayID = h.backend.MainDisplayID()
+		if h.displayID == 0 && len(h.displays) > 0 {
+			h.displayID = h.displays[0].DisplayID
+		}
+		h.lastError = ""
+		h.mu.Unlock()
+		_ = h.restartCaptureLocked(false)
+	}
+	_ = h.sendStatus("")
+}
+
+func (h *Host) handleRTCStart(viewerID string, cmd ipc.RtcStartCommand, meta *ipc.CommandMeta) {
+	hevc444 := cmd.Hevc444
+	preferHEVC := cmd.Hevc444
+	preferConHigh := false
+	startBps := 4_000_000
+	maxBps := 12_000_000
+	minBps := 1_000_000
+	fps := 30
+	targetW, targetH := 0, 0
+	hold := false
+
+	if meta != nil && meta.Limits != nil {
+		if meta.Limits.Width > 0 && meta.Limits.Height > 0 {
+			targetW = meta.Limits.Width &^ 1
+			targetH = meta.Limits.Height &^ 1
+		}
+		if meta.Limits.FPS > 0 {
+			fps = meta.Limits.FPS
+		}
+		if meta.Limits.StartBitrate > 0 {
+			startBps = meta.Limits.StartBitrate
+		}
+		if meta.Limits.MaxBitrate > 0 {
+			maxBps = meta.Limits.MaxBitrate
+		}
+		if meta.Limits.MinBitrate > 0 {
+			minBps = meta.Limits.MinBitrate
+		}
+		hold = meta.Limits.Hold
+	}
+	if meta != nil && meta.CodecPlan != nil {
+		sel := meta.CodecPlan.Selected
+		if sel.OutOfBandHevc444 || sel.Codec == "h265_444" {
+			hevc444 = true
+			preferHEVC = true
+		} else if sel.Codec == "h265" {
+			preferHEVC = true
+			hevc444 = false
+		} else if sel.Codec == "h264_conhigh" {
+			preferConHigh = true
+			preferHEVC = false
+			hevc444 = false
+		} else {
+			preferHEVC = false
+			hevc444 = false
+		}
+	} else if len(cmd.Codecs) > 0 {
+		for _, c := range cmd.Codecs {
+			if c == "h265_444" && cmd.Hevc444 {
+				hevc444 = true
+				preferHEVC = true
+				break
+			}
+			if c == "h265" {
+				preferHEVC = true
+				break
+			}
+			if c == "h264_conhigh" {
+				preferConHigh = true
+				break
+			}
+			if c == "h264_high" {
+				break
+			}
+		}
+	}
+
+	// Only enable HEVC 4:4:4 on Apple Silicon macOS (darwin/arm64).
+	if hevc444 && (runtime.GOOS != "darwin" || runtime.GOARCH != "arm64") {
+		hevc444 = false
+	}
+
+	wantPix := capture.Pix420v
+	if hevc444 {
+		wantPix = capture.PixBGRA
+	}
+
+	h.mu.Lock()
+	if h.sender != nil {
+		_ = h.sender.Close()
+		h.sender = nil
+	}
+	if h.opus != nil {
+		h.opus.Close()
+		h.opus = nil
+	}
+	if h.enc != nil {
+		h.enc.Close()
+		h.enc = nil
+	}
+	h.rtcViewerID = viewerID
+	h.rtcHEVC444 = hevc444
+	h.targetW = targetW
+	h.targetH = targetH
+	h.targetFPS = fps
+	h.targetBitrate = startBps
+	h.maxBitrate = maxBps
+	needCaptureRestart := h.stream == nil || h.streamPixFmt != wantPix || h.streamAudio != cmd.Audio
+	h.streamPixFmt = wantPix
+	h.streamAudio = cmd.Audio
+	hasPerm := h.hasScreenPerm
+
+	if cmd.Audio {
+		if op, err := h.backend.NewOpus(audio.DefaultBitrate); err == nil {
+			h.opus = op
+		}
+	}
+	h.mu.Unlock()
+
+	if hasPerm {
+		if needCaptureRestart {
+			_ = h.restartCaptureLocked(false)
+		} else if targetW > 0 && targetH > 0 {
+			h.mu.Lock()
+			st := h.stream
+			h.mu.Unlock()
+			if st != nil {
+				_ = st.Reconfigure(targetW, targetH, fps)
+			}
+		}
+	}
+
+	var offeredCodec string
+	switch {
+	case hevc444:
+		offeredCodec = string(encoder.CodecHEVC444)
+	case preferHEVC:
+		offeredCodec = string(encoder.CodecHEVC420)
+	case preferConHigh:
+		offeredCodec = string(encoder.CodecH264ConHigh)
+	default:
+		offeredCodec = string(encoder.CodecH264High)
+	}
+
+	sender, err := rtc.NewSender(rtc.Options{
+		Audio:         cmd.Audio,
+		PreferHEVC:    preferHEVC,
+		HEVC444:       hevc444,
+		PreferConHigh: preferConHigh,
+		StartBitrate:  startBps,
+		MaxBitrate:    maxBps,
+		MinBitrate:    minBps,
+		Hold:          hold,
+	}, rtc.Handlers{
+		OnOffer: func(sdp string) {
+			_ = h.sendHostMessage(viewerID, ipc.RtcOfferMessage{
+				Type:            "rtc_offer",
+				SDP:             sdp,
+				Codec:           offeredCodec,
+				Hevc444:         hevc444,
+				MotionChannelID: rtc.MotionChannelID,
+			})
+		},
+		OnICE: func(c webrtc.ICECandidateInit) {
+			_ = h.sendHostMessage(viewerID, ipc.RtcIceMessage{
+				Type:          "rtc_ice",
+				Candidate:     c.Candidate,
+				SDPMid:        c.SDPMid,
+				SDPMLineIndex: c.SDPMLineIndex,
+			})
+		},
+		OnState: func(state string) {
+			h.mu.Lock()
+			codec := string(h.rtcCodecMode)
+			h.mu.Unlock()
+			_ = h.sendHostMessage(viewerID, ipc.RtcStateMessage{
+				Type:  "rtc",
+				State: state,
+				Codec: codec,
+			})
+		},
+		OnCodecBound: func(mode encoder.CodecMode, _ string, _ string) {
+			h.mu.Lock()
+			h.rtcCodecMode = mode
+			if h.enc != nil && h.encMode != mode {
+				h.enc.Close()
+				h.enc = nil
+			}
+			h.mu.Unlock()
+			h.forceKey.Store(true)
+		},
+		OnTargetBitrate: func(bps int) {
+			h.mu.Lock()
+			h.targetBitrate = bps
+			enc := h.enc
+			h.mu.Unlock()
+			if enc != nil {
+				enc.SetBitrate(bps)
+			}
+		},
+		OnPLI: func() {
+			h.forceKey.Store(true)
+		},
+	})
+	if err != nil {
+		_ = h.sendHostMessage(viewerID, ipc.RtcStateMessage{
+			Type:   "rtc",
+			State:  "failed",
+			Reason: err.Error(),
+		})
+		return
+	}
+
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		_ = sender.Close()
+		return
+	}
+	h.sender = sender
+	h.rtcCodecMode = sender.BoundMode()
+	h.mu.Unlock()
+}
+
+func (h *Host) handleRTCAnswer(sdp string) {
+	h.mu.Lock()
+	s := h.sender
+	h.mu.Unlock()
+	if s != nil {
+		_ = s.SetAnswer(sdp)
+	}
+}
+
+func (h *Host) handleRTCICE(cmd ipc.RtcIceMessage) {
+	h.mu.Lock()
+	s := h.sender
+	h.mu.Unlock()
+	if s != nil {
+		_ = s.AddICE(webrtc.ICECandidateInit{
+			Candidate:     cmd.Candidate,
+			SDPMid:        cmd.SDPMid,
+			SDPMLineIndex: cmd.SDPMLineIndex,
+		})
+	}
+}
+
+func (h *Host) handleRTCQuality(cmd ipc.RtcQualityCommand, meta *ipc.CommandMeta) {
+	h.mu.Lock()
+	s := h.sender
+	st := h.stream
+	enc := h.enc
+	w, ht, fps := h.targetW, h.targetH, h.targetFPS
+	minBps, maxBps, hold := 1_000_000, h.maxBitrate, false
+	if meta != nil && meta.Limits != nil {
+		if meta.Limits.Width > 0 && meta.Limits.Height > 0 {
+			w = meta.Limits.Width &^ 1
+			ht = meta.Limits.Height &^ 1
+		}
+		if meta.Limits.FPS > 0 {
+			fps = meta.Limits.FPS
+		}
+		if meta.Limits.MinBitrate > 0 {
+			minBps = meta.Limits.MinBitrate
+		}
+		if meta.Limits.MaxBitrate > 0 {
+			maxBps = meta.Limits.MaxBitrate
+		}
+		hold = meta.Limits.Hold
+	} else if cmd.Background != nil && *cmd.Background {
+		fps = 5
+	}
+	h.targetW, h.targetH, h.targetFPS, h.maxBitrate = w, ht, fps, maxBps
+	h.mu.Unlock()
+
+	if st != nil {
+		_ = st.Reconfigure(w, ht, fps)
+	}
+	if s != nil {
+		newBps := s.UpdateLimits(minBps, maxBps, hold)
+		if enc != nil {
+			enc.SetBitrate(newBps)
+		}
+	}
+}
+
+func (h *Host) handleRTCStop() {
+	h.mu.Lock()
+	s := h.sender
+	h.sender = nil
+	op := h.opus
+	h.opus = nil
+	enc := h.enc
+	h.enc = nil
+	wasAudio := h.streamAudio
+	wasBGRA := h.streamPixFmt == capture.PixBGRA
+	h.streamAudio = false
+	h.streamPixFmt = capture.Pix420v
+	hasPerm := h.hasScreenPerm
+	h.mu.Unlock()
+
+	if s != nil {
+		_ = s.Close()
+	}
+	if op != nil {
+		op.Close()
+	}
+	if enc != nil {
+		enc.Close()
+	}
+	if hasPerm && (wasAudio || wasBGRA) {
+		_ = h.restartCaptureLocked(false)
+	}
+}
+
+func (h *Host) restartCaptureLocked(forceKey bool) error {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return errors.New("host closed")
+	}
+	oldStream := h.stream
+	h.stream = nil
+	oldEnc := h.enc
+	h.enc = nil
+
+	opts := capture.Options{
+		DisplayID:   h.displayID,
+		WindowID:    h.windowID,
+		Width:       h.targetW,
+		Height:      h.targetH,
+		FPS:         h.targetFPS,
+		PixelFormat: h.streamPixFmt,
+		HideCursor:  false,
+		Audio:       h.streamAudio,
+		OnFrame:     h.onCaptureFrame,
+		OnAudioPCM:  h.onAudioPCM,
+		OnStop:      h.onCaptureStop,
+	}
+	if opts.WindowID != 0 {
+		opts.DisplayID = 0
+	}
+	h.mu.Unlock()
+
+	h.watchdog.SetActive(false)
+	if oldStream != nil {
+		oldStream.Stop()
+	}
+	if oldEnc != nil {
+		oldEnc.Close()
+	}
+
+	st, err := h.backend.StartCapture(opts)
+	if err != nil {
+		return err
+	}
+
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		st.Stop()
+		return errors.New("host closed")
+	}
+	h.stream = st
+	h.mu.Unlock()
+
+	if forceKey {
+		h.forceKey.Store(true)
+	}
+	h.watchdog.SetActive(true)
+	return nil
+}
+
+func (h *Host) onCaptureStop(_ error) {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	wasWindow := h.windowID != 0
+	if wasWindow {
+		// Window closed -> automatically fall back to main display.
+		h.windowID = 0
+		h.mode = "display"
+		h.displayID = h.backend.MainDisplayID()
+		if h.displayID == 0 && len(h.displays) > 0 {
+			h.displayID = h.displays[0].DisplayID
+		}
+	}
+	h.mu.Unlock()
+
+	if wasWindow {
+		_ = h.restartCaptureLocked(true)
+		_ = h.sendStatus("")
+		return
+	}
+	h.triggerRebuild("stream_stopped")
+}
+
+func (h *Host) triggerRebuild(_ string) {
+	if !h.rebuildScheduled.CompareAndSwap(false, true) {
+		return
+	}
+	go func() {
+		defer h.rebuildScheduled.Store(false)
+		h.mu.Lock()
+		closed := h.closed
+		hasPerm := h.hasScreenPerm
+		h.mu.Unlock()
+		if closed || !hasPerm {
+			return
+		}
+		_ = h.restartCaptureLocked(true)
+	}()
+}
+
+func (h *Host) onCaptureFrame(f capture.Frame) {
+	h.watchdog.MarkFrame()
+	h.totalFrames.Add(1)
+
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	s := h.sender
+	connected := s != nil && s.Connected()
+	if !connected {
+		now := time.Now()
+		if !h.lastJPEGSent.IsZero() && now.Sub(h.lastJPEGSent) < h.cfg.JPEGInterval {
+			h.mu.Unlock()
+			return
+		}
+		h.lastJPEGSent = now
+		h.mu.Unlock()
+
+		jpg, w, ht, err := f.EncodeJPEG(1280, 72)
+		if err != nil || len(jpg) == 0 {
+			return
+		}
+		seq := h.jpegSeq.Add(1)
+		wire, err := ipc.EncodeBinaryJPEGFrame(seq, uint16(w), uint16(ht), jpg)
+		if err != nil {
+			return
+		}
+		_ = h.wr.WriteBinaryFrame(wire)
+		return
+	}
+
+	fw, fh := f.Size()
+	fw &^= 1
+	fh &^= 1
+	if fw < 2 || fh < 2 {
+		h.mu.Unlock()
+		return
+	}
+	mode := s.BoundMode()
+	if h.enc == nil || h.encW != fw || h.encH != fh || h.encMode != mode {
+		if h.enc != nil {
+			h.enc.Close()
+			h.enc = nil
+		}
+		bps := h.targetBitrate
+		if bps <= 0 {
+			bps = 4_000_000
+		}
+		fps := h.targetFPS
+		if fps <= 0 {
+			fps = 30
+		}
+		targetSender := s
+		enc, err := h.backend.NewEncoder(encoder.Config{
+			Width:   fw,
+			Height:  fh,
+			Mode:    mode,
+			Bitrate: bps,
+			FPS:     fps,
+			OnOut: func(out encoder.EncOutput) {
+				if len(out.AnnexB) > 0 {
+					_ = targetSender.WriteVideoAU(out.AnnexB)
+				}
+			},
+		})
+		if err != nil {
+			h.mu.Unlock()
+			return
+		}
+		h.enc = enc
+		h.encW = fw
+		h.encH = fh
+		h.encMode = mode
+		h.encStart = time.Now()
+		h.forceKey.Store(true)
+	}
+	enc := h.enc
+	ts := time.Since(h.encStart)
+	h.mu.Unlock()
+
+	fk := h.forceKey.Swap(false)
+	if err := enc.EncodePixelBuffer(f.PixelBuffer(), ts, fk); err != nil {
+		h.triggerRebuild("encode_error")
+	}
+}
+
+func (h *Host) onAudioPCM(pcm []float32) {
+	h.mu.Lock()
+	op := h.opus
+	s := h.sender
+	h.mu.Unlock()
+	if op == nil || s == nil || !s.Connected() {
+		return
+	}
+	pkts, err := op.Encode(pcm)
+	if err != nil {
+		return
+	}
+	for _, pkt := range pkts {
+		_ = s.WriteAudioOpus(pkt)
+	}
+}
+
+func (h *Host) pulseLoop(ctx context.Context) {
+	tick := time.NewTicker(h.cfg.PulseInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			seq := h.pulseSeq.Add(1)
+			frames := h.totalFrames.Load()
+			ageMs := math.Round(float64(h.watchdog.CaptureAge().Microseconds())/100.0) / 10.0
+			_ = h.sendHostMessage("", ipc.PulseMessage{
+				Type:         "pulse",
+				Seq:          seq,
+				Frames:       frames,
+				CaptureAgeMs: ageMs,
+				TimestampMs:  time.Now().UnixMilli(),
+			})
+		}
+	}
+}
+
+func (h *Host) statsLoop(ctx context.Context) {
+	tick := time.NewTicker(h.cfg.StatsInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			h.mu.Lock()
+			s := h.sender
+			viewerID := h.rtcViewerID
+			w, ht := h.encW, h.encH
+			if (w == 0 || ht == 0) && h.stream != nil {
+				w, ht = h.stream.Size()
+			}
+			h.mu.Unlock()
+			if s == nil || !s.Connected() {
+				continue
+			}
+			st := s.StatsSnapshot()
+			limitKbps := st.TargetKbps
+			ageMs := math.Round(float64(h.watchdog.CaptureAge().Microseconds())/100.0) / 10.0
+			_ = h.sendHostMessage(viewerID, ipc.RtcStatsMessage{
+				Type:         "rtc_stats",
+				Width:        w,
+				Height:       ht,
+				FPS:          st.FPS,
+				Kbps:         st.Kbps,
+				RTTMs:        st.RTTMs,
+				Codec:        st.Codec,
+				Path:         st.Path,
+				LimitKbps:    &limitKbps,
+				CaptureAgeMs: ageMs,
+			})
+		}
+	}
+}
+
+func (h *Host) sendHostMessage(targetViewerID string, msg any) error {
+	return h.wr.WriteJSON(ipc.HostEnvelope{
+		Type:           "msg",
+		TargetViewerID: targetViewerID,
+		Message:        msg,
+	})
+}
+
+func (h *Host) sendStatus(targetViewerID string) error {
+	h.mu.Lock()
+	displays := make([]ipc.DisplayInfo, 0, len(h.displays))
+	width, height := 0, 0
+	scale := 1.0
+	for _, d := range h.displays {
+		displays = append(displays, ipc.DisplayInfo{
+			ID:      d.DisplayID,
+			Name:    d.Name,
+			Width:   d.Width,
+			Height:  d.Height,
+			Scale:   d.Scale,
+			Primary: d.Primary,
+			Bounds:  &ipc.Rect{X: d.Frame.X, Y: d.Frame.Y, Width: d.Frame.W, Height: d.Frame.H},
+		})
+		if d.DisplayID == h.displayID || (width == 0 && d.Primary) {
+			width = d.Width
+			height = d.Height
+			scale = d.Scale
+		}
+	}
+	if width == 0 && len(h.displays) > 0 {
+		width = h.displays[0].Width
+		height = h.displays[0].Height
+		scale = h.displays[0].Scale
+	}
+	msg := ipc.StatusMessage{
+		Type:      "status",
+		DisplayID: h.displayID,
+		Width:     width,
+		Height:    height,
+		Scale:     scale,
+		Mode:      h.mode,
+		Locked:    false,
+		Displays:  displays,
+		Windows:   h.hasScreenPerm,
+		PhoneDisplay: ipc.PhoneDisplayState{
+			Active:    false,
+			Supported: false,
+		},
+		PrivacyScreen: ipc.PrivacyStatus{
+			State:     "unsupported",
+			Supported: false,
+			Reason:    "not_implemented_yet",
+		},
+		Audio:  h.streamAudio,
+		Codecs: SupportedCodecs(),
+		Error:  h.lastError,
+	}
+	h.mu.Unlock()
+	return h.sendHostMessage(targetViewerID, msg)
+}
+
+// Close releases all capture, encoding, audio, WebRTC, and watchdog resources cleanly.
+func (h *Host) Close() {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	h.closed = true
+	s := h.sender
+	h.sender = nil
+	st := h.stream
+	h.stream = nil
+	enc := h.enc
+	h.enc = nil
+	op := h.opus
+	h.opus = nil
+	h.mu.Unlock()
+
+	h.watchdog.SetActive(false)
+	h.watchdog.Stop()
+	if s != nil {
+		_ = s.Close()
+	}
+	if st != nil {
+		st.Stop()
+	}
+	if enc != nil {
+		enc.Close()
+	}
+	if op != nil {
+		op.Close()
+	}
+}

@@ -1,7 +1,7 @@
 const { VitePlugin } = require('@electron-forge/plugin-vite')
 const { execFileSync } = require('node:child_process')
 const { createPublicKey } = require('node:crypto')
-const { copyFile, cp, mkdir } = require('node:fs/promises')
+const { chmod, copyFile, cp, mkdir } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { dirname, join, relative, resolve, sep } = require('node:path')
 
@@ -63,6 +63,16 @@ module.exports = {
           filter: (src) =>
             !relative(oaCliDir, src).split(sep).includes('node_modules'),
         })
+        if (platform === 'darwin') {
+          const screenHostSrc = join(
+            __dirname,
+            'native/screen-host/bin/vela-screen-host',
+          )
+          const screenHostDest = join(resourcesRoot, 'bin/vela-screen-host')
+          await mkdir(dirname(screenHostDest), { recursive: true })
+          await copyFile(screenHostSrc, screenHostDest)
+          await chmod(screenHostDest, 0o755)
+        }
       },
     ],
     appBundleId: release ? 'dev.vela.desktop' : 'dev.vela.desktop.dev',
