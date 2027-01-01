@@ -306,11 +306,7 @@ func (h *Host) Run(ctx context.Context) error {
 	}
 
 	if h.ctrl != nil {
-		wg.Add(5)
-		go func() {
-			defer wg.Done()
-			h.motionLoop(runCtx)
-		}()
+		wg.Add(4)
 		go func() {
 			defer wg.Done()
 			h.inputLoop(runCtx)

@@ -21,8 +21,10 @@ import (
 const (
 	// MaxResponseLineBytes caps NDJSON stdout lines from vela-screen-control (4 MiB for lock-screen JPEG).
 	MaxResponseLineBytes = 4 * 1024 * 1024
-	defaultCallTimeout   = 5 * time.Second
-	unlockCallTimeout    = 20 * time.Second
+	defaultCallTimeout = 5 * time.Second
+	textChunkMaxRunes  = 256
+	textChunkTimeout   = 10 * time.Second
+	unlockCallTimeout  = 20 * time.Second
 	gracefulExitWait     = 350 * time.Millisecond
 	sigtermExitWait      = 1000 * time.Millisecond
 )
@@ -212,8 +214,11 @@ func (c *StdioClient) call(ctx context.Context, req bridgeRequest, secret string
 	req.ID = c.nextID.Add(1)
 
 	timeout := defaultCallTimeout
-	if req.Op == "unlock" {
+	switch req.Op {
+	case "unlock":
 		timeout = unlockCallTimeout
+	case "text":
+		timeout = textChunkTimeout
 	}
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 		var cancel context.CancelFunc
@@ -349,14 +354,42 @@ func (c *StdioClient) Key(ctx context.Context, req KeyRequest) error {
 	return err
 }
 
+func splitUTF8ByRunes(s string, maxRunes int) []string {
+	if s == "" || maxRunes <= 0 {
+		return nil
+	}
+	var chunks []string
+	start := 0
+	count := 0
+	for idx := range s {
+		if count == maxRunes {
+			chunks = append(chunks, s[start:idx])
+			start = idx
+			count = 0
+		}
+		count++
+	}
+	if start < len(s) {
+		chunks = append(chunks, s[start:])
+	}
+	return chunks
+}
+
 func (c *StdioClient) Text(ctx context.Context, req TextRequest) error {
-	txt := req.Text
-	_, err := c.call(ctx, bridgeRequest{
-		Op:       "text",
-		Text:     &txt,
-		WindowID: req.WindowID,
-	}, "")
-	return err
+	if req.Text == "" {
+		return nil
+	}
+	for _, chunk := range splitUTF8ByRunes(req.Text, textChunkMaxRunes) {
+		txt := chunk
+		if _, err := c.call(ctx, bridgeRequest{
+			Op:       "text",
+			Text:     &txt,
+			WindowID: req.WindowID,
+		}, ""); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (c *StdioClient) WindowsList(ctx context.Context) ([]ipc.WindowSummary, error) {

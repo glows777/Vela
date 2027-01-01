@@ -61,33 +61,18 @@ func (h *Host) enqueueMotion(raw []byte) {
 	}
 }
 
+func (h *Host) takePendingMotion() *control.PointerRequest {
+	h.motionMu.Lock()
+	req := h.pendingMotion
+	h.pendingMotion = nil
+	h.motionMu.Unlock()
+	return req
+}
+
 func (h *Host) clearPendingMotion() {
 	h.motionMu.Lock()
 	h.pendingMotion = nil
 	h.motionMu.Unlock()
-}
-
-func (h *Host) motionLoop(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-h.motionNotify:
-			for {
-				h.motionMu.Lock()
-				req := h.pendingMotion
-				h.pendingMotion = nil
-				h.motionMu.Unlock()
-				if req == nil {
-					break
-				}
-				if ctx.Err() != nil {
-					return
-				}
-				_ = h.ctrl.Pointer(ctx, *req)
-			}
-		}
-	}
 }
 
 func (h *Host) enqueueInput(viewerID string, raw json.RawMessage) {
@@ -110,13 +95,35 @@ func (h *Host) enqueueInput(viewerID string, raw json.RawMessage) {
 	}
 }
 
+// inputLoop is the sole serialized dispatcher for BOTH coalesced `motion`
+// pointer moves and ordered discrete `input` commands, guaranteeing that a
+// previously popped stale move can never execute after a newer down/up/click.
 func (h *Host) inputLoop(ctx context.Context) {
 	for {
+		// Prioritize ordered discrete inputs over coalesced motion moves.
 		select {
 		case <-ctx.Done():
 			return
 		case item := <-h.inputCh:
 			h.executeInputCommand(ctx, item.viewerID, item.raw)
+			continue
+		default:
+		}
+
+		if req := h.takePendingMotion(); req != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			_ = h.ctrl.Pointer(ctx, *req)
+			continue
+		}
+
+		select {
+		case <-ctx.Done():
+			return
+		case item := <-h.inputCh:
+			h.executeInputCommand(ctx, item.viewerID, item.raw)
+		case <-h.motionNotify:
 		}
 	}
 }
@@ -278,7 +285,12 @@ func (h *Host) handleCloseWindow(ctx context.Context, windowID uint32) {
 	if h.ctrl == nil || windowID == 0 {
 		return
 	}
-	_ = h.ctrl.CloseWindow(ctx, windowID)
+	if err := h.ctrl.CloseWindow(ctx, windowID); err != nil {
+		// Preserve current capture target on close failure so a failed window
+		// close (e.g. AX denied or no close button) never exposes the full desktop.
+		h.refreshAndBroadcastWindows(ctx)
+		return
+	}
 
 	h.mu.Lock()
 	wasSelected := h.windowID == windowID

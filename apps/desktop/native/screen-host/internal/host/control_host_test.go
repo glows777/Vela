@@ -27,6 +27,7 @@ type mockController struct {
 	windows        []ipc.WindowSummary
 	focusedIDs     []uint32
 	closedIDs      []uint32
+	closeErr       error
 	focusPrevCalls int
 
 	clipSnap      control.ClipboardSnapshot
@@ -119,6 +120,9 @@ func (m *mockController) CloseWindow(_ context.Context, windowID uint32) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.closedIDs = append(m.closedIDs, windowID)
+	if m.closeErr != nil {
+		return m.closeErr
+	}
 	filtered := m.windows[:0]
 	for _, w := range m.windows {
 		if w.ID != windowID {
@@ -714,4 +718,119 @@ func TestHostAutoRelockCompletesBeforeImmediateShutdown(t *testing.T) {
 	if locks != 1 {
 		t.Fatalf("expected LockNow to complete before shutdown (want 1, got %d)", locks)
 	}
+}
+
+func TestHostCloseWindowFailurePreservesWindowCaptureAndSerializesMotion(t *testing.T) {
+	serverConn, clientConn := newLoopbackPair(t)
+	defer serverConn.Close()
+	defer clientConn.Close()
+
+	capStarted := make(chan struct{}, 8)
+	backend := &fakeBackend{captureStartedCh: capStarted}
+	ctrl := newMockController()
+	ctrl.closeErr = errors.New("permission_denied: accessibility_permission_required")
+
+	h := New(clientConn, Config{
+		Token:         "close-err-motion-order-token",
+		Version:       "0.18.0-test",
+		Backend:       backend,
+		Controller:    ctrl,
+		PulseInterval: 500 * time.Millisecond,
+		StatsInterval: 500 * time.Millisecond,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- h.Run(ctx) }()
+
+	rd := ipc.NewReader(serverConn)
+	wr := ipc.NewWriter(serverConn)
+	go func() {
+		for {
+			if _, err := rd.ReadFrame(); err != nil {
+				return
+			}
+		}
+	}()
+
+	// Wait for initial display capture, then switch to window 101.
+	<-capStarted
+	_ = wr.WriteJSON(ipc.AdapterEnvelope{
+		Type:     "cmd",
+		ViewerID: "viewer-1",
+		Message:  json.RawMessage(`{"type":"select_window","windowId":101}`),
+	})
+	<-capStarted
+
+	startsBeforeClose := func() int {
+		backend.mu.Lock()
+		defer backend.mu.Unlock()
+		return backend.startAttempts
+	}()
+
+	// Attempt to close window 101 while CloseWindow fails -> must preserve window capture!
+	_ = wr.WriteJSON(ipc.AdapterEnvelope{
+		Type:     "cmd",
+		ViewerID: "viewer-1",
+		Message:  json.RawMessage(`{"type":"close_window","windowId":101}`),
+	})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		ctrl.mu.Lock()
+		seen := len(ctrl.closedIDs) == 1
+		ctrl.mu.Unlock()
+		if seen {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+
+	h.mu.Lock()
+	modeAfter := h.mode
+	winAfter := h.windowID
+	h.mu.Unlock()
+	backend.mu.Lock()
+	startsAfter := backend.startAttempts
+	backend.mu.Unlock()
+
+	if modeAfter != "window" || winAfter != 101 || startsAfter != startsBeforeClose {
+		t.Fatalf("failed close_window must preserve window capture (mode=%q win=%d starts=%d->%d)",
+			modeAfter, winAfter, startsBeforeClose, startsAfter)
+	}
+
+	// Enqueue stale motion right before discrete down + up; up must be the final pointer event.
+	h.enqueueMotion([]byte(`{"type":"pointer","action":"move","x":0.1,"y":0.1}`))
+	h.enqueueInput("viewer-1", json.RawMessage(`{"type":"pointer","action":"down","x":0.5,"y":0.5,"fresh":true}`))
+	h.enqueueMotion([]byte(`{"type":"pointer","action":"move","x":0.2,"y":0.2}`))
+	h.enqueueInput("viewer-1", json.RawMessage(`{"type":"pointer","action":"up","x":0.6,"y":0.6}`))
+
+	ptrDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(ptrDeadline) {
+		ctrl.mu.Lock()
+		hasUp := false
+		for _, p := range ctrl.pointers {
+			if p.Action == "up" {
+				hasUp = true
+			}
+		}
+		ctrl.mu.Unlock()
+		if hasUp {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	time.Sleep(40 * time.Millisecond)
+
+	ctrl.mu.Lock()
+	last := ctrl.pointers[len(ctrl.pointers)-1]
+	ctrl.mu.Unlock()
+	if last.Action != "up" || last.X != 0.6 || last.Y != 0.6 {
+		t.Fatalf("expected final pointer event to be up(0.6,0.6) with no trailing stale move, got %+v", last)
+	}
+
+	_ = wr.WriteJSON(ipc.AdapterEnvelope{Type: "shutdown"})
+	<-done
 }

@@ -37,7 +37,13 @@ func TestHelperProcess(t *testing.T) {
 			os.Exit(1)
 		}
 		switch req.Op {
-		case "pointer", "scroll", "scroll_to", "key", "text", "close_window", "lock_now":
+		case "pointer", "scroll", "scroll_to", "key", "close_window", "lock_now":
+			_ = enc.Encode(bridgeResponse{ID: req.ID, OK: true})
+		case "text":
+			if req.Text != nil && len([]rune(*req.Text)) > textChunkMaxRunes {
+				_ = enc.Encode(bridgeResponse{ID: req.ID, OK: false, Error: "chunk_too_large"})
+				continue
+			}
 			_ = enc.Encode(bridgeResponse{ID: req.ID, OK: true})
 		case "windows_list":
 			_ = enc.Encode(bridgeResponse{
@@ -212,6 +218,16 @@ func TestStdioClientRoundTripAutoRestartAndSecretRedaction(t *testing.T) {
 	locked, err := cCrash.LockStatus(ctx)
 	if err != nil || locked {
 		t.Fatalf("expected auto-restart to succeed, locked=%v err=%v", locked, err)
+	}
+
+	// Large text (> textChunkMaxRunes) splits cleanly into bounded UTF-8 rune chunks without truncating.
+	longText := strings.Repeat("a你", 350) // 700 runes -> 3 chunks (256 + 256 + 188)
+	chunks := splitUTF8ByRunes(longText, textChunkMaxRunes)
+	if len(chunks) != 3 || strings.Join(chunks, "") != longText {
+		t.Fatalf("unexpected rune chunking: count=%d reconstructedEqual=%v", len(chunks), strings.Join(chunks, "") == longText)
+	}
+	if err := c.Text(ctx, TextRequest{Text: longText}); err != nil {
+		t.Fatalf("Text(longText): %v", err)
 	}
 
 	// Close terminates child cleanly and rejects subsequent calls.
