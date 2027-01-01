@@ -20,7 +20,7 @@ import {
 } from '../apps/desktop/src/shared/i18n/locales.ts'
 
 const REPO_ROOT = resolve(import.meta.dir, '..')
-const MANIFEST_REL_PATH =
+export const SHARED_IOS_MANIFEST_REL_PATH =
   'apps/desktop/src/shared/i18n/shared-ios-manifest.json'
 const PLACEHOLDER_RE = /\{([a-zA-Z0-9_]+)\}/g
 const VALID_SWIFT_SPECIFIER_RE = /^%(?:@|lld|ld|d|u|f)$/
@@ -263,14 +263,16 @@ export function compileSharedIosCatalog(
   repoRoot: string = REPO_ROOT,
 ): SharedIosCompileResult {
   const errors: string[] = []
-  const manifestPath = join(repoRoot, MANIFEST_REL_PATH)
+  const manifestPath = join(repoRoot, SHARED_IOS_MANIFEST_REL_PATH)
   if (!existsSync(manifestPath)) {
     return {
       targetPath: '',
       compiledCount: 0,
       nativePreservedCount: 0,
       nextContent: '',
-      errors: [`Missing shared iOS i18n manifest: ${MANIFEST_REL_PATH}`],
+      errors: [
+        `Missing shared iOS i18n manifest: ${SHARED_IOS_MANIFEST_REL_PATH}`,
+      ],
     }
   }
 
@@ -286,7 +288,7 @@ export function compileSharedIosCatalog(
       nativePreservedCount: 0,
       nextContent: '',
       errors: [
-        `Invalid JSON in ${MANIFEST_REL_PATH}: ${cause instanceof Error ? cause.message : String(cause)}`,
+        `Invalid JSON in ${SHARED_IOS_MANIFEST_REL_PATH}: ${cause instanceof Error ? cause.message : String(cause)}`,
       ],
     }
   }
@@ -302,7 +304,7 @@ export function compileSharedIosCatalog(
       nativePreservedCount: 0,
       nextContent: '',
       errors: [
-        `${MANIFEST_REL_PATH}: expected { target: string, entries: array }`,
+        `${SHARED_IOS_MANIFEST_REL_PATH}: expected { target: string, entries: array }`,
       ],
     }
   }
@@ -327,14 +329,16 @@ export function compileSharedIosCatalog(
   for (let i = 0; i < manifest.entries.length; i++) {
     const entry = normalizeEntry(manifest.entries[i]!)
     if (!entry) {
-      errors.push(`${MANIFEST_REL_PATH}[${i}]: invalid manifest entry`)
+      errors.push(
+        `${SHARED_IOS_MANIFEST_REL_PATH}[${i}]: invalid manifest entry`,
+      )
       continue
     }
     const { desktopKey } = entry
     const enValue = catalogs[DEFAULT_LOCALE].get(desktopKey)
     if (enValue === undefined) {
       errors.push(
-        `${MANIFEST_REL_PATH}: desktopKey "${desktopKey}" does not exist in en desktop catalogs`,
+        `${SHARED_IOS_MANIFEST_REL_PATH}: desktopKey "${desktopKey}" does not exist in en desktop catalogs`,
       )
       continue
     }
@@ -344,19 +348,19 @@ export function compileSharedIosCatalog(
     for (const [name, spec] of Object.entries(placeholders)) {
       if (!VALID_SWIFT_SPECIFIER_RE.test(spec)) {
         errors.push(
-          `${MANIFEST_REL_PATH}#${desktopKey}: invalid Swift format specifier "${spec}" for placeholder "{${name}}"`,
+          `${SHARED_IOS_MANIFEST_REL_PATH}#${desktopKey}: invalid Swift format specifier "${spec}" for placeholder "{${name}}"`,
         )
       }
       if (!expectedPlaceholders.includes(name)) {
         errors.push(
-          `${MANIFEST_REL_PATH}#${desktopKey}: unused placeholder mapping "{${name}}"`,
+          `${SHARED_IOS_MANIFEST_REL_PATH}#${desktopKey}: unused placeholder mapping "{${name}}"`,
         )
       }
     }
     for (const name of expectedPlaceholders) {
       if (!Object.hasOwn(placeholders, name)) {
         errors.push(
-          `${MANIFEST_REL_PATH}#${desktopKey}: missing Swift placeholder mapping for "{${name}}"`,
+          `${SHARED_IOS_MANIFEST_REL_PATH}#${desktopKey}: missing Swift placeholder mapping for "{${name}}"`,
         )
       }
     }
@@ -371,14 +375,14 @@ export function compileSharedIosCatalog(
       const locValue = catalogs[locale].get(desktopKey)
       if (locValue === undefined) {
         errors.push(
-          `${MANIFEST_REL_PATH}#${desktopKey}: missing "${locale}" translation in desktop catalogs`,
+          `${SHARED_IOS_MANIFEST_REL_PATH}#${desktopKey}: missing "${locale}" translation in desktop catalogs`,
         )
         entryValid = false
         continue
       }
       if ((typeof locValue === 'string') !== (typeof enValue === 'string')) {
         errors.push(
-          `${MANIFEST_REL_PATH}#${desktopKey}: plural/string type mismatch in "${locale}"`,
+          `${SHARED_IOS_MANIFEST_REL_PATH}#${desktopKey}: plural/string type mismatch in "${locale}"`,
         )
         entryValid = false
         continue
@@ -406,7 +410,7 @@ export function compileSharedIosCatalog(
     const iosKey = entry.iosKey ?? compiledEnKey
     if (compiledEntries.has(iosKey)) {
       errors.push(
-        `${MANIFEST_REL_PATH}#${desktopKey}: duplicate target iOS key "${iosKey}"`,
+        `${SHARED_IOS_MANIFEST_REL_PATH}#${desktopKey}: duplicate target iOS key "${iosKey}"`,
       )
       continue
     }

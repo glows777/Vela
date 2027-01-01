@@ -20,7 +20,11 @@ import {
   SUPPORTED_LOCALES,
   type SupportedLocale,
 } from '../apps/desktop/src/shared/i18n/locales.ts'
-import { checkSharedIosCatalog, syncSharedIosCatalog } from './i18n-ios-sync.ts'
+import {
+  checkSharedIosCatalog,
+  SHARED_IOS_MANIFEST_REL_PATH,
+  syncSharedIosCatalog,
+} from './i18n-ios-sync.ts'
 import {
   type DesktopLocaleCatalogReport,
   type DomainCatalogCoverage,
@@ -167,9 +171,24 @@ function buildRatchetFromAnalysis(analysis: I18nAnalysis): I18nRatchet {
   }
 }
 
+function shouldProcessSharedIosManifest(
+  repoRoot: string,
+  requireSharedIosManifest?: boolean,
+): boolean {
+  return (
+    requireSharedIosManifest === true ||
+    resolve(repoRoot) === REPO_ROOT ||
+    existsSync(join(repoRoot, SHARED_IOS_MANIFEST_REL_PATH))
+  )
+}
+
 export async function analyzeI18n(
   repoRoot: string = REPO_ROOT,
-  options?: { checkGenerated?: boolean; checkRatchet?: boolean },
+  options?: {
+    checkGenerated?: boolean
+    checkRatchet?: boolean
+    requireSharedIosManifest?: boolean
+  },
 ): Promise<I18nAnalysis> {
   const errors: string[] = []
   const warnings: string[] = []
@@ -410,8 +429,15 @@ export async function analyzeI18n(
         'apps/desktop/src/shared/i18n/coverage.generated.ts is out of date. Run `bun run i18n:generate`.',
       )
     }
-    const sharedIosCheck = checkSharedIosCatalog(repoRoot)
-    errors.push(...sharedIosCheck.errors)
+    if (
+      shouldProcessSharedIosManifest(
+        repoRoot,
+        options?.requireSharedIosManifest,
+      )
+    ) {
+      const sharedIosCheck = checkSharedIosCatalog(repoRoot)
+      errors.push(...sharedIosCheck.errors)
+    }
   }
 
   // 4. Dual-metric scanners (Desktop AST + iOS .xcstrings / Swift literals).
@@ -513,6 +539,7 @@ export async function analyzeI18n(
 export function writeGeneratedFiles(
   analysis: I18nAnalysis,
   repoRoot: string = REPO_ROOT,
+  options?: { requireSharedIosManifest?: boolean },
 ): void {
   const typesPath = join(
     repoRoot,
@@ -534,11 +561,15 @@ export function writeGeneratedFiles(
   }
   writeFileSync(typesPath, analysis.desktop.generatedTypes, 'utf8')
   writeFileSync(coveragePath, analysis.desktop.generatedCoverage, 'utf8')
-  const iosSync = syncSharedIosCatalog(repoRoot)
-  if (iosSync.errors.length > 0) {
-    throw new Error(
-      `Failed to sync shared iOS i18n catalog:\n${iosSync.errors.join('\n')}`,
-    )
+  if (
+    shouldProcessSharedIosManifest(repoRoot, options?.requireSharedIosManifest)
+  ) {
+    const iosSync = syncSharedIosCatalog(repoRoot)
+    if (iosSync.errors.length > 0) {
+      throw new Error(
+        `Failed to sync shared iOS i18n catalog:\n${iosSync.errors.join('\n')}`,
+      )
+    }
   }
 }
 

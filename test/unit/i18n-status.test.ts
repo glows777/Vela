@@ -344,4 +344,100 @@ struct SampleView: View {
       ),
     ).toBe(true)
   })
+
+  test('validates Swift positional format specifiers semantically across argument positions and types', async () => {
+    const root = createFixtureRepo()
+    const xcstringsPath = join(
+      root,
+      'apps/mobile/Packages/VelaMobile/Sources/VelaUI/Resources/Localizable.xcstrings',
+    )
+    writeJson(xcstringsPath, {
+      sourceLanguage: 'en',
+      version: '1.0',
+      strings: {
+        'Moved %@ to %@': {
+          localizations: {
+            en: {
+              stringUnit: { state: 'translated', value: 'Moved %@ to %@' },
+            },
+            'zh-Hans': {
+              stringUnit: {
+                state: 'translated',
+                value: '已移至 %2$@：%1$@',
+              },
+            },
+          },
+        },
+        'Copied %@ (%lld files)': {
+          localizations: {
+            en: {
+              stringUnit: {
+                state: 'translated',
+                value: 'Copied %@ (%lld files)',
+              },
+            },
+            'zh-Hans': {
+              stringUnit: {
+                state: 'translated',
+                value: '已复制 %2$lld 个文件：%1$@',
+              },
+            },
+          },
+        },
+        'Swapped %@ (%lld items)': {
+          localizations: {
+            en: {
+              stringUnit: {
+                state: 'translated',
+                value: 'Swapped %@ (%lld items)',
+              },
+            },
+            'zh-Hans': {
+              stringUnit: {
+                state: 'translated',
+                value: '错误 %1$lld：%2$@',
+              },
+            },
+          },
+        },
+        'Mixed %@ and %@': {
+          localizations: {
+            en: {
+              stringUnit: { state: 'translated', value: 'Mixed %@ and %@' },
+            },
+            'zh-Hans': {
+              stringUnit: { state: 'translated', value: '混用 %2$@ 和 %@' },
+            },
+          },
+        },
+        'Skipped %@ and %@': {
+          localizations: {
+            en: {
+              stringUnit: { state: 'translated', value: 'Skipped %@ and %@' },
+            },
+            'zh-Hans': {
+              stringUnit: {
+                state: 'translated',
+                value: '跳过 %2$@ 和 %3$@',
+              },
+            },
+          },
+        },
+      },
+    })
+
+    const result = await analyzeI18n(root)
+    const mismatches =
+      result.ios.locales['zh-Hans']?.placeholderMismatches ?? []
+    expect(mismatches.some((m) => m.includes('Moved %@ to %@'))).toBe(false)
+    expect(mismatches.some((m) => m.includes('Copied %@ (%lld files)'))).toBe(
+      false,
+    )
+    expect(mismatches.some((m) => m.includes('Swapped %@ (%lld items)'))).toBe(
+      true,
+    )
+    expect(mismatches.some((m) => m.includes('Mixed %@ and %@'))).toBe(true)
+    expect(mismatches.some((m) => m.includes('Skipped %@ and %@'))).toBe(true)
+    expect(mismatches).toHaveLength(3)
+  })
 })
