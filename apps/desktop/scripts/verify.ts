@@ -20,6 +20,7 @@ import { type DevSession, startDevSession } from './dev-session.ts'
 import { runQuitJourney } from './quit-journey.ts'
 import { verificationEnv } from './verification-env.ts'
 import { verifyControls } from './verify-controls.ts'
+import { verifyPackagedScreenHost } from './verify-screen-host.ts'
 import { verifyBundledFonts } from './verify-typography.ts'
 
 declare global {
@@ -532,6 +533,10 @@ async function packaged(appPath: string) {
     )
     checks.push(
       'Packaged CLI clipboard helper loads in Electron without workspace dependencies.',
+    )
+    const screenHost = await verifyPackagedScreenHost(resources)
+    checks.push(
+      `Packaged vela-screen-host verified (${screenHost.version} ${screenHost.platform}/${screenHost.arch}, ${screenHost.codecs.length} codecs).`,
     )
   }
 

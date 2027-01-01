@@ -29,7 +29,6 @@ import {
   cleanupScreenHostIpcConfig,
   createScreenSessionMetrics,
   createTransientSecretScrubber,
-  createUnavailableScreenHostAdapter,
   createViewerRecord,
   fanoutBinaryFrame,
   prepareViewerRtcQuality,
@@ -40,6 +39,7 @@ import {
   type ScreenViewerTransport,
   type ViewerRecord,
 } from './host-ipc.ts'
+import { createDefaultScreenHostAdapter } from './native-host-adapter.ts'
 import {
   createScreenPrivacyPolicy,
   PRIVACY_HEARTBEAT_INTERVAL_MS,
@@ -60,10 +60,12 @@ export type {
 export function createScreenHostSupervisor(
   options: ScreenHostSupervisorOptions = {},
 ): ScreenHostSupervisor {
-  const adapter = options.adapter ?? createUnavailableScreenHostAdapter()
+  const adapter = options.adapter ?? createDefaultScreenHostAdapter()
   const ipcTransport = options.ipcTransport ?? 'unix'
   const hostSupportsHevc = options.hostSupportsHevc ?? true
-  const hostSupportsHevc444 = options.hostSupportsHevc444 ?? false
+  const hostSupportsHevc444 =
+    options.hostSupportsHevc444 ??
+    (process.platform === 'darwin' && process.arch === 'arm64')
   const pulseIntervalMs = Math.max(
     25,
     Math.round(options.pulseIntervalMs ?? SCREEN_PULSE_INTERVAL_MS),
