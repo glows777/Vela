@@ -43,7 +43,7 @@ struct ScreenWindowOrb: View {
             .accessibilityIdentifier("remoteScreenWindowOrbList")
 
             Rectangle()
-                .fill(Color.white.opacity(0.18))
+                .fill(Color.white.opacity(0.26))
                 .frame(width: 22, height: 0.5)
 
             Button {
@@ -68,13 +68,18 @@ struct ScreenWindowOrb: View {
             }
             .buttonStyle(.plain)
             .disabled(previous == nil)
-            .opacity(previous == nil ? 0.45 : 1)
+            .opacity(previous == nil ? 0.50 : 1)
             .accessibilityLabel(VelaL10n.r("Previous Window", locale: locale))
             .accessibilityIdentifier("remoteScreenWindowOrbPrevious")
         }
         .frame(width: Self.orbSize.width, height: Self.orbSize.height)
-        .screenGlassSurface(Capsule(style: .continuous))
-        .opacity(isAwake || isDragging ? 1 : 0.48)
+        .screenGlassSurface(
+            Capsule(style: .continuous),
+            backdropOpacity: ScreenGlassTokens.highContrastBackdropOpacity,
+            hairlineOpacity: ScreenGlassTokens.orbHairlineOpacity
+        )
+        .shadow(color: Color.black.opacity(0.32), radius: 8, y: 3)
+        .opacity(isAwake || isDragging ? 1 : ScreenGlassTokens.orbIdleOpacity)
         .scaleEffect(isDragging && !reduceMotion ? 1.05 : 1)
         .position(x: anchorCenter.x + dragOffset.width, y: anchorCenter.y + dragOffset.height)
         .simultaneousGesture(
@@ -139,7 +144,7 @@ struct ScreenWindowOrb: View {
                 .font(.caption.weight(.bold))
                 .foregroundStyle(ScreenGlassTokens.colors.ink)
                 .frame(width: 24, height: 24)
-                .background(Color.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .background(Color.white.opacity(0.20), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         } else {
             Image(systemName: fallbackSymbol)
                 .font(.footnote.weight(.semibold))

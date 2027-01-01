@@ -106,6 +106,7 @@ final class ScreenRTCClient: NSObject {
             guard !isClosed else { return }
             onEvent(.answer(answer.sdp))
         } catch {
+            guard !isClosed else { return }
             Self.logger.warning("WebRTC negotiation failed: \(error.localizedDescription, privacy: .public)")
             onEvent(.connectionState(.failed))
         }
