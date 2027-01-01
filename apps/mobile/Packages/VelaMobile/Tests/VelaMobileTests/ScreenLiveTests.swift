@@ -12,6 +12,11 @@ private actor StubScreenTransport: ScreenTransport {
     private(set) var connectCount = 0
     private(set) var disconnectCount = 0
     private(set) var lastParams: ScreenConnectParams?
+    private var nextSendError: Error?
+
+    func setNextSendError(_ error: Error?) {
+        nextSendError = error
+    }
 
     func events() -> AsyncStream<ScreenTransportEvent> {
         let id = UUID()
@@ -35,6 +40,10 @@ private actor StubScreenTransport: ScreenTransport {
     }
 
     func send(_ message: ScreenViewerMessage) async throws {
+        if let err = nextSendError {
+            nextSendError = nil
+            throw err
+        }
         sentMessages.append(message)
     }
 
@@ -491,5 +500,70 @@ struct ScreenLiveTests {
 
         model.disconnectAndDismiss()
         #expect(!model.isFullScreenPresented && !model.isMinimized)
+    }
+
+    @MainActor
+    @Test("ScreenLiveModel surfaces send failures, restores pending unlock state, and preserves clipboard-before-paste ordering")
+    func sendFailuresUnlockRecoveryAndClipboardPasteOrdering() async throws {
+        let suiteName = "vela.screen.tests.recovery.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let transport = StubScreenTransport()
+        let model = ScreenLiveModel(transport: transport, defaults: defaults, fitDebounceEnabled: false)
+        let creds = BridgeCredentials(
+            baseURL: URL(string: "https://mac.tailnet.ts.net:8443")!,
+            token: "tok-recovery",
+            name: "MBP"
+        )
+        model.open(credentials: creds)
+        #expect(await waitUntil { model.transportStatus.isConnected })
+
+        // 1. Unlock send failure restores unlockState to `.failed(...)` and surfaces `lastError` without sticking in `.unlocking`.
+        await transport.clearSent()
+        await transport.setNextSendError(ScreenWebSocketError.notConnected)
+        model.unlock(password: "transient-secret")
+        let failed = await waitUntil {
+            if case .failed = model.unlockState { return true }
+            return false
+        }
+        #expect(failed)
+        #expect(model.lastError?.contains("not connected") == true)
+        #expect(model.lastError?.contains("transient-secret") == false)
+
+        // User can immediately retry once connected, and a mid-flight disconnect also unsticks `.unlocking`.
+        model.unlock(password: "retry-secret")
+        #expect(await waitUntil { model.unlockState == .unlocking })
+        await transport.emit(.statusChanged(.reconnecting(attempt: 1, delaySeconds: 0.5, lastError: "socket dropped")))
+        let unstuck = await waitUntil {
+            if case .failed(let msg) = model.unlockState { return msg.contains("socket dropped") }
+            return false
+        }
+        #expect(unstuck)
+
+        // 2. Clipboard paste sends `.clipboard` strictly before `⌘V` in order, and aborts paste if clipboard write fails.
+        await transport.emit(.statusChanged(.connected))
+        #expect(await waitUntil { model.transportStatus.isConnected })
+        await transport.clearSent()
+        model.pasteClipboardTextToHost("hello clipboard")
+        let gotOrderedPaste = await waitUntil {
+            let msgs = await transport.sentMessages
+            return msgs.count >= 2
+        }
+        #expect(gotOrderedPaste)
+        let orderedMsgs = await transport.sentMessages
+        #expect(orderedMsgs.first == .clipboard(text: "hello clipboard"))
+        #expect(orderedMsgs.dropFirst().first == .key(key: "v", action: .press, modifiers: [.cmd]))
+
+        // If clipboard write fails, ⌘V must not fire with stale remote clipboard contents.
+        await transport.clearSent()
+        await transport.setNextSendError(ScreenWebSocketError.notConnected)
+        model.pasteClipboardTextToHost("aborted clipboard")
+        try? await Task.sleep(for: .milliseconds(40))
+        let afterFailedPaste = await transport.sentMessages
+        #expect(afterFailedPaste.isEmpty)
+        #expect(model.lastError != nil)
+
+        model.disconnectAndDismiss()
     }
 }

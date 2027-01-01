@@ -129,15 +129,36 @@ final class ScreenRTCClient: NSObject {
 
     @discardableResult
     func sendInput(_ message: ScreenViewerMessage) -> Bool {
+        sendInputBatch([message])
+    }
+
+    /// Atomically checks SCTP buffer headroom and enqueues all messages on the ordered `input`
+    /// DataChannel together so dependent pairs (such as `clipboard` + `⌘V`) never split across transports.
+    @discardableResult
+    func sendInputBatch(_ messages: [ScreenViewerMessage]) -> Bool {
         guard !isClosed,
               let channel = inputChannel,
-              channel.readyState == .open,
-              channel.bufferedAmount < Self.maxBufferedBytes,
-              let data = try? encoder.encode(message)
+              channel.readyState == .open
         else {
             return false
         }
-        return channel.sendData(RTCDataBuffer(data: data, isBinary: false))
+        var payloads: [Data] = []
+        payloads.reserveCapacity(messages.count)
+        var totalBytes: UInt64 = 0
+        for message in messages {
+            guard let data = try? encoder.encode(message) else { return false }
+            payloads.append(data)
+            totalBytes += UInt64(data.count)
+        }
+        guard channel.bufferedAmount + totalBytes < Self.maxBufferedBytes else {
+            return false
+        }
+        for data in payloads {
+            guard channel.sendData(RTCDataBuffer(data: data, isBinary: false)) else {
+                return false
+            }
+        }
+        return true
     }
 
     @discardableResult
