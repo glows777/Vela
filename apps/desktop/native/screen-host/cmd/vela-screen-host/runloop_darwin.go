@@ -3,23 +3,28 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"runtime"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
 )
+
+const mainLoopPollSeconds = 0.25
 
 var mainLoopLib struct {
 	once        sync.Once
 	err         error
 	cgMain      func() uint32
 	cfMainLoop  func() uintptr
-	cfRun       func()
+	cfRunInMode func(mode uintptr, seconds float64, returnAfterSourceHandled bool) int32
 	cfStop      func(loop uintptr)
 	cfWakeUp    func(loop uintptr)
+	defaultMode uintptr
 	keepAliveCl objc.Class
 }
 
@@ -55,10 +60,20 @@ func loadMainLoop() error {
 		}
 		reg(&v.cgMain, cg, "CGMainDisplayID")
 		reg(&v.cfMainLoop, cf, "CFRunLoopGetMain")
-		reg(&v.cfRun, cf, "CFRunLoopRun")
+		reg(&v.cfRunInMode, cf, "CFRunLoopRunInMode")
 		reg(&v.cfStop, cf, "CFRunLoopStop")
 		reg(&v.cfWakeUp, cf, "CFRunLoopWakeUp")
 		if v.err != nil {
+			return
+		}
+		p, err := purego.Dlsym(cf, "kCFRunLoopDefaultMode")
+		if err != nil || p == 0 {
+			v.err = errors.New("CoreFoundation missing kCFRunLoopDefaultMode")
+			return
+		}
+		v.defaultMode = **(**uintptr)(unsafe.Pointer(&p))
+		if v.defaultMode == 0 {
+			v.err = errors.New("CoreFoundation kCFRunLoopDefaultMode is nil")
 			return
 		}
 		_ = v.cgMain()
@@ -70,6 +85,33 @@ func loadMainLoop() error {
 		})
 	})
 	return mainLoopLib.err
+}
+
+type mainLoopPump struct {
+	runOnce func()
+	stop    func()
+}
+
+// runPumpLoop executes work on a worker goroutine while pumping the main run
+// loop in bounded intervals until work completes. Calling stop() wakes an
+// active CFRunLoopRunInMode immediately, while the bounded interval prevents a
+// permanent deadlock if work returns before the first pump enters its wait.
+func runPumpLoop(pump mainLoopPump, work func() error) error {
+	var workErr error
+	var done atomic.Bool
+	doneCh := make(chan struct{})
+	go func() {
+		defer close(doneCh)
+		workErr = work()
+		done.Store(true)
+		pump.stop()
+	}()
+
+	for !done.Load() {
+		pump.runOnce()
+	}
+	<-doneCh
+	return workErr
 }
 
 // runWithMainLoop pumps the macOS main CFRunLoop with a `.prohibited`
@@ -118,21 +160,13 @@ func runWithMainLoopWithLoader(load func() error, work func() error) error {
 	}
 	defer timer.Send(sel("invalidate"))
 
-	var workErr error
-	var done atomic.Bool
-	doneCh := make(chan struct{})
-	go func() {
-		defer close(doneCh)
-		workErr = work()
-		done.Store(true)
-		mainLoopLib.cfStop(mainLoop)
-		mainLoopLib.cfWakeUp(mainLoop)
-	}()
-
-	// Guard against work() finishing before CFRunLoopRun() enters its wait loop.
-	for !done.Load() {
-		mainLoopLib.cfRun()
-	}
-	<-doneCh
-	return workErr
+	return runPumpLoop(mainLoopPump{
+		runOnce: func() {
+			mainLoopLib.cfRunInMode(mainLoopLib.defaultMode, mainLoopPollSeconds, false)
+		},
+		stop: func() {
+			mainLoopLib.cfStop(mainLoop)
+			mainLoopLib.cfWakeUp(mainLoop)
+		},
+	}, work)
 }

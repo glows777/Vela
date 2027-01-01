@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"context"
 	"math"
 	"time"
 )
@@ -74,6 +75,46 @@ func RetryUntilFound[T any](
 		}
 		if attempt+1 < maxAttempts && delay > 0 {
 			sleepFn(delay)
+		}
+	}
+	return zero, false, nil
+}
+
+// RetryUntilFoundCtx runs check up to maxAttempts times, waiting delay between
+// retries while honoring ctx cancellation so host shutdown or source switches
+// do not block on stale ScreenCaptureKit lookups.
+func RetryUntilFoundCtx[T any](
+	ctx context.Context,
+	maxAttempts int,
+	delay time.Duration,
+	check func(attempt int) (val T, found bool, err error),
+) (T, bool, error) {
+	var zero T
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if maxAttempts < 1 {
+		maxAttempts = 1
+	}
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return zero, false, err
+		}
+		val, found, err := check(attempt)
+		if err != nil {
+			return zero, false, err
+		}
+		if found {
+			return val, true, nil
+		}
+		if attempt+1 < maxAttempts && delay > 0 {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return zero, false, ctx.Err()
+			case <-timer.C:
+			}
 		}
 	}
 	return zero, false, nil

@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"context"
 	"errors"
 	"time"
 )
@@ -56,6 +57,7 @@ type Frame interface {
 
 // Options configures a capture stream.
 type Options struct {
+	Ctx                    context.Context
 	DisplayID              uint32
 	WindowID               uint32
 	Width                  int

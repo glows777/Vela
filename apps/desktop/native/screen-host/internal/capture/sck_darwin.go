@@ -3,6 +3,7 @@
 package capture
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -546,13 +547,13 @@ const (
 	displayLookupRetryDelay  = 100 * time.Millisecond
 )
 
-func shareableContentWithDisplay(displayID uint32, excludeIDs []uint32) (objc.ID, error) {
+func shareableContentWithDisplay(ctx context.Context, displayID uint32, excludeIDs []uint32) (objc.ID, error) {
 	if err := Load(); err != nil {
 		return 0, err
 	}
 	var lastMissingExcl int
 	var sawDisplay bool
-	sc, found, err := RetryUntilFound(displayLookupMaxAttempts, displayLookupRetryDelay, time.Sleep, func(_ int) (objc.ID, bool, error) {
+	sc, found, err := RetryUntilFoundCtx(ctx, displayLookupMaxAttempts, displayLookupRetryDelay, func(_ int) (objc.ID, bool, error) {
 		content, err := shareableContent(true)
 		if err != nil {
 			return 0, false, err
@@ -818,7 +819,7 @@ func Start(opts Options) (Stream, error) {
 	var content objc.ID
 	var err error
 	if opts.WindowID == 0 && opts.DisplayID != 0 {
-		content, err = shareableContentWithDisplay(opts.DisplayID, excludeIDs)
+		content, err = shareableContentWithDisplay(opts.Ctx, opts.DisplayID, excludeIDs)
 	} else if trackExclusions && len(excludeIDs) > 0 {
 		content, err = shareableContentWithWindows(excludeIDs)
 	} else {

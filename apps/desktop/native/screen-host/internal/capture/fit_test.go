@@ -1,6 +1,7 @@
 package capture
 
 import (
+	"context"
 	"errors"
 	"math"
 	"testing"
@@ -90,5 +91,26 @@ func TestRetryUntilFoundBounded(t *testing.T) {
 	})
 	if !errors.Is(err, wantErr) || found || attempts != 1 {
 		t.Fatalf("expected immediate hard error abort, got found=%v err=%v attempts=%d", found, err, attempts)
+	}
+}
+
+func TestRetryUntilFoundCtxHonorsCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	attempts := 0
+	start := time.Now()
+	go func() {
+		time.Sleep(25 * time.Millisecond)
+		cancel()
+	}()
+	_, found, err := RetryUntilFoundCtx(ctx, 20, 500*time.Millisecond, func(_ int) (int, bool, error) {
+		attempts++
+		return 0, false, nil
+	})
+	elapsed := time.Since(start)
+	if !errors.Is(err, context.Canceled) || found || attempts != 1 {
+		t.Fatalf("expected immediate context.Canceled after 1 attempt, got found=%v err=%v attempts=%d", found, err, attempts)
+	}
+	if elapsed > 250*time.Millisecond {
+		t.Fatalf("RetryUntilFoundCtx blocked for %v despite cancellation", elapsed)
 	}
 }

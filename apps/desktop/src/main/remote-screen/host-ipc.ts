@@ -424,17 +424,33 @@ export function applyHostStatusDimensions(
   }
 }
 
-export function markViewersRtcConnected(
+export function handleHostRtcState(
   viewers: ReadonlyMap<string, ViewerRecord>,
   targetViewerId: string | undefined,
-  connectedAtMs: number,
+  message: Extract<ScreenHostMessage, { type: 'rtc' }>,
+  nowMs: number,
 ): void {
-  if (targetViewerId) {
-    viewers.get(targetViewerId)?.codecTracker?.markConnected(connectedAtMs)
-    return
-  }
-  for (const rec of viewers.values()) {
-    rec.codecTracker?.markConnected(connectedAtMs)
+  const list = targetViewerId
+    ? [viewers.get(targetViewerId)]
+    : [...viewers.values()]
+  for (const rec of list) {
+    if (!rec) continue
+    if (
+      message.state === 'failed' ||
+      message.state === 'closed' ||
+      message.state === 'fallback_jpeg'
+    ) {
+      rec.rtcActive = false
+      rec.codecTracker = null
+    } else if (message.state === 'reconnecting') {
+      rec.codecTracker?.resetConnected()
+    } else if (message.state === 'connected') {
+      if (message.codec !== undefined && message.codec !== 'h265_444') {
+        rec.codecTracker = null
+      } else {
+        rec.codecTracker?.markConnected(nowMs)
+      }
+    }
   }
 }
 
@@ -487,24 +503,26 @@ export function shouldEmitFallbackPulse(
   )
 }
 
-export function applyHostPulse(params: {
-  message: Extract<ScreenHostMessage, { type: 'pulse' }>
-  metrics: ScreenSessionMetrics
-  nowMs: number
-  stallTimeoutMs: number
-}): void {
-  const { message, metrics } = params
-  metrics.lastHostPulseAtMs = params.nowMs
-  metrics.pulseSeq = Math.max(metrics.pulseSeq, message.seq)
+export function applyHostPulse(
+  message: Extract<ScreenHostMessage, { type: 'pulse' }>,
+  metrics: ScreenSessionMetrics,
+  nowMs: number,
+  stallTimeoutMs: number,
+): Extract<ScreenHostMessage, { type: 'pulse' }> {
+  metrics.lastHostPulseAtMs = nowMs
+  const nextSeq =
+    message.seq <= metrics.pulseSeq ? (metrics.pulseSeq + 1) >>> 0 : message.seq
+  metrics.pulseSeq = nextSeq
   metrics.totalFramesReceived = Math.max(
     metrics.totalFramesReceived,
     message.frames,
   )
   const age = Math.max(0, message.captureAgeMs)
-  if (message.frames > 0 && age < params.stallTimeoutMs) {
-    metrics.lastFrameAtMs = Math.max(0, params.nowMs - age)
+  if (message.frames > 0 && age < stallTimeoutMs) {
+    metrics.lastFrameAtMs = Math.max(0, nowMs - age)
     metrics.stalled = false
   }
+  return nextSeq === message.seq ? message : { ...message, seq: nextSeq }
 }
 
 export function createScreenSessionMetrics(): ScreenSessionMetrics {
@@ -537,6 +555,7 @@ export function createScreenSessionMetrics(): ScreenSessionMetrics {
       state.lastFrameAtMs = null
       state.lastHostPulseAtMs = null
       state.sessionStartedAtMs = null
+      state.pulseSeq = 0
       state.lastStatus = null
       state.lastWindows = null
     },

@@ -217,6 +217,38 @@ describe('ScreenHostSupervisor recovery, Retina scaling, windows replay, pulse d
     clock += 5_000
     await new Promise<void>((r) => setTimeout(r, 70))
     expect(rtcStarts()).toHaveLength(3)
+
+    // v3 requests hevc444, connects, then enters reconnecting/failed -> timer pauses & cancels cleanly.
+    await h.attach('v3')
+    await h.supervisor.handleViewerMessage('v3', {
+      type: 'rtc_start',
+      audio: false,
+      codecs: ['h265_444', 'h264_high'],
+      hevc444: true,
+    })
+    h.emit({ type: 'rtc', state: 'connected', codec: 'h265_444' }, 'v3')
+    clock += 1_000
+    h.emit({ type: 'rtc', state: 'reconnecting' }, 'v3')
+    clock += 2_000
+    await new Promise<void>((r) => setTimeout(r, 60))
+    expect(rtcStarts()).toHaveLength(4)
+    h.emit({ type: 'rtc', state: 'failed', reason: 'ice_failed' }, 'v3')
+    clock += 2_000
+    await new Promise<void>((r) => setTimeout(r, 60))
+    expect(rtcStarts()).toHaveLength(4)
+
+    // v4 requests hevc444 but SDP negotiates h264_high -> tracker disarms and never triggers fallback.
+    await h.attach('v4')
+    await h.supervisor.handleViewerMessage('v4', {
+      type: 'rtc_start',
+      audio: false,
+      codecs: ['h265_444', 'h264_high'],
+      hevc444: true,
+    })
+    h.emit({ type: 'rtc', state: 'connected', codec: 'h264_high' }, 'v4')
+    clock += 3_000
+    await new Promise<void>((r) => setTimeout(r, 60))
+    expect(rtcStarts()).toHaveLength(5)
   })
 
   test('replays cached windows to 2nd viewer, deduplicates live host pulse, and sends rtc_stop on multi-viewer disconnect', async () => {
@@ -259,12 +291,21 @@ describe('ScreenHostSupervisor recovery, Retina scaling, windows replay, pulse d
       captureAgeMs: 8,
       timestampMs: clock,
     })
+    // Non-increasing host pulse seq (e.g. after fallback pulse or host restart) is rewritten monotonically.
+    h.emit({
+      type: 'pulse',
+      seq: 2,
+      frames: 31,
+      captureAgeMs: 5,
+      timestampMs: clock + 10,
+    })
     await new Promise<void>((r) => setTimeout(r, 80))
     const emitted = v1.inbox
       .filter((m) => m.type === 'pulse')
       .slice(beforePulses)
-    expect(emitted).toHaveLength(1)
+    expect(emitted).toHaveLength(2)
     expect(emitted[0]).toMatchObject({ type: 'pulse', seq: 10 })
+    expect(emitted[1]).toMatchObject({ type: 'pulse', seq: 11 })
 
     await h.supervisor.handleViewerMessage('v1', {
       type: 'rtc_start',
@@ -278,5 +319,20 @@ describe('ScreenHostSupervisor recovery, Retina scaling, windows replay, pulse d
       ),
     ).toBe(true)
     expect(h.supervisor.getActiveViewerCount()).toBe(1)
+
+    // Detach last viewer -> host stops and pulseSeq resets cleanly on next start.
+    await h.supervisor.detachViewer('v2')
+    const v3 = await h.attach('v3')
+    h.emit({
+      type: 'pulse',
+      seq: 1,
+      frames: 1,
+      captureAgeMs: 4,
+      timestampMs: clock + 20,
+    })
+    expect(v3.inbox.find((m) => m.type === 'pulse')).toMatchObject({
+      type: 'pulse',
+      seq: 1,
+    })
   })
 })

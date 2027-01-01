@@ -1102,3 +1102,128 @@ func TestHostInProcessLockProbeAndWindowsDiffPolling(t *testing.T) {
 	_ = clientConn.Close()
 	<-runDone
 }
+
+type stopCallbackStream struct {
+	fakeStream
+	onStop func()
+}
+
+func (s *stopCallbackStream) Stop() {
+	if s.onStop != nil {
+		s.onStop()
+	}
+	s.fakeStream.Stop()
+}
+
+func TestHostMoveWindowOntoPhoneSkipsAfterVirtualDisplayDestroyed(t *testing.T) {
+	clientConn, hostConn := net.Pipe()
+	defer clientConn.Close()
+	defer hostConn.Close()
+
+	fb := &fakeBackend{}
+	mc := newMockController()
+	h := New(hostConn, Config{
+		Token:      "tok-move-race",
+		Backend:    fb,
+		Controller: mc,
+	})
+	defer h.Close()
+
+	// Clear phoneInfo before moveWindowOntoPhoneDisplay acquires vdOpMu
+	// (simulating disablePhoneDisplayLocked winning the race right before focus_window).
+	h.mu.Lock()
+	h.mode = "display"
+	h.phoneInfo = nil
+	origBounds := mc.windows[1].Bounds
+	h.mu.Unlock()
+
+	h.moveWindowOntoPhoneDisplay(context.Background(), 42, mc.windows[1].ID)
+
+	mc.mu.Lock()
+	gotBounds := mc.windows[1].Bounds
+	mc.mu.Unlock()
+	if gotBounds != origBounds {
+		t.Fatalf("expected window 202 NOT to move onto destroyed virtual display, orig=%+v got=%+v", origBounds, gotBounds)
+	}
+}
+
+func TestHostRestartCaptureDropsTrailingOldStreamFrameAndCancelsInFlightStart(t *testing.T) {
+	clientConn, hostConn := net.Pipe()
+	defer clientConn.Close()
+	defer hostConn.Close()
+
+	var capturedStartCtx context.Context
+	startEntered := make(chan struct{})
+	startCtxCanceled := make(chan struct{})
+
+	fb := &fakeBackend{}
+	h := New(hostConn, Config{
+		Token:   "tok-trailing-frame",
+		Backend: fb,
+	})
+	defer h.Close()
+
+	// 1. Install a stream whose Stop() fires a trailing OnFrame callback from the old generation.
+	staleFrame := newRefCountFrame(1280, 720)
+	var oldOnFrame func(capture.Frame)
+	fb.mu.Lock()
+	fb.startHook = func(opts capture.Options) (capture.Stream, error) {
+		oldOnFrame = opts.OnFrame
+		return &stopCallbackStream{
+			onStop: func() {
+				if oldOnFrame != nil {
+					oldOnFrame(staleFrame)
+				}
+			},
+		}, nil
+	}
+	fb.mu.Unlock()
+
+	h.mu.Lock()
+	h.hasScreenPerm = true
+	h.displayID = 1
+	h.mu.Unlock()
+	if err := h.restartCaptureLocked(false); err != nil {
+		t.Fatalf("initial restartCaptureLocked: %v", err)
+	}
+
+	// 2. Second restart stops the old stream (triggering trailing frame) and blocks in StartCapture
+	//    waiting on opts.Ctx cancellation when source switches mid-lookup.
+	fb.mu.Lock()
+	fb.startHook = func(opts capture.Options) (capture.Stream, error) {
+		capturedStartCtx = opts.Ctx
+		close(startEntered)
+		<-opts.Ctx.Done()
+		close(startCtxCanceled)
+		return nil, opts.Ctx.Err()
+	}
+	fb.mu.Unlock()
+
+	errCh := make(chan error, 1)
+	go func() { errCh <- h.restartCaptureLocked(false) }()
+
+	<-startEntered
+	// Trailing frame from oldStream.Stop() must NEVER be cached in h.lastFrame.
+	if cached := h.retainLastFrame(); cached != nil {
+		cached.Release()
+		t.Fatal("expected trailing frame from stopped old stream to be dropped, not cached")
+	}
+
+	// Switching source increments captureGen and cancels the in-flight StartCapture ctx immediately.
+	h.mu.Lock()
+	h.displayID = 2
+	h.recomputeTargetSizeForCurrentSourceLocked()
+	h.mu.Unlock()
+
+	select {
+	case <-startCtxCanceled:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("expected in-flight StartCapture ctx to cancel promptly on source switch")
+	}
+	if capturedStartCtx == nil || !errors.Is(capturedStartCtx.Err(), context.Canceled) {
+		t.Fatalf("expected canceled start ctx, got %v", capturedStartCtx)
+	}
+	if err := <-errCh; !errors.Is(err, errCaptureSuperseded) {
+		t.Fatalf("expected errCaptureSuperseded after ctx cancel, got %v", err)
+	}
+}

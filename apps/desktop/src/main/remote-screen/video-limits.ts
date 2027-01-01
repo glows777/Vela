@@ -68,6 +68,7 @@ export type CodecFallbackTracker = {
   getCurrentProfile(): ScreenCodecProfile
   isConfirmed(): boolean
   markConnected(nowMs?: number): void
+  resetConnected(): void
   recordDecodedFrames(framesDecoded: number): void
   evaluate(nowMs?: number): ScreenCodecProfile | null
 }
@@ -331,6 +332,9 @@ export function createCodecFallbackTracker(
       if (connectedAtMs === null) {
         connectedAtMs = nowMs
       }
+    },
+    resetConnected(): void {
+      connectedAtMs = null
     },
     recordDecodedFrames(framesDecoded: number): void {
       if (Number.isFinite(framesDecoded) && framesDecoded > 0) {

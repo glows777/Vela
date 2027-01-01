@@ -281,11 +281,28 @@ func (h *Host) bringFrontWindowToPhone(ctx context.Context, phone vdisplay.Info,
 	}
 }
 
-func (h *Host) moveWindowOntoPhoneDisplay(ctx context.Context, phone vdisplay.Info, windowID uint32) {
-	if phone.Alone || phone.Width <= 0 || phone.Height <= 0 || windowID == 0 {
+func (h *Host) moveWindowOntoPhoneDisplay(ctx context.Context, expectedDisplayID uint32, windowID uint32) {
+	if expectedDisplayID == 0 || windowID == 0 {
+		return
+	}
+	h.vdOpMu.Lock()
+	defer h.vdOpMu.Unlock()
+
+	h.mu.Lock()
+	if h.closed || h.locked || h.mode != "phone" || h.phoneInfo == nil || h.phoneInfo.DisplayID != expectedDisplayID {
+		h.mu.Unlock()
+		return
+	}
+	phone := *h.phoneInfo
+	h.mu.Unlock()
+
+	if phone.Alone || phone.Width <= 0 || phone.Height <= 0 {
 		return
 	}
 	vdRect := vdisplay.Rect{X: phone.X, Y: phone.Y, W: phone.Width, H: phone.Height}
+	if liveRect, ok := vdisplay.ProbeLiveBounds(ctx, phone.DisplayID); ok && liveRect.W > 0 && liveRect.H > 0 {
+		vdRect = liveRect
+	}
 	curWins := h.snapshotWindowBounds(ctx)
 	var matched *vdisplay.WindowBounds
 	for i := range curWins {
@@ -302,20 +319,23 @@ func (h *Host) moveWindowOntoPhoneDisplay(ctx context.Context, phone vdisplay.In
 	if !shouldMove {
 		return
 	}
-	// Remember pre-move bounds in vdPreSnapshot if this window opened after Fit to Phone started,
-	// so disabling Fit to Phone restores it back to its original main-display location too.
+	// Re-check virtual display liveness under h.mu and record pre-move bounds in
+	// vdPreSnapshot before moving so a concurrent teardown/lock can never leave
+	// the window stranded at destroyed off-screen virtual display coordinates.
 	h.mu.Lock()
-	if h.phoneInfo != nil && h.phoneInfo.DisplayID == phone.DisplayID {
-		known := false
-		for _, s := range h.vdPreSnapshot {
-			if s.ID == matched.ID {
-				known = true
-				break
-			}
+	if h.closed || h.locked || h.mode != "phone" || h.phoneInfo == nil || h.phoneInfo.DisplayID != phone.DisplayID {
+		h.mu.Unlock()
+		return
+	}
+	known := false
+	for _, s := range h.vdPreSnapshot {
+		if s.ID == matched.ID {
+			known = true
+			break
 		}
-		if !known {
-			h.vdPreSnapshot = append(h.vdPreSnapshot, *matched)
-		}
+	}
+	if !known {
+		h.vdPreSnapshot = append(h.vdPreSnapshot, *matched)
 	}
 	h.mu.Unlock()
 

@@ -32,7 +32,7 @@ import {
   createTransientSecretScrubber,
   createViewerRecord,
   fanoutBinaryFrame,
-  markViewersRtcConnected,
+  handleHostRtcState,
   prepareViewerRtcQuality,
   prepareViewerRtcStart,
   releaseViewerUnlockSecrets,
@@ -263,6 +263,7 @@ export function createScreenHostSupervisor(
 
   const triggerCodecFallbackIfNeeded = (nowMs: number): void => {
     for (const record of viewers.values()) {
+      if (!record.rtcActive) continue
       const nextProfile = record.codecTracker?.evaluate(nowMs)
       if (!nextProfile) continue
       metrics.activeCodec = nextProfile.codec
@@ -387,9 +388,7 @@ export function createScreenHostSupervisor(
         if (message.reason) {
           message = { ...message, reason: scrubText(message.reason, ipcToken) }
         }
-        if (message.state === 'connected') {
-          markViewersRtcConnected(viewers, targetViewerId, nowFn())
-        }
+        handleHostRtcState(viewers, targetViewerId, message, nowFn())
         break
       case 'rtc_stats':
         applyHostRtcStats({
@@ -402,7 +401,7 @@ export function createScreenHostSupervisor(
         })
         break
       case 'pulse':
-        applyHostPulse({ message, metrics, nowMs: nowFn(), stallTimeoutMs })
+        message = applyHostPulse(message, metrics, nowFn(), stallTimeoutMs)
         break
       case 'unlock_result': {
         if (message.status === 'unlocked') relockPolicy.onRemoteUnlocked()

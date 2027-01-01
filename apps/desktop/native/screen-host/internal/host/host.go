@@ -172,6 +172,8 @@ type Host struct {
 	prevModeBeforeLock string
 	locked             bool
 	captureGen         uint64
+	runCtx             context.Context
+	captureCancel      context.CancelFunc
 	stream             capture.Stream
 	streamPixFmt       uint32
 	streamAudio        bool
@@ -356,6 +358,9 @@ func (h *Host) Run(ctx context.Context) error {
 	h.watchdog.Start()
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	h.mu.Lock()
+	h.runCtx = runCtx
+	h.mu.Unlock()
 
 	var wg sync.WaitGroup
 	if initiallyLocked {
@@ -573,12 +578,20 @@ func (h *Host) handleCommand(ctx context.Context, viewerID string, raw json.RawM
 	}
 }
 
+func (h *Host) cancelCaptureStartLocked() {
+	if h.captureCancel != nil {
+		h.captureCancel()
+		h.captureCancel = nil
+	}
+}
+
 // recomputeTargetSizeForCurrentSourceLocked recalculates cached capture
 // dimensions for the newly selected display, phone display, or window so
 // switching between landscape/portrait displays or single windows never bakes
 // black bars or breaks normalized (0..1) coordinate mapping.
 func (h *Host) recomputeTargetSizeForCurrentSourceLocked() {
 	h.captureGen++
+	h.cancelCaptureStartLocked()
 	if h.windowID != 0 {
 		h.targetW = 0
 		h.targetH = 0
@@ -753,6 +766,7 @@ func (h *Host) syncCaptureRequirementsLocked(targetW, targetH, targetFPS int) (n
 	needRestart = h.stream == nil || h.streamPixFmt != wantPix || h.streamAudio != anyAudio
 	if needRestart {
 		h.captureGen++
+		h.cancelCaptureStartLocked()
 	}
 	h.streamPixFmt = wantPix
 	h.streamAudio = anyAudio
@@ -1201,7 +1215,15 @@ func (h *Host) restartCaptureLocked(forceKey bool) error {
 		h.mu.Unlock()
 		return errors.New("host closed or locked")
 	}
+	h.captureGen++
 	gen := h.captureGen
+	h.cancelCaptureStartLocked()
+	parentCtx := h.runCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	startCtx, startCancel := context.WithCancel(parentCtx)
+	h.captureCancel = startCancel
 	oldStream := h.stream
 	h.stream = nil
 	oldFrame := h.setLastFrameLocked(nil)
@@ -1212,6 +1234,7 @@ func (h *Host) restartCaptureLocked(forceKey bool) error {
 	}
 
 	opts := capture.Options{
+		Ctx:         startCtx,
 		DisplayID:   h.displayID,
 		WindowID:    h.windowID,
 		Width:       h.targetW,
@@ -1220,7 +1243,7 @@ func (h *Host) restartCaptureLocked(forceKey bool) error {
 		PixelFormat: h.streamPixFmt,
 		HideCursor:  false,
 		Audio:       h.streamAudio,
-		OnFrame:     h.onCaptureFrame,
+		OnFrame:     func(f capture.Frame) { h.onCaptureFrameGen(gen, f) },
 		OnAlive:     h.onCaptureAlive,
 		OnAudioPCM:  h.onAudioPCM,
 		OnStop:      h.onCaptureStop,
@@ -1229,6 +1252,14 @@ func (h *Host) restartCaptureLocked(forceKey bool) error {
 		opts.DisplayID = 0
 	}
 	h.mu.Unlock()
+	defer func() {
+		startCancel()
+		h.mu.Lock()
+		if h.captureGen == gen {
+			h.captureCancel = nil
+		}
+		h.mu.Unlock()
+	}()
 
 	h.watchdog.SetActive(false)
 	if oldFrame != nil {
@@ -1236,6 +1267,11 @@ func (h *Host) restartCaptureLocked(forceKey bool) error {
 	}
 	if oldStream != nil {
 		oldStream.Stop()
+	}
+	// Clear again after oldStream.Stop() returns so no trailing callback frame
+	// from the stopped stream can remain cached across a source switch.
+	if staleFrame := h.setLastFrameLocked(nil); staleFrame != nil {
+		staleFrame.Release()
 	}
 	for _, sess := range sessions {
 		sess.closeEncoder()
@@ -1349,8 +1385,16 @@ func (h *Host) triggerRebuild(_ string) {
 }
 
 func (h *Host) onCaptureFrame(f capture.Frame) {
+	h.onCaptureFrameInner(0, false, f)
+}
+
+func (h *Host) onCaptureFrameGen(gen uint64, f capture.Frame) {
+	h.onCaptureFrameInner(gen, true, f)
+}
+
+func (h *Host) onCaptureFrameInner(gen uint64, checkGen bool, f capture.Frame) {
 	h.mu.Lock()
-	if h.closed || h.locked {
+	if h.closed || h.locked || (checkGen && h.captureGen != gen) {
 		h.mu.Unlock()
 		return
 	}
@@ -1706,6 +1750,8 @@ func (h *Host) Close() {
 		return
 	}
 	h.closed = true
+	h.captureGen++
+	h.cancelCaptureStartLocked()
 	sessions := make([]*viewerSession, 0, len(h.sessions))
 	for k, sess := range h.sessions {
 		sessions = append(sessions, sess)
@@ -1729,6 +1775,9 @@ func (h *Host) Close() {
 	}
 	if st != nil {
 		st.Stop()
+	}
+	if staleFrame := h.setLastFrameLocked(nil); staleFrame != nil {
+		staleFrame.Release()
 	}
 	if op != nil {
 		op.Close()

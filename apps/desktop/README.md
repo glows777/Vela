@@ -21,7 +21,7 @@ On macOS, build the native Remote Screen Control binaries (`apps/desktop/native/
 bun run --cwd apps/desktop screen-host:build
 ```
 
-Building the macOS native screen host requires Go 1.24+ (compiled with `CGO_ENABLED=0` + `purego`, zero cgo in production) and Swift 5.9+ (Xcode Command Line Tools). Non-macOS builds skip these binaries and degrade cleanly.
+Building the macOS native screen host requires Go 1.25+ (compiled with `CGO_ENABLED=0` + `purego`, zero cgo in production) and Swift 5.10+ (Xcode Command Line Tools). Non-macOS builds skip these binaries and degrade cleanly.
 
 `bun run desktop:check` includes the draft tests and macOS update tests. `bun run desktop:verify` and `bun run desktop:verify --packaged apps/desktop/out/Vela-darwin-arm64/Vela.app` use private temporary profiles. Set `VELA_DESKTOP_EVIDENCE` to an absolute output directory to retain screenshots and results after cleanup.
 

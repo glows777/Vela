@@ -11,7 +11,6 @@ import (
 	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/control"
 	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/ipc"
 	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/rtc"
-	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/vdisplay"
 )
 
 const (
@@ -402,15 +401,14 @@ func (h *Host) handleFocusWindow(ctx context.Context, windowID uint32) {
 		return
 	}
 	h.mu.Lock()
-	var phone *vdisplay.Info
+	phoneDisplayID := uint32(0)
 	if h.phoneInfo != nil && h.mode == "phone" && !h.locked {
-		cp := *h.phoneInfo
-		phone = &cp
+		phoneDisplayID = h.phoneInfo.DisplayID
 	}
 	h.mu.Unlock()
 
-	if phone != nil {
-		h.moveWindowOntoPhoneDisplay(ctx, *phone, windowID)
+	if phoneDisplayID != 0 {
+		h.moveWindowOntoPhoneDisplay(ctx, phoneDisplayID, windowID)
 	}
 	_, _ = h.ctrl.FocusWindow(ctx, windowID)
 	h.refreshAndBroadcastWindows(ctx)
@@ -645,6 +643,7 @@ func (h *Host) enterLockedStateLocked(parentCtx context.Context) {
 	h.mode = "locked"
 	h.lastError = ""
 	h.captureGen++
+	h.cancelCaptureStartLocked()
 	h.watchdog.SetActive(false)
 	oldStream := h.stream
 	h.stream = nil
@@ -656,6 +655,9 @@ func (h *Host) enterLockedStateLocked(parentCtx context.Context) {
 	}
 	if oldStream != nil {
 		oldStream.Stop()
+	}
+	if staleFrame := h.setLastFrameLocked(nil); staleFrame != nil {
+		staleFrame.Release()
 	}
 	if h.privMgr != nil {
 		_, _ = h.privMgr.OnHostLocked()
