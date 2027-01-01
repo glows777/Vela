@@ -38,6 +38,12 @@ export function isFreeTextPlaceholderLabel(label: string): boolean {
 /** Maximum age (`10m`) for a transcript message to still indicate active `ChatBusy` work. */
 export const CHAT_BUSY_STALE_MS = 10 * 60_000
 
+/** Multi-question (`Question 1/2 -> 2/2`) sequential post-answer poll intervals (`G10`). */
+export const APPROVAL_FOLLOW_UP_DELAYS_MS = [150, 350, 700, 1_500] as const
+
+/** Shorter in-place reread intervals after checkbox `toggle`, `cycle`, or `scroll`. */
+export const APPROVAL_IN_PLACE_FOLLOW_UP_DELAYS_MS = [150, 350] as const
+
 function isUnsettledToolCall(tool: MessageToolCall): boolean {
   return tool.status === 'pending' || tool.status === 'running'
 }

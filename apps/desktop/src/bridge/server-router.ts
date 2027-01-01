@@ -214,11 +214,45 @@ export function mountBridgeRouterSession(params: {
       terminal !== null &&
       isRecord(payload) &&
       payload.watch === true
+    const isInteractionWatch =
+      method === 'watchInteraction' && terminal !== null
+    const subagentWatchTarget =
+      method === 'watchSubagent' &&
+      isRecord(payload) &&
+      isRecord(payload.input) &&
+      typeof payload.input.terminal === 'string' &&
+      typeof payload.input.subagentId === 'string'
+        ? {
+            terminal: payload.input.terminal,
+            subagentId: payload.input.subagentId,
+          }
+        : null
 
     let registrationToken: number | undefined
     if (isWatch && !client.closed && !client.watchedTerminals.has(terminal)) {
       registrationToken = ++nextWatchToken
       client.watchedTerminals.set(terminal, registrationToken)
+    }
+    let interactionToken: number | undefined
+    if (
+      isInteractionWatch &&
+      !client.closed &&
+      !client.watchedInteractions.has(terminal)
+    ) {
+      interactionToken = ++nextWatchToken
+      client.watchedInteractions.set(terminal, interactionToken)
+    }
+    let addedSubagentWatch = false
+    if (subagentWatchTarget && !client.closed) {
+      let ids = client.watchedSubagents.get(subagentWatchTarget.terminal)
+      if (!ids) {
+        ids = new Set()
+        client.watchedSubagents.set(subagentWatchTarget.terminal, ids)
+      }
+      if (!ids.has(subagentWatchTarget.subagentId)) {
+        ids.add(subagentWatchTarget.subagentId)
+        addedSubagentWatch = true
+      }
     }
 
     try {
@@ -229,6 +263,22 @@ export function mountBridgeRouterSession(params: {
       if (!client.closed) {
         if (method === 'unwatchTranscript' && terminal !== null) {
           client.watchedTerminals.delete(terminal)
+        } else if (method === 'unwatchInteraction' && terminal !== null) {
+          client.watchedInteractions.delete(terminal)
+        } else if (method === 'unwatchSubagent' && terminal !== null) {
+          const subId =
+            isRecord(payload) && typeof payload.subagentId === 'string'
+              ? payload.subagentId
+              : undefined
+          if (subId === undefined) {
+            client.watchedSubagents.delete(terminal)
+          } else {
+            const ids = client.watchedSubagents.get(terminal)
+            if (ids) {
+              ids.delete(subId)
+              if (ids.size === 0) client.watchedSubagents.delete(terminal)
+            }
+          }
         } else if (method === 'setActiveTerminal' && isRecord(payload)) {
           client.activeTerminal =
             typeof payload.terminal === 'string' ? payload.terminal : null
@@ -243,6 +293,22 @@ export function mountBridgeRouterSession(params: {
         client.watchedTerminals.get(terminal) === registrationToken
       ) {
         client.watchedTerminals.delete(terminal)
+      }
+      if (
+        isInteractionWatch &&
+        interactionToken !== undefined &&
+        client.watchedInteractions.get(terminal) === interactionToken
+      ) {
+        client.watchedInteractions.delete(terminal)
+      }
+      if (addedSubagentWatch && subagentWatchTarget) {
+        const ids = client.watchedSubagents.get(subagentWatchTarget.terminal)
+        if (ids) {
+          ids.delete(subagentWatchTarget.subagentId)
+          if (ids.size === 0) {
+            client.watchedSubagents.delete(subagentWatchTarget.terminal)
+          }
+        }
       }
       throw error
     }

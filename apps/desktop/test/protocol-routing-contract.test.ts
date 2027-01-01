@@ -322,6 +322,7 @@ describe('Declarative RPC contract routing metadata and compile-time exhaustiven
           | 'onLivePreview'
           | 'onReplySuggestions'
           | 'onStepSummary'
+          | 'onInteractionState'
           | 'onNavigateTerminal'
         >
       >,
@@ -339,6 +340,15 @@ describe('Declarative RPC contract routing metadata and compile-time exhaustiven
       thumbnail: undefined,
     })
     await herdrProxy.getApproval('t1', { probeUnreported: true })
+    await herdrProxy.watchInteraction('t1', { probeUnreported: true })
+    await herdrProxy.unwatchInteraction('t1')
+    await herdrProxy.refreshInteraction('t1')
+    await herdrProxy.watchSubagent({
+      terminal: 't1',
+      subagentId: 'tool:tu-1',
+      toolUseId: 'tu-1',
+    })
+    await herdrProxy.unwatchSubagent('t1', 'tool:tu-1')
     await herdrProxy.setActiveTerminal(null)
 
     expect(sentHerdr).toEqual([
@@ -353,6 +363,14 @@ describe('Declarative RPC contract routing metadata and compile-time exhaustiven
       },
       { method: 'readAssistantImage', terminal: 't1', path: 'out.png' },
       { method: 'getApproval', terminal: 't1', probeUnreported: true },
+      { method: 'watchInteraction', terminal: 't1', probeUnreported: true },
+      { method: 'unwatchInteraction', terminal: 't1' },
+      { method: 'refreshInteraction', terminal: 't1' },
+      {
+        method: 'watchSubagent',
+        input: { terminal: 't1', subagentId: 'tool:tu-1', toolUseId: 'tu-1' },
+      },
+      { method: 'unwatchSubagent', terminal: 't1', subagentId: 'tool:tu-1' },
       { method: 'setActiveTerminal', terminal: null },
     ])
 

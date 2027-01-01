@@ -1,7 +1,10 @@
 /**
- * Truth-driven approval polling, `boxShows` + `ChatBusy` false-`blocked` arbitration,
- * `[150, 350, 700, 1500]ms` multi-question follow-up schedule constants, and
- * empty-Composer keyboard shortcuts for `HerdrApprovalCard`.
+ * Thin approval slot subscription, resolution-jump tracking, and empty-Composer
+ * keyboard shortcuts for `HerdrApprovalCard`.
+ *
+ * Live screen polling, scroll-window merging, G1 `boxShows + ChatBusy` arbitration,
+ * and `[150, 350, 700, 1500]ms` follow-up scheduling run exclusively on Host
+ * (`HerdrLiveInteractionService`).
  */
 
 import {
@@ -10,23 +13,16 @@ import {
   useEffect,
   useMemo,
   useRef,
-  useState,
 } from 'react'
-import type { Message } from '../../shared/bridge.ts'
 import type {
   HerdrApprovalAction,
   HerdrApprovalOption,
   HerdrApprovalSnapshot,
+  HerdrArbitratedState,
   HerdrParsedApproval,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
-import {
-  chatBusyForMs,
-  encodeApprovalPromptKey,
-  isSameApprovalPromptIdentity,
-  isTranscriptChatBusy,
-  mergeScrolledApproval,
-} from '../../shared/herdr-approval-scroll.ts'
+import { APPROVAL_FOLLOW_UP_DELAYS_MS } from '../../shared/herdr-approval-scroll.ts'
 import {
   APPROVAL_TYPING_GUARD_MS,
   getComposerLastTypedAt,
@@ -35,22 +31,22 @@ import {
   isApprovalShortcutGuarded,
   matchApprovalKeyAction,
 } from '../components/approval-keyboard.ts'
-import { errorMessage } from '../errors.ts'
-import { vela } from '../vela.ts'
+import {
+  useHerdrInteractionState,
+  useHerdrSubagentDetail,
+} from './herdr-interaction-store.ts'
+import { useDelayedFlag } from './use-herdr-presence.ts'
 
-/** Multi-question (`Question 1/2 -> 2/2`) sequential post-answer poll intervals (`G10`). */
-export const APPROVAL_FOLLOW_UP_DELAYS_MS = [150, 350, 700, 1_500] as const
-
-/** Shorter in-place reread intervals after checkbox `toggle`, `cycle`, or `scroll`. */
-const APPROVAL_IN_PLACE_FOLLOW_UP_DELAYS_MS = [150, 350] as const
+export {
+  APPROVAL_FOLLOW_UP_DELAYS_MS,
+  useHerdrInteractionState,
+  useHerdrSubagentDetail,
+}
 
 const BLOCKED_LOADING_DELAY_MS = 350
-const SCREEN_DIALOG_POLL_MS = 1_500
 
 /** True when `action` submits a resolving approval/question answer (not toggle/scroll/cycle/cancel). */
-export function isResolvingApprovalAction(
-  action: HerdrApprovalAction,
-): boolean {
+function isResolvingApprovalAction(action: HerdrApprovalAction): boolean {
   return (
     action.kind === 'select' ||
     action.kind === 'inline-text' ||
@@ -67,71 +63,12 @@ export type ApprovalResolutionTracker = {
   finish: (token: number | null, ok: boolean) => void
 }
 
-export type HerdrArbitratedBlockedState = 'blocked' | 'working' | 'done' | null
-
-function isWindowActiveAndVisible(): boolean {
-  return (
-    typeof document !== 'undefined' &&
-    document.visibilityState === 'visible' &&
-    document.hasFocus()
-  )
-}
-
-function useWindowActiveAndVisible(): boolean {
-  const [focused, setFocused] = useState<boolean>(() =>
-    isWindowActiveAndVisible(),
-  )
-  useEffect(() => {
-    const syncFocus = () => setFocused(isWindowActiveAndVisible())
-    const onBlur = () => setFocused(false)
-    syncFocus()
-    window.addEventListener('focus', syncFocus)
-    window.addEventListener('blur', onBlur)
-    document.addEventListener('visibilitychange', syncFocus)
-    return () => {
-      window.removeEventListener('focus', syncFocus)
-      window.removeEventListener('blur', onBlur)
-      document.removeEventListener('visibilitychange', syncFocus)
-    }
-  }, [])
-  return focused
-}
-
-function mergeApprovalSnapshots(
-  prev: HerdrApprovalSnapshot | null,
-  next: HerdrApprovalSnapshot | null,
-): HerdrApprovalSnapshot | null {
-  if (!next) return null
-  if (!prev || prev.address !== next.address) return next
-  const merged = mergeScrolledApproval(prev.parsed, next.parsed)
-  return merged && merged !== next.parsed
-    ? {
-        ...next,
-        parsed: merged,
-        promptKey: encodeApprovalPromptKey(merged),
-      }
-    : next
-}
-
-function useChatBusyClock(messages: readonly Message[] | undefined): boolean {
-  const [, setClockTick] = useState(0)
-  const nowMs = Date.now()
-  const busy = isTranscriptChatBusy(messages, nowMs)
-  const waitMs = busy ? chatBusyForMs(messages, nowMs) : 0
-
-  useEffect(() => {
-    if (waitMs <= 0) return
-    const delay = Math.min(waitMs, 2_147_483_647)
-    const timer = setTimeout(() => setClockTick((n) => n + 1), delay)
-    return () => clearTimeout(timer)
-  }, [waitMs])
-
-  return busy
-}
+export type HerdrArbitratedBlockedState = HerdrArbitratedState | null
 
 /**
- * Combines blocked-screen & unreported-dialog polling with `boxShows` + `ChatBusy`
- * status arbitration (`G1`) and post-answer resolution tracking for `useHerdrApprovalSlot`.
+ * Consumes Host-pushed `HerdrInteractionState` (`G1` arbitration, scroll-merged
+ * approval/unreported snapshots, Host post-resolve follow-ups) and coordinates
+ * resolution-jump tracking for `useHerdrApprovalSlot`.
  */
 export function useHerdrApprovalSlotState(input: {
   terminal: HerdrTerminal
@@ -139,7 +76,6 @@ export function useHerdrApprovalSlotState(input: {
   isLive: boolean
   isAgent: boolean
   isTerminalMode: boolean
-  messages?: readonly Message[]
   sendRefusedBlocked?: boolean
   queuePausedBlocked?: boolean
   onApprovalResolved?: () => void
@@ -150,10 +86,8 @@ export function useHerdrApprovalSlotState(input: {
   blockedLoading: boolean
   blockedError: string | null
   unreportedSnapshot: HerdrApprovalSnapshot | null
-  refreshBlocked: () => void
-  applyBlockedSnapshot: (next: HerdrApprovalSnapshot | null) => void
-  refreshUnreported: () => void
-  applyUnreportedSnapshot: (next: HerdrApprovalSnapshot | null) => void
+  updatedAtMs: number
+  refresh: () => void
   approvalAttempt: ApprovalResolutionTracker
 } {
   const {
@@ -162,56 +96,59 @@ export function useHerdrApprovalSlotState(input: {
     isLive,
     isAgent,
     isTerminalMode,
-    messages,
     sendRefusedBlocked = false,
     queuePausedBlocked = false,
     onApprovalResolved,
   } = input
   const address = terminal.address
   const rawBlocked = terminal.status?.state === 'blocked'
-  const focused = useWindowActiveAndVisible()
-  const chatBusy = useChatBusyClock(messages)
 
-  const blocked = useHerdrBlockedApprovalPoll({
-    terminal,
-    active: enabled && isLive && rawBlocked,
-    focused,
-  })
-  const unreported = useHerdrUnreportedApprovalPoll({
-    terminal,
-    active: enabled && isLive && isAgent && !isTerminalMode && !rawBlocked,
-    focused,
+  const { state: interaction, refresh } = useHerdrInteractionState(address, {
+    enabled: enabled && isLive,
+    probeUnreported: enabled && isLive && isAgent && !isTerminalMode,
   })
 
-  const activeSnapshot = rawBlocked ? blocked.snapshot : unreported.snapshot
-  // Any live screen prompt (including interactive-terminal fallbacks) keeps `blocked`.
-  const hasRecognizedScreenAsk = activeSnapshot !== null
-  const boxShows =
-    rawBlocked &&
-    blocked.checked &&
-    blocked.snapshot === null &&
-    blocked.error === null
+  const blockedSnapshot =
+    rawBlocked && interaction?.approvalSnapshot?.address === address
+      ? interaction.approvalSnapshot
+      : null
+  const unreportedSnapshot =
+    !rawBlocked && interaction?.unreportedSnapshot?.address === address
+      ? interaction.unreportedSnapshot
+      : null
+  const blockedError = rawBlocked ? (interaction?.approvalError ?? null) : null
+  const blockedLoading = rawBlocked
+    ? Boolean(interaction?.approvalLoading)
+    : false
+  const slowLoading = useDelayedFlag(
+    Boolean(
+      enabled &&
+        isLive &&
+        rawBlocked &&
+        blockedLoading &&
+        blockedSnapshot === null &&
+        blockedError === null,
+    ),
+    BLOCKED_LOADING_DELAY_MS,
+    address,
+  )
 
   const arbitratedState: HerdrArbitratedBlockedState = !rawBlocked
     ? null
-    : sendRefusedBlocked || queuePausedBlocked || hasRecognizedScreenAsk
+    : sendRefusedBlocked || queuePausedBlocked || blockedSnapshot !== null
       ? 'blocked'
-      : chatBusy
-        ? 'working'
-        : boxShows
-          ? 'done'
-          : 'blocked'
+      : (interaction?.arbitratedState ?? 'blocked')
 
   const isCardShown =
     enabled &&
     isLive &&
-    (unreported.snapshot !== null ||
+    (unreportedSnapshot !== null ||
       (arbitratedState === 'blocked' &&
         Boolean(
           sendRefusedBlocked ||
-            blocked.snapshot !== null ||
-            blocked.error !== null ||
-            blocked.slowLoading,
+            blockedSnapshot !== null ||
+            blockedError !== null ||
+            slowLoading,
         )))
 
   const liveRef = useRef({
@@ -319,242 +256,13 @@ export function useHerdrApprovalSlotState(input: {
   return {
     isCardShown,
     arbitratedState,
-    blockedSnapshot: blocked.snapshot,
-    blockedLoading: blocked.loading,
-    blockedError: blocked.error,
-    unreportedSnapshot: unreported.snapshot,
-    refreshBlocked: blocked.refresh,
-    applyBlockedSnapshot: blocked.applySnapshot,
-    refreshUnreported: unreported.refresh,
-    applyUnreportedSnapshot: unreported.applySnapshot,
+    blockedSnapshot,
+    blockedLoading,
+    blockedError,
+    unreportedSnapshot,
+    updatedAtMs: interaction?.updatedAtMs ?? 0,
+    refresh,
     approvalAttempt,
-  }
-}
-
-function useHerdrBlockedApprovalPoll({
-  terminal,
-  active,
-  focused,
-  pollIntervalMs = SCREEN_DIALOG_POLL_MS,
-}: {
-  terminal: HerdrTerminal
-  active: boolean
-  focused: boolean
-  pollIntervalMs?: number
-}): {
-  snapshot: HerdrApprovalSnapshot | null
-  loading: boolean
-  slowLoading: boolean
-  checked: boolean
-  error: string | null
-  refresh: () => void
-  applySnapshot: (next: HerdrApprovalSnapshot | null) => void
-} {
-  const address = terminal.address
-  const fgPid = terminal.foreground?.pid ?? null
-  const turn = terminal.turn
-  const statusMs = terminal.status_ms ?? 0
-  const statusKind = terminal.status?.kind ?? null
-  const [refreshSeq, setRefreshSeq] = useState(0)
-  const stateKey = `${address}:${active ? 1 : 0}`
-  const [trackedStateKey, setTrackedStateKey] = useState(stateKey)
-  const [snapshot, setSnapshot] = useState<HerdrApprovalSnapshot | null>(null)
-  const [loading, setLoading] = useState(active)
-  const [slowLoading, setSlowLoading] = useState(false)
-  const [checked, setChecked] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  if (trackedStateKey !== stateKey) {
-    setTrackedStateKey(stateKey)
-    setSnapshot(null)
-    setLoading(active)
-    setSlowLoading(false)
-    setChecked(false)
-    setError(null)
-  }
-
-  const refresh = useCallback(() => {
-    setRefreshSeq((n) => n + 1)
-  }, [])
-
-  const applySnapshot = useCallback((next: HerdrApprovalSnapshot | null) => {
-    setChecked(true)
-    setError(null)
-    setSnapshot((prev) => mergeApprovalSnapshots(prev, next))
-  }, [])
-
-  const fetchKey = `${address}:${fgPid ?? ''}:${turn}:${statusMs}:${statusKind ?? ''}:${refreshSeq}`
-  const fetchKeyRef = useRef(fetchKey)
-  fetchKeyRef.current = fetchKey
-
-  useEffect(() => {
-    const activeKey = fetchKey
-    if (!active) {
-      setSnapshot(null)
-      setLoading(false)
-      setSlowLoading(false)
-      setChecked(false)
-      setError(null)
-      return
-    }
-
-    let cancelled = false
-    let pollTimer: ReturnType<typeof setTimeout> | null = null
-    let slowTimer: ReturnType<typeof setTimeout> | null = null
-
-    setLoading(true)
-    setError(null)
-    slowTimer = setTimeout(() => {
-      if (!cancelled && fetchKeyRef.current === activeKey) setSlowLoading(true)
-    }, BLOCKED_LOADING_DELAY_MS)
-
-    const runFetch = async (initial: boolean) => {
-      try {
-        const next = await vela.herdr.getApproval(address)
-        if (cancelled || fetchKeyRef.current !== activeKey) return
-        setSnapshot((prev) => mergeApprovalSnapshots(prev, next))
-        setError(null)
-        setChecked(true)
-      } catch (cause) {
-        if (cancelled || fetchKeyRef.current !== activeKey) return
-        if (initial) setError(errorMessage(cause))
-        setChecked(true)
-      } finally {
-        if (!cancelled && initial && fetchKeyRef.current === activeKey) {
-          if (slowTimer !== null) {
-            clearTimeout(slowTimer)
-            slowTimer = null
-          }
-          setLoading(false)
-          setSlowLoading(false)
-        }
-      }
-      if (!cancelled && focused && fetchKeyRef.current === activeKey) {
-        pollTimer = setTimeout(() => void runFetch(false), pollIntervalMs)
-      }
-    }
-
-    void runFetch(true)
-
-    return () => {
-      cancelled = true
-      if (slowTimer !== null) clearTimeout(slowTimer)
-      if (pollTimer !== null) clearTimeout(pollTimer)
-    }
-  }, [active, address, fetchKey, focused, pollIntervalMs])
-
-  return {
-    snapshot: active && snapshot?.address === address ? snapshot : null,
-    loading: active ? loading : false,
-    slowLoading: active ? slowLoading : false,
-    checked: active ? checked : false,
-    error: active ? error : null,
-    refresh,
-    applySnapshot,
-  }
-}
-
-function useHerdrUnreportedApprovalPoll({
-  terminal,
-  active,
-  focused,
-  pollIntervalMs = SCREEN_DIALOG_POLL_MS,
-}: {
-  terminal: HerdrTerminal
-  active: boolean
-  focused: boolean
-  pollIntervalMs?: number
-}): {
-  snapshot: HerdrApprovalSnapshot | null
-  refresh: () => void
-  applySnapshot: (next: HerdrApprovalSnapshot | null) => void
-} {
-  const address = terminal.address
-  const blocked = terminal.status?.state === 'blocked'
-  const statusKey = `${terminal.status?.state ?? ''}:${terminal.turn}:${terminal.status_ms ?? 0}`
-
-  const [trackedAddress, setTrackedAddress] = useState(address)
-  const [snapshot, setSnapshot] = useState<HerdrApprovalSnapshot | null>(null)
-  const [refreshSeq, setRefreshSeq] = useState(0)
-
-  if (trackedAddress !== address) {
-    setTrackedAddress(address)
-    setSnapshot(null)
-  }
-
-  const shouldPoll = active && !blocked && focused
-  const genRef = useRef(0)
-  const triggerRef = useRef('')
-  const pollTrigger = `${address}:${statusKey}:${refreshSeq}`
-
-  const refresh = useCallback(() => {
-    setRefreshSeq((n) => n + 1)
-  }, [])
-
-  const applySnapshot = useCallback((next: HerdrApprovalSnapshot | null) => {
-    setSnapshot((prev) => mergeApprovalSnapshots(prev, next))
-  }, [])
-
-  useEffect(() => {
-    triggerRef.current = pollTrigger
-    if (!active || blocked) {
-      setSnapshot(null)
-      return
-    }
-    if (!shouldPoll) return
-
-    let cancelled = false
-    const gen = ++genRef.current
-    const activeTrigger = triggerRef.current
-    let timer: ReturnType<typeof setTimeout> | null = null
-
-    const runProbe = async () => {
-      if (
-        cancelled ||
-        genRef.current !== gen ||
-        triggerRef.current !== activeTrigger
-      ) {
-        return
-      }
-      try {
-        const next = await vela.herdr.getApproval(address, {
-          probeUnreported: true,
-        })
-        if (cancelled || genRef.current !== gen) return
-        setSnapshot((prev) => {
-          if (!next) return prev === null ? prev : null
-          if (
-            prev &&
-            prev.address === next.address &&
-            prev.promptKey === next.promptKey &&
-            prev.turn === next.turn &&
-            prev.parsed.cursor === next.parsed.cursor &&
-            prev.parsed.screen === next.parsed.screen
-          ) {
-            return prev
-          }
-          return mergeApprovalSnapshots(prev, next)
-        })
-      } catch {
-        // Ignore transient probe errors; next scheduled tick will retry.
-      }
-      if (!cancelled && genRef.current === gen) {
-        timer = setTimeout(() => void runProbe(), pollIntervalMs)
-      }
-    }
-
-    void runProbe()
-
-    return () => {
-      cancelled = true
-      if (timer !== null) clearTimeout(timer)
-    }
-  }, [active, blocked, shouldPoll, address, pollTrigger, pollIntervalMs])
-
-  return {
-    snapshot: snapshot?.address === address && !blocked ? snapshot : null,
-    refresh,
-    applySnapshot,
   }
 }
 
@@ -682,114 +390,4 @@ export function useHerdrApprovalKeyboardShortcuts(input: {
     onChooseOption,
     onCancelPrompt,
   ])
-}
-
-/**
- * Sequential post-answer follow-up screen poll (`[150, 350, 700, 1500]ms` for resolving
- * answers; `[150, 350]ms` for in-place toggles/cycles/scrolls), stopping early when
- * `Question 1/2 -> 2/2` arrives or after `2` consecutive `null` reads (`G10`).
- */
-export function useHerdrApprovalFollowUpPoll(input: {
-  address: string
-  blockedRef: MutableRefObject<boolean>
-  onApplyBlockedSnapshot?: (next: HerdrApprovalSnapshot | null) => void
-  onApplyUnreportedSnapshot?: (next: HerdrApprovalSnapshot | null) => void
-}): {
-  cancelFollowUpPoll: () => void
-  scheduleFollowUpRefresh: (
-    answeredParsed: HerdrParsedApproval | null,
-    resolving: boolean,
-    wasUnreported: boolean,
-  ) => void
-} {
-  const {
-    address,
-    blockedRef,
-    onApplyBlockedSnapshot,
-    onApplyUnreportedSnapshot,
-  } = input
-  const followUpGenRef = useRef(0)
-  const followUpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  const cancelFollowUpPoll = useCallback(() => {
-    followUpGenRef.current += 1
-    if (followUpTimerRef.current !== null) {
-      clearTimeout(followUpTimerRef.current)
-      followUpTimerRef.current = null
-    }
-  }, [])
-
-  const lastTimerAddressRef = useRef(address)
-  useEffect(() => {
-    if (lastTimerAddressRef.current !== address) {
-      lastTimerAddressRef.current = address
-      cancelFollowUpPoll()
-    }
-    return cancelFollowUpPoll
-  }, [cancelFollowUpPoll, address])
-
-  const scheduleFollowUpRefresh = useCallback(
-    (
-      answeredParsed: HerdrParsedApproval | null,
-      resolving: boolean,
-      wasUnreported: boolean,
-    ) => {
-      cancelFollowUpPoll()
-      const gen = followUpGenRef.current
-      const delays = resolving
-        ? APPROVAL_FOLLOW_UP_DELAYS_MS
-        : APPROVAL_IN_PLACE_FOLLOW_UP_DELAYS_MS
-
-      void (async () => {
-        let nullReads = 0
-        for (const delayMs of delays) {
-          await new Promise<void>((resolve) => {
-            followUpTimerRef.current = setTimeout(() => {
-              followUpTimerRef.current = null
-              resolve()
-            }, delayMs)
-          })
-          if (followUpGenRef.current !== gen) return
-
-          const probeUnreported = !blockedRef.current || wasUnreported
-          let next: HerdrApprovalSnapshot | null
-          try {
-            next = await vela.herdr.getApproval(
-              address,
-              probeUnreported ? { probeUnreported: true } : undefined,
-            )
-          } catch {
-            continue
-          }
-          if (followUpGenRef.current !== gen) return
-
-          if (blockedRef.current) onApplyBlockedSnapshot?.(next)
-          else onApplyUnreportedSnapshot?.(next)
-
-          if (!resolving) continue
-          if (
-            next !== null &&
-            !isSameApprovalPromptIdentity(next.parsed, answeredParsed)
-          ) {
-            return
-          }
-          if (next === null) {
-            nullReads += 1
-            if (nullReads >= 2) return
-          } else {
-            nullReads = 0
-          }
-        }
-      })()
-    },
-    [
-      address,
-      blockedRef,
-      cancelFollowUpPoll,
-      onApplyBlockedSnapshot,
-      onApplyUnreportedSnapshot,
-    ],
-  )
-
-  return { cancelFollowUpPoll, scheduleFollowUpRefresh }
 }

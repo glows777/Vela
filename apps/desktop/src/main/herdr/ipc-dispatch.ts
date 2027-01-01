@@ -123,7 +123,34 @@ export async function dispatchValidatedHerdrRequest(
     requireHerdrService(extras?.worktreeService, 'worktree')
   const permission = () =>
     requireHerdrService(extras?.permissionService, 'permission')
+  const liveInteraction = () =>
+    requireHerdrService(extras?.liveInteractionService, 'live interaction')
   switch (rest.method) {
+    case 'watchInteraction':
+      return liveInteraction().watchInteraction(
+        sender.id,
+        rest.terminal,
+        rest.probeUnreported !== undefined
+          ? { probeUnreported: rest.probeUnreported }
+          : undefined,
+      )
+    case 'unwatchInteraction':
+      extras?.liveInteractionService?.unwatchInteraction(
+        sender.id,
+        rest.terminal,
+      )
+      return
+    case 'refreshInteraction':
+      return liveInteraction().refreshInteraction(rest.terminal)
+    case 'watchSubagent':
+      return liveInteraction().watchSubagent(sender.id, rest.input)
+    case 'unwatchSubagent':
+      extras?.liveInteractionService?.unwatchSubagent(
+        sender.id,
+        rest.terminal,
+        rest.subagentId,
+      )
+      return
     case 'getSubagentTranscript':
       return requireHerdrService(
         extras?.subagentTranscriptService,

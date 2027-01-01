@@ -20,10 +20,11 @@ public final class ChatStageController {
     public private(set) var consecutiveEmptyAutoloads = 0
     public var transcriptError: String?
 
+    public internal(set) var interactionState: HerdrInteractionState?
+    public internal(set) var usesLegacyApprovalFallback = false
     public internal(set) var approvalSnapshot: HerdrApprovalSnapshot?
     public private(set) var isResolvingApproval = false
     public var approvalError: String?
-    var approvalCheckedKey: String?
     public internal(set) var sendRefusedBlocked = false
 
     public private(set) var modelState: HerdrModelState?
@@ -60,7 +61,6 @@ public final class ChatStageController {
     public internal(set) var isScheduledActionInFlight = false
     public internal(set) var isQueueActionInFlight = false
     var pendingCarryover: StagedTerminalCarryover?
-    var approvalFollowUpTask: Task<Void, Never>?
 
     var sideCards: [SideChatCardItem] = []
 
@@ -145,10 +145,11 @@ public final class ChatStageController {
         consecutiveEmptyAutoloads = 0
         transcriptError = nil
 
+        interactionState = nil
+        usesLegacyApprovalFallback = false
         approvalSnapshot = nil
         isResolvingApproval = false
         approvalError = nil
-        approvalCheckedKey = nil
         sendRefusedBlocked = false
 
         modelState = nil
@@ -183,21 +184,21 @@ public final class ChatStageController {
         } else {
             pendingCarryover = nil
         }
-        approvalFollowUpTask?.cancel()
-        approvalFollowUpTask = nil
-
         let oldCards = sideCards
         sideCards = []
         releaseSideCards(oldCards, session: session)
-        Task { await session.unwatchTranscript(terminal: oldAddress) }
+        Task {
+            await session.unwatchInteraction(terminal: oldAddress)
+            await session.unwatchTranscript(terminal: oldAddress)
+        }
     }
 
     public func teardown(address: String, session: BridgeSessionModel) {
         terminalGuard.invalidate()
         activeTerminalAddress = nil
         activeWatchToken = nil
-        approvalFollowUpTask?.cancel()
-        approvalFollowUpTask = nil
+        interactionState = nil
+        usesLegacyApprovalFallback = false
         pendingCarryover = nil
         isWakingTerminal = false
         isScheduledActionInFlight = false
@@ -205,7 +206,10 @@ public final class ChatStageController {
         let openCards = sideCards
         sideCards = []
         releaseSideCards(openCards, session: session)
-        Task { await session.unwatchTranscript(terminal: address) }
+        Task {
+            await session.unwatchInteraction(terminal: address)
+            await session.unwatchTranscript(terminal: address)
+        }
     }
 
     public func activeLivePreview(for address: String) -> HerdrLivePreview? {
@@ -283,6 +287,8 @@ public final class ChatStageController {
                     self.handleReplySuggestionsEvent(state)
                 case .stepSummary(let update) where update.terminal == address:
                     self.handleStepSummaryEvent(update)
+                case .interaction(let incoming) where incoming.terminal == address:
+                    self.applyInteractionState(incoming)
                 default:
                     break
                 }
@@ -293,14 +299,24 @@ public final class ChatStageController {
         await loadTranscriptSnapshot(terminal: terminal, watchToken: watchToken, session: session)
         guard isCurrent(generation: generation, address: address) else { return }
 
+        if terminal.isLive {
+            await startInteractionWatch(terminal: terminal, generation: generation, session: session)
+            guard isCurrent(generation: generation, address: address) else { return }
+        }
+
         await withTaskCancellationHandler {
             await listenerTask.value
         } onCancel: {
             listenerTask.cancel()
         }
 
-        if Task.isCancelled, let watchToken {
-            await session.unwatchTranscript(terminal: address, expectedToken: watchToken)
+        if Task.isCancelled {
+            if terminal.isLive {
+                await session.unwatchInteraction(terminal: address)
+            }
+            if let watchToken {
+                await session.unwatchTranscript(terminal: address, expectedToken: watchToken)
+            }
         }
     }
 
@@ -408,7 +424,37 @@ public final class ChatStageController {
         }
     }
 
-    // MARK: - Approvals
+    // MARK: - Approvals (Host-Pushed Live Interaction State)
+
+    public func applyInteractionState(_ incoming: HerdrInteractionState) {
+        interactionState = incoming
+        usesLegacyApprovalFallback = false
+        approvalSnapshot = incoming.approvalSnapshot ?? incoming.unreportedSnapshot
+        approvalError = incoming.approvalError
+    }
+
+    private func startInteractionWatch(
+        terminal: HerdrTerminal,
+        generation: GenerationGuard.Token,
+        session: BridgeSessionModel
+    ) async {
+        let address = terminal.address
+        do {
+            let initial = try await session.watchInteraction(terminal: address, probeUnreported: true)
+            guard isCurrent(generation: generation, address: address) else { return }
+            applyInteractionState(initial)
+        } catch is CancellationError {
+            return
+        } catch let error as BridgeClientError where error.isUnsupportedMethodError {
+            guard isCurrent(generation: generation, address: address) else { return }
+            usesLegacyApprovalFallback = true
+            if terminal.isBlocked {
+                await refreshApproval(terminal: terminal, session: session)
+            }
+        } catch {
+            // Keep listening for reconnect/push events without spamming transient errors.
+        }
+    }
 
     @discardableResult
     public func refreshApproval(
@@ -417,13 +463,32 @@ public final class ChatStageController {
         session: BridgeSessionModel
     ) async -> (snapshot: HerdrApprovalSnapshot?, ok: Bool) {
         let address = terminal.address
-        let checkedKey = Self.blockedObservationKey(for: terminal)
         let generation = beginOperation(for: address, session: session)
+        if !usesLegacyApprovalFallback {
+            do {
+                let fresh = try await session.refreshInteraction(terminal: address)
+                guard isCurrent(generation: generation, address: address) else { return (nil, false) }
+                let priorError = approvalError
+                applyInteractionState(fresh)
+                if preserveError, approvalError == nil {
+                    approvalError = priorError
+                }
+                return (approvalSnapshot, true)
+            } catch is CancellationError {
+                return (nil, false)
+            } catch let error as BridgeClientError where error.isUnsupportedMethodError {
+                guard isCurrent(generation: generation, address: address) else { return (nil, false) }
+                usesLegacyApprovalFallback = true
+            } catch {
+                guard isCurrent(generation: generation, address: address) else { return (nil, false) }
+                approvalError = error.localizedDescription
+                return (nil, false)
+            }
+        }
         do {
             let next = try await session.getApproval(terminal: address)
             guard isCurrent(generation: generation, address: address) else { return (nil, false) }
             approvalSnapshot = next
-            approvalCheckedKey = checkedKey
             if !preserveError {
                 approvalError = nil
             }
@@ -433,20 +498,17 @@ public final class ChatStageController {
         } catch {
             guard isCurrent(generation: generation, address: address) else { return (nil, false) }
             approvalError = error.localizedDescription
-            approvalCheckedKey = checkedKey
             return (nil, false)
         }
     }
 
     public func clearApproval() {
-        approvalFollowUpTask?.cancel()
-        approvalFollowUpTask = nil
         isWakingTerminal = false
         isScheduledActionInFlight = false
         isQueueActionInFlight = false
+        interactionState = nil
         approvalSnapshot = nil
         approvalError = nil
-        approvalCheckedKey = nil
         sendRefusedBlocked = false
     }
 
@@ -484,17 +546,15 @@ public final class ChatStageController {
                 case .toggle, .cycle, .scroll: true
                 case .keys, .text, .select, .inlineText, .submit, .cancel: false
                 }
-                let answeredSnapshot = snap
                 if !staysOpenForFollowUp {
                     approvalSnapshot = nil
                 }
-                scheduleApprovalFollowUpRefresh(
-                    terminal: terminal,
-                    generation: generation,
-                    previousSnapshot: answeredSnapshot,
-                    resolving: !staysOpenForFollowUp,
-                    session: session
-                )
+                // Host LiveInteractionService drives the [150, 350, 700, 1500]ms / [150, 350]ms
+                // follow-up schedule and pushes HerdrInteractionState automatically; only legacy
+                // hosts without interaction push need a single one-shot refresh.
+                if usesLegacyApprovalFallback {
+                    await refreshApproval(terminal: terminal, preserveError: true, session: session)
+                }
             case .rejected(let stale, let reason):
                 approvalError = reason
                 if stale {

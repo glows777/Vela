@@ -1196,6 +1196,12 @@ public extension GeneratedProtocol {
         }
     }
 
+    enum HerdrArbitratedState: String, Codable, Sendable, Equatable {
+        case blocked
+        case working
+        case done
+    }
+
     struct HerdrArchivedChat: Codable, Sendable, Equatable {
         public var id: String
         public var title: String
@@ -1551,6 +1557,65 @@ public extension GeneratedProtocol {
             self.repoPath = repoPath
             self.branch = branch
             self.refresh = refresh
+        }
+    }
+
+    struct HerdrInteractionState: Codable, Sendable, Equatable {
+        public var terminal: String
+        public var arbitratedState: HerdrArbitratedState?
+        public var approvalChecked: Bool
+        public var approvalSnapshot: HerdrApprovalSnapshot?
+        public var approvalLoading: Bool
+        public var approvalError: String?
+        public var unreportedSnapshot: HerdrApprovalSnapshot?
+        public var subagentDetails: [String: HerdrSubagentDetailState]?
+        public var updatedAtMs: Int64
+
+        public init(
+            terminal: String,
+            arbitratedState: HerdrArbitratedState? = nil,
+            approvalChecked: Bool,
+            approvalSnapshot: HerdrApprovalSnapshot? = nil,
+            approvalLoading: Bool,
+            approvalError: String? = nil,
+            unreportedSnapshot: HerdrApprovalSnapshot? = nil,
+            subagentDetails: [String: HerdrSubagentDetailState]? = nil,
+            updatedAtMs: Int64
+        ) {
+            self.terminal = terminal
+            self.arbitratedState = arbitratedState
+            self.approvalChecked = approvalChecked
+            self.approvalSnapshot = approvalSnapshot
+            self.approvalLoading = approvalLoading
+            self.approvalError = approvalError
+            self.unreportedSnapshot = unreportedSnapshot
+            self.subagentDetails = subagentDetails
+            self.updatedAtMs = updatedAtMs
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case terminal
+            case arbitratedState
+            case approvalChecked
+            case approvalSnapshot
+            case approvalLoading
+            case approvalError
+            case unreportedSnapshot
+            case subagentDetails
+            case updatedAtMs
+        }
+
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(terminal, forKey: .terminal)
+            try container.encode(arbitratedState, forKey: .arbitratedState)
+            try container.encode(approvalChecked, forKey: .approvalChecked)
+            try container.encode(approvalSnapshot, forKey: .approvalSnapshot)
+            try container.encode(approvalLoading, forKey: .approvalLoading)
+            try container.encode(approvalError, forKey: .approvalError)
+            try container.encode(unreportedSnapshot, forKey: .unreportedSnapshot)
+            try container.encodeIfPresent(subagentDetails, forKey: .subagentDetails)
+            try container.encode(updatedAtMs, forKey: .updatedAtMs)
         }
     }
 
@@ -3911,6 +3976,40 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct HerdrSubagentDetailState: Codable, Sendable, Equatable {
+        public var terminal: String
+        public var subagentId: String
+        public var toolUseId: String?
+        public var childTerminal: String?
+        public var loading: Bool
+        public var transcript: HerdrSubagentTranscriptResult?
+        public var childScreenText: String?
+        public var error: String?
+        public var updatedAtMs: Int64
+
+        public init(
+            terminal: String,
+            subagentId: String,
+            toolUseId: String? = nil,
+            childTerminal: String? = nil,
+            loading: Bool,
+            transcript: HerdrSubagentTranscriptResult? = nil,
+            childScreenText: String? = nil,
+            error: String? = nil,
+            updatedAtMs: Int64
+        ) {
+            self.terminal = terminal
+            self.subagentId = subagentId
+            self.toolUseId = toolUseId
+            self.childTerminal = childTerminal
+            self.loading = loading
+            self.transcript = transcript
+            self.childScreenText = childScreenText
+            self.error = error
+            self.updatedAtMs = updatedAtMs
+        }
+    }
+
     struct HerdrSubagentItem: Codable, Sendable, Equatable {
         public var id: String
         public var toolUseId: String?
@@ -4657,6 +4756,28 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct HerdrWatchSubagentInput: Codable, Sendable, Equatable {
+        public var terminal: String
+        public var subagentId: String
+        public var toolUseId: String?
+        public var childTerminal: String?
+        public var limit: Int?
+
+        public init(
+            terminal: String,
+            subagentId: String,
+            toolUseId: String? = nil,
+            childTerminal: String? = nil,
+            limit: Int? = nil
+        ) {
+            self.terminal = terminal
+            self.subagentId = subagentId
+            self.toolUseId = toolUseId
+            self.childTerminal = childTerminal
+            self.limit = limit
+        }
+    }
+
     enum HerdrWorktreeCiState: String, Codable, Sendable, Equatable {
         case passing
         case failing
@@ -5301,6 +5422,11 @@ public extension GeneratedProtocol {
         case listCommands
         case getReplySuggestions
         case getStepSummaries
+        case watchInteraction
+        case unwatchInteraction
+        case refreshInteraction
+        case watchSubagent
+        case unwatchSubagent
         case getModelControl
         case applyModelChange
         case resumeTerminal
@@ -5395,6 +5521,11 @@ public extension GeneratedProtocol {
         case listCommands(terminal: String)
         case getReplySuggestions(terminal: String)
         case getStepSummaries(terminal: String, keys: [String])
+        case watchInteraction(terminal: String, probeUnreported: Bool? = nil)
+        case unwatchInteraction(terminal: String)
+        case refreshInteraction(terminal: String)
+        case watchSubagent(input: HerdrWatchSubagentInput)
+        case unwatchSubagent(terminal: String, subagentId: String? = nil)
         case getModelControl(terminal: String, refresh: Bool = false)
         case applyModelChange(input: HerdrModelChangeInput)
         case resumeTerminal(terminal: String)
@@ -5451,6 +5582,7 @@ public extension GeneratedProtocol {
             case watch
             case sessionId
             case probeUnreported
+            case subagentId
             case refresh
             case messageId
             case archiveId
@@ -5602,6 +5734,23 @@ public extension GeneratedProtocol {
                 try container.encode("getStepSummaries", forKey: .method)
                 try container.encode(terminal, forKey: .terminal)
                 try container.encode(keys, forKey: .keys)
+            case .watchInteraction(let terminal, let probeUnreported):
+                try container.encode("watchInteraction", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encodeIfPresent(probeUnreported, forKey: .probeUnreported)
+            case .unwatchInteraction(let terminal):
+                try container.encode("unwatchInteraction", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .refreshInteraction(let terminal):
+                try container.encode("refreshInteraction", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .watchSubagent(let input):
+                try container.encode("watchSubagent", forKey: .method)
+                try container.encode(input, forKey: .input)
+            case .unwatchSubagent(let terminal, let subagentId):
+                try container.encode("unwatchSubagent", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encodeIfPresent(subagentId, forKey: .subagentId)
             case .getModelControl(let terminal, let refresh):
                 try container.encode("getModelControl", forKey: .method)
                 try container.encode(terminal, forKey: .terminal)
@@ -5810,6 +5959,24 @@ public extension BridgeRPCClientHost {
 
     func getStepSummaries(terminal: String, keys: [String]) async throws -> HerdrStepSummariesResult {
         try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.getStepSummaries(terminal: terminal, keys: keys), as: HerdrStepSummariesResult.self)
+    }
+
+    func watchInteraction(terminal: String, probeUnreported: Bool? = nil) async throws -> HerdrInteractionState {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.watchInteraction(terminal: terminal, probeUnreported: probeUnreported), as: HerdrInteractionState.self)
+    }
+
+    func refreshInteraction(terminal: String) async throws -> HerdrInteractionState {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.refreshInteraction(terminal: terminal), as: HerdrInteractionState.self)
+    }
+
+    func watchSubagent(
+        terminal: String,
+        subagentId: String,
+        toolUseId: String? = nil,
+        childTerminal: String? = nil,
+        limit: Int? = nil
+    ) async throws -> HerdrSubagentDetailState {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.watchSubagent(input: HerdrWatchSubagentInput(terminal: terminal, subagentId: subagentId, toolUseId: toolUseId, childTerminal: childTerminal, limit: limit)), as: HerdrSubagentDetailState.self)
     }
 
     func getModelControl(terminal: String, refresh: Bool = false) async throws -> HerdrModelState? {

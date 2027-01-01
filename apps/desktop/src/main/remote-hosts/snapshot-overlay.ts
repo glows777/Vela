@@ -5,9 +5,11 @@
  */
 
 import type {
+  HerdrInteractionState,
   HerdrScheduledSend,
   HerdrSnapshot,
   HerdrSnoozeState,
+  HerdrSubagentDetailState,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
 import { PROJECT_LABEL_KEY } from '../../shared/projects.ts'
@@ -42,6 +44,62 @@ export function rewriteRemoteHerdrTerminal(
     parent: terminal.parent
       ? prefixRemoteTerminalAddress(hostId, terminal.parent)
       : null,
+  }
+}
+
+function rewriteRemoteHerdrSubagentDetail<TMessage = unknown>(
+  detail: HerdrSubagentDetailState<TMessage>,
+  hostId: RemoteHostId,
+): HerdrSubagentDetailState<TMessage> {
+  return {
+    ...detail,
+    terminal: prefixRemoteTerminalAddress(hostId, detail.terminal),
+    ...(detail.childTerminal
+      ? {
+          childTerminal: prefixRemoteTerminalAddress(
+            hostId,
+            detail.childTerminal,
+          ),
+        }
+      : {}),
+  }
+}
+
+export function rewriteRemoteHerdrInteractionState<TMessage = unknown>(
+  state: HerdrInteractionState<TMessage>,
+  hostId: RemoteHostId,
+): HerdrInteractionState<TMessage> {
+  let subagentDetails:
+    | Record<string, HerdrSubagentDetailState<TMessage>>
+    | undefined
+  if (state.subagentDetails) {
+    subagentDetails = {}
+    for (const [id, detail] of Object.entries(state.subagentDetails)) {
+      subagentDetails[id] = rewriteRemoteHerdrSubagentDetail(detail, hostId)
+    }
+  }
+  return {
+    ...state,
+    terminal: prefixRemoteTerminalAddress(hostId, state.terminal),
+    approvalSnapshot: state.approvalSnapshot
+      ? {
+          ...state.approvalSnapshot,
+          address: prefixRemoteTerminalAddress(
+            hostId,
+            state.approvalSnapshot.address,
+          ),
+        }
+      : null,
+    unreportedSnapshot: state.unreportedSnapshot
+      ? {
+          ...state.unreportedSnapshot,
+          address: prefixRemoteTerminalAddress(
+            hostId,
+            state.unreportedSnapshot.address,
+          ),
+        }
+      : null,
+    ...(subagentDetails !== undefined ? { subagentDetails } : {}),
   }
 }
 
@@ -124,6 +182,20 @@ export function applyHerdrResponseRewrite(
               data.terminalAddress,
             ),
           }
+        : data
+    case 'interaction-state':
+      return typeof data.terminal === 'string'
+        ? rewriteRemoteHerdrInteractionState(
+            data as unknown as HerdrInteractionState,
+            hostId,
+          )
+        : data
+    case 'subagent-detail':
+      return typeof data.terminal === 'string'
+        ? rewriteRemoteHerdrSubagentDetail(
+            data as unknown as HerdrSubagentDetailState,
+            hostId,
+          )
         : data
     default: {
       const _exhaustive: never = kind

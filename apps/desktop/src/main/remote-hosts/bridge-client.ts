@@ -115,6 +115,7 @@ export class RemoteHostBridgeClient {
     livePreview: new Set(),
     replySuggestions: new Set(),
     stepSummary: new Set(),
+    interaction: new Set(),
     attach: new Set(),
     pty: new Set(),
   }

@@ -8,6 +8,7 @@
 import type { StreamDeltaEvent } from '@glows777/vela'
 import type { Message } from '../../shared/bridge.ts'
 import type {
+  HerdrInteractionState,
   HerdrLivePreview,
   HerdrReplySuggestionsState,
   HerdrSettings,
@@ -29,6 +30,7 @@ import {
   type HerdrIpcSender,
 } from './ipc-dispatch.ts'
 import { SeenTracker } from './labels.ts'
+import type { HerdrLiveInteractionService } from './live-interaction.ts'
 import type { HerdrOngoingService } from './ongoing-service.ts'
 import type { HerdrPermissionService } from './permission-service.ts'
 import type { HerdrProjectTerminalReplacer } from './project-relaunch.ts'
@@ -64,6 +66,7 @@ export type HerdrRuntime = {
   readonly snoozeService: HerdrSnoozeService
   readonly ongoingService: HerdrOngoingService
   readonly activeSubagentsService: HerdrActiveSubagentsService
+  readonly liveInteractionService: HerdrLiveInteractionService
   readonly disconnectedService: HerdrDisconnectedService
   readonly transportRetryService: HerdrTransportRetryService
   readonly scheduledSendService: HerdrScheduledSendService
@@ -93,6 +96,9 @@ export type HerdrRuntime = {
   ): () => void
   subscribeStepSummary(
     listener: (update: HerdrStepSummaryUpdate) => void,
+  ): () => void
+  subscribeInteraction(
+    listener: (state: HerdrInteractionState<Message>) => void,
   ): () => void
   setPaused(paused: boolean): void
   notifyWindowFocused(): void
@@ -221,6 +227,7 @@ export function createHerdrRuntime(
     ongoingService,
     activeSubagentsService,
     agyStatusArbitrator,
+    liveInteractionService,
     disconnectedService,
     transportRetryService,
     scheduledSendService,
@@ -235,6 +242,7 @@ export function createHerdrRuntime(
   const disconnectClient = (senderId: number): void => {
     registry.closeSender(senderId)
     transcriptSearchService.cancelClient(senderId)
+    liveInteractionService.disconnectClient(senderId)
     if (presence.disconnectClient(senderId, unwatchAddress)) {
       services.syncNotificationActiveTerminals()
     }
@@ -295,6 +303,7 @@ export function createHerdrRuntime(
     snoozeService,
     ongoingService,
     activeSubagentsService,
+    liveInteractionService,
     disconnectedService,
     transportRetryService,
     scheduledSendService,
@@ -378,6 +387,8 @@ export function createHerdrRuntime(
         : intelligenceService.subscribeReplySuggestions(listener),
     subscribeStepSummary: (listener) =>
       disposed ? () => {} : intelligenceService.subscribeStepSummary(listener),
+    subscribeInteraction: (listener) =>
+      disposed ? () => {} : liveInteractionService.subscribe(listener),
     setPaused(nextPaused: boolean): void {
       if (disposed) return
       if (nextPaused) {
@@ -387,6 +398,7 @@ export function createHerdrRuntime(
         ongoingService.setPaused(true)
         activeSubagentsService.setPaused(true)
         agyStatusArbitrator.setPaused(true)
+        liveInteractionService.setPaused(true)
         transcriptService.setPaused(true)
         sessionTitleService.setPaused(true)
         archiveService.setPaused(true)
@@ -402,6 +414,7 @@ export function createHerdrRuntime(
         ongoingService.setPaused(false)
         activeSubagentsService.setPaused(false)
         agyStatusArbitrator.setPaused(false)
+        liveInteractionService.setPaused(false)
         transcriptService.setPaused(false)
         sessionTitleService.setPaused(false)
         archiveService.setPaused(false)

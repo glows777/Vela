@@ -10,6 +10,7 @@ import {
 import {
   HERDR_ATTACH_CONTROL,
   HERDR_ATTACH_EVENT,
+  HERDR_INTERACTION_STATE,
   HERDR_LIVE_PREVIEW,
   HERDR_NAVIGATE_TERMINAL,
   HERDR_REPLY_SUGGESTIONS,
@@ -216,12 +217,14 @@ export function setupHerdrIpc(
       | 'subscribeLivePreview'
       | 'subscribeReplySuggestions'
       | 'subscribeStepSummary'
+      | 'subscribeInteraction'
     >,
   ) => [
     src.subscribeTranscript(broadcastVisible(HERDR_TRANSCRIPT_UPDATE)),
     src.subscribeLivePreview(broadcastVisible(HERDR_LIVE_PREVIEW)),
     src.subscribeReplySuggestions(broadcastVisible(HERDR_REPLY_SUGGESTIONS)),
     src.subscribeStepSummary(broadcastVisible(HERDR_STEP_SUMMARY)),
+    src.subscribeInteraction(broadcastVisible(HERDR_INTERACTION_STATE)),
   ]
   const unsubscribers: Array<() => void> = [
     runtime.subscribeSnapshot(broadcast),

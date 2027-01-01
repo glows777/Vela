@@ -20,11 +20,13 @@ import {
   type HerdrCheckpointStore,
   isCheckpointTurnEdge,
 } from './checkpoints.ts'
+import type { HerdrClient } from './client.ts'
 import type { HerdrClientPresence } from './client-presence.ts'
 import type { HerdrDisconnectedService } from './disconnected-service.ts'
 import type { HerdrDispatchExtras } from './dispatch-types.ts'
 import type { HerdrIntelligenceService } from './intelligence-wiring.ts'
 import type { SeenTracker } from './labels.ts'
+import { HerdrLiveInteractionService } from './live-interaction.ts'
 import type { HerdrModelControlService } from './model-service.ts'
 import type { HerdrNotificationController } from './notifications.ts'
 import type { HerdrOngoingService } from './ongoing-service.ts'
@@ -47,6 +49,7 @@ import type { GitWorktreeService } from './worktree-service.ts'
 import type { ManagedTrustPolicy } from './worktree-trust.ts'
 
 export type HerdrRuntimeLifecycleWiringDeps = {
+  client: HerdrClient
   terminalLifecycle: ManagedTerminalLifecycle
   registry: HerdrAttachRegistry
   seenTracker: SeenTracker<HerdrTerminal>
@@ -102,7 +105,18 @@ export type HerdrRuntimeLifecycleWiringDeps = {
 
 export function wireHerdrRuntimeLifecycle(
   deps: HerdrRuntimeLifecycleWiringDeps,
-): { dispatchExtras: HerdrDispatchExtras; dispose: () => void } {
+): {
+  liveInteractionService: HerdrLiveInteractionService
+  dispatchExtras: HerdrDispatchExtras
+  dispose: () => void
+} {
+  const liveInteractionService = new HerdrLiveInteractionService({
+    client: deps.client,
+    lifecycle: deps.terminalLifecycle,
+    transcriptService: deps.transcriptService,
+    subagentTranscriptService: deps.subagentTranscriptService,
+  })
+
   // Single authoritative atomic teardown across all Herdr sidecars.
   deps.terminalLifecycle.registerTeardownHandler((address, opts) => {
     deps.registry.evictParked(address)
@@ -114,6 +128,7 @@ export function wireHerdrRuntimeLifecycle(
     deps.ongoingService.forgetTerminal(address)
     deps.activeSubagentsService.forgetTerminal(address)
     deps.agyStatusArbitrator.forgetTerminal(address)
+    liveInteractionService.forgetTerminal(address)
     deps.disconnectedService.forgetTerminal(address)
     if (opts.cancelRetry) deps.transportRetryService.forgetTerminal(address)
     deps.scheduledSendService.forgetTerminal(address)
@@ -132,6 +147,7 @@ export function wireHerdrRuntimeLifecycle(
     deps.ongoingService.forgetTerminal(oldAddress)
     deps.activeSubagentsService.forgetTerminal(oldAddress)
     deps.agyStatusArbitrator.forgetTerminal(oldAddress)
+    liveInteractionService.forgetTerminal(oldAddress)
     deps.transportRetryService.forgetTerminal(oldAddress)
     deps.sessionTitleService.forgetTerminal(oldAddress)
     deps.intelligenceService.forgetTerminal(oldAddress)
@@ -248,6 +264,7 @@ export function wireHerdrRuntimeLifecycle(
     scheduledSendService: deps.scheduledSendService,
     archiveService: deps.archiveService,
     subagentTranscriptService: deps.subagentTranscriptService,
+    liveInteractionService,
     transcriptSearchService: deps.transcriptSearchService,
     permissionService: deps.permissionService,
     worktreeService: deps.worktreeService,
@@ -266,8 +283,10 @@ export function wireHerdrRuntimeLifecycle(
   }
 
   return {
+    liveInteractionService,
     dispatchExtras,
     dispose() {
+      liveInteractionService.dispose()
       deps.terminalLifecycle.dispose()
       deps.sleepService.dispose()
       deps.snoozeService.dispose()

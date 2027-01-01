@@ -352,8 +352,6 @@ export function HerdrChatView({
     isAgent,
     isGuiChat,
     isTerminalMode,
-    boundMessages: boundTranscript?.messages,
-    optimisticMessages: optimistic.messages,
     queue: terminalQueue,
     setNotice,
     onExpandTerminal: openInteractiveTerminal,

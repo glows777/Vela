@@ -157,7 +157,7 @@ struct ChatSubagentSheetView: View {
         .presentationCornerRadius(36)
         .task(id: "\(terminalAddress)::\(selected?.id ?? "")") {
             guard let item = selected else { return }
-            await pollSubagentDetail(item)
+            await watchSubagentDetail(item)
         }
         .accessibilityIdentifier("chatSubagentSheet")
     }
@@ -513,43 +513,111 @@ struct ChatSubagentSheetView: View {
         }
     }
 
-    private func pollSubagentDetail(_ item: HerdrSubagentItem) async {
-        if let childAddr = item.childTerminalAddress {
-            while !Task.isCancelled {
-                if let res = try? await session.readScreen(terminal: childAddr) {
-                    childScreenText = res.plainText ?? res.text
-                }
-                do {
-                    try await Task.sleep(for: .seconds(2))
-                } catch {
-                    return
-                }
+    private func applySubagentDetail(_ detail: HerdrSubagentDetailState) {
+        if detail.childTerminal != nil {
+            if let text = detail.childScreenText {
+                childScreenText = text
             }
             return
         }
+        if let transcript = detail.transcript {
+            sidechainResult = transcript
+        } else if let err = detail.error, !err.isEmpty, let toolUseId = detail.toolUseId {
+            sidechainResult = HerdrSubagentTranscriptResult(
+                status: .error,
+                toolUseId: toolUseId,
+                finished: true,
+                messages: [],
+                totalLines: 0,
+                hasEarlier: false,
+                error: err
+            )
+        }
+        isLoadingSidechain = detail.loading
+    }
 
+    private func loadLegacySubagentDetailOnce(_ item: HerdrSubagentItem) async {
+        if let childAddr = item.childTerminalAddress {
+            if let res = try? await session.readScreen(terminal: childAddr) {
+                childScreenText = res.plainText ?? res.text
+            }
+            return
+        }
         guard let toolUseId = item.toolUseId else { return }
         isLoadingSidechain = true
-        while !Task.isCancelled {
-            do {
-                let res = try await session.getSubagentTranscript(
-                    terminal: terminalAddress,
-                    toolUseId: toolUseId
-                )
+        do {
+            let res = try await session.getSubagentTranscript(
+                terminal: terminalAddress,
+                toolUseId: toolUseId
+            )
+            guard !Task.isCancelled else { return }
+            sidechainResult = res
+            isLoadingSidechain = false
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            sidechainResult = HerdrSubagentTranscriptResult(
+                status: .error,
+                toolUseId: toolUseId,
+                finished: true,
+                messages: [],
+                totalLines: 0,
+                hasEarlier: false,
+                error: error.localizedDescription
+            )
+            isLoadingSidechain = false
+        }
+    }
+
+    private func watchSubagentDetail(_ item: HerdrSubagentItem) async {
+        if isReadOnly {
+            await loadLegacySubagentDetailOnce(item)
+            return
+        }
+        guard item.childTerminalAddress != nil || item.toolUseId != nil else { return }
+        if item.childTerminalAddress == nil {
+            isLoadingSidechain = true
+        }
+        let eventStream = await session.eventsStream()
+        let subagentId = item.id
+        let address = terminalAddress
+
+        let listenerTask = Task { @MainActor in
+            for await event in eventStream {
                 guard !Task.isCancelled else { return }
-                sidechainResult = res
-                isLoadingSidechain = false
-                let shouldContinue = !isReadOnly
-                    && !res.finished
-                    && (res.status == .ready || (res.status == .missing && item.status == .running))
-                if !shouldContinue {
-                    return
+                if case .interaction(let state) = event,
+                    state.terminal == address,
+                    let detail = state.subagentDetails?[subagentId]
+                {
+                    applySubagentDetail(detail)
                 }
-                onRefreshTranscript()
-            } catch is CancellationError {
+            }
+        }
+        defer { listenerTask.cancel() }
+
+        do {
+            let initial = try await session.watchSubagent(
+                terminal: address,
+                subagentId: subagentId,
+                toolUseId: item.childTerminalAddress == nil ? item.toolUseId : nil,
+                childTerminal: item.childTerminalAddress
+            )
+            guard !Task.isCancelled else {
+                await session.unwatchSubagent(terminal: address, subagentId: subagentId)
                 return
-            } catch {
-                guard !Task.isCancelled else { return }
+            }
+            applySubagentDetail(initial)
+        } catch is CancellationError {
+            await session.unwatchSubagent(terminal: address, subagentId: subagentId)
+            return
+        } catch let error as BridgeClientError where error.isUnsupportedMethodError {
+            listenerTask.cancel()
+            await loadLegacySubagentDetailOnce(item)
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            if let toolUseId = item.toolUseId, item.childTerminalAddress == nil {
                 sidechainResult = HerdrSubagentTranscriptResult(
                     status: .error,
                     toolUseId: toolUseId,
@@ -559,15 +627,18 @@ struct ChatSubagentSheetView: View {
                     hasEarlier: false,
                     error: error.localizedDescription
                 )
-                isLoadingSidechain = false
-                return
             }
-            do {
-                try await Task.sleep(for: .seconds(2))
-            } catch {
-                return
-            }
+            isLoadingSidechain = false
+            return
         }
+
+        await withTaskCancellationHandler {
+            await listenerTask.value
+        } onCancel: {
+            listenerTask.cancel()
+        }
+
+        await session.unwatchSubagent(terminal: address, subagentId: subagentId)
     }
 }
 #endif

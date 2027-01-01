@@ -429,9 +429,9 @@ struct HerdrTranscriptAndOpsParityTests {
         #expect(!agyHint.contains("Git repository"))
     }
 
-    @Test("Slice 1 (G1, G2, G10): Host-projected ChatBusy deadline, empty approval guard, Write-in placeholder, and [150,350,700,1500]ms follow-up askIdentityKey")
+    @Test("Host-pushed HerdrInteractionState arbitration, Write-in placeholder, askIdentityKey, and legacy-Host graceful fallback")
     @MainActor
-    func slice1ApprovalArbitrationWriteInAndFollowUp() {
+    func hostInteractionPushArbitrationWriteInAndFallback() throws {
         // G2: Host-projected isFreeTextPlaceholder + legacy Write-in fallback
         for label in ["Write-in...", "Write-in…", "Write-in reply", "Write-in reply..."] {
             let projected = HerdrApprovalOption(label: label, keys: ["2"], number: "2", freeText: true, isFreeTextPlaceholder: true)
@@ -442,8 +442,7 @@ struct HerdrTranscriptAndOpsParityTests {
         #expect(HerdrApprovalHelpers.isFreeTextPlaceholder(HerdrApprovalOption(label: "Type something.", keys: ["2"], freeText: true)))
         #expect(!HerdrApprovalHelpers.isFreeTextPlaceholder(HerdrApprovalOption(label: "Custom answer", keys: ["2"], freeText: true, isFreeTextPlaceholder: false)))
 
-        // G10: Multi-question follow-up poll delays and Host-projected askIdentityKey comparison
-        #expect(HerdrApprovalHelpers.followUpPollDelaysMs == [150, 350, 700, 1500])
+        // G10: Host-projected askIdentityKey comparison
         let q1Shut = HerdrParsedApproval(
             kind: .question,
             mode: .numbered,
@@ -487,7 +486,7 @@ struct HerdrTranscriptAndOpsParityTests {
         #expect(!HerdrApprovalHelpers.isEmptyApproval(emptyNumbered, errorMessage: "Screen unreachable"))
         #expect(!HerdrApprovalHelpers.isEmptyApproval(q1Shut))
 
-        // G1: Host-projected ChatBusy deadline arbitration
+        // Host-pushed HerdrInteractionState arbitration (done / working / blocked / unreported / sendRefusedBlocked)
         let now = Date(timeIntervalSince1970: 1_798_500_000)
         let nowMs = Int64(now.timeIntervalSince1970 * 1000)
         let activeDeadline = nowMs + 300_000
@@ -499,7 +498,6 @@ struct HerdrTranscriptAndOpsParityTests {
         #expect(!HerdrApprovalHelpers.isChatBusy(chatBusyUntilMs: nil, now: now))
         #expect(HerdrApprovalHelpers.isChatBusy(chatBusyUntilMs: nil, optimisticMessages: optimistic, now: now))
 
-        // G1: boxShows + ChatBusy + screenAsk + sendRefusedBlocked arbitration
         let blockedAgy = HerdrTerminal(
             address: "t1md",
             engine: "agy",
@@ -509,104 +507,128 @@ struct HerdrTranscriptAndOpsParityTests {
             status: HerdrStatus(state: "blocked", app: "agy"),
             statusMs: 9_000
         )
-        let checkedKey = HerdrApprovalHelpers.blockedObservationKey(for: blockedAgy)
+        let doneState = HerdrInteractionState(
+            terminal: "t1md",
+            arbitratedState: .done,
+            approvalChecked: true,
+            approvalSnapshot: nil,
+            approvalLoading: false,
+            approvalError: nil,
+            unreportedSnapshot: nil,
+            updatedAtMs: nowMs
+        )
+        #expect(!HerdrApprovalHelpers.isEffectivelyBlocked(terminal: blockedAgy, interaction: doneState))
+        #expect(!HerdrApprovalHelpers.isEffectivelyWorking(terminal: blockedAgy, interaction: doneState))
 
-        #expect(
-            !HerdrApprovalHelpers.isEffectivelyBlocked(
-                terminal: blockedAgy,
-                approvalSnapshot: nil,
-                approvalCheckedKey: checkedKey,
-                now: now
-            )
+        let workingState = HerdrInteractionState(
+            terminal: "t1md",
+            arbitratedState: .working,
+            approvalChecked: false,
+            approvalSnapshot: nil,
+            approvalLoading: true,
+            approvalError: nil,
+            unreportedSnapshot: nil,
+            updatedAtMs: nowMs
         )
-        #expect(
-            !HerdrApprovalHelpers.isEffectivelyWorking(
-                terminal: blockedAgy,
-                approvalSnapshot: nil,
-                approvalCheckedKey: checkedKey,
-                now: now
-            )
-        )
+        #expect(!HerdrApprovalHelpers.isEffectivelyBlocked(terminal: blockedAgy, interaction: workingState))
+        #expect(HerdrApprovalHelpers.isEffectivelyWorking(terminal: blockedAgy, interaction: workingState))
 
-        #expect(
-            !HerdrApprovalHelpers.isEffectivelyBlocked(
-                terminal: blockedAgy,
-                approvalSnapshot: nil,
-                approvalCheckedKey: nil,
-                chatBusyUntilMs: activeDeadline,
-                now: now
-            )
+        let blockedWithAsk = HerdrInteractionState(
+            terminal: "t1md",
+            arbitratedState: .blocked,
+            approvalChecked: true,
+            approvalSnapshot: snap1Shut,
+            approvalLoading: false,
+            approvalError: nil,
+            unreportedSnapshot: nil,
+            updatedAtMs: nowMs
         )
-        #expect(
-            HerdrApprovalHelpers.isEffectivelyWorking(
-                terminal: blockedAgy,
-                approvalSnapshot: nil,
-                approvalCheckedKey: nil,
-                chatBusyUntilMs: activeDeadline,
-                now: now
-            )
-        )
+        #expect(HerdrApprovalHelpers.isEffectivelyBlocked(terminal: blockedAgy, interaction: blockedWithAsk))
+        #expect(!HerdrApprovalHelpers.isEffectivelyWorking(terminal: blockedAgy, interaction: blockedWithAsk))
+        #expect(HerdrApprovalHelpers.activeApprovalSnapshot(terminal: blockedAgy, interaction: blockedWithAsk) == snap1Shut)
 
-        #expect(
-            HerdrApprovalHelpers.isEffectivelyBlocked(
-                terminal: blockedAgy,
-                approvalSnapshot: snap1Shut,
-                approvalCheckedKey: nil,
-                chatBusyUntilMs: activeDeadline,
-                now: now
-            )
-        )
-        #expect(
-            !HerdrApprovalHelpers.isEffectivelyWorking(
-                terminal: blockedAgy,
-                approvalSnapshot: snap1Shut,
-                approvalCheckedKey: nil,
-                chatBusyUntilMs: activeDeadline,
-                now: now
-            )
-        )
-
-        let inlineFallbackSnap = HerdrApprovalSnapshot(
+        // Unreported dialog on a raw-done terminal surfaces card and marks effectively blocked.
+        let doneClaude = HerdrTerminal(
             address: "t1md",
-            foregroundPid: 100,
+            engine: "claude",
+            title: "claude",
+            state: "live",
             turn: 114,
-            statusKind: .auth,
-            parsed: HerdrParsedApproval(
-                kind: .auth,
-                mode: .inlineTerminal,
-                title: "Authenticate device",
-                screen: "Open https://example.com/device"
-            ),
-            observedAtMs: 9_000
+            status: HerdrStatus(state: "done", app: "claude-code"),
+            statusMs: 9_000
         )
-        #expect(
-            HerdrApprovalHelpers.isEffectivelyBlocked(
-                terminal: blockedAgy,
-                approvalSnapshot: inlineFallbackSnap,
-                approvalCheckedKey: nil,
-                chatBusyUntilMs: activeDeadline,
-                now: now
-            )
+        let unreportedState = HerdrInteractionState(
+            terminal: "t1md",
+            arbitratedState: nil,
+            approvalChecked: false,
+            approvalSnapshot: nil,
+            approvalLoading: false,
+            approvalError: nil,
+            unreportedSnapshot: snap1Shut,
+            updatedAtMs: nowMs
         )
-        #expect(
-            !HerdrApprovalHelpers.isEffectivelyWorking(
-                terminal: blockedAgy,
-                approvalSnapshot: inlineFallbackSnap,
-                approvalCheckedKey: nil,
-                chatBusyUntilMs: activeDeadline,
-                now: now
-            )
-        )
+        #expect(HerdrApprovalHelpers.isEffectivelyBlocked(terminal: doneClaude, interaction: unreportedState))
+        #expect(HerdrApprovalHelpers.activeApprovalSnapshot(terminal: doneClaude, interaction: unreportedState) == snap1Shut)
 
+        // Send refusal overrides false-blocked suppression immediately.
         #expect(HerdrApprovalHelpers.isBlockedSendRefusal("t1md is blocked (permission)"))
-        #expect(
-            HerdrApprovalHelpers.isEffectivelyBlocked(
-                terminal: blockedAgy,
-                approvalSnapshot: nil,
-                approvalCheckedKey: checkedKey,
-                sendRefusedBlocked: true,
-                now: now
+        #expect(HerdrApprovalHelpers.isEffectivelyBlocked(terminal: blockedAgy, interaction: doneState, sendRefusedBlocked: true))
+        #expect(!HerdrApprovalHelpers.isEffectivelyWorking(terminal: blockedAgy, interaction: workingState, sendRefusedBlocked: true))
+
+        // Graceful fallback when older Host frames omit HerdrInteractionState.
+        #expect(HerdrApprovalHelpers.isEffectivelyWorking(terminal: blockedAgy, interaction: nil, legacyChatBusyUntilMs: activeDeadline, now: now))
+        #expect(HerdrApprovalHelpers.activeApprovalSnapshot(terminal: blockedAgy, interaction: nil, legacySnapshot: snap1Shut) == snap1Shut)
+
+        // BridgeWireParser decodes Host-pushed `interaction` event cleanly (including subagentDetails).
+        let wireJSON = #"""
+        {
+          "type": "event",
+          "event": "interaction",
+          "data": {
+            "terminal": "t1md",
+            "arbitratedState": "working",
+            "approvalChecked": true,
+            "approvalSnapshot": null,
+            "approvalLoading": false,
+            "approvalError": null,
+            "unreportedSnapshot": null,
+            "subagentDetails": {
+              "term:t-child": {
+                "terminal": "t1md",
+                "subagentId": "term:t-child",
+                "childTerminal": "t-child",
+                "loading": false,
+                "childScreenText": "Running cargo test...",
+                "error": null,
+                "updatedAtMs": 1798500001000
+              }
+            },
+            "updatedAtMs": 1798500001000
+          }
+        }
+        """#
+        let parsedEvent = try BridgeWireParser.parseServerText(wireJSON)
+        if case .event(.interaction(let decoded)) = parsedEvent {
+            #expect(decoded.terminal == "t1md")
+            #expect(decoded.arbitratedState == .working)
+            #expect(decoded.subagentDetails?["term:t-child"]?.childScreenText == "Running cargo test...")
+        } else {
+            Issue.record("Expected .event(.interaction) from BridgeWireParser")
+        }
+
+        // Interaction & subagent watch RPC request encoding round-trips cleanly.
+        let watchData = try JSONEncoder().encode(HerdrScopeRequest.watchInteraction(terminal: "t1md", probeUnreported: true))
+        let watchDict = try #require(JSONSerialization.jsonObject(with: watchData) as? [String: Any])
+        #expect(watchDict["method"] as? String == "watchInteraction")
+        #expect(watchDict["terminal"] as? String == "t1md")
+        #expect(watchDict["probeUnreported"] as? Bool == true)
+
+        let subData = try JSONEncoder().encode(
+            HerdrScopeRequest.watchSubagent(
+                input: HerdrWatchSubagentInput(terminal: "t1md", subagentId: "tool:tu-1", toolUseId: "tu-1")
             )
         )
+        let subDict = try #require(JSONSerialization.jsonObject(with: subData) as? [String: Any])
+        #expect(subDict["method"] as? String == "watchSubagent")
     }
 }

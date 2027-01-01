@@ -34,6 +34,7 @@ import {
 } from './intelligence-wiring.ts'
 import type { SeenTracker } from './labels.ts'
 import { launchHerdrTerminal } from './launch.ts'
+import type { HerdrLiveInteractionService } from './live-interaction.ts'
 import { HerdrModelControlService } from './model-service.ts'
 import type {
   HerdrNotificationController,
@@ -146,6 +147,7 @@ export type HerdrRuntimeServices = {
   readonly ongoingService: HerdrOngoingService
   readonly activeSubagentsService: HerdrActiveSubagentsService
   readonly agyStatusArbitrator: HerdrAgyStatusArbitrator
+  readonly liveInteractionService: HerdrLiveInteractionService
   readonly disconnectedService: HerdrDisconnectedService
   readonly transportRetryService: HerdrTransportRetryService
   readonly scheduledSendService: HerdrScheduledSendService
@@ -190,7 +192,6 @@ export function createHerdrRuntimeServices(params: {
     unwatchTranscript,
     unwatchAddress,
   } = params
-
   const worktreeService = new GitWorktreeService({
     machineExec: (execOpts) => client.machineExec(execOpts),
     home: options?.home,
@@ -202,7 +203,6 @@ export function createHerdrRuntimeServices(params: {
     env: options?.env,
     worktreeService,
   }
-
   let sleepService!: HerdrSleepService
   let notificationController: HerdrNotificationController | undefined
   const syncNotificationActiveTerminals = () => {
@@ -232,13 +232,11 @@ export function createHerdrRuntimeServices(params: {
     if (res.activeChanged) syncNotificationActiveTerminals()
     if (res.wasViewed) extras?.notifications?.onNavigateTerminal?.(newAddress)
   }
-
   const terminalLifecycle = createManagedTerminalLifecycle({
     client,
     launchTerminal: launchTerminalWithReclamation,
     onRelaunched: handleRelaunched,
   })
-
   const sessionTitleService = new HerdrSessionTitleService({
     client,
     lifecycle: terminalLifecycle,
@@ -462,49 +460,51 @@ export function createHerdrRuntimeServices(params: {
     agyStatusArbitrator,
   })
 
-  const { dispatchExtras, dispose } = wireHerdrRuntimeLifecycle({
-    terminalLifecycle,
-    registry,
-    seenTracker,
-    presence,
-    transcriptMetaCache,
-    transcriptService,
-    sideChatService,
-    checkpointStore,
-    modelControlService,
-    slashCommandService,
-    queueService,
-    rewindService,
-    branchService,
-    sleepService,
-    snoozeService,
-    ongoingService,
-    activeSubagentsService,
-    agyStatusArbitrator,
-    disconnectedService,
-    transportRetryService,
-    scheduledSendService,
-    sessionTitleService,
-    intelligenceService,
-    archiveService,
-    subagentTranscriptService,
-    transcriptSearchService,
-    permissionService,
-    worktreeService,
-    attachmentImageReader,
-    assistantImageReader,
-    launchOptions,
-    notificationController,
-    watchTranscript,
-    unwatchTranscript,
-    unwatchAddress,
-    getSettings,
-    saveSettings,
-    launchTerminal: launchTerminalWithReclamation,
-    withPtyReclamation,
-    handleRelaunched,
-    syncNotificationActiveTerminals,
-  })
+  const { liveInteractionService, dispatchExtras, dispose } =
+    wireHerdrRuntimeLifecycle({
+      client,
+      terminalLifecycle,
+      registry,
+      seenTracker,
+      presence,
+      transcriptMetaCache,
+      transcriptService,
+      sideChatService,
+      checkpointStore,
+      modelControlService,
+      slashCommandService,
+      queueService,
+      rewindService,
+      branchService,
+      sleepService,
+      snoozeService,
+      ongoingService,
+      activeSubagentsService,
+      agyStatusArbitrator,
+      disconnectedService,
+      transportRetryService,
+      scheduledSendService,
+      sessionTitleService,
+      intelligenceService,
+      archiveService,
+      subagentTranscriptService,
+      transcriptSearchService,
+      permissionService,
+      worktreeService,
+      attachmentImageReader,
+      assistantImageReader,
+      launchOptions,
+      notificationController,
+      watchTranscript,
+      unwatchTranscript,
+      unwatchAddress,
+      getSettings,
+      saveSettings,
+      launchTerminal: launchTerminalWithReclamation,
+      withPtyReclamation,
+      handleRelaunched,
+      syncNotificationActiveTerminals,
+    })
 
   return {
     sessionTitleService,
@@ -518,6 +518,7 @@ export function createHerdrRuntimeServices(params: {
     ongoingService,
     activeSubagentsService,
     agyStatusArbitrator,
+    liveInteractionService,
     disconnectedService,
     transportRetryService,
     scheduledSendService,

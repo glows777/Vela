@@ -288,6 +288,10 @@ public typealias HerdrApprovalSubmit = GeneratedProtocol.HerdrApprovalSubmit
 public typealias HerdrApprovalOption = GeneratedProtocol.HerdrApprovalOption
 public typealias HerdrParsedApproval = GeneratedProtocol.HerdrParsedApproval
 public typealias HerdrApprovalSnapshot = GeneratedProtocol.HerdrApprovalSnapshot
+public typealias HerdrArbitratedState = GeneratedProtocol.HerdrArbitratedState
+public typealias HerdrWatchSubagentInput = GeneratedProtocol.HerdrWatchSubagentInput
+public typealias HerdrSubagentDetailState = GeneratedProtocol.HerdrSubagentDetailState
+public typealias HerdrInteractionState = GeneratedProtocol.HerdrInteractionState
 
 // MARK: - Wave A/B/C Parity Wire Typealiases (Rewind, Branch, Scheduled Send, Archive, Sleep, Search)
 

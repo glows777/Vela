@@ -203,6 +203,7 @@ public struct ChatStageView: View {
         }
         .task(id: "\(terminal.address)::\(scenePhase == .active ? 1 : 0)::\(session.connectionStatus.isConnected ? 1 : 0)") {
             guard scenePhase == .active else {
+                await session.unwatchInteraction(terminal: terminal.address)
                 await session.unwatchTranscript(terminal: terminal.address)
                 return
             }
@@ -210,7 +211,12 @@ public struct ChatStageView: View {
             await controller.watchTranscriptLifecycle(terminal: terminal, session: session)
         }
         .task(id: ChatStageController.approvalTaskKey(terminal: terminal, isConnected: session.connectionStatus.isConnected)) {
-            guard session.connectionStatus.isConnected, terminal.isLive else { return }
+            guard terminal.isLive else {
+                controller.clearApproval()
+                return
+            }
+            // Modern Hosts push HerdrInteractionState over WS; only older Hosts fall back to one-shot getApproval.
+            guard session.connectionStatus.isConnected, controller.usesLegacyApprovalFallback else { return }
             if terminal.isBlocked {
                 await controller.refreshApproval(terminal: terminal, session: session)
             } else {
@@ -509,7 +515,11 @@ public struct ChatStageView: View {
         let disconnected = session.disconnectedInfo(for: terminal.address)
 
         return VStack(spacing: 8) {
-            if let approvalSnapshot = controller.approvalSnapshot, !HerdrApprovalHelpers.isEmptyApproval(approvalSnapshot.parsed, errorMessage: controller.approvalError) {
+            if let approvalSnapshot = HerdrApprovalHelpers.activeApprovalSnapshot(
+                terminal: terminal,
+                interaction: controller.interactionState,
+                legacySnapshot: controller.approvalSnapshot
+            ), !HerdrApprovalHelpers.isEmptyApproval(approvalSnapshot.parsed, errorMessage: controller.approvalError) {
                 ChatApprovalCardView(
                     snapshot: approvalSnapshot,
                     isResolving: controller.isResolvingApproval,

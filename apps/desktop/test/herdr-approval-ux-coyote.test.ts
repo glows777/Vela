@@ -286,9 +286,11 @@ async function installB2Fixture() {
         },
         setBlockedApproval: (snapshot) => {
           blockedApproval = snapshot ? structuredClone(snapshot) : null
+          void tb.syncInteraction('t-claude')
         },
         setUnreportedApproval: (snapshot) => {
           unreportedApproval = snapshot ? structuredClone(snapshot) : null
+          void tb.syncInteraction('t-claude')
         },
         setNextResolveResult: (result) => {
           nextResolveResult = result ? structuredClone(result) : null
@@ -323,12 +325,8 @@ async function installB2Fixture() {
         ) => {
           const probeUnreported = options?.probeUnreported === true
           probeCalls.push({ terminal, probeUnreported })
-          if (probeUnreported) {
-            return unreportedApproval
-              ? structuredClone(unreportedApproval)
-              : null
-          }
-          return blockedApproval ? structuredClone(blockedApproval) : null
+          const snap = probeUnreported ? unreportedApproval : blockedApproval
+          return snap ? structuredClone(snap) : null
         },
         resolveApproval: async (input: HerdrResolveApprovalInput) => {
           resolveHerdrCalls.push(structuredClone(input))

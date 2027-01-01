@@ -7,12 +7,15 @@ import type { HerdrLaunchAgentIntent } from './herdr-canonical.ts'
 import type * as HerdrExtras from './herdr-extras.ts'
 import type {
   HerdrApprovalSnapshot,
+  HerdrInteractionState,
   HerdrResolveApprovalInput,
   HerdrResolveApprovalResult,
   HerdrSideChatAskInput,
   HerdrSideChatAskResult,
   HerdrSideChatCancelInput,
   HerdrSideChatCloseInput,
+  HerdrSubagentDetailState,
+  HerdrWatchSubagentInput,
 } from './herdr-interactions.ts'
 import {
   DEFAULT_HERDR_SETTINGS,
@@ -96,6 +99,7 @@ export type * from './herdr-types.ts'
 export {
   HERDR_ATTACH_CONTROL,
   HERDR_ATTACH_EVENT,
+  HERDR_INTERACTION_STATE,
   HERDR_LIVE_PREVIEW,
   HERDR_MAX_PUT_BYTES,
   HERDR_NAVIGATE_TERMINAL,
@@ -229,6 +233,21 @@ export interface HerdrBridge<TMessage = unknown>
   resolveApproval(
     input: HerdrResolveApprovalInput,
   ): Promise<HerdrResolveApprovalResult>
+  watchInteraction?(
+    terminal: string,
+    opts?: { probeUnreported?: boolean },
+  ): Promise<HerdrInteractionState<TMessage>>
+  unwatchInteraction?(terminal: string): Promise<void>
+  refreshInteraction?(
+    terminal: string,
+  ): Promise<HerdrInteractionState<TMessage>>
+  watchSubagent?(
+    input: HerdrWatchSubagentInput,
+  ): Promise<HerdrSubagentDetailState<TMessage>>
+  unwatchSubagent?(terminal: string, subagentId?: string): Promise<void>
+  onInteractionState?(
+    listener: (state: HerdrInteractionState<TMessage>) => void,
+  ): () => void
   setActiveTerminal(terminal: string | null): Promise<void>
   onNavigateTerminal(listener: (address: string) => void): () => void
   getSettings(): Promise<HerdrSettings>

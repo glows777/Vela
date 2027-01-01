@@ -260,6 +260,8 @@ export async function createBridgeServer(
     client.closed = true
     clients.delete(clientId)
     client.watchedTerminals.clear()
+    client.watchedInteractions.clear()
+    client.watchedSubagents.clear()
     const hadActive = client.activeTerminal !== null
     client.activeTerminal = null
     if (hadActive) syncActiveTerminals()
