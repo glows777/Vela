@@ -122,13 +122,7 @@ export function scheduleSocketTerminateFallback(
   })
 }
 
-/**
- * Shuts down the HTTP server and WebSocketServer within a bounded grace window
- * so half-open/sleeping mobile sockets never stall `beforeQuit` or toggle-OFF
- * for ws's 30-second default close timeout.
- */
-export function closeBridgeServersBounded(
-  httpServer: HttpServer,
+export function closeWebSocketServerBounded(
   wss: WebSocketServer,
   graceMs = DEFAULT_WS_CLOSE_GRACE_MS,
 ): Promise<void> {
@@ -141,29 +135,15 @@ export function closeBridgeServersBounded(
       }
     }
   }
-
   return new Promise<void>((resolveClose) => {
     let settled = false
-    let httpClosed = false
-    let wssClosed = false
-    let graceTimer: ReturnType<typeof setTimeout> | undefined
-
     const finish = () => {
       if (settled) return
       settled = true
-      if (graceTimer !== undefined) {
-        clearTimeout(graceTimer)
-        graceTimer = undefined
-      }
+      clearTimeout(timer)
       resolveClose()
     }
-
-    const checkDone = () => {
-      if (httpClosed && wssClosed) finish()
-    }
-
-    graceTimer = setTimeout(() => {
-      graceTimer = undefined
+    const timer = setTimeout(() => {
       for (const ws of wss.clients) {
         if (ws.readyState !== WS_CLOSED) {
           try {
@@ -173,21 +153,41 @@ export function closeBridgeServersBounded(
           }
         }
       }
+      finish()
+    }, graceMs)
+    timer.unref?.()
+    wss.close(() => finish())
+  })
+}
+
+/**
+ * Shuts down the HTTP server and WebSocketServer within a bounded grace window
+ * so half-open/sleeping mobile sockets never stall `beforeQuit` or toggle-OFF
+ * for ws's 30-second default close timeout.
+ */
+export function closeBridgeServersBounded(
+  httpServer: HttpServer,
+  wss: WebSocketServer,
+  graceMs = DEFAULT_WS_CLOSE_GRACE_MS,
+): Promise<void> {
+  const wssDone = closeWebSocketServerBounded(wss, graceMs)
+  const httpDone = new Promise<void>((resolveHttp) => {
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolveHttp()
+    }
+    const timer = setTimeout(() => {
       httpServer.closeAllConnections?.()
       finish()
     }, graceMs)
-    graceTimer.unref?.()
-
-    wss.close(() => {
-      wssClosed = true
-      checkDone()
-    })
-    httpServer.close(() => {
-      httpClosed = true
-      checkDone()
-    })
+    timer.unref?.()
+    httpServer.close(() => finish())
     httpServer.closeAllConnections?.()
   })
+  return Promise.all([wssDone, httpDone]).then(() => undefined)
 }
 
 export function parseHttpPathname(rawUrl: string | undefined): string {

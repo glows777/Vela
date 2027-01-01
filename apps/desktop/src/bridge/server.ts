@@ -14,6 +14,10 @@ import type { HerdrRuntime } from '../main/herdr/runtime.ts'
 import { createHerdrNotificationPreviewResolver } from '../main/herdr/snooze-wiring.ts'
 import type { ProjectRuntime } from '../main/projects/runtime.ts'
 import type { HostServiceRouter } from '../main/protocol-router/index.ts'
+import type {
+  ScreenHostSupervisor,
+  ScreenHostSupervisorOptions,
+} from '../main/remote-screen/supervisor.ts'
 import { createUsageService, type UsageService } from '../main/usage/service.ts'
 import type { WorkspaceResolverDeps } from '../main/workspace-inspector/resolve.ts'
 import {
@@ -39,6 +43,7 @@ import {
   sanitizeNotificationSettingsForWire,
   validateNotificationSettingsPatch,
 } from './protocol.ts'
+import { createBridgeScreenMount } from './screen-ws.ts'
 import {
   attachBridgeRuntimeEvents,
   startBridgeHeartbeat,
@@ -93,6 +98,8 @@ export type BridgeServerOptions = {
   notificationEnv?: Record<string, string | undefined>
   onClientCountChange?: (count: number) => void
   onError?: (context: string, error: unknown) => void
+  screenSupervisor?: ScreenHostSupervisor
+  screenHost?: ScreenHostSupervisorOptions
 }
 
 export type BridgeServerHandle = {
@@ -104,6 +111,7 @@ export type BridgeServerHandle = {
   readonly runtime: HerdrRuntime
   readonly projectRuntime: ProjectRuntime | null
   readonly router: HostServiceRouter
+  readonly screenSupervisor: ScreenHostSupervisor
   readonly isVelaDaemonConnected: () => boolean
   readonly isProjectsEnabled: () => boolean
   getClientCount(): number
@@ -259,6 +267,13 @@ export async function createBridgeServer(
     notifyClientCount()
   }
 
+  const screenMount = createBridgeScreenMount({
+    supervisor: options.screenSupervisor,
+    supervisorOptions: options.screenHost,
+    isDisposed: () => disposed,
+    onError: options.onError,
+  })
+
   const disconnectStaleClients = (): void => {
     for (const client of [...clients.values()]) {
       if (client.authToken === config.token) continue
@@ -271,6 +286,7 @@ export async function createBridgeServer(
       scheduleSocketTerminateFallback(ws, pendingTerminateTimers)
       cleanupClient(client.id)
     }
+    screenMount.disconnectStaleClients(config.token)
   }
 
   const syncConfigFromDisk = (): void => {
@@ -371,6 +387,7 @@ export async function createBridgeServer(
 
   const httpServer = createBridgeHttpServer({
     wss,
+    screenMount,
     runtime,
     projectRuntime,
     projectMcpPorts: projectRuntime?.getMcpPorts(),
@@ -393,6 +410,7 @@ export async function createBridgeServer(
     heartbeat.dispose()
     runtimeEvents.dispose()
     await routerSession.dispose()
+    await screenMount.dispose()
     try {
       wss.close()
     } catch {
@@ -429,6 +447,7 @@ export async function createBridgeServer(
     runtime,
     projectRuntime: projectRuntime ?? null,
     router: routerSession.router,
+    screenSupervisor: screenMount.supervisor,
     isVelaDaemonConnected: checkVelaDaemonConnected,
     isProjectsEnabled: () => routerSession.router.hasDomain('projects'),
     getClientCount: () => clients.size,
@@ -475,6 +494,7 @@ export async function createBridgeServer(
         }
         cleanupClient(client.id)
       }
+      await screenMount.dispose()
       await closeBridgeServersBounded(httpServer, wss)
       notifier.dispose()
       ownedUsageService?.dispose()
