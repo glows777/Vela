@@ -118,8 +118,8 @@ tarball="assets/Vela-$version-macos-arm64.tar.gz"
 delete_stale_dmg_if_present() {
   local release_id dmg_ids asset_id
   release_id=$(gh release view "$TAG" --repo "$GH_REPO" --json databaseId --jq '.databaseId')
-  dmg_ids=$(gh api --paginate --slurp "repos/$GH_REPO/releases/$release_id/assets?per_page=100" \
-    --jq "[.[][] | select(.name == \"Vela-$version-macos-arm64.dmg\") | .id] | .[]")
+  dmg_ids=$(gh api --paginate "repos/$GH_REPO/releases/$release_id/assets?per_page=100" \
+    --jq ".[] | select(.name == \"Vela-$version-macos-arm64.dmg\") | .id")
   while IFS= read -r asset_id; do
     [[ -n "$asset_id" ]] || continue
     gh api -X DELETE "repos/$GH_REPO/releases/assets/$asset_id" >/dev/null
