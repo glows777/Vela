@@ -1,11 +1,15 @@
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
 const desktopRoot = resolve(import.meta.dir, '..')
 const moduleDir = resolve(desktopRoot, 'native/screen-host')
 const outDir = resolve(moduleDir, 'bin')
 const outPath = resolve(outDir, 'vela-screen-host')
+const desktopPkg = JSON.parse(
+  readFileSync(resolve(desktopRoot, 'package.json'), 'utf8'),
+) as { version: string }
+const versionFlag = `-X github.com/glows777/vela/apps/desktop/native/screen-host/internal/host.Version=${desktopPkg.version}`
 
 if (process.platform !== 'darwin') {
   console.log(
@@ -39,7 +43,7 @@ const result = spawnSync(
   [
     'build',
     '-trimpath',
-    '-ldflags=-s -w',
+    `-ldflags=-s -w ${versionFlag}`,
     '-o',
     outPath,
     './cmd/vela-screen-host',

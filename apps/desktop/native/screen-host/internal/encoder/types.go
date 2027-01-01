@@ -44,10 +44,15 @@ type Config struct {
 	OnOut   func(EncOutput)
 }
 
+// ErrEncoderClosed is returned when encoding is attempted on a closed encoder
+// (for example, during concurrent viewer teardown or codec renegotiation).
+var ErrEncoderClosed = errors.New("encoder closed")
+
 // VideoEncoder abstracts VideoToolbox hardware encoding for unit testability.
 type VideoEncoder interface {
 	EncodePixelBuffer(pb uintptr, ts time.Duration, forceKey bool) error
 	SetBitrate(bps int)
+	SetFrameRate(fps int)
 	Flush()
 	Close()
 }

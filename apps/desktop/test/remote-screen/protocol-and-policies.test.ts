@@ -3,11 +3,12 @@ import { existsSync, mkdirSync, statSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { createFrameBackpressureQueue } from '../../src/main/remote-screen/frame-backpressure.ts'
-import type {
-  ScreenHostAdapter,
-  ScreenHostAdapterCallbacks,
-  ScreenHostCommandMeta,
-  ScreenHostIpcConfig,
+import {
+  createUnavailableScreenHostAdapter,
+  type ScreenHostAdapter,
+  type ScreenHostAdapterCallbacks,
+  type ScreenHostCommandMeta,
+  type ScreenHostIpcConfig,
 } from '../../src/main/remote-screen/host-ipc.ts'
 import { createScreenPrivacyPolicy } from '../../src/main/remote-screen/privacy-policy.ts'
 import {
@@ -1112,8 +1113,11 @@ describe('ScreenHostSupervisor IPC hygiene, permissions, stall watchdog, and HEV
     await Promise.all([detach4, disposeP])
     expect(disposeDone.settled).toBe(true)
 
-    // 5. Default unavailable adapter preserves privacyScreen unsupported on diag & late viewers
-    const unavailSup = createScreenHostSupervisor({ runtimeDir })
+    // 5. Unavailable adapter preserves privacyScreen unsupported on diag & late viewers (never spawns native binary)
+    const unavailSup = createScreenHostSupervisor({
+      runtimeDir,
+      adapter: createUnavailableScreenHostAdapter(),
+    })
     activeSupervisors.push(unavailSup)
     const lateMsgs: ScreenHostMessage[] = []
     await unavailSup.attachViewer(viewer('u-first'))

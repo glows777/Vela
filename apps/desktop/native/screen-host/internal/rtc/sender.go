@@ -147,7 +147,7 @@ func (t *multiCodecVideoTrack) WriteAU(au []byte, at time.Time) (int, error) {
 		t.t0 = at
 	}
 	if d := at.Sub(t.t0); d > 0 {
-		if want := uint64(d) * 90 / uint64(time.Millisecond); want > t.adv {
+		if want := uint64(d.Microseconds()) * 90 / 1000; want > t.adv {
 			t.pk.SkipSamples(uint32(want - t.adv))
 			t.adv = want
 		}

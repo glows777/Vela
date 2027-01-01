@@ -318,11 +318,29 @@ func (e *vtEncoder) SetBitrate(bps int) {
 	cfCall(vtLib.cfRelease, n)
 }
 
+func (e *vtEncoder) SetFrameRate(fps int) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.session == 0 || fps <= 0 {
+		return
+	}
+	if vtLib.kFrameRate != 0 {
+		n := makeNum32(int32(fps))
+		vtLib.encSetProp(e.session, vtLib.kFrameRate, n)
+		cfCall(vtLib.cfRelease, n)
+	}
+	if vtLib.kMaxKeyInt != 0 {
+		n := makeNum32(int32(fps * 5))
+		vtLib.encSetProp(e.session, vtLib.kMaxKeyInt, n)
+		cfCall(vtLib.cfRelease, n)
+	}
+}
+
 func (e *vtEncoder) EncodePixelBuffer(pb uintptr, ts time.Duration, forceKey bool) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.session == 0 {
-		return errors.New("encoder closed")
+		return ErrEncoderClosed
 	}
 	if st := e.broken.Load(); st != 0 {
 		return fmt.Errorf("VideoToolbox encoder error: OSStatus %d", st)
@@ -340,10 +358,9 @@ func (e *vtEncoder) EncodePixelBuffer(pb uintptr, ts time.Duration, forceKey boo
 
 func (e *vtEncoder) Flush() {
 	e.mu.Lock()
-	s := e.session
-	e.mu.Unlock()
-	if s != 0 {
-		vtLib.encComplete(s, cmTime{})
+	defer e.mu.Unlock()
+	if e.session != 0 {
+		vtLib.encComplete(e.session, cmTime{})
 	}
 }
 
@@ -353,8 +370,6 @@ func (e *vtEncoder) Close() {
 	k := e.keyOpts
 	e.session = 0
 	e.keyOpts = 0
-	e.mu.Unlock()
-
 	if s != 0 {
 		vtLib.encInvalidate(s)
 		cfCall(vtLib.cfRelease, s)
@@ -362,6 +377,8 @@ func (e *vtEncoder) Close() {
 	if k != 0 {
 		cfCall(vtLib.cfRelease, k)
 	}
+	e.mu.Unlock()
+
 	vtLib.mu.Lock()
 	delete(vtLib.liveEnc, e.id)
 	vtLib.mu.Unlock()

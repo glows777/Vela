@@ -3,11 +3,8 @@
 package capture
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"image"
-	"image/jpeg"
 	"math"
 	"runtime"
 	"sync"
@@ -99,6 +96,7 @@ var sckLib struct {
 	sbAudioList   func(sbuf uintptr, sizeOut *uintptr, abl unsafe.Pointer, ablSize uintptr, a1, a2 uintptr, flags uint32, bb *uintptr) int32
 	audioASBD     func(desc uintptr) uintptr
 	queueCreate   func(label string, attr uintptr) uintptr
+	queueRelease  func(obj uintptr)
 
 	kFrameStatus uintptr
 	outClass     objc.Class
@@ -189,6 +187,7 @@ func Load() error {
 		reg(&v.sbAudioList, cm, "CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer")
 		reg(&v.audioASBD, cm, "CMAudioFormatDescriptionGetStreamBasicDescription")
 		reg(&v.queueCreate, sys, "dispatch_queue_create")
+		reg(&v.queueRelease, sys, "dispatch_release")
 		if v.err != nil {
 			return
 		}
@@ -457,96 +456,36 @@ func (f *sckFrame) EncodeJPEG(maxWidth int, quality int) ([]byte, int, int, erro
 	if f.w < 2 || f.h < 2 {
 		return nil, 0, 0, fmt.Errorf("invalid frame dimensions %dx%d", f.w, f.h)
 	}
-	if quality <= 0 || quality > 100 {
-		quality = 72
-	}
 	const readOnly = 1
 	if sckLib.pbLock(f.pb, readOnly) != 0 {
 		return nil, 0, 0, errors.New("CVPixelBufferLockBaseAddress failed")
 	}
 	defer sckLib.pbUnlock(f.pb, readOnly)
 
-	step := 1
-	if maxWidth > 0 && f.w > maxWidth {
-		step = (f.w + maxWidth - 1) / maxWidth
-	}
-	outW := (f.w / step) &^ 1
-	outH := (f.h / step) &^ 1
-	if outW < 2 {
-		outW = 2
-	}
-	if outH < 2 {
-		outH = 2
-	}
-
-	var img image.Image
 	switch pix := sckLib.pbFormat(f.pb); pix {
 	case Pix420v, Pix420f:
 		yBase := sckLib.pbPlaneBase(f.pb, 0)
-		yRow := sckLib.pbPlaneRow(f.pb, 0)
+		yRow := int(sckLib.pbPlaneRow(f.pb, 0))
 		uvBase := sckLib.pbPlaneBase(f.pb, 1)
-		uvRow := sckLib.pbPlaneRow(f.pb, 1)
-		if yBase == 0 || uvBase == 0 {
+		uvRow := int(sckLib.pbPlaneRow(f.pb, 1))
+		if yBase == 0 || uvBase == 0 || yRow < f.w {
 			return nil, 0, 0, errors.New("CVPixelBuffer missing NV12 plane base")
 		}
-		ycbcr := image.NewYCbCr(image.Rect(0, 0, outW, outH), image.YCbCrSubsampleRatio420)
-		for y := 0; y < outH; y++ {
-			sy := y * step
-			srcY := unsafe.Slice((*byte)(cptr(yBase+uintptr(sy)*yRow)), f.w)
-			dstY := ycbcr.Y[y*ycbcr.YStride : y*ycbcr.YStride+outW]
-			if step == 1 {
-				copy(dstY, srcY[:outW])
-			} else {
-				for x := 0; x < outW; x++ {
-					dstY[x] = srcY[x*step]
-				}
-			}
-		}
-		cw, ch := outW/2, outH/2
-		for cy := 0; cy < ch; cy++ {
-			sy := (cy * 2 * step) / 2
-			srcUV := unsafe.Slice((*byte)(cptr(uvBase+uintptr(sy)*uvRow)), f.w)
-			cbOff := cy * ycbcr.CStride
-			crOff := cy * ycbcr.CStride
-			for cx := 0; cx < cw; cx++ {
-				sx := ((cx * 2 * step) / 2) * 2
-				if sx+1 < len(srcUV) {
-					ycbcr.Cb[cbOff+cx] = srcUV[sx]
-					ycbcr.Cr[crOff+cx] = srcUV[sx+1]
-				}
-			}
-		}
-		img = ycbcr
+		uvRows := (f.h + 1) / 2
+		yPlane := unsafe.Slice((*byte)(cptr(yBase)), f.h*yRow)
+		uvPlane := unsafe.Slice((*byte)(cptr(uvBase)), uvRows*uvRow)
+		return encodeNV12PlanesToJPEG(f.w, f.h, yRow, yPlane, uvRow, uvPlane, maxWidth, quality)
 	case PixBGRA:
 		base := sckLib.pbBase(f.pb)
-		row := sckLib.pbRow(f.pb)
-		if base == 0 || row < uintptr(f.w*4) {
+		row := int(sckLib.pbRow(f.pb))
+		if base == 0 || row < f.w*4 {
 			return nil, 0, 0, errors.New("CVPixelBuffer missing BGRA base")
 		}
-		rgba := image.NewRGBA(image.Rect(0, 0, outW, outH))
-		for y := 0; y < outH; y++ {
-			sy := y * step
-			src := unsafe.Slice((*byte)(cptr(base+uintptr(sy)*row)), f.w*4)
-			dstOff := y * rgba.Stride
-			for x := 0; x < outW; x++ {
-				so := x * step * 4
-				do := dstOff + x*4
-				rgba.Pix[do] = src[so+2]   // R
-				rgba.Pix[do+1] = src[so+1] // G
-				rgba.Pix[do+2] = src[so]   // B
-				rgba.Pix[do+3] = 0xff
-			}
-		}
-		img = rgba
+		bgra := unsafe.Slice((*byte)(cptr(base)), f.h*row)
+		return encodeBGRAPlanesToJPEG(f.w, f.h, row, bgra, maxWidth, quality)
 	default:
 		return nil, 0, 0, fmt.Errorf("unsupported CVPixelBuffer format 0x%08x for JPEG encoding", pix)
 	}
-
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
-		return nil, 0, 0, fmt.Errorf("jpeg.Encode: %w", err)
-	}
-	return buf.Bytes(), outW, outH, nil
 }
 
 type sckStream struct {
@@ -567,7 +506,11 @@ func (c *sckStream) Size() (int, int) {
 	return c.w, c.h
 }
 
-func (c *sckStream) AudioActive() bool { return c.audioOn }
+func (c *sckStream) AudioActive() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.audioOn
+}
 
 func (c *sckStream) LastSampleAt() time.Time {
 	if ns := c.sampleAt.Load(); ns != 0 {
@@ -649,6 +592,9 @@ func Start(opts Options) (Stream, error) {
 			return
 		}
 		queue := sckLib.queueCreate("dev.vela.screen-host.sck\x00", 0)
+		if queue != 0 {
+			defer sckLib.queueRelease(queue)
+		}
 		var nserr objc.ID
 		if !objc.Send[bool](c.stream, sel("addStreamOutput:type:sampleHandlerQueue:error:"), c.output, outScreen, queue, unsafe.Pointer(&nserr)) {
 			startErr = fmt.Errorf("addStreamOutput(screen): %v", nsError(nserr))
@@ -804,6 +750,9 @@ func onSample(self objc.ID, _ objc.SEL, _ objc.ID, sbuf uintptr, typ int) {
 	switch typ {
 	case outScreen:
 		c.sampleAt.Store(time.Now().UnixNano())
+		if c.opts.OnAlive != nil {
+			c.opts.OnAlive()
+		}
 		c.handleVideo(sbuf)
 	case outAudio:
 		c.handleAudio(sbuf)
@@ -861,7 +810,9 @@ func (c *sckStream) handleAudio(sbuf uintptr) {
 	if st := sckLib.sbAudioList(sbuf, &need, unsafe.Pointer(&abl), unsafe.Sizeof(abl), 0, 0, 1, &bb); st != 0 {
 		return
 	}
-	defer sckLib.cfRelease(bb)
+	if bb != 0 {
+		defer sckLib.cfRelease(bb)
+	}
 
 	if cap(c.pcm) < frames*2 {
 		c.pcm = make([]float32, frames*2)

@@ -65,6 +65,9 @@ type Options struct {
 	HideCursor  bool
 	Audio       bool
 	OnFrame     func(Frame)
+	// OnAlive fires on every SCStream video callback (including SCFrameStatusIdle)
+	// so the stall watchdog treats idle/static desktops as live instead of rebuilding.
+	OnAlive     func()
 	OnAudioPCM  func([]float32)
 	OnStop      func(error)
 }

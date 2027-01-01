@@ -81,6 +81,7 @@ export function resolveScreenHostBinaryPath(options?: {
   env?: NodeJS.ProcessEnv
   resourcesPath?: string
   devBinaryPath?: string
+  moduleDir?: string
 }): string | null {
   const env = options?.env ?? process.env
   const envOverride = env.VELA_SCREEN_HOST_BIN?.trim()
@@ -96,11 +97,23 @@ export function resolveScreenHostBinaryPath(options?: {
     if (isExecutableFile(packagedBin)) return packagedBin
   }
 
-  const moduleDir = dirname(fileURLToPath(import.meta.url))
-  const devBin =
-    options?.devBinaryPath ??
-    resolve(moduleDir, '../../../native/screen-host/bin/vela-screen-host')
-  if (isExecutableFile(devBin)) return devBin
+  if (options?.devBinaryPath) {
+    return isExecutableFile(options.devBinaryPath)
+      ? options.devBinaryPath
+      : null
+  }
+
+  const moduleDir =
+    options?.moduleDir ?? dirname(fileURLToPath(import.meta.url))
+  // Probe both Vite-bundled `.vite/build/main.mjs` (2 levels below apps/desktop)
+  // and unbundled `src/main/remote-screen/` (3 levels below apps/desktop).
+  for (const rel of [
+    '../../native/screen-host/bin/vela-screen-host',
+    '../../../native/screen-host/bin/vela-screen-host',
+  ]) {
+    const candidate = resolve(moduleDir, rel)
+    if (isExecutableFile(candidate)) return candidate
+  }
   return null
 }
 
@@ -371,7 +384,8 @@ export function createNativeScreenHostAdapter(
       const sock = clientSocket
       if (sock && !sock.destroyed && sock.writable && authenticated) {
         try {
-          sock.write(encodeIpcJson({ type: 'shutdown' }))
+          sock.on('error', () => {})
+          sock.write(encodeIpcJson({ type: 'shutdown' }), () => {})
           sock.end()
         } catch {
           // Ignore write failures during teardown.
@@ -405,284 +419,289 @@ export function createNativeScreenHostAdapter(
       stderrTail = ''
       childExited = false
 
-      const srv = createServer()
-      server = srv
+      let handshakeTimer: ReturnType<typeof setTimeout> | null = null
+      try {
+        const srv = createServer()
+        server = srv
 
-      let spawnArgs: string[]
-      if (ipc.transport === 'unix') {
-        if (!ipc.socketPath) {
-          throw new Error('Unix IPC transport requires socketPath')
-        }
-        await new Promise<void>((res, rej) => {
-          const onErr = (err: Error) => {
-            srv.off('listening', onListen)
-            rej(err)
+        let spawnArgs: string[]
+        if (ipc.transport === 'unix') {
+          if (!ipc.socketPath) {
+            throw new Error('Unix IPC transport requires socketPath')
           }
-          const onListen = () => {
-            srv.off('error', onErr)
-            try {
-              chmodSync(ipc.socketPath!, 0o600)
-            } catch {
-              // Ignore chmod error if platform disallows socket chmod.
+          await new Promise<void>((res, rej) => {
+            const onErr = (err: Error) => {
+              srv.off('listening', onListen)
+              rej(err)
             }
-            res()
-          }
-          srv.once('error', onErr)
-          srv.once('listening', onListen)
-          srv.listen(ipc.socketPath!)
-        })
-        spawnArgs = [...(options.extraArgs ?? []), '--socket', ipc.socketPath]
-      } else {
-        const host = ipc.host ?? '127.0.0.1'
-        await new Promise<void>((res, rej) => {
-          const onErr = (err: Error) => {
-            srv.off('listening', onListen)
-            rej(err)
-          }
-          const onListen = () => {
-            srv.off('error', onErr)
-            res()
-          }
-          srv.once('error', onErr)
-          srv.once('listening', onListen)
-          srv.listen(0, host)
-        })
-        const addr = srv.address() as AddressInfo | null
-        if (!addr) {
-          await cleanupResources()
-          throw new Error('Failed to bind loopback IPC server')
-        }
-        spawnArgs = [
-          ...(options.extraArgs ?? []),
-          '--addr',
-          `${host}:${addr.port}`,
-        ]
-      }
-
-      let resolveStart!: () => void
-      let rejectStart!: (err: Error) => void
-      let startSettled = false
-      const startReady = new Promise<void>((res, rej) => {
-        resolveStart = () => {
-          if (startSettled) return
-          startSettled = true
-          res()
-        }
-        rejectStart = (err: Error) => {
-          if (startSettled) return
-          startSettled = true
-          rej(err)
-        }
-      })
-
-      const handshakeTimer = setTimeout(() => {
-        const detail = stderrTail.trim()
-        rejectStart(
-          new Error(
-            `Timed out waiting for vela-screen-host IPC handshake (${handshakeTimeoutMs}ms)${detail ? `: ${detail}` : ''}`,
-          ),
-        )
-      }, handshakeTimeoutMs)
-      handshakeTimer.unref?.()
-
-      srv.on('connection', (sock: Socket) => {
-        if (stopping || clientSocket !== null) {
-          sock.destroy()
-          return
-        }
-        clientSocket = sock
-
-        const decoder = createFrameDecoder(
-          (kind, payload) => {
-            if (stopping) return
-            if (!authenticated) {
-              if (kind !== IPC_KIND_JSON) {
-                sock.destroy()
-                rejectStart(
-                  new Error(
-                    'vela-screen-host sent non-JSON frame before IPC authentication handshake',
-                  ),
-                )
-                return
-              }
-              let hello: unknown
+            const onListen = () => {
+              srv.off('error', onErr)
               try {
-                hello = JSON.parse(payload.toString('utf8'))
+                chmodSync(ipc.socketPath!, 0o600)
               } catch {
-                sock.destroy()
-                rejectStart(
-                  new Error('vela-screen-host sent malformed handshake JSON'),
-                )
-                return
+                // Ignore chmod error if platform disallows socket chmod.
               }
-              const rec =
-                hello && typeof hello === 'object' && !Array.isArray(hello)
-                  ? (hello as Record<string, unknown>)
-                  : null
-              if (
-                rec?.type !== 'hello' ||
-                typeof rec.token !== 'string' ||
-                !constantTimeTokenMatch(ipc.ephemeralToken, rec.token)
-              ) {
-                sock.destroy()
-                rejectStart(
-                  new Error(
-                    'vela-screen-host IPC token verification failed (connection rejected)',
-                  ),
-                )
-                return
-              }
-              authenticated = true
-              if (!waitForInitialStatus) {
-                clearTimeout(handshakeTimer)
-                resolveStart()
-              }
-              return
+              res()
             }
-
-            if (kind === IPC_KIND_BINARY) {
-              activeCallbacks?.onBinaryFrame(new Uint8Array(payload))
-              return
+            srv.once('error', onErr)
+            srv.once('listening', onListen)
+            srv.listen(ipc.socketPath!)
+          })
+          spawnArgs = [...(options.extraArgs ?? []), '--socket', ipc.socketPath]
+        } else {
+          const host = ipc.host ?? '127.0.0.1'
+          await new Promise<void>((res, rej) => {
+            const onErr = (err: Error) => {
+              srv.off('listening', onListen)
+              rej(err)
             }
-
-            let parsed: unknown
-            try {
-              parsed = JSON.parse(payload.toString('utf8'))
-            } catch (err) {
-              activeCallbacks?.onError(
-                new Error(
-                  scrub(
-                    `Invalid JSON from vela-screen-host: ${err instanceof Error ? err.message : String(err)}`,
-                  ),
-                ),
-              )
-              return
+            const onListen = () => {
+              srv.off('error', onErr)
+              res()
             }
+            srv.once('error', onErr)
+            srv.once('listening', onListen)
+            srv.listen(0, host)
+          })
+          const addr = srv.address() as AddressInfo | null
+          if (!addr) {
+            throw new Error('Failed to bind loopback IPC server')
+          }
+          spawnArgs = [
+            ...(options.extraArgs ?? []),
+            '--addr',
+            `${host}:${addr.port}`,
+          ]
+        }
 
-            if (
-              parsed &&
-              typeof parsed === 'object' &&
-              !Array.isArray(parsed)
-            ) {
-              const env = parsed as Record<string, unknown>
-              if (env.type === 'msg' && 'message' in env) {
-                const targetViewerId =
-                  typeof env.targetViewerId === 'string' &&
-                  env.targetViewerId.length > 0
-                    ? env.targetViewerId
-                    : undefined
-                activeCallbacks?.onMessage(env.message, targetViewerId)
+        let resolveStart!: () => void
+        let rejectStart!: (err: Error) => void
+        let startSettled = false
+        const startReady = new Promise<void>((res, rej) => {
+          resolveStart = () => {
+            if (startSettled) return
+            startSettled = true
+            res()
+          }
+          rejectStart = (err: Error) => {
+            if (startSettled) return
+            startSettled = true
+            rej(err)
+          }
+        })
+
+        handshakeTimer = setTimeout(() => {
+          const detail = stderrTail.trim()
+          rejectStart(
+            new Error(
+              `Timed out waiting for vela-screen-host IPC handshake (${handshakeTimeoutMs}ms)${detail ? `: ${detail}` : ''}`,
+            ),
+          )
+        }, handshakeTimeoutMs)
+        handshakeTimer.unref?.()
+
+        srv.on('connection', (sock: Socket) => {
+          if (stopping || clientSocket !== null) {
+            sock.destroy()
+            return
+          }
+          clientSocket = sock
+
+          const decoder = createFrameDecoder(
+            (kind, payload) => {
+              if (stopping) return
+              if (!authenticated) {
+                if (kind !== IPC_KIND_JSON) {
+                  decoder.reset()
+                  sock.destroy()
+                  rejectStart(
+                    new Error(
+                      'vela-screen-host sent non-JSON frame before IPC authentication handshake',
+                    ),
+                  )
+                  return
+                }
+                let hello: unknown
+                try {
+                  hello = JSON.parse(payload.toString('utf8'))
+                } catch {
+                  decoder.reset()
+                  sock.destroy()
+                  rejectStart(
+                    new Error('vela-screen-host sent malformed handshake JSON'),
+                  )
+                  return
+                }
+                const rec =
+                  hello && typeof hello === 'object' && !Array.isArray(hello)
+                    ? (hello as Record<string, unknown>)
+                    : null
                 if (
-                  !startSettled &&
-                  env.message &&
-                  typeof env.message === 'object' &&
-                  (env.message as Record<string, unknown>).type === 'status'
+                  rec?.type !== 'hello' ||
+                  typeof rec.token !== 'string' ||
+                  !constantTimeTokenMatch(ipc.ephemeralToken, rec.token)
                 ) {
-                  clearTimeout(handshakeTimer)
+                  decoder.reset()
+                  sock.destroy()
+                  rejectStart(
+                    new Error(
+                      'vela-screen-host IPC token verification failed (connection rejected)',
+                    ),
+                  )
+                  return
+                }
+                authenticated = true
+                if (!waitForInitialStatus) {
+                  if (handshakeTimer) clearTimeout(handshakeTimer)
                   resolveStart()
                 }
                 return
               }
-              activeCallbacks?.onMessage(parsed)
-              if (!startSettled && env.type === 'status') {
-                clearTimeout(handshakeTimer)
-                resolveStart()
+
+              if (kind === IPC_KIND_BINARY) {
+                activeCallbacks?.onBinaryFrame(new Uint8Array(payload))
+                return
               }
-            }
-          },
-          (err) => {
-            sock.destroy()
-            const safeErr = new Error(scrub(err.message))
+
+              let parsed: unknown
+              try {
+                parsed = JSON.parse(payload.toString('utf8'))
+              } catch (err) {
+                activeCallbacks?.onError(
+                  new Error(
+                    scrub(
+                      `Invalid JSON from vela-screen-host: ${err instanceof Error ? err.message : String(err)}`,
+                    ),
+                  ),
+                )
+                return
+              }
+
+              if (
+                parsed &&
+                typeof parsed === 'object' &&
+                !Array.isArray(parsed)
+              ) {
+                const env = parsed as Record<string, unknown>
+                if (env.type === 'msg' && 'message' in env) {
+                  const targetViewerId =
+                    typeof env.targetViewerId === 'string' &&
+                    env.targetViewerId.length > 0
+                      ? env.targetViewerId
+                      : undefined
+                  activeCallbacks?.onMessage(env.message, targetViewerId)
+                  if (
+                    !startSettled &&
+                    env.message &&
+                    typeof env.message === 'object' &&
+                    (env.message as Record<string, unknown>).type === 'status'
+                  ) {
+                    if (handshakeTimer) clearTimeout(handshakeTimer)
+                    resolveStart()
+                  }
+                  return
+                }
+                activeCallbacks?.onMessage(parsed)
+                if (!startSettled && env.type === 'status') {
+                  if (handshakeTimer) clearTimeout(handshakeTimer)
+                  resolveStart()
+                }
+              }
+            },
+            (err) => {
+              decoder.reset()
+              sock.destroy()
+              const safeErr = new Error(scrub(err.message))
+              if (!startSettled) rejectStart(safeErr)
+              else activeCallbacks?.onError(safeErr)
+            },
+          )
+
+          sock.on('data', (chunk: Buffer) => decoder.push(chunk))
+          sock.on('error', (err) => {
+            if (stopping) return
+            const safeErr = new Error(scrub(`IPC socket error: ${err.message}`))
             if (!startSettled) rejectStart(safeErr)
             else activeCallbacks?.onError(safeErr)
-          },
-        )
+          })
+          sock.on('close', () => {
+            decoder.reset()
+            if (clientSocket === sock) clientSocket = null
+            if (!stopping && !startSettled) {
+              const detail = stderrTail.trim()
+              rejectStart(
+                new Error(
+                  `vela-screen-host closed IPC connection before handshake completed${detail ? `: ${detail}` : ''}`,
+                ),
+              )
+            }
+          })
+        })
 
-        sock.on('data', (chunk: Buffer) => decoder.push(chunk))
-        sock.on('error', (err) => {
+        srv.on('error', (err) => {
           if (stopping) return
-          const safeErr = new Error(scrub(`IPC socket error: ${err.message}`))
+          const safeErr = new Error(scrub(`IPC server error: ${err.message}`))
           if (!startSettled) rejectStart(safeErr)
           else activeCallbacks?.onError(safeErr)
         })
-        sock.on('close', () => {
-          decoder.reset()
-          if (clientSocket === sock) clientSocket = null
-          if (!stopping && !startSettled) {
+
+        // Pass ephemeral 256-bit token strictly via environment variable — NEVER CLI argv.
+        const proc = spawn(binaryPath, spawnArgs, {
+          env: {
+            ...process.env,
+            VELA_SCREEN_IPC_TOKEN: ipc.ephemeralToken,
+          },
+          stdio: ['ignore', 'ignore', 'pipe'],
+        })
+        child = proc
+
+        let resolveExit!: () => void
+        childExitPromise = new Promise<void>((res) => {
+          resolveExit = res
+        })
+
+        proc.stderr?.on('data', (chunk: Buffer) => appendStderr(chunk))
+        proc.on('error', (err) => {
+          childExited = true
+          resolveExit()
+          if (child === proc) child = null
+          const safeErr = new Error(
+            scrub(`Failed to spawn vela-screen-host: ${err.message}`),
+          )
+          if (!startSettled) rejectStart(safeErr)
+          else if (!stopping) activeCallbacks?.onError(safeErr)
+        })
+        proc.on('exit', (code, signal) => {
+          childExited = true
+          resolveExit()
+          if (child === proc) child = null
+          if (!startSettled) {
             const detail = stderrTail.trim()
             rejectStart(
               new Error(
-                `vela-screen-host closed IPC connection before handshake completed${detail ? `: ${detail}` : ''}`,
+                `vela-screen-host exited before ready (code=${String(code)}, signal=${String(signal)})${detail ? `: ${detail}` : ''}`,
               ),
             )
+            return
+          }
+          if (!stopping) {
+            const cbs = activeCallbacks
+            authenticated = false
+            activeCallbacks = null
+            activeToken = ''
+            void cleanupResources().finally(() => {
+              cbs?.onExit(code, signal)
+            })
           }
         })
-      })
 
-      srv.on('error', (err) => {
-        if (stopping) return
-        const safeErr = new Error(scrub(`IPC server error: ${err.message}`))
-        if (!startSettled) rejectStart(safeErr)
-        else activeCallbacks?.onError(safeErr)
-      })
-
-      // Pass ephemeral 256-bit token strictly via environment variable — NEVER CLI argv.
-      const proc = spawn(binaryPath, spawnArgs, {
-        env: {
-          ...process.env,
-          VELA_SCREEN_IPC_TOKEN: ipc.ephemeralToken,
-        },
-        stdio: ['ignore', 'ignore', 'pipe'],
-      })
-      child = proc
-
-      let resolveExit!: () => void
-      childExitPromise = new Promise<void>((res) => {
-        resolveExit = res
-      })
-
-      proc.stderr?.on('data', (chunk: Buffer) => appendStderr(chunk))
-      proc.on('error', (err) => {
-        childExited = true
-        resolveExit()
-        const safeErr = new Error(
-          scrub(`Failed to spawn vela-screen-host: ${err.message}`),
-        )
-        if (!startSettled) rejectStart(safeErr)
-        else if (!stopping) activeCallbacks?.onError(safeErr)
-      })
-      proc.on('exit', (code, signal) => {
-        childExited = true
-        resolveExit()
-        if (child === proc) child = null
-        if (!startSettled) {
-          const detail = stderrTail.trim()
-          rejectStart(
-            new Error(
-              `vela-screen-host exited before ready (code=${String(code)}, signal=${String(signal)})${detail ? `: ${detail}` : ''}`,
-            ),
-          )
-          return
-        }
-        if (!stopping) {
-          const cbs = activeCallbacks
-          authenticated = false
-          activeCallbacks = null
-          activeToken = ''
-          void cleanupResources().finally(() => {
-            cbs?.onExit(code, signal)
-          })
-        }
-      })
-
-      try {
         await startReady
       } catch (err) {
-        clearTimeout(handshakeTimer)
+        if (handshakeTimer) clearTimeout(handshakeTimer)
         await stop()
         throw err
       } finally {
-        clearTimeout(handshakeTimer)
+        if (handshakeTimer) clearTimeout(handshakeTimer)
       }
     },
 
@@ -746,9 +765,19 @@ export function createNativeScreenHostAdapter(
  * Selects `NativeScreenHostAdapter` on macOS when an executable `vela-screen-host`
  * binary is present, otherwise falls back gracefully to `createUnavailableScreenHostAdapter`.
  */
-export function createDefaultScreenHostAdapter(): ScreenHostAdapter {
-  if (process.platform === 'darwin') {
-    const bin = resolveScreenHostBinaryPath()
+export function createDefaultScreenHostAdapter(options?: {
+  platform?: NodeJS.Platform
+  env?: NodeJS.ProcessEnv
+  resourcesPath?: string
+  moduleDir?: string
+}): ScreenHostAdapter {
+  const platform = options?.platform ?? process.platform
+  if (platform === 'darwin') {
+    const bin = resolveScreenHostBinaryPath({
+      env: options?.env,
+      resourcesPath: options?.resourcesPath,
+      moduleDir: options?.moduleDir,
+    })
     if (bin) return createNativeScreenHostAdapter({ binaryPath: bin })
   }
   return createUnavailableScreenHostAdapter()

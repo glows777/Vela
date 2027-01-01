@@ -7,6 +7,7 @@ import {
   type ScreenHostIpcConfig,
 } from '../../src/main/remote-screen/host-ipc.ts'
 import {
+  createDefaultScreenHostAdapter,
   createNativeScreenHostAdapter,
   resolveScreenHostBinaryPath,
 } from '../../src/main/remote-screen/native-host-adapter.ts'
@@ -474,5 +475,118 @@ sock.on('connect', () => {
     })
     await waitFor(() => exits.length === 2, 2_000, 'second unsolicited exit')
     expect(exits[1]).toEqual({ code: 0, signal: null })
+  })
+
+  test('resolves dev binary across both Vite-bundled (.vite/build) and source (src/main/remote-screen) layouts and selects default adapter cleanly', () => {
+    const dir = makeTrackedTempDir(trackedDirs, 'vela-sh-layout-')
+    const desktopRoot = join(dir, 'desktop')
+    const nativeBinDir = join(desktopRoot, 'native/screen-host/bin')
+    const nativeBin = join(nativeBinDir, 'vela-screen-host')
+    const viteBuildDir = join(desktopRoot, '.vite/build')
+    const sourceModuleDir = join(desktopRoot, 'src/main/remote-screen')
+    Bun.spawnSync(['mkdir', '-p', nativeBinDir, viteBuildDir, sourceModuleDir])
+    writeFileSync(nativeBin, '#!/bin/sh\nexit 0\n')
+    chmodSync(nativeBin, 0o755)
+
+    // 2 levels deep (.vite/build/main.mjs)
+    expect(
+      resolveScreenHostBinaryPath({
+        env: {},
+        resourcesPath: join(dir, 'no-resources'),
+        moduleDir: viteBuildDir,
+      }),
+    ).toBe(nativeBin)
+
+    // 3 levels deep (src/main/remote-screen/native-host-adapter.ts)
+    expect(
+      resolveScreenHostBinaryPath({
+        env: {},
+        resourcesPath: join(dir, 'no-resources'),
+        moduleDir: sourceModuleDir,
+      }),
+    ).toBe(nativeBin)
+
+    // createDefaultScreenHostAdapter selects native on darwin when binary exists, unavailable otherwise
+    const darwinAdapter = createDefaultScreenHostAdapter({
+      platform: 'darwin',
+      env: {},
+      resourcesPath: join(dir, 'no-resources'),
+      moduleDir: viteBuildDir,
+    })
+    expect(typeof darwinAdapter.probePermissions).toBe('function')
+
+    const linuxAdapter = createDefaultScreenHostAdapter({
+      platform: 'linux',
+      env: {},
+      resourcesPath: join(dir, 'no-resources'),
+      moduleDir: viteBuildDir,
+    })
+    expect(linuxAdapter.probePermissions).toBeUndefined()
+
+    const missingBinAdapter = createDefaultScreenHostAdapter({
+      platform: 'darwin',
+      env: { VELA_SCREEN_HOST_BIN: join(dir, 'missing-bin') },
+      resourcesPath: join(dir, 'no-resources'),
+      moduleDir: join(dir, 'empty/a/b'),
+    })
+    expect(missingBinAdapter.probePermissions).toBeUndefined()
+  })
+
+  test('cleans up server state when start() fails during listen/config validation so subsequent start() succeeds', async () => {
+    const dir = makeTrackedTempDir(trackedDirs, 'vela-sh-listen-fail-', {
+      realpath: true,
+    })
+    const stub = writeStubScript(
+      dir,
+      'ok-stub.mjs',
+      `
+${STUB_HELPER_PREAMBLE}
+const token = process.env.VELA_SCREEN_IPC_TOKEN || ''
+const sock = connectArgv()
+sock.on('connect', () => {
+  sock.write(packJson({ type: 'hello', token, version: '0.18.0', pid: process.pid }))
+})
+setInterval(() => {}, 10_000)
+`,
+    )
+    const adapter = createNativeScreenHostAdapter({
+      binaryPath: process.execPath,
+      extraArgs: ['run', stub],
+      waitForInitialStatus: false,
+    })
+    trackedStops.push(() => adapter.stop())
+
+    const callbacks = {
+      onMessage: () => {},
+      onBinaryFrame: () => {},
+      onError: () => {},
+      onExit: () => {},
+    }
+
+    // 1. Missing socketPath must reject AND reset server state.
+    await expect(
+      adapter.start(
+        { transport: 'unix', ephemeralToken: 'a'.repeat(64) },
+        callbacks,
+      ),
+    ).rejects.toThrow('requires socketPath')
+
+    // 2. Unwritable / non-existent parent directory listen() failure must reject AND reset server state.
+    await expect(
+      adapter.start(
+        {
+          transport: 'unix',
+          socketPath: join(dir, 'no-such-parent/h.sock'),
+          ephemeralToken: 'b'.repeat(64),
+        },
+        callbacks,
+      ),
+    ).rejects.toThrow()
+
+    // 3. Subsequent valid start() on the SAME adapter instance must succeed cleanly.
+    const validIpc = allocateScreenHostIpcConfig('unix', dir)
+    trackedIpcs.push(validIpc)
+    await adapter.start(validIpc, callbacks)
+    await adapter.stop()
   })
 })

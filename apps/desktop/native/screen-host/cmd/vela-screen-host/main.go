@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strings"
 	"syscall"
 	"time"
 
@@ -24,6 +25,21 @@ type versionOutput struct {
 	Platform string   `json:"platform"`
 	Arch     string   `json:"arch"`
 	Codecs   []string `json:"codecs"`
+}
+
+func validateLoopbackAddr(addr string) error {
+	hostStr, portStr, err := net.SplitHostPort(addr)
+	if err != nil || portStr == "" {
+		return fmt.Errorf("invalid --addr %q: expected host:port", addr)
+	}
+	if strings.EqualFold(hostStr, "localhost") {
+		return nil
+	}
+	ip := net.ParseIP(hostStr)
+	if ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("refusing non-loopback --addr host %q (only 127.0.0.1, ::1, or localhost allowed)", hostStr)
+	}
+	return nil
 }
 
 func main() {
@@ -71,6 +87,10 @@ func main() {
 
 	network, address := "unix", *socketPath
 	if *tcpAddr != "" {
+		if err := validateLoopbackAddr(*tcpAddr); err != nil {
+			fmt.Fprintf(os.Stderr, "vela-screen-host: %v\n", err)
+			os.Exit(2)
+		}
 		network, address = "tcp", *tcpAddr
 	}
 

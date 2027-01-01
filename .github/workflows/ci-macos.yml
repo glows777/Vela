@@ -51,7 +51,7 @@ jobs:
         env:
           CGO_ENABLED: '1'
         run: go test -race ./...
-      - run: bun run desktop:check ./test/macos-update.test.ts
+      - run: bun run desktop:check ./test/macos-update.test.ts ./test/remote-screen/native-host-adapter.test.ts
         env:
           VELA_TEST_SKIP_STATIC: '1'
       - run: bun run desktop:package
