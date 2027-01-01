@@ -7,7 +7,6 @@ import (
 	"runtime"
 	"sync"
 	"sync/atomic"
-	"unsafe"
 
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
@@ -80,11 +79,19 @@ func loadMainLoop() error {
 // created CGVirtualDisplay from `--virtual-display-helper`) propagate
 // immediately instead of stalling on a cached launch-time display table.
 func runWithMainLoop(work func() error) error {
+	return runWithMainLoopWithLoader(loadMainLoop, work)
+}
+
+func runWithMainLoopWithLoader(load func() error, work func() error) error {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 
-	if err := loadMainLoop(); err != nil {
-		return work()
+	if err := load(); err != nil {
+		return fmt.Errorf("initialize macOS main run loop: %w", err)
+	}
+	mainLoop := mainLoopLib.cfMainLoop()
+	if mainLoop == 0 {
+		return fmt.Errorf("initialize macOS main run loop: CFRunLoopGetMain returned nil")
 	}
 
 	sel := objc.RegisterName
@@ -106,13 +113,11 @@ func runWithMainLoop(work func() error) error {
 		sel("scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:"),
 		float64(60.0), target, sel("tick:"), objc.ID(0), true,
 	)
-	defer func() {
-		if timer != 0 {
-			timer.Send(sel("invalidate"))
-		}
-	}()
+	if timer == 0 {
+		return fmt.Errorf("initialize macOS main run loop: failed to schedule keepalive timer")
+	}
+	defer timer.Send(sel("invalidate"))
 
-	mainLoop := mainLoopLib.cfMainLoop()
 	var workErr error
 	var done atomic.Bool
 	doneCh := make(chan struct{})
@@ -120,10 +125,8 @@ func runWithMainLoop(work func() error) error {
 		defer close(doneCh)
 		workErr = work()
 		done.Store(true)
-		if mainLoop != 0 {
-			mainLoopLib.cfStop(mainLoop)
-			mainLoopLib.cfWakeUp(mainLoop)
-		}
+		mainLoopLib.cfStop(mainLoop)
+		mainLoopLib.cfWakeUp(mainLoop)
 	}()
 
 	// Guard against work() finishing before CFRunLoopRun() enters its wait loop.
@@ -131,6 +134,5 @@ func runWithMainLoop(work func() error) error {
 		mainLoopLib.cfRun()
 	}
 	<-doneCh
-	_ = unsafe.Pointer(nil)
 	return workErr
 }

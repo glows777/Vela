@@ -1245,8 +1245,9 @@ func (h *Host) restartCaptureLocked(forceKey bool) error {
 	if err != nil {
 		h.mu.Lock()
 		if h.closed || h.locked || h.captureGen != gen {
+			closedOrLocked := h.closed || h.locked
 			h.mu.Unlock()
-			if h.closed || h.locked {
+			if closedOrLocked {
 				return errors.New("host closed or locked")
 			}
 			return errCaptureSuperseded
@@ -1266,9 +1267,10 @@ func (h *Host) restartCaptureLocked(forceKey bool) error {
 
 	h.mu.Lock()
 	if h.closed || h.locked || h.captureGen != gen {
+		closedOrLocked := h.closed || h.locked
 		h.mu.Unlock()
 		st.Stop()
-		if h.closed || h.locked {
+		if closedOrLocked {
 			return errors.New("host closed or locked")
 		}
 		return errCaptureSuperseded
