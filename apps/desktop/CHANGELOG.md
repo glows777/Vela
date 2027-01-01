@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.19.0] - 2027-01-01
+
 ### Added
 
 - **Remote Screen Control (macOS native host, isolated virtual display & privacy curtain, Desktop viewer, & `Settings → Devices & Mobile › Remote Screen Host`)**: added human-only, zero-AI-tool remote macOS screen viewing and control over Host Bridge `GET /v1/screen/ws` and `GET /v1/screen/diag` (Bearer header auth, query-token `401` and browser `Origin` `403` rejection, `0700` UDS + env-only `VELA_SCREEN_IPC_TOKEN` local IPC, and Tailscale UDP `49152-65535` WebRTC media); shipped `bin/vela-screen-host` (pure `CGO_ENABLED=0` + `purego` Go binary with ScreenCaptureKit, VideoToolbox H.265/H.265 4:4:4/H.264, Opus audio, pion/webrtc/v4, isolated `--virtual-display-helper` `Fit to Phone` displays, and isolated `--privacy-curtain-helper` 4×4 checkerboard self-proved privacy curtains) and `bin/vela-screen-control` (Swift HID/window/transient-clipboard/zero-disk unlock helper with synthetic `CGEvent` sentinel `0x56454C415343524E`); and added Desktop's quiet `2A` connected-host entries, embedded `52px` Mono control bar, `⌃⌘F` borderless fullscreen hover capsule, and macOS **Remote Screen Host** TCC status & `Auto-relock on disconnect` settings card. [#1497](https://github.com/glows777/Vela/issues/1497)
