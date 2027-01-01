@@ -256,52 +256,55 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
     public var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
 
-        VStack(spacing: 0) {
-            if let errorText {
-                VelaErrorBanner(
-                    message: errorText,
-                    layout: .bar,
-                    lineLimit: 2,
-                    actionTitle: VelaL10n.r("Retry", locale: locale),
-                    onAction: { Task { await projectsModel.loadMessages(slug: projectSlug, target: target) } }
+        ConversationChromeShell(
+            topBar: {
+                if let errorText {
+                    VelaErrorBanner(
+                        message: errorText,
+                        layout: .bar,
+                        lineLimit: 2,
+                        actionTitle: VelaL10n.r("Retry", locale: locale),
+                        onAction: { Task { await projectsModel.loadMessages(slug: projectSlug, target: target) } }
+                    )
+                }
+            },
+            stream: {
+                messagesScrollView(colors: colors)
+            },
+            bottomDock: {
+                ProjectTurnStatusBannerView(
+                    target: target,
+                    turnStatus: turnStatus,
+                    terminal: targetTerminal,
+                    isSnoozed: targetTerminal.map { session.snapshot?.snoozed?[$0.address] != nil } ?? false,
+                    isDisconnected: targetTerminal.map { session.snapshot?.disconnected?[$0.address] != nil } ?? false,
+                    lastMessageIsAgent: lastMessageIsAgent,
+                    onRetry: retryableHumanPromptText.map { prompt in
+                        { Task { await retryLastPrompt(prompt) } }
+                    },
+                    onOpenSession: onSwitchToSession
                 )
+
+                bottomOverlay()
+
+                if let projectedQueue = herdrProjectedQueue {
+                    ChatQueueBarView(
+                        queue: projectedQueue,
+                        isWorking: isTurnWorking,
+                        isBlocked: targetTerminal?.isBlocked == true,
+                        isBusy: isQueueBusy,
+                        onSendNow: { id in Task { await promoteQueuedItem(id) } },
+                        onEdit: { id in Task { await removeQueuedItem(id, restoreToDraft: true) } },
+                        onRemove: { id in Task { await removeQueuedItem(id, restoreToDraft: false) } },
+                        onClear: { Task { await removeQueuedItem(nil, restoreToDraft: false) } }
+                    )
+                    .padding(.horizontal, 12)
+                    .padding(.top, 4)
+                }
+
+                composerDock()
             }
-
-            messagesScrollView(colors: colors)
-
-            ProjectTurnStatusBannerView(
-                target: target,
-                turnStatus: turnStatus,
-                terminal: targetTerminal,
-                isSnoozed: targetTerminal.map { session.snapshot?.snoozed?[$0.address] != nil } ?? false,
-                isDisconnected: targetTerminal.map { session.snapshot?.disconnected?[$0.address] != nil } ?? false,
-                lastMessageIsAgent: lastMessageIsAgent,
-                onRetry: retryableHumanPromptText.map { prompt in
-                    { Task { await retryLastPrompt(prompt) } }
-                },
-                onOpenSession: onSwitchToSession
-            )
-
-            bottomOverlay()
-
-            if let projectedQueue = herdrProjectedQueue {
-                ChatQueueBarView(
-                    queue: projectedQueue,
-                    isWorking: isTurnWorking,
-                    isBlocked: targetTerminal?.isBlocked == true,
-                    isBusy: isQueueBusy,
-                    onSendNow: { id in Task { await promoteQueuedItem(id) } },
-                    onEdit: { id in Task { await removeQueuedItem(id, restoreToDraft: true) } },
-                    onRemove: { id in Task { await removeQueuedItem(id, restoreToDraft: false) } },
-                    onClear: { Task { await removeQueuedItem(nil, restoreToDraft: false) } }
-                )
-                .padding(.horizontal, 12)
-                .padding(.top, 4)
-            }
-
-            composerDock(colors: colors)
-        }
-        .background(colors.canvas)
+        )
         .sheet(item: $rewindSheetTarget) { sheetTarget in
             ProjectRewindSheetView(
                 projectsModel: projectsModel,
@@ -402,7 +405,18 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
                     }
 
                     if hasMore {
-                        loadEarlierButton(colors: colors)
+                        ConversationLoadEarlierPill(
+                            isLoading: isLoadingEarlier,
+                            showArrowIcon: false,
+                            loadingLabel: VelaL10n.r("Load earlier messages", locale: locale),
+                            useStrongBorder: true,
+                            accessibilityId: "projectLoadEarlierMessagesButton",
+                            onTap: {
+                                Task {
+                                    await projectsModel.loadMessages(slug: projectSlug, target: target, loadEarlier: true)
+                                }
+                            }
+                        )
                     }
 
                     if messages.isEmpty {
@@ -478,34 +492,7 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         return "\(messages.count)::\(id)::\(len)::\(segs)::\(outputs)"
     }
 
-    // MARK: - Load Earlier, Empty & Error Banner
-
-    private func loadEarlierButton(colors: VelaMonoColors) -> some View {
-        HStack {
-            Spacer()
-            Button {
-                Task {
-                    await projectsModel.loadMessages(slug: projectSlug, target: target, loadEarlier: true)
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    if isLoadingEarlier {
-                        ProgressView().controlSize(.mini)
-                    }
-                    Text(VelaL10n.r("Load earlier messages", locale: locale))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(colors.inkSecondary)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .velaCapsulePill(fill: colors.surface, border: colors.hairlineStrong)
-            }
-            .buttonStyle(.plain)
-            .disabled(isLoadingEarlier)
-            .accessibilityIdentifier("projectLoadEarlierMessagesButton")
-            Spacer()
-        }
-    }
+    // MARK: - Empty & Error Banner
 
     @ViewBuilder
     private func emptyOrLoadingView(colors: VelaMonoColors) -> some View {
@@ -540,49 +527,47 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         }
     }
 
-    // MARK: - Composer Dock (Unified `ChatComposerView`)
+    // MARK: - Composer Dock (Unified `ChatComposerView` inside `ConversationBottomDock`)
 
-    private func composerDock(colors: VelaMonoColors) -> some View {
+    private func composerDock() -> some View {
         let placeholder = isChannel
             ? VelaL10n.r("Message Coordinator…", locale: locale)
             : VelaL10n.r("Message thread…", locale: locale)
         let supportsModel = isLiveTerminal && targetTerminal.map { HerdrChatHelpers.detectModelVia($0) != nil } == true
 
-        return ChatComposerView(
-            draft: draftBinding,
-            attachments: attachmentsBinding,
-            slashItems: [],
-            supportsSideChat: false,
-            supportsModelControl: supportsModel,
-            isWorking: isTurnWorking,
-            isSending: isSending,
-            isConnected: session.connectionStatus.isConnected,
-            modelLabel: fallbackModelLabel,
-            effortLabel: modelState?.current.effort,
-            modeLabel: modelState?.current.mode,
-            contextUsage: nil,
-            composerError: composerError,
-            placeholder: placeholder,
-            inputIdentifier: isChannel ? "projectChannelMessageInput" : "projectThreadMessageInput",
-            sendIdentifier: isChannel ? "projectChannelSendButton" : "projectThreadSendButton",
-            editingBanner: editingMessageId != nil ? VelaL10n.r("Editing message — send to rewind & resend", locale: locale) : nil,
-            onCancelEdit: editingMessageId != nil ? { cancelEditHumanMessage() } : nil,
-            onSteer: isTurnWorking ? { Task { await submitMessageWithDelivery(.steer) } } : nil,
-            onSend: { Task { await submitMessageWithDelivery(nil) } },
-            onInterrupt: { Task { await stopCurrentTurn() } },
-            onOpenModelSheet: {
-                guard supportsModel else { return }
-                showModelSheet = true
-                Task { await loadModelControl(refresh: false) }
-            },
-            onSelectSlashItem: { _ in },
-            onTapBtw: {},
-            onAttachmentError: { composerError = $0 }
-        )
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 10)
-        .background(colors.canvas)
+        return ConversationBottomDock {
+            ChatComposerView(
+                draft: draftBinding,
+                attachments: attachmentsBinding,
+                slashItems: [],
+                supportsSideChat: false,
+                supportsModelControl: supportsModel,
+                isWorking: isTurnWorking,
+                isSending: isSending,
+                isConnected: session.connectionStatus.isConnected,
+                modelLabel: fallbackModelLabel,
+                effortLabel: modelState?.current.effort,
+                modeLabel: modelState?.current.mode,
+                contextUsage: nil,
+                composerError: composerError,
+                placeholder: placeholder,
+                inputIdentifier: isChannel ? "projectChannelMessageInput" : "projectThreadMessageInput",
+                sendIdentifier: isChannel ? "projectChannelSendButton" : "projectThreadSendButton",
+                editingBanner: editingMessageId != nil ? VelaL10n.r("Editing message — send to rewind & resend", locale: locale) : nil,
+                onCancelEdit: editingMessageId != nil ? { cancelEditHumanMessage() } : nil,
+                onSteer: isTurnWorking ? { Task { await submitMessageWithDelivery(.steer) } } : nil,
+                onSend: { Task { await submitMessageWithDelivery(nil) } },
+                onInterrupt: { Task { await stopCurrentTurn() } },
+                onOpenModelSheet: {
+                    guard supportsModel else { return }
+                    showModelSheet = true
+                    Task { await loadModelControl(refresh: false) }
+                },
+                onSelectSlashItem: { _ in },
+                onTapBtw: {},
+                onAttachmentError: { composerError = $0 }
+            )
+        }
     }
 
     private func retryLastPrompt(_ prompt: String) async {

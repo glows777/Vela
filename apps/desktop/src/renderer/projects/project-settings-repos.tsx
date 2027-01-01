@@ -12,8 +12,8 @@ import {
   type ProjectRepo,
 } from '../../shared/projects.ts'
 import { isLocalProjectHostId } from '../../shared/remote-hosts.ts'
+import { formatHerdrCwd } from '../conversation-chrome/helpers.ts'
 import { errorMessage } from '../errors.ts'
-import { formatHerdrCwd } from '../herdr/view-helpers.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { Collapsible } from '../ui/collapsible.tsx'

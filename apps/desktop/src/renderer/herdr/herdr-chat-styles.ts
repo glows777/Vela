@@ -1,8 +1,9 @@
 /** Tailwind class maps for `HerdrChatView` and `TerminalPane` using `--vela-*` tokens. */
 
+import { conversationChromeStyles } from '../conversation-chrome/chrome-styles.ts'
+
 export const chatStyles = {
-  shell: 'relative flex flex-1 min-w-0 min-h-0 bg-canvas text-ink',
-  main: 'relative flex flex-1 flex-col min-w-0 min-h-0 @container',
+  ...conversationChromeStyles,
   topbar:
     'flex flex-none items-center justify-between gap-1.5 @[420px]:gap-3 h-[var(--vela-header-height)] px-2.5 @[420px]:px-5 app-drag data-[sidebar-collapsed=true]:data-[mac=true]:pl-[84px]',
   sidebarToggle:
@@ -35,9 +36,6 @@ export const chatStyles = {
     'flex items-center justify-between gap-2 text-xs text-ink font-medium',
   bgTaskState: 'font-mono text-[10.5px] text-muted flex-none',
   bgTaskMsg: 'text-[11px] text-muted truncate',
-  modeSwitch:
-    '[&>label]:h-[22px] @[420px]:[&>label]:h-[24px] [&>label]:px-1.5 @[460px]:[&>label]:px-2.5 [&>label]:gap-1 @[460px]:[&>label]:gap-1.5 [&>label>span:last-child]:sr-only @[460px]:[&>label>span:last-child]:not-sr-only',
-  topbarDivider: 'h-3.5 w-px flex-none bg-hairline mx-0.5',
   inspectorBtn:
     'inline-flex flex-none items-center justify-center gap-1 min-w-[24px] @[420px]:min-w-[28px] h-[24px] @[420px]:h-[28px] px-1 @[420px]:px-1.5 border border-transparent rounded-[8px] bg-transparent text-muted text-[length:var(--vela-text-xs)] font-medium hover:bg-menu-hover hover:text-ink data-[active=true]:bg-nav-selected data-[active=true]:text-on-nav-selected data-[active=true]:font-semibold [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)]',
   dirtyBadge: 'font-mono text-[10.5px] font-semibold leading-none tabular-nums',
@@ -52,34 +50,15 @@ export const chatStyles = {
     'inline-flex items-center gap-[2px] flex-none m-0 min-w-0 h-[26px] p-[2px] rounded-[var(--vela-radius-md)] border border-hairline bg-fill-quiet',
   paneBtn:
     'inline-flex items-center justify-center min-w-[20px] @[420px]:min-w-[22px] h-[20px] px-1 border-0 rounded-[var(--vela-radius-sm)] bg-transparent text-muted font-mono text-[11px] font-medium tabular-nums leading-none cursor-default hover:text-ink hover:bg-menu-hover data-[active=true]:bg-paper data-[active=true]:text-ink data-[active=true]:font-semibold data-[active=true]:shadow-tab [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)]',
-  stageContainer: 'relative flex flex-1 flex-col min-h-0 min-w-0 isolate',
   terminalStage: 'flex flex-1 flex-col min-h-0 min-w-0',
   terminalStageHidden: 'invisible pointer-events-none absolute inset-0 -z-10',
   terminalNoticeSlot:
     'flex-none px-4 py-1.5 border-b border-b-hairline bg-canvas',
   terminalStagePane: 'flex flex-1 min-h-0 p-2.5',
-  bannerSlot:
-    'flex-none w-full px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pb-2',
-  stageWrap: 'flex flex-1 flex-col min-h-0 min-w-0',
-  stageCentered: 'overflow-y-auto py-6 pb-10',
-  stageInner: 'flex flex-1 flex-col min-h-0 min-w-0',
-  stageInnerCentered: 'my-auto flex-none',
   body: 'flex flex-1 flex-col min-h-0 min-w-0 overflow-hidden',
   loadingBody:
     'flex flex-1 items-center justify-center gap-2 px-5 text-muted text-[length:var(--vela-text-sm)]',
   tier2Body: 'flex flex-1 flex-col min-h-0 px-5 pb-3',
-  approvalSlot:
-    'flex-none w-full max-h-[33vh] overflow-y-auto px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pb-2',
-  liveRow:
-    'flex flex-none items-center gap-2 w-full px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pb-1.5 text-muted text-[length:var(--vela-text-xs)]',
-  composerDock:
-    'flex flex-none flex-col gap-1.5 w-full px-[max(24px,calc((100%-var(--vela-chat-max))/2))] pb-4 pt-1',
-  composerInner: 'w-full',
-  engineBadge:
-    'inline-flex items-center gap-1.5 min-w-0 max-w-[260px] px-2 h-6 text-subtle font-mono text-[11px] select-none',
-  attachBtn:
-    'grid place-items-center size-7 p-0 border-0 rounded-[var(--vela-radius-md)] bg-transparent text-muted hover:bg-menu-hover hover:text-ink',
-  noticeRow: 'px-2 text-accent-ink text-[length:var(--vela-text-xs)]',
   drawer:
     'relative flex flex-none flex-col min-h-0 border-l border-l-line bg-paper text-ink data-[dragging=true]:transition-none',
   drawerMaximized: 'absolute inset-0 z-[25] w-auto max-w-none border-l-0',

@@ -11,8 +11,8 @@ import { ComposerControls } from '../components/composer-controls.tsx'
 import { transferComposerDraft } from '../components/composer-drafts.ts'
 import { HalftonePortrait } from '../components/halftone-portrait.tsx'
 import { PageError } from '../components/page-error.tsx'
+import { HerdrLazyPermissionChip } from '../conversation-chrome/permission-chip.tsx'
 import type { DesktopSnapshot } from '../desktop-store.ts'
-import { HerdrLazyPermissionChip } from '../herdr/herdr-permission-chip.tsx'
 import { useHerdrSettings } from '../herdr/herdr-settings-store.ts'
 import {
   herdrActiveAgents,

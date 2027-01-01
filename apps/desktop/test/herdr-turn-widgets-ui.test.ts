@@ -7,6 +7,13 @@ import {
 } from '../src/renderer/components/copy-sweep.ts'
 import { StandardCodeBlock } from '../src/renderer/components/standard-code-block.tsx'
 import {
+  computeHerdrTurnDurationMs,
+  formatWorkedDividerLabel,
+  HerdrWorkedDivider,
+  isMultiStepAssistantTurn,
+  WORKED_DIVIDER_MIN_MS,
+} from '../src/renderer/conversation-chrome/worked-divider.tsx'
+import {
   classifyDeliverableKind,
   extractDeliverablePaths,
 } from '../src/renderer/herdr/herdr-file-cards.tsx'
@@ -15,13 +22,6 @@ import {
   HerdrSubagentPill,
   stripSubagentAnsi,
 } from '../src/renderer/herdr/herdr-subagent-pill.tsx'
-import {
-  computeHerdrTurnDurationMs,
-  formatWorkedDividerLabel,
-  HerdrWorkedDivider,
-  isMultiStepAssistantTurn,
-  WORKED_DIVIDER_MIN_MS,
-} from '../src/renderer/herdr/herdr-worked-divider.tsx'
 import { applyLocalePreference } from '../src/renderer/i18n.tsx'
 import type { DisplayMessage } from '../src/shared/bridge.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../src/shared/herdr.ts'

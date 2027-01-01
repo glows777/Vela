@@ -4,10 +4,12 @@
  */
 
 import { AlertCircle, ArrowRightLeft, X } from 'lucide-react'
+import type { ReactNode } from 'react'
 import type { Message } from '../../shared/bridge.ts'
 import type { HerdrTerminal, HerdrTranscriptState } from '../../shared/herdr.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
+import { cn } from '../ui/cn.ts'
 
 const MAX_ASSISTANT_LIMIT_CHARS = 420
 const USAGE_LIMIT_RE =
@@ -124,6 +126,102 @@ export function detectHerdrStatusError(
   }
 }
 
+/** Shared vermilion-soft alert card chrome for usage-limit, status-error, and turn-error banners. */
+export function ConversationAlertBanner({
+  role = 'alert',
+  ariaLabel,
+  title,
+  detail,
+  detailTitle,
+  truncateDetail = false,
+  actions,
+  dismissLabel,
+  dismissDataAttr,
+  onDismiss,
+  className,
+  dataAttrs,
+}: {
+  role?: 'alert' | 'status'
+  ariaLabel?: string
+  title: string
+  detail: string
+  detailTitle?: string
+  truncateDetail?: boolean
+  actions?: ReactNode
+  dismissLabel: string
+  dismissDataAttr?: Record<string, string | undefined>
+  onDismiss: () => void
+  className?: string
+  dataAttrs?: Record<string, string | undefined>
+}) {
+  const inner = (
+    <>
+      <div
+        className={cn(
+          'flex min-w-0 flex-1 gap-2',
+          truncateDetail ? 'items-center' : 'items-start',
+        )}
+      >
+        <AlertCircle
+          size={14}
+          className={cn('flex-none', !truncateDetail && 'mt-[2px]')}
+          aria-hidden="true"
+        />
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <span className="font-semibold leading-[1.3]">{title}</span>
+          <span
+            className={cn(
+              'text-[11.5px] opacity-90',
+              truncateDetail ? 'truncate' : 'line-clamp-2 break-words',
+            )}
+            title={detailTitle ?? detail}
+          >
+            {detail}
+          </span>
+        </div>
+      </div>
+      <div className="flex flex-none items-center gap-1.5">
+        {actions}
+        <button
+          type="button"
+          className="grid size-6 flex-none place-items-center rounded-[var(--vela-radius-sm)] border-0 bg-transparent p-0 text-accent-ink/80 cursor-default hover:bg-paper/60 hover:text-accent-ink"
+          aria-label={dismissLabel}
+          {...dismissDataAttr}
+          onClick={onDismiss}
+        >
+          <X size={12} aria-hidden="true" />
+        </button>
+      </div>
+    </>
+  )
+  const rootClass = cn(
+    'flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-accent/30 bg-accent-soft px-3 py-2 text-[length:var(--vela-text-xs)] text-accent-ink',
+    className,
+  )
+  if (role === 'status') {
+    return (
+      <div
+        role="status"
+        aria-label={ariaLabel}
+        className={rootClass}
+        {...dataAttrs}
+      >
+        {inner}
+      </div>
+    )
+  }
+  return (
+    <div
+      role="alert"
+      aria-label={ariaLabel}
+      className={rootClass}
+      {...dataAttrs}
+    >
+      {inner}
+    </div>
+  )
+}
+
 export function HerdrUsageLimitBanner({
   detail,
   disabled = false,
@@ -137,24 +235,17 @@ export function HerdrUsageLimitBanner({
 }) {
   const { t } = useI18n()
   return (
-    <div
+    <ConversationAlertBanner
       role="status"
-      aria-label={t('herdr.usageLimit.aria')}
-      data-herdr-usage-limit="true"
-      className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-accent/30 bg-accent-soft px-3 py-2 text-[length:var(--vela-text-xs)] text-accent-ink"
-    >
-      <div className="flex min-w-0 flex-1 items-center gap-2">
-        <AlertCircle size={14} className="flex-none" aria-hidden="true" />
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <span className="font-semibold leading-[1.3]">
-            {t('herdr.usageLimit.title')}
-          </span>
-          <span className="truncate text-[11.5px] opacity-90" title={detail}>
-            {detail}
-          </span>
-        </div>
-      </div>
-      <div className="flex flex-none items-center gap-1.5">
+      ariaLabel={t('herdr.usageLimit.aria')}
+      className="mb-2"
+      dataAttrs={{ 'data-herdr-usage-limit': 'true' }}
+      title={t('herdr.usageLimit.title')}
+      detail={detail}
+      truncateDetail
+      dismissLabel={t('herdr.usageLimit.dismissAria')}
+      onDismiss={onDismiss}
+      actions={
         <Button
           size="sm"
           variant="primary"
@@ -165,16 +256,8 @@ export function HerdrUsageLimitBanner({
           <ArrowRightLeft size={12} aria-hidden="true" />
           <span>{t('herdr.model.switchAndContinue')}</span>
         </Button>
-        <button
-          type="button"
-          className="grid size-6 flex-none place-items-center rounded-[var(--vela-radius-sm)] border-0 bg-transparent p-0 text-accent-ink/80 cursor-default hover:bg-paper/60 hover:text-accent-ink"
-          aria-label={t('herdr.usageLimit.dismissAria')}
-          onClick={onDismiss}
-        >
-          <X size={12} aria-hidden="true" />
-        </button>
-      </div>
-    </div>
+      }
+    />
   )
 }
 
@@ -190,32 +273,18 @@ export function HerdrErrorBanner({
   const { t } = useI18n()
   const body = detail || t('herdr.errorBanner.fallback')
   return (
-    <div
+    <ConversationAlertBanner
       role="alert"
-      aria-label={t('herdr.errorBanner.aria')}
-      data-herdr-error-banner="true"
-      className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-accent/30 bg-accent-soft px-3 py-2 text-[length:var(--vela-text-xs)] text-accent-ink"
-    >
-      <div className="flex min-w-0 flex-1 items-start gap-2">
-        <AlertCircle
-          size={14}
-          className="mt-[2px] flex-none"
-          aria-hidden="true"
-        />
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <span className="font-semibold leading-[1.3]">
-            {t('herdr.errorBanner.title')}
-          </span>
-          <span
-            className="line-clamp-2 break-words text-[11.5px] opacity-90"
-            title={body}
-          >
-            {body}
-          </span>
-        </div>
-      </div>
-      <div className="flex flex-none items-center gap-1.5">
-        {onOpenTerminal ? (
+      ariaLabel={t('herdr.errorBanner.aria')}
+      className="mb-2"
+      dataAttrs={{ 'data-herdr-error-banner': 'true' }}
+      title={t('herdr.errorBanner.title')}
+      detail={body}
+      dismissLabel={t('herdr.errorBanner.dismissAria')}
+      dismissDataAttr={{ 'data-herdr-error-dismiss': 'true' }}
+      onDismiss={onDismiss}
+      actions={
+        onOpenTerminal ? (
           <Button
             size="sm"
             variant="ghost"
@@ -224,17 +293,8 @@ export function HerdrErrorBanner({
           >
             <span>{t('herdr.disconnected.openTerminal')}</span>
           </Button>
-        ) : null}
-        <button
-          type="button"
-          className="grid size-6 flex-none place-items-center rounded-[var(--vela-radius-sm)] border-0 bg-transparent p-0 text-accent-ink/80 cursor-default hover:bg-paper/60 hover:text-accent-ink"
-          aria-label={t('herdr.errorBanner.dismissAria')}
-          data-herdr-error-dismiss="true"
-          onClick={onDismiss}
-        >
-          <X size={12} aria-hidden="true" />
-        </button>
-      </div>
-    </div>
+        ) : null
+      }
+    />
   )
 }

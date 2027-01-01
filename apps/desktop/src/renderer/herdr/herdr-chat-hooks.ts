@@ -16,15 +16,12 @@ import {
 import { attachmentMimeType } from '../../shared/attachment-mime.ts'
 import type { ComposerAttachment, Message } from '../../shared/bridge.ts'
 import { restoreDraft } from '../../shared/draft.ts'
-import {
-  HERDR_MAX_PUT_BYTES,
-  type HerdrQueueAttachmentInput,
-  type HerdrTerminal,
-  type HerdrTerminalQueueState,
-  type HerdrTranscriptState,
+import type {
+  HerdrTerminal,
+  HerdrTerminalQueueState,
+  HerdrTranscriptState,
 } from '../../shared/herdr.ts'
 import { isNonJsonlSlashCommand } from '../../shared/herdr-slash-echo.ts'
-import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
 import {
   prependHerdrOpenArtifactContext,
   readHerdrOpenArtifactContextPrefix,
@@ -32,21 +29,21 @@ import {
 import { composerDraft } from '../components/composer-drafts.ts'
 import type { Conversation } from '../components/conversation.tsx'
 import { readyFile } from '../components/draft-files.ts'
-import { errorMessage } from '../errors.ts'
-import { getLocaleState, useI18n } from '../i18n.tsx'
-import { resolveUiSlashSubmission } from '../intelligent-ui/ui-command.ts'
-import { vela } from '../vela.ts'
 import {
   type HerdrMessageAttachment,
-  isImageAttachmentName,
-  resolveOptimisticHerdrPreview,
+  prepareHerdrSendAttachments,
   seedHerdrAttachmentPreview,
-} from './herdr-attachment-chips.tsx'
-import type { HerdrModelControlHandle } from './herdr-model-picker.tsx'
+  toHerdrQueueAttachments,
+} from '../conversation-chrome/attachment-chips.tsx'
+import type { HerdrModelControlHandle } from '../conversation-chrome/model-picker.tsx'
+import { detectHerdrUsageLimit } from '../conversation-chrome/usage-limit-banner.tsx'
+import { errorMessage } from '../errors.ts'
+import { useI18n } from '../i18n.tsx'
+import { resolveUiSlashSubmission } from '../intelligent-ui/ui-command.ts'
+import { vela } from '../vela.ts'
 import { trySubmitSideChat } from './herdr-side-chat-store.ts'
 import { readHerdrTerminalStatusState } from './herdr-store.ts'
 import { useHerdrTerminalActions } from './herdr-topbar-menu.tsx'
-import { detectHerdrUsageLimit } from './herdr-usage-limit.tsx'
 import { tryInterceptHerdrRewindSlash } from './use-herdr-commands.ts'
 import { sanitizePutFilename } from './view-helpers.ts'
 
@@ -58,43 +55,6 @@ function joinHerdrMessageLines(
 ): string {
   if (extras.length === 0) return body
   return body ? `${body}\n${extras.join('\n')}` : extras.join('\n')
-}
-
-export function prepareHerdrSendAttachments(
-  attachments: ComposerAttachment[] | undefined,
-  t: TranslateFn = createTranslator(getLocaleState().locale),
-):
-  | { ok: true; items: HerdrMessageAttachment[] }
-  | { ok: false; error: string } {
-  const items: HerdrMessageAttachment[] = []
-  for (const attachment of attachments ?? []) {
-    if (attachment.size > HERDR_MAX_PUT_BYTES) {
-      return {
-        ok: false,
-        error: t('herdr.upload.exceedsLimit', { name: attachment.name }),
-      }
-    }
-    if (!attachment.dataBase64) {
-      return {
-        ok: false,
-        error: t('herdr.upload.couldNotRead', { name: attachment.name }),
-      }
-    }
-    const name = sanitizePutFilename(attachment.name)
-    const isImage = attachment.isImage || isImageAttachmentName(name)
-    const preview = resolveOptimisticHerdrPreview(
-      name,
-      attachment.mimeType,
-      attachment.dataBase64,
-      isImage,
-    )
-    items.push({
-      name,
-      isImage,
-      ...(preview ? { preview } : {}),
-    })
-  }
-  return { ok: true, items }
 }
 
 async function uploadHerdrAttachments(
@@ -147,23 +107,6 @@ async function sendHerdrPayloadWithContext(options: {
       )
   await vela.herdr.send(options.address, wire)
   return true
-}
-
-export function toHerdrQueueAttachments(
-  rawAttachments: readonly ComposerAttachment[] | undefined,
-): HerdrQueueAttachmentInput[] | undefined {
-  if (!rawAttachments || rawAttachments.length === 0) return undefined
-  return rawAttachments.map((attachment) => {
-    const name = sanitizePutFilename(attachment.name)
-    const mimeType = attachmentMimeType(name, attachment.mimeType)
-    return {
-      name,
-      ...(mimeType ? { mimeType } : {}),
-      isImage: attachment.isImage || isImageAttachmentName(name),
-      size: attachment.size,
-      dataBase64: attachment.dataBase64!,
-    }
-  })
 }
 
 function seedWarmPreviewsFromUploadedPaths(

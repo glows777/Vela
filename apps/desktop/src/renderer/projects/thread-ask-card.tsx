@@ -14,12 +14,12 @@ import type {
 } from '../../shared/herdr.ts'
 import { isFreeTextPlaceholderLabel } from '../../shared/herdr-approval-scroll.ts'
 import type { ProjectThreadRef } from '../../shared/projects.ts'
-import { errorMessage } from '../errors.ts'
-import { HerdrApprovalContextView } from '../herdr/herdr-approval-context.tsx'
+import { HerdrApprovalContextView } from '../conversation-chrome/approval-context.tsx'
 import {
   HerdrApprovalOptions,
   optionStableKey,
-} from '../herdr/herdr-approval-options.tsx'
+} from '../conversation-chrome/approval-options.tsx'
+import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { velaFadeSlide } from '../ui/motion.ts'

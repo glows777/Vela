@@ -24,9 +24,9 @@ import { agentDisplayName } from '../components/agent-icon.tsx'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
-import { pickerStyles } from './herdr-model-picker-styles.ts'
-import { getHerdrBridge } from './herdr-store.ts'
-import { detectHerdrTerminalEngine } from './view-helpers.ts'
+import { getHerdrBridge } from './bridge.ts'
+import { detectHerdrTerminalEngine } from './helpers.ts'
+import { pickerStyles } from './model-picker-styles.ts'
 
 const PERM_ENGINES = new Set(['pi', 'claude', 'codex', 'agy'])
 

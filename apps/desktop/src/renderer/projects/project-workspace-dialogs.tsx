@@ -17,8 +17,10 @@ import { parseProjectForwardedMessage } from '../../shared/projects-forwarded.ts
 import { agentDisplayName } from '../components/agent-icon.tsx'
 import { Field, Input } from '../components/field.tsx'
 import { MessageView } from '../components/message.tsx'
-import { herdrAssistantLabel } from '../herdr/herdr-transcript.tsx'
-import { formatHerdrCwd } from '../herdr/view-helpers.ts'
+import {
+  formatHerdrCwd,
+  herdrAssistantLabel,
+} from '../conversation-chrome/helpers.ts'
 import { useI18n } from '../i18n.tsx'
 import { Dialog, DialogContent } from '../ui/dialog.tsx'
 import { Select } from '../ui/select.tsx'

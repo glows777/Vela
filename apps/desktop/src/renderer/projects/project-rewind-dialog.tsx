@@ -11,8 +11,8 @@ import type { ProjectKey } from '../../shared/remote-hosts.ts'
 import {
   HerdrRewindDialog,
   type HerdrRewindDialogAdapter,
-} from '../herdr/herdr-rewind-dialog.tsx'
-import { localizedRewindUnsupportedReason } from '../herdr/herdr-rewind-diff.tsx'
+} from '../conversation-chrome/rewind-dialog.tsx'
+import { localizedRewindUnsupportedReason } from '../conversation-chrome/rewind-diff.tsx'
 import { useI18n } from '../i18n.tsx'
 import {
   listProjectRewindPointsV3,

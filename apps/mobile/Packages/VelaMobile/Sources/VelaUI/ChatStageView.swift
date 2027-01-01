@@ -155,41 +155,45 @@ public struct ChatStageView: View {
         let isSleeping = session.isTerminalSleeping(terminal.address)
 
         ScrollViewReader { proxy in
-            VStack(spacing: 0) {
-                if showFindBar {
-                    ChatStageFindBar(
-                        findQuery: $findQuery,
-                        activeMatchIndex: $activeMatchIndex,
-                        showFindBar: $showFindBar,
-                        matchCount: matchingTurnIDs.count
-                    )
+            ConversationChromeShell(
+                topBar: {
+                    if showFindBar {
+                        ChatStageFindBar(
+                            findQuery: $findQuery,
+                            activeMatchIndex: $activeMatchIndex,
+                            showFindBar: $showFindBar,
+                            matchCount: matchingTurnIDs.count
+                        )
+                    }
+                },
+                stream: {
+                    if hasMessages {
+                        transcriptScrollView(
+                            turns: turns,
+                            preview: preview,
+                            engine: engine,
+                            hasEarlier: hasEarlier,
+                            isSleeping: isSleeping,
+                            scrollIdentity: scrollIdentity,
+                            colors: colors,
+                            proxy: proxy
+                        )
+                    } else {
+                        emptyTranscriptScrollView(
+                            engine: engine,
+                            hasEarlier: hasEarlier,
+                            isSleeping: isSleeping,
+                            colors: colors,
+                            proxy: proxy
+                        )
+                    }
+                },
+                bottomDock: {
+                    if terminal.isLive {
+                        bottomDockedStack(colors: colors)
+                    }
                 }
-
-                if hasMessages {
-                    transcriptScrollView(
-                        turns: turns,
-                        preview: preview,
-                        engine: engine,
-                        hasEarlier: hasEarlier,
-                        isSleeping: isSleeping,
-                        scrollIdentity: scrollIdentity,
-                        colors: colors,
-                        proxy: proxy
-                    )
-                } else {
-                    emptyTranscriptScrollView(
-                        engine: engine,
-                        hasEarlier: hasEarlier,
-                        isSleeping: isSleeping,
-                        colors: colors,
-                        proxy: proxy
-                    )
-                }
-
-                if terminal.isLive {
-                    bottomDockedStack(colors: colors)
-                }
-            }
+            )
         }
         .background(colors.canvas.ignoresSafeArea())
         .onAppear {
@@ -514,13 +518,13 @@ public struct ChatStageView: View {
         let snooze = session.snoozeState(for: terminal.address)
         let disconnected = session.disconnectedInfo(for: terminal.address)
 
-        return VStack(spacing: 8) {
+        return ConversationBottomDock {
             if let approvalSnapshot = HerdrApprovalHelpers.activeApprovalSnapshot(
                 terminal: terminal,
                 interaction: controller.interactionState,
                 legacySnapshot: controller.approvalSnapshot
             ), !HerdrApprovalHelpers.isEmptyApproval(approvalSnapshot.parsed, errorMessage: controller.approvalError) {
-                ChatApprovalCardView(
+                ConversationApprovalBannerSlot(
                     snapshot: approvalSnapshot,
                     isResolving: controller.isResolvingApproval,
                     errorMessage: controller.approvalError,
@@ -637,10 +641,6 @@ public struct ChatStageView: View {
                 )
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 10)
-        .background(colors.canvas)
     }
 
     private func wakeTerminalManually() {

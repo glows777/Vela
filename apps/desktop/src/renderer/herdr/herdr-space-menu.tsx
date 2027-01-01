@@ -24,6 +24,7 @@ import type { ContextMenuItem } from '../../shared/bridge.ts'
 import type { HerdrSnapshot } from '../../shared/herdr.ts'
 import { qualifyHerdrSpaceId } from '../../shared/herdr-space.ts'
 import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
+import { RenameFieldDialog } from '../conversation-chrome/rename-field-dialog.tsx'
 import { snapshot as storeSnapshot } from '../desktop-store.ts'
 import { errorMessage } from '../errors.ts'
 import { getLocaleState, useI18n } from '../i18n.tsx'
@@ -59,7 +60,6 @@ import {
 } from './herdr-sidebar-sort.ts'
 import { getHerdrBridge } from './herdr-store.ts'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
-import { RenameFieldDialog } from './rename-field-dialog.tsx'
 import { agentSidebarStyles as styles } from './sidebar-agents-styles.ts'
 
 export { buildHerdrAgentContextMenuItems }

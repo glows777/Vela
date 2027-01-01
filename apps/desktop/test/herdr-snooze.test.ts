@@ -20,7 +20,7 @@ import {
   SNOOZE_RESET_MARGIN_MS,
   SNOOZE_UNKNOWN_BACKOFF_MS,
 } from '../src/main/herdr/snooze-service.ts'
-import { detectHerdrUsageLimit } from '../src/renderer/herdr/herdr-usage-limit.tsx'
+import { detectHerdrUsageLimit } from '../src/renderer/conversation-chrome/usage-limit-banner.tsx'
 import type {
   HerdrSnapshot,
   HerdrSnoozeState,

@@ -10,9 +10,9 @@ import type {
   HerdrWorktreePrInfo,
 } from '../../shared/herdr-worktree.ts'
 import type { ProjectThreadRef } from '../../shared/projects.ts'
+import { getHerdrBridge } from '../conversation-chrome/bridge.ts'
+import { shouldQueryPrForInspection } from '../conversation-chrome/helpers.ts'
 import { errorMessage } from '../errors.ts'
-import { getHerdrBridge } from '../herdr/herdr-store.ts'
-import { shouldQueryPrForInspection } from '../herdr/use-sidebar-worktree-status.ts'
 
 export type ProjectWorktreeDeleteCheck = {
   thread: ProjectThreadRef

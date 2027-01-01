@@ -21,14 +21,14 @@ import type {
 } from '../../shared/projects.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { ThinkingSlider } from '../components/thinking-slider.tsx'
+import { getHerdrBridge } from '../conversation-chrome/bridge.ts'
 import {
   HerdrModelList,
   handleHerdrModelListKeyDown,
   localizeHerdrEffort,
-} from '../herdr/herdr-model-list.tsx'
-import { pickerStyles } from '../herdr/herdr-model-picker-styles.ts'
-import { getHerdrBridge } from '../herdr/herdr-store.ts'
-import { filterHerdrModels } from '../herdr/use-herdr-model.ts'
+} from '../conversation-chrome/model-list.tsx'
+import { pickerStyles } from '../conversation-chrome/model-picker-styles.ts'
+import { filterHerdrModels } from '../conversation-chrome/use-model-control.ts'
 import { useI18n } from '../i18n.tsx'
 import { Select } from '../ui/select.tsx'
 import { vela } from '../vela.ts'

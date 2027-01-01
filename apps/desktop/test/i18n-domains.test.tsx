@@ -3,15 +3,15 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ArtifactCard } from '../src/renderer/artifacts/artifact-card.tsx'
 import { localizeArtifactKindLabel } from '../src/renderer/artifacts/artifact-types.ts'
+import { formatContextTooltip } from '../src/renderer/conversation-chrome/context-ring.tsx'
+import { localizeHerdrEffort } from '../src/renderer/conversation-chrome/model-list.tsx'
+import { HerdrQueueDock } from '../src/renderer/conversation-chrome/queue-dock.tsx'
 import { HerdrBindBanner } from '../src/renderer/herdr/herdr-bind-banner.tsx'
-import { formatContextTooltip } from '../src/renderer/herdr/herdr-context-ring.tsx'
 import {
   formatFinishedSummary,
   HerdrFinishedBar,
 } from '../src/renderer/herdr/herdr-finished-bar.tsx'
 import { formatHerdrDrawerMeta } from '../src/renderer/herdr/herdr-inspector-state.ts'
-import { localizeHerdrEffort } from '../src/renderer/herdr/herdr-model-list.tsx'
-import { HerdrQueueDock } from '../src/renderer/herdr/herdr-queue-dock.tsx'
 import { localizedHerdrSideChatSlashCommands } from '../src/renderer/herdr/herdr-side-chat.tsx'
 import { buildHerdrSidebarModel } from '../src/renderer/herdr/herdr-sidebar-model.ts'
 import {

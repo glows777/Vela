@@ -15,6 +15,7 @@ import type { ProjectThreadRef } from '../../shared/projects.ts'
 import { isBridgeTerminalAddress } from '../../shared/remote-hosts.ts'
 import type { SessionArtifactItem } from '../artifacts/artifact-types.ts'
 import { AgentIcon } from '../components/agent-icon.tsx'
+import { ConversationChrome } from '../conversation-chrome/conversation-chrome.tsx'
 import { HerdrChatView } from '../herdr/herdr-chat-view.tsx'
 import { useI18n } from '../i18n.tsx'
 import { useOverlayLayer } from '../ui/overlay-stack.ts'
@@ -293,52 +294,57 @@ export function ThreadFullscreenDialog({
         onCloseSplit={handleCloseSplit}
       >
         {viewMode === 'messages' ? (
-          <div
-            ref={controller.containerRef}
+          <ConversationChrome
+            as="div"
+            containerRef={controller.containerRef}
             className="flex flex-1 flex-col min-h-0"
-          >
-            <header className="flex flex-none items-center justify-between gap-2 h-[52px] px-4 border-b border-b-hairline bg-canvas">
-              <div className="flex items-center gap-2 min-w-0">
-                <AgentIcon engine={activeThread.engine} size={15} />
-                <h2 className="m-0 text-[15px] font-semibold text-ink truncate">
-                  {activeThread.title}
-                </h2>
-                {!effectiveSplitOpen ? (
-                  <ProjectSubscriptionBadges
-                    threadId={activeThread.id}
-                    subscriptions={controller.subscriptions}
-                  />
+            topbar={
+              <header className="flex flex-none items-center justify-between gap-2 h-[52px] px-4 border-b border-b-hairline bg-canvas">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AgentIcon engine={activeThread.engine} size={15} />
+                  <h2 className="m-0 text-[15px] font-semibold text-ink truncate">
+                    {activeThread.title}
+                  </h2>
+                  {!effectiveSplitOpen ? (
+                    <ProjectSubscriptionBadges
+                      threadId={activeThread.id}
+                      subscriptions={controller.subscriptions}
+                    />
+                  ) : null}
+                </div>
+                <div className="flex items-center gap-1 flex-none">
+                  {!effectiveSplitOpen ? (
+                    <ProjectArtifactsTriggerButton
+                      count={controller.messagesArtifacts.discoveredCount}
+                      dataAttr="fullscreen"
+                      onClick={() => artifacts.openPanel(null)}
+                    />
+                  ) : null}
+                  {extraTopbarControls}
+                </div>
+              </header>
+            }
+            banners={
+              <>
+                {effectiveSplitOpen && controller.subscriptions.length > 0 ? (
+                  <div className="flex flex-none items-center px-3.5 py-1.5 border-b border-b-hairline bg-paper">
+                    <ProjectSubscriptionBadges
+                      threadId={activeThread.id}
+                      subscriptions={controller.subscriptions}
+                    />
+                  </div>
                 ) : null}
-              </div>
-              <div className="flex items-center gap-1 flex-none">
-                {!effectiveSplitOpen ? (
-                  <ProjectArtifactsTriggerButton
-                    count={controller.messagesArtifacts.discoveredCount}
-                    dataAttr="fullscreen"
-                    onClick={() => artifacts.openPanel(null)}
-                  />
-                ) : null}
-                {extraTopbarControls}
-              </div>
-            </header>
-
-            {effectiveSplitOpen && controller.subscriptions.length > 0 ? (
-              <div className="flex flex-none items-center px-3.5 py-1.5 border-b border-b-hairline bg-paper">
-                <ProjectSubscriptionBadges
-                  threadId={activeThread.id}
-                  subscriptions={controller.subscriptions}
-                />
-              </div>
-            ) : null}
-
-            {wakeErrorBar}
-
-            <ProjectThreadBody
-              controller={controller}
-              thread={activeThread}
-              compact={effectiveSplitOpen}
-            />
-          </div>
+                {wakeErrorBar}
+              </>
+            }
+            stream={
+              <ProjectThreadBody
+                controller={controller}
+                thread={activeThread}
+                compact={effectiveSplitOpen}
+              />
+            }
+          />
         ) : activeTerminal ? (
           <div className="flex flex-1 flex-col min-h-0">
             {wakeErrorBar}

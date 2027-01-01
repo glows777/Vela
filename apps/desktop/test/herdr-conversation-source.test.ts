@@ -8,7 +8,7 @@ import {
   ToolCardDetails,
 } from '../src/renderer/components/tool-card.tsx'
 import { styles as toolCardStyles } from '../src/renderer/components/tool-card-styles.ts'
-import { reconcileTranscriptState } from '../src/renderer/herdr/herdr-transcript-cache.ts'
+import { reconcileTranscriptState } from '../src/renderer/conversation-chrome/renderer-cache.ts'
 import {
   createCanonicalDisplayProjectionState,
   projectCanonicalToDisplay,

@@ -10,6 +10,7 @@ import {
   type SupportedLocale,
 } from '../../shared/i18n/index.ts'
 import { getLocaleState, useI18n } from '../i18n.tsx'
+import { cn } from '../ui/cn.ts'
 
 export const WORKED_DIVIDER_MIN_MS = 5_000
 const WORKED_DIVIDER_MAX_WALL_MS = 4 * 60 * 60 * 1000
@@ -133,6 +134,30 @@ export function formatWorkedDividerLabel(
   return t('herdr.workedDivider.label', { duration })
 }
 
+/** Shared centered hairline divider for completed work durations (`Worked for ...`). */
+export function ConversationWorkedDivider({
+  label,
+  className,
+  labelClassName,
+  dataAttrs,
+}: {
+  label: string
+  className?: string
+  labelClassName?: string
+  dataAttrs?: Record<string, string | number | undefined>
+}) {
+  return (
+    <div
+      className={cn('flex items-center text-subtle select-none', className)}
+      {...dataAttrs}
+    >
+      <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
+      <span className={cn('tabular-nums', labelClassName)}>{label}</span>
+      <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
+    </div>
+  )
+}
+
 export function HerdrWorkedDivider({ durationMs }: { durationMs: number }) {
   const { locale } = useI18n()
   if (!Number.isFinite(durationMs) || durationMs < WORKED_DIVIDER_MIN_MS) {
@@ -140,16 +165,14 @@ export function HerdrWorkedDivider({ durationMs }: { durationMs: number }) {
   }
   const label = formatWorkedDividerLabel(durationMs, locale)
   return (
-    <div
-      data-worked-divider="true"
-      data-worked-ms={Math.round(durationMs)}
-      className="mt-3 flex items-center gap-3 text-[11px] text-subtle select-none"
-    >
-      <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
-      <span className="flex-none font-mono tabular-nums tracking-[0.01em]">
-        {label}
-      </span>
-      <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
-    </div>
+    <ConversationWorkedDivider
+      label={label}
+      className="mt-3 gap-3 text-[11px]"
+      labelClassName="flex-none font-mono tracking-[0.01em]"
+      dataAttrs={{
+        'data-worked-divider': 'true',
+        'data-worked-ms': Math.round(durationMs),
+      }}
+    />
   )
 }

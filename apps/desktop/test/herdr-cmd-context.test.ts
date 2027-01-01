@@ -7,7 +7,7 @@ import {
   formatContextTokens,
   formatContextTooltip,
   HerdrContextRing,
-} from '../src/renderer/herdr/herdr-context-ring.tsx'
+} from '../src/renderer/conversation-chrome/context-ring.tsx'
 import {
   parseLeadingSlashCommand,
   toHerdrSlashMenuItems,

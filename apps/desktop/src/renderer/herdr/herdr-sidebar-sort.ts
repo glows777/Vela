@@ -6,8 +6,12 @@
 
 import type { HerdrSnapshot } from '../../shared/herdr.ts'
 import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
+import { formatHerdrRelativeTime } from '../conversation-chrome/helpers.ts'
 import { setLayoutHerdrSidebarSort } from '../frame/layout-store.ts'
 import { getLocaleState } from '../i18n.tsx'
+
+export { formatHerdrRelativeTime }
+
 import {
   buildHerdrSidebarModel,
   type HerdrAgentTone,
@@ -18,10 +22,6 @@ import {
 import { classifyHerdrTerminal } from './view-helpers.ts'
 
 export type HerdrSidebarSortMode = 'space' | 'time' | 'status' | 'name'
-
-const MINUTE_MS = 60_000
-const HOUR_MS = 3_600_000
-const DAY_MS = 86_400_000
 
 export const HERDR_SIDEBAR_SORT_OPTIONS: ReadonlyArray<{
   value: HerdrSidebarSortMode
@@ -217,25 +217,6 @@ function collectGroupedSidebarEntries(
   }
 
   return { agents, terminals }
-}
-
-/**
- * Formats a compact relative activity label (`now`, `Xm`, `Xh`, `Xd`) for `Recent` view rows.
- */
-export function formatHerdrRelativeTime(
-  tsMs: number,
-  now = Date.now(),
-  t: TranslateFn = createTranslator(getLocaleState().locale),
-): string {
-  const diffMs = Math.max(0, now - tsMs)
-  if (diffMs < MINUTE_MS) return t('herdr.sort.time.now')
-  if (diffMs < HOUR_MS)
-    return t('herdr.sort.time.minutes', {
-      count: Math.floor(diffMs / MINUTE_MS),
-    })
-  if (diffMs < DAY_MS)
-    return t('herdr.sort.time.hours', { count: Math.floor(diffMs / HOUR_MS) })
-  return t('herdr.sort.time.days', { count: Math.floor(diffMs / DAY_MS) })
 }
 
 /**

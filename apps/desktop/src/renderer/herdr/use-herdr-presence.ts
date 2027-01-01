@@ -1,10 +1,13 @@
 /**
  * Focus/visibility-gated Herdr presence hooks (`setActiveTerminal` + `markSeen`)
- * and delayed cold-loading flag for `HerdrChatView`.
+ * and terminal-mode exit refresh for `HerdrChatView`.
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
+import { useDelayedFlag } from '../conversation-chrome/helpers.ts'
 import { vela } from '../vela.ts'
+
+export { useDelayedFlag }
 
 function isWindowFocused(): boolean {
   return (
@@ -57,34 +60,6 @@ export function useHerdrTerminalPresence(address: string, turn: number): void {
       document.removeEventListener('visibilitychange', maybeMarkSeen)
     }
   }, [address, turn])
-}
-
-/** Delays surfacing a cold-load spinner so fast local/warm-daemon switches paint silently without flash. */
-export function useDelayedFlag(
-  active: boolean,
-  delayMs: number,
-  resetKey: string,
-): boolean {
-  const [shown, setShown] = useState(false)
-  const [trackedKey, setTrackedKey] = useState(resetKey)
-
-  if (trackedKey !== resetKey) {
-    setTrackedKey(resetKey)
-    if (shown) setShown(false)
-  }
-
-  useEffect(() => {
-    void resetKey
-    if (!active) {
-      setShown(false)
-      return
-    }
-    setShown(false)
-    const timer = setTimeout(() => setShown(true), delayMs)
-    return () => clearTimeout(timer)
-  }, [active, delayMs, resetKey])
-
-  return active && shown
 }
 
 /** Triggers a transcript refresh whenever the same terminal leaves interactive Terminal mode back to Chat. */

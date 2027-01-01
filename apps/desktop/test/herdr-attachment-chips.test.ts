@@ -5,7 +5,7 @@ import {
   HerdrAttachmentChips,
   isImageAttachmentName,
   parseHerdrMessageAttachments,
-} from '../src/renderer/herdr/herdr-attachment-chips.tsx'
+} from '../src/renderer/conversation-chrome/attachment-chips.tsx'
 import { HerdrTranscriptBody } from '../src/renderer/herdr/herdr-transcript.tsx'
 import type { Message } from '../src/shared/bridge.ts'
 import type {

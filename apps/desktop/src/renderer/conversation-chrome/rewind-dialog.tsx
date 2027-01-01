@@ -31,15 +31,15 @@ import { cn } from '../ui/cn.ts'
 import { Dialog, DialogContent } from '../ui/dialog.tsx'
 import { MacCheckboxTile } from '../ui/mac-checkbox-tile.tsx'
 import { StatusMark } from '../ui/status-mark.tsx'
-import { parseHerdrMessageAttachments } from './herdr-attachment-chips.tsx'
+import { parseHerdrMessageAttachments } from './attachment-chips.tsx'
+import { getHerdrBridge } from './bridge.ts'
 import {
   localizedRewindSourceLabel,
   localizedRewindUnsupportedReason,
   RewindFileDiffCard,
   RewindModeCard,
   summarizeRewindPrompt,
-} from './herdr-rewind-diff.tsx'
-import { getHerdrBridge } from './herdr-store.ts'
+} from './rewind-diff.tsx'
 
 export type HerdrRewindDialogAdapter = {
   scopeKey: string

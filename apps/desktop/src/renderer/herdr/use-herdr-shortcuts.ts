@@ -13,8 +13,8 @@ import {
   type HerdrSnapshot,
   type HerdrTerminal,
 } from '../../shared/herdr.ts'
+import type { HerdrModelControlHandle } from '../conversation-chrome/model-picker.tsx'
 import { hasUnmanagedOpenDialog, overlayStack } from '../ui/overlay-stack.ts'
-import type { HerdrModelControlHandle } from './herdr-model-picker.tsx'
 import { buildHerdrSidebarModel } from './herdr-sidebar-model.ts'
 import type { NewAgentPrefill } from './new-agent-dialog.tsx'
 

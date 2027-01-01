@@ -66,7 +66,7 @@ const DUPLICATION_CEILINGS: Readonly<Record<string, number>> = {
   'packages/vela/src': 23,
   'apps/desktop/src': 3,
   'packages/vela/test': 87,
-  'apps/desktop/test': 191,
+  'apps/desktop/test': 190,
 }
 
 /**
@@ -74,7 +74,7 @@ const DUPLICATION_CEILINGS: Readonly<Record<string, number>> = {
  * Ratcheted from the 2026-12-31 baseline; ceilings only come down.
  */
 const SWIFT_DUPLICATION_CEILINGS: Readonly<Record<string, number>> = {
-  'apps/mobile/Packages/VelaMobile/Sources': 2,
+  'apps/mobile/Packages/VelaMobile/Sources': 0,
 }
 
 /**

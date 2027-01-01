@@ -138,19 +138,9 @@ extension ProjectMessageStreamView {
         let previousText = draft
         let previousAttachments = attachments
         let pendingEditId = editingMessageId
-        let queueAttachments: [HerdrQueueAttachmentInput]? = previousAttachments.isEmpty
-            ? nil
-            : previousAttachments.map { item in
-                let ext = (item.name as NSString).pathExtension.lowercased()
-                let isImg = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif"].contains(ext)
-                return HerdrQueueAttachmentInput(
-                    name: item.name,
-                    mimeType: isImg ? "image/\(ext == "jpg" ? "jpeg" : ext)" : nil,
-                    isImage: isImg,
-                    size: item.data.count,
-                    dataBase64: item.data.base64EncodedString()
-                )
-            }
+        let queueAttachments = ConversationChromePolicy.makeQueueAttachmentInputs(
+            from: previousAttachments.map { PendingAttachmentDescriptor(name: $0.name, data: $0.data) }
+        )
         composerError = nil
         isPinnedToBottom = true
 

@@ -6,12 +6,12 @@
 import { useEffect, useRef, useState } from 'react'
 import type { HerdrWorktreeInspection } from '../../shared/herdr-worktree.ts'
 import type { ProjectThreadRef } from '../../shared/projects.ts'
-import { errorMessage } from '../errors.ts'
-import { getHerdrBridge } from '../herdr/herdr-store.ts'
+import { getHerdrBridge } from '../conversation-chrome/bridge.ts'
 import {
   WorktreeCleanupRemovalOptions,
   WorktreeInspectionSummaryCard,
-} from '../herdr/worktree-cleanup-dialog.tsx'
+} from '../conversation-chrome/worktree-cleanup-parts.tsx'
+import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogContent } from '../ui/dialog.tsx'

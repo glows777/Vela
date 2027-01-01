@@ -155,7 +155,13 @@ struct ChatComposerView: View {
                         .background(colors.surfaceSubtle, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                         .accessibilityIdentifier(inputIdentifier)
 
-                    if isWorking && draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && attachments.isEmpty {
+                    let actionMode = ConversationChromePolicy.resolveComposerActionMode(
+                        isWorking: isWorking,
+                        draft: draft,
+                        attachmentCount: attachments.count,
+                        supportsSteer: onSteer != nil
+                    )
+                    if actionMode == .interrupt {
                         Button {
                             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                             onInterrupt()
@@ -170,7 +176,7 @@ struct ChatComposerView: View {
                         .accessibilityLabel(VelaL10n.r("Interrupt agent"))
                         .accessibilityIdentifier("composerInterruptButton")
                     } else {
-                        if isWorking, let onSteer, canSend {
+                        if actionMode == .steerAndSend, let onSteer, canSend {
                             Button {
                                 UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                                 UIApplication.dismissKeyboard()

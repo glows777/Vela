@@ -1,6 +1,5 @@
 /** Pure view helpers for `HerdrChatView`, `SidebarAgents`, and `TerminalPane`. */
 
-import { type HerdrTerminal, normalizeHerdrEngine } from '../../shared/herdr.ts'
 import {
   classifyTerminalKind,
   displayTitleOf,
@@ -8,10 +7,13 @@ import {
   pathBasename,
 } from '../../shared/herdr-projectors/terminal-classify.ts'
 import {
-  createTranslator,
-  type TranslateFn,
-} from '../../shared/i18n/translate.ts'
-import { getLocaleState } from '../i18n.tsx'
+  detectHerdrTerminalEngine,
+  formatHerdrCwd,
+  formatHerdrElapsed,
+  formatHerdrEngineLabel,
+  type HerdrViewMode,
+  sanitizePutFilename,
+} from '../conversation-chrome/helpers.ts'
 
 export const HERDR_DRAWER_MIN_WIDTH = 280
 export const HERDR_DRAWER_DEFAULT_WIDTH = 448
@@ -24,22 +26,19 @@ const HERDR_DRAWER_PERSIST_MAX_WIDTH = 4000
 const STRICT_INT_RE = /^\d+$/
 
 export type HerdrDrawerTab = 'artifacts' | 'change' | 'commit' | 'files'
-export type HerdrViewMode = 'chat' | 'terminal'
+export type { HerdrViewMode }
 export type HerdrTerminalKind = 'agent' | 'process' | 'shell'
-
-const ENGINE_DISPLAY_NAMES: Readonly<Record<string, string>> = {
-  claude: 'claude',
-  codex: 'codex',
-  pi: 'pi',
-  agy: 'agy',
-  vela: 'vela',
-}
 
 export {
   classifyTerminalKind as classifyHerdrTerminal,
+  detectHerdrTerminalEngine,
   displayTitleOf as herdrTerminalTitle,
+  formatHerdrCwd,
+  formatHerdrElapsed,
+  formatHerdrEngineLabel,
   isPureShellTerminal,
   pathBasename,
+  sanitizePutFilename,
 }
 
 /**
@@ -119,62 +118,4 @@ export function saveHerdrDrawerWidth(width: number | null): void {
   } catch {
     // Ignore storage quota or security errors safely.
   }
-}
-
-/** Resolves the normalized engine identifier for a Herdr terminal (or `undefined` if unknown). */
-export function detectHerdrTerminalEngine(
-  terminal: HerdrTerminal,
-): string | undefined {
-  return (
-    normalizeHerdrEngine(terminal.status?.app) ??
-    normalizeHerdrEngine(terminal.engine) ??
-    normalizeHerdrEngine(terminal.foreground?.name) ??
-    normalizeHerdrEngine(terminal.argv[0]) ??
-    undefined
-  )
-}
-
-/** Formats the read-only bottom-left engine summary shown in the Herdr Composer toolbar. */
-export function formatHerdrEngineLabel(
-  terminal: HerdrTerminal,
-  t: TranslateFn = createTranslator(getLocaleState().locale),
-): string {
-  const raw =
-    normalizeHerdrEngine(terminal.status?.app) ??
-    normalizeHerdrEngine(terminal.engine) ??
-    normalizeHerdrEngine(terminal.foreground?.name)
-  const label = raw ? (ENGINE_DISPLAY_NAMES[raw] ?? raw) : 'agent'
-  return t('herdr.engine.viaHerdrCore', { engine: label })
-}
-
-/** Sanitizes an attachment filename into a plain filename accepted by `terminal.put`. */
-export function sanitizePutFilename(name: string): string {
-  const base = pathBasename(name)
-    // biome-ignore lint/suspicious/noControlCharactersInRegex: strip NUL and C0 controls from filenames
-    .replace(/[\x00-\x1f\x7f/\\]/g, '_')
-    .trim()
-  if (!base || base === '.' || base === '..') return 'attachment'
-  return base.slice(0, 200)
-}
-
-/** Formats an elapsed duration in seconds/minutes (`0s`, `1s`, …, `1m 5s`). */
-export function formatHerdrElapsed(
-  ms: number,
-  t: TranslateFn = createTranslator(getLocaleState().locale),
-): string {
-  const secs = Math.max(0, Math.floor(ms / 1000))
-  if (secs < 60) return t('herdr.time.elapsedSec', { secs })
-  const mins = Math.floor(secs / 60)
-  const rem = secs % 60
-  return rem > 0
-    ? t('herdr.time.elapsedMinSec', { mins, secs: rem })
-    : t('herdr.time.elapsedMin', { mins })
-}
-
-/** Formats a shortened cwd path for the Herdr topbar subtitle. */
-export function formatHerdrCwd(cwd: string): string {
-  if (!cwd) return ''
-  const parts = cwd.replaceAll('\\', '/').split('/').filter(Boolean)
-  if (parts.length <= 2) return cwd
-  return `…/${parts.slice(-2).join('/')}`
 }

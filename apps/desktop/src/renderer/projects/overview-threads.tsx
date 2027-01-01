@@ -20,7 +20,7 @@ import type {
   ProjectThreadTodoSummary,
 } from '../../shared/projects.ts'
 import { AgentIcon } from '../components/agent-icon.tsx'
-import { formatHerdrRelativeTime } from '../herdr/herdr-sidebar-sort.ts'
+import { formatHerdrRelativeTime } from '../conversation-chrome/helpers.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'

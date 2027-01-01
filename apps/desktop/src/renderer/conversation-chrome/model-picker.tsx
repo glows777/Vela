@@ -35,7 +35,7 @@ import {
   HerdrModelFooter,
   HerdrQuickEffortFooter,
   useHerdrModelContinue,
-} from './herdr-model-footer.tsx'
+} from './model-footer.tsx'
 import {
   activeHerdrMeterIndex as activeMeterIndex,
   HERDR_MODEL_ENGINE_TITLES as ENGINE_TITLES,
@@ -43,13 +43,13 @@ import {
   handleHerdrModelListKeyDown,
   localizeHerdrEffort,
   HERDR_MODEL_METER_BARS as METER_BARS,
-} from './herdr-model-list.tsx'
-import { pickerStyles as styles } from './herdr-model-picker-styles.ts'
+} from './model-list.tsx'
+import { pickerStyles as styles } from './model-picker-styles.ts'
 import {
   filterHerdrModels,
   type HerdrModelApi,
   useHerdrModel,
-} from './use-herdr-model.ts'
+} from './use-model-control.ts'
 
 const SEARCH_THRESHOLD = 6
 const QUICK_EFFORT_ERROR_MIN_WIDTH = 280

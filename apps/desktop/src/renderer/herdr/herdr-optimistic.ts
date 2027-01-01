@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Message } from '../../shared/bridge.ts'
-import type { HerdrMessageAttachment } from './herdr-attachment-chips.tsx'
+import type { HerdrMessageAttachment } from '../conversation-chrome/attachment-chips.tsx'
 
 export type OptimisticUserEntry = {
   id: string

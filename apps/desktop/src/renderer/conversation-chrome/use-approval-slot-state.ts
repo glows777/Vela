@@ -31,17 +31,10 @@ import {
   isApprovalShortcutGuarded,
   matchApprovalKeyAction,
 } from '../components/approval-keyboard.ts'
-import {
-  useHerdrInteractionState,
-  useHerdrSubagentDetail,
-} from './herdr-interaction-store.ts'
-import { useDelayedFlag } from './use-herdr-presence.ts'
+import { useDelayedFlag } from './helpers.ts'
+import { useHerdrInteractionState } from './interaction-store.ts'
 
-export {
-  APPROVAL_FOLLOW_UP_DELAYS_MS,
-  useHerdrInteractionState,
-  useHerdrSubagentDetail,
-}
+export { APPROVAL_FOLLOW_UP_DELAYS_MS }
 
 const BLOCKED_LOADING_DELAY_MS = 350
 

@@ -19,13 +19,13 @@ import {
   type ProjectKey,
   type RemoteHostSummary,
 } from '../../shared/remote-hosts.ts'
+import { RenameFieldDialog } from '../conversation-chrome/rename-field-dialog.tsx'
 import { errorMessage } from '../errors.ts'
 import {
   MAX_SIDEBAR_JUMP_TARGETS,
   registerSidebarJumpTargets,
 } from '../frame/sidebar-jump.ts'
 import { styles as sidebarStyles } from '../frame/sidebar-styles.ts'
-import { RenameFieldDialog } from '../herdr/rename-field-dialog.tsx'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'

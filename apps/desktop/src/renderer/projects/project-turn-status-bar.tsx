@@ -4,7 +4,7 @@
  * v3 `Messages` mode (`ProjectMainPane`, `ThreadDrilldown`, `ThreadFullscreenDialog`).
  */
 
-import { AlertCircle, RotateCcw, X } from 'lucide-react'
+import { RotateCcw } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import type { Message } from '../../shared/bridge.ts'
 import type {
@@ -20,18 +20,19 @@ import {
   STARTUP_BLOCKED_RECOVERING_REASON,
 } from '../../shared/projects.ts'
 import { stripAgentTitlePrefix } from '../components/agent-icon.tsx'
-import { chatStyles } from '../herdr/herdr-chat-styles.ts'
-import { HerdrDisconnectedBanner } from '../herdr/herdr-disconnected-banner.tsx'
-import { HerdrSnoozeBanner } from '../herdr/herdr-snooze-shelf.tsx'
-import { useHerdrTranscript } from '../herdr/herdr-transcript.tsx'
+import { conversationChromeStyles } from '../conversation-chrome/chrome-styles.ts'
+import { formatHerdrElapsed } from '../conversation-chrome/helpers.ts'
+import { ConversationStatusBannerStack } from '../conversation-chrome/turn-status-banners.tsx'
 import {
+  ConversationAlertBanner,
   detectHerdrStatusError,
   detectHerdrUsageLimit,
-  HerdrErrorBanner,
-  HerdrUsageLimitBanner,
-} from '../herdr/herdr-usage-limit.tsx'
-import { formatWorkedDividerLabel } from '../herdr/herdr-worked-divider.tsx'
-import { formatHerdrElapsed } from '../herdr/view-helpers.ts'
+} from '../conversation-chrome/usage-limit-banner.tsx'
+import { useHerdrTranscript } from '../conversation-chrome/use-transcript.ts'
+import {
+  ConversationWorkedDivider,
+  formatWorkedDividerLabel,
+} from '../conversation-chrome/worked-divider.tsx'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
@@ -309,7 +310,7 @@ export function ProjectTurnStatusBar(props: {
         <Collapsible open={isActive} animateOnMount>
           <div
             className={cn(
-              chatStyles.liveRow,
+              conversationChromeStyles.liveRow,
               compact && 'px-0.5 py-0.5 text-[12px]',
             )}
             role="status"
@@ -373,114 +374,79 @@ export function ProjectTurnStatusBar(props: {
       ) : null}
 
       {showCompletedDivider && turnStatus?.durationMs !== undefined ? (
-        <div
-          className="flex items-center gap-2.5 px-1 py-0.5 text-[11.5px] text-subtle select-none"
-          data-project-turn-status="completed"
-        >
-          <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
-          <span className="tabular-nums">
-            {formatWorkedDividerLabel(turnStatus.durationMs, locale)}
-          </span>
-          <span className="h-px flex-1 bg-hairline" aria-hidden="true" />
-        </div>
-      ) : null}
-
-      {!disabled && disconnected && terminal ? (
-        <HerdrDisconnectedBanner
-          terminal={terminal}
-          disconnected={disconnected}
-          compact={compact}
-          onOpenTerminal={props.onOpenTerminal ?? onOpenSession}
+        <ConversationWorkedDivider
+          label={formatWorkedDividerLabel(turnStatus.durationMs, locale)}
+          className="gap-2.5 px-1 py-0.5 text-[11.5px]"
+          dataAttrs={{ 'data-project-turn-status': 'completed' }}
         />
       ) : null}
 
-      {showUsageLimit && usageLimit && usageKey ? (
-        <HerdrUsageLimitBanner
-          detail={usageLimit.detail}
-          disabled={disabled || isActive}
-          onSwitchAndContinue={() => {
-            if (disabled) return
-            if (props.onSwitchModel) props.onSwitchModel()
-            else onOpenSession?.()
-          }}
-          onDismiss={() => setDismissed((d) => ({ ...d, usage: usageKey }))}
-        />
-      ) : null}
-
-      {showTurnError && turnStatus && turnErrorKey ? (
-        <div
-          role="alert"
-          data-project-turn-status="error"
-          data-project-turn-error="true"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-accent/30 bg-accent-soft px-3 py-2 text-[length:var(--vela-text-xs)] text-accent-ink"
-        >
-          <div className="flex min-w-0 flex-1 items-start gap-2">
-            <AlertCircle
-              size={14}
-              className="mt-[2px] flex-none"
-              aria-hidden="true"
-            />
-            <div className="flex min-w-0 flex-col gap-0.5">
-              <span className="font-semibold leading-[1.3]">
-                {t('projects.v3.status.errorTitle')}
-              </span>
-              <span
-                className="line-clamp-2 break-words text-[11.5px] opacity-90"
-                title={
-                  turnStatus.error || t('projects.v3.status.errorFallback')
-                }
-              >
-                {turnStatus.error || t('projects.v3.status.errorFallback')}
-              </span>
-            </div>
-          </div>
-          <div className="flex flex-none items-center gap-1.5">
-            {props.onRetry &&
-            turnStatus.reason !== STARTUP_BLOCKED_RECOVERING_REASON ? (
-              <Button
-                size="sm"
-                variant="secondary"
-                data-project-turn-retry="true"
-                onClick={props.onRetry}
-              >
-                <RotateCcw size={11.5} aria-hidden="true" />
-                <span>{t('projects.v3.status.retry')}</span>
-              </Button>
-            ) : null}
-            {onOpenSession ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                data-project-turn-open-session="true"
-                onClick={onOpenSession}
-              >
-                <span>{t('projects.v3.messages.openSession')}</span>
-              </Button>
-            ) : null}
-            <button
-              type="button"
-              className="grid size-6 flex-none place-items-center rounded-[var(--vela-radius-sm)] border-0 bg-transparent p-0 text-accent-ink/80 cursor-default hover:bg-paper/60 hover:text-accent-ink"
-              aria-label={t('common.action.dismiss')}
-              data-project-turn-error-dismiss="true"
-              onClick={() =>
+      <ConversationStatusBannerStack
+        terminal={terminal}
+        disconnected={disconnected}
+        disconnectedCompact={compact}
+        usageLimit={showUsageLimit ? usageLimit : null}
+        usageLimitDisabled={isActive}
+        onSwitchAndContinue={() => {
+          if (disabled) return
+          if (props.onSwitchModel) props.onSwitchModel()
+          else onOpenSession?.()
+        }}
+        onDismissUsageLimit={() => {
+          if (usageKey) setDismissed((d) => ({ ...d, usage: usageKey }))
+        }}
+        extraErrorBanner={
+          showTurnError && turnStatus && turnErrorKey ? (
+            <ConversationAlertBanner
+              role="alert"
+              dataAttrs={{
+                'data-project-turn-status': 'error',
+                'data-project-turn-error': 'true',
+              }}
+              title={t('projects.v3.status.errorTitle')}
+              detail={turnStatus.error || t('projects.v3.status.errorFallback')}
+              dismissLabel={t('common.action.dismiss')}
+              dismissDataAttr={{ 'data-project-turn-error-dismiss': 'true' }}
+              onDismiss={() =>
                 setDismissed((d) => ({ ...d, turnErr: turnErrorKey }))
               }
-            >
-              <X size={12} aria-hidden="true" />
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      {showTermStatusError && termStatusError && termErrKey ? (
-        <HerdrErrorBanner
-          detail={termStatusError.detail}
-          onOpenTerminal={props.onOpenTerminal ?? onOpenSession}
-          onDismiss={() => setDismissed((d) => ({ ...d, termErr: termErrKey }))}
-        />
-      ) : null}
-
-      {!disabled ? <HerdrSnoozeBanner snooze={snooze} /> : null}
+              actions={
+                <>
+                  {props.onRetry &&
+                  turnStatus.reason !== STARTUP_BLOCKED_RECOVERING_REASON ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      data-project-turn-retry="true"
+                      onClick={props.onRetry}
+                    >
+                      <RotateCcw size={11.5} aria-hidden="true" />
+                      <span>{t('projects.v3.status.retry')}</span>
+                    </Button>
+                  ) : null}
+                  {onOpenSession ? (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      data-project-turn-open-session="true"
+                      onClick={onOpenSession}
+                    >
+                      <span>{t('projects.v3.messages.openSession')}</span>
+                    </Button>
+                  ) : null}
+                </>
+              }
+            />
+          ) : null
+        }
+        statusError={showTermStatusError ? termStatusError : null}
+        onOpenTerminal={props.onOpenTerminal ?? onOpenSession}
+        onDismissStatusError={() => {
+          if (termErrKey) setDismissed((d) => ({ ...d, termErr: termErrKey }))
+        }}
+        snooze={snooze}
+        disabled={disabled}
+      />
     </div>
   )
 }
