@@ -12,6 +12,7 @@ public struct InboxTabView: View {
     private let onTapConnectionPill: () -> Void
     private let onTapNewAgent: (NewAgentSpacePrefill?) -> Void
     private let onOpenProject: ((String, String?) -> Void)?
+    private let onOpenRemoteScreen: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
@@ -25,7 +26,8 @@ public struct InboxTabView: View {
         inboxRevealed: Bool,
         onTapConnectionPill: @escaping () -> Void,
         onTapNewAgent: @escaping (NewAgentSpacePrefill?) -> Void,
-        onOpenProject: ((String, String?) -> Void)? = nil
+        onOpenProject: ((String, String?) -> Void)? = nil,
+        onOpenRemoteScreen: (() -> Void)? = nil
     ) {
         self.session = session
         _path = path
@@ -33,6 +35,7 @@ public struct InboxTabView: View {
         self.onTapConnectionPill = onTapConnectionPill
         self.onTapNewAgent = onTapNewAgent
         self.onOpenProject = onOpenProject
+        self.onOpenRemoteScreen = onOpenRemoteScreen
     }
 
     private var needsYou: [HerdrSidebarTreeItem] {
@@ -237,6 +240,15 @@ public struct InboxTabView: View {
                     connectionStatusPill(colors: colors)
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    if session.credentials != nil, let onOpenRemoteScreen {
+                        Button(action: onOpenRemoteScreen) {
+                            Image(systemName: "display")
+                                .fontWeight(.semibold)
+                        }
+                        .accessibilityLabel(VelaL10n.r("Remote Screen", locale: locale))
+                        .accessibilityIdentifier("inboxRemoteScreenButton")
+                    }
+
                     Button {
                         path.append(UsageNavRoute())
                     } label: {

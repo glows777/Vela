@@ -37,12 +37,12 @@ public struct BridgeEndpoint: Sendable, Equatable, Codable {
             throw VelaDeepLinkError.embeddedCredentialsNotAllowed
         }
 
-        // Normalize path: trim trailing slashes and strip `/v1/ws` or `/v1/health` if provided.
+        // Normalize path: trim trailing slashes and strip `/v1/ws`, `/v1/screen/ws`, or `/v1/health` if provided.
         var path = components.path
         while path.hasSuffix("/") {
             path.removeLast()
         }
-        for suffix in ["/v1/ws", "/v1/health"] where path.hasSuffix(suffix) {
+        for suffix in ["/v1/screen/ws", "/v1/ws", "/v1/health"] where path.hasSuffix(suffix) {
             path.removeLast(suffix.count)
             break
         }
@@ -78,6 +78,40 @@ public struct BridgeEndpoint: Sendable, Equatable, Codable {
 
     public static func normalize(url: URL) throws -> BridgeEndpoint {
         try normalize(urlString: url.absoluteString)
+    }
+
+    /// Builds the `/v1/screen/ws` WebSocket URL without ever embedding credentials in query parameters.
+    public func screenWebSocketURL(
+        displayId: UInt32? = nil,
+        windowId: UInt32? = nil,
+        fit: ScreenViewSize? = nil,
+        binary: Bool = true,
+        ack: Bool = true
+    ) -> URL {
+        guard var components = URLComponents(url: webSocketURL, resolvingAgainstBaseURL: false) else {
+            return webSocketURL
+        }
+        var basePath = components.path
+        if basePath.hasSuffix("/v1/ws") {
+            basePath.removeLast("/v1/ws".count)
+        }
+        components.path = basePath + "/v1/screen/ws"
+
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "bin", value: binary ? "1" : "0"),
+            URLQueryItem(name: "ack", value: ack ? "1" : "0"),
+        ]
+        if let displayId {
+            items.append(URLQueryItem(name: "display", value: String(displayId)))
+        }
+        if let windowId {
+            items.append(URLQueryItem(name: "window", value: String(windowId)))
+        }
+        if let fit, fit.w > 0, fit.h > 0 {
+            items.append(URLQueryItem(name: "fit", value: "\(fit.w)x\(fit.h)"))
+        }
+        components.queryItems = items
+        return components.url ?? webSocketURL
     }
 }
 

@@ -1895,6 +1895,70 @@
         }
       }
     },
+    "Arrow Down": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arrow Down"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "向下方向键"
+          }
+        }
+      }
+    },
+    "Arrow Left": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arrow Left"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "向左方向键"
+          }
+        }
+      }
+    },
+    "Arrow Right": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arrow Right"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "向右方向键"
+          }
+        }
+      }
+    },
+    "Arrow Up": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Arrow Up"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "向上方向键"
+          }
+        }
+      }
+    },
     "Artifact view": {
       "localizations": {
         "en": {
@@ -2003,6 +2067,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在接入 PTY…"
+          }
+        }
+      }
+    },
+    "Audio & View": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audio & View"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音频与视图"
           }
         }
       }
@@ -2163,6 +2243,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "返回"
+          }
+        }
+      }
+    },
+    "Balanced": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Balanced"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "均衡"
           }
         }
       }
@@ -2919,6 +3015,22 @@
         }
       }
     },
+    "Clipboard synced": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clipboard synced"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "剪贴板已同步"
+          }
+        }
+      }
+    },
     "Close": {
       "localizations": {
         "en": {
@@ -3123,6 +3235,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "命令（如 docker exec -i devbox hc）"
+          }
+        }
+      }
+    },
+    "Command modifier": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command modifier"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Command 修饰键"
           }
         }
       }
@@ -3415,6 +3543,22 @@
         }
       }
     },
+    "Connecting to remote screen…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Connecting to remote screen…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在连接远程屏幕…"
+          }
+        }
+      }
+    },
     "Context compacted": {
       "localizations": {
         "en": {
@@ -3459,6 +3603,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "继续"
+          }
+        }
+      }
+    },
+    "Control Mac screen natively": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Control Mac screen natively"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "原生远程控制 Mac 屏幕"
+          }
+        }
+      }
+    },
+    "Control modifier": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Control modifier"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Control 修饰键"
           }
         }
       }
@@ -4023,6 +4199,22 @@
         }
       }
     },
+    "Data Saver": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Data Saver"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "省流"
+          }
+        }
+      }
+    },
     "Date modified": {
       "localizations": {
         "en": {
@@ -4359,6 +4551,22 @@
         }
       }
     },
+    "Direct Touch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Direct Touch"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直触"
+          }
+        }
+      }
+    },
     "Disabled": {
       "localizations": {
         "en": {
@@ -4451,6 +4659,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "断开连接并清除钥匙串"
+          }
+        }
+      }
+    },
+    "Disconnect remote screen": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Disconnect remote screen"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "断开远程控屏"
           }
         }
       }
@@ -4905,6 +5129,22 @@
         }
       }
     },
+    "Escape": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Escape"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esc 键"
+          }
+        }
+      }
+    },
     "Est. Cost": {
       "localizations": {
         "en": {
@@ -5225,6 +5465,22 @@
         }
       }
     },
+    "Fit to Phone": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Fit to Phone"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "适配手机比例"
+          }
+        }
+      }
+    },
     "Fix in chat": {
       "localizations": {
         "en": {
@@ -5237,6 +5493,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "在对话中修复"
+          }
+        }
+      }
+    },
+    "Focus": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Focus"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "聚焦"
           }
         }
       }
@@ -5365,6 +5637,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "来自 %@"
+          }
+        }
+      }
+    },
+    "Full Desktop": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Full Desktop"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "完整桌面"
           }
         }
       }
@@ -5545,6 +5833,22 @@
         }
       }
     },
+    "Hide Keyboard": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide Keyboard"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏键盘"
+          }
+        }
+      }
+    },
     "Hide past session": {
       "localizations": {
         "en": {
@@ -5561,6 +5865,38 @@
         }
       }
     },
+    "Hide shortcut bar": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide shortcut bar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起快捷键栏"
+          }
+        }
+      }
+    },
+    "Hide top bar": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide top bar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起顶部控制栏"
+          }
+        }
+      }
+    },
     "High": {
       "localizations": {
         "en": {
@@ -5573,6 +5909,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "高"
+          }
+        }
+      }
+    },
+    "Hold Resolution (Prioritize Sharpness)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hold Resolution (Prioritize Sharpness)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "锁定分辨率（优先清晰度）"
           }
         }
       }
@@ -6841,6 +7193,38 @@
         }
       }
     },
+    "Lock remote Mac": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Lock remote Mac"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "锁定远程 Mac"
+          }
+        }
+      }
+    },
+    "Login password": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Login password"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登录密码"
+          }
+        }
+      }
+    },
     "Login required:": {
       "localizations": {
         "en": {
@@ -7401,6 +7785,22 @@
         }
       }
     },
+    "Minimize to floating bar": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Minimize to floating bar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最小化为悬浮条"
+          }
+        }
+      }
+    },
     "Mode": {
       "localizations": {
         "en": {
@@ -7589,6 +7989,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "多选"
+          }
+        }
+      }
+    },
+    "Mute Remote Audio": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mute Remote Audio"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "静音远程音频"
           }
         }
       }
@@ -8697,6 +9113,22 @@
         }
       }
     },
+    "No windows reported by host.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No windows reported by host."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "主机暂未上报打开的窗口。"
+          }
+        }
+      }
+    },
     "No workspace file changes to restore for this checkpoint.": {
       "localizations": {
         "en": {
@@ -9001,6 +9433,22 @@
         }
       }
     },
+    "Open Windows": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Windows"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已打开窗口"
+          }
+        }
+      }
+    },
     "Open attachment": {
       "localizations": {
         "en": {
@@ -9077,6 +9525,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "可先打开交互式终端，或手动绑定已有的会话记录。"
+          }
+        }
+      }
+    },
+    "Option modifier": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Option modifier"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Option 修饰键"
           }
         }
       }
@@ -9241,6 +9705,22 @@
         }
       }
     },
+    "Password is sent once in memory and never stored.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Password is sent once in memory and never stored."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "密码仅在内存中一次性发送，绝不落盘存储。"
+          }
+        }
+      }
+    },
     "Past": {
       "localizations": {
         "en": {
@@ -9285,6 +9765,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "粘贴链接"
+          }
+        }
+      }
+    },
+    "Paste phone clipboard": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Paste phone clipboard"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "粘贴手机剪贴板"
           }
         }
       }
@@ -9413,6 +9909,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "待处理操作（%lld）"
+          }
+        }
+      }
+    },
+    "Performance HUD": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Performance HUD"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "性能浮层"
           }
         }
       }
@@ -9689,6 +10201,22 @@
         }
       }
     },
+    "Previous Window": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Previous Window"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "上一个窗口"
+          }
+        }
+      }
+    },
     "Previous main sessions": {
       "localizations": {
         "en": {
@@ -9701,6 +10229,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "历史主会话"
+          }
+        }
+      }
+    },
+    "Privacy Screen": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privacy Screen"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐私黑屏"
+          }
+        }
+      }
+    },
+    "Privacy Screen Unavailable": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Privacy Screen Unavailable"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐私黑屏不可用"
           }
         }
       }
@@ -10457,6 +11017,22 @@
         }
       }
     },
+    "Reconnecting (#%lld)…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reconnecting (#%lld)…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在重连（第 %lld 次）…"
+          }
+        }
+      }
+    },
     "Reconnecting…": {
       "localizations": {
         "en": {
@@ -10585,6 +11161,22 @@
         }
       }
     },
+    "Remote Mac is locked": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote Mac is locked"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程 Mac 已锁屏"
+          }
+        }
+      }
+    },
     "Remote Machines (SSH / --via)": {
       "localizations": {
         "en": {
@@ -10597,6 +11189,54 @@
           "stringUnit": {
             "state": "translated",
             "value": "远程主机（SSH / --via）"
+          }
+        }
+      }
+    },
+    "Remote Screen": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote Screen"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程控屏"
+          }
+        }
+      }
+    },
+    "Remote screen connection failed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote screen connection failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程控屏连接失败"
+          }
+        }
+      }
+    },
+    "Remote screen disconnected": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Remote screen disconnected"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "远程控屏已断开"
           }
         }
       }
@@ -10873,6 +11513,22 @@
         }
       }
     },
+    "Reset Zoom": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reset Zoom"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "重置缩放"
+          }
+        }
+      }
+    },
     "Reset filters": {
       "localizations": {
         "en": {
@@ -11019,6 +11675,22 @@
         }
       }
     },
+    "Resume": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resume"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复"
+          }
+        }
+      }
+    },
     "Resume now": {
       "localizations": {
         "en": {
@@ -11031,6 +11703,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "立即恢复"
+          }
+        }
+      }
+    },
+    "Resume remote screen": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Resume remote screen"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "恢复远程控屏"
           }
         }
       }
@@ -11932,6 +12620,22 @@
         }
       }
     },
+    "Select display": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Select display"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "选择显示器"
+          }
+        }
+      }
+    },
     "Selected photo exceeds the 8 MiB limit.": {
       "localizations": {
         "en": {
@@ -12252,6 +12956,38 @@
         }
       }
     },
+    "Shift modifier": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shift modifier"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shift 修饰键"
+          }
+        }
+      }
+    },
+    "Shortcut %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shortcut %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "快捷键 %@"
+          }
+        }
+      }
+    },
     "Show": {
       "localizations": {
         "en": {
@@ -12264,6 +13000,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "显示"
+          }
+        }
+      }
+    },
+    "Show Keyboard": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show Keyboard"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示键盘"
           }
         }
       }
@@ -12412,6 +13164,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "展开更多"
+          }
+        }
+      }
+    },
+    "Show shortcut bar": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show shortcut bar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开快捷键栏"
+          }
+        }
+      }
+    },
+    "Show top bar": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show top bar"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "展开顶部控制栏"
           }
         }
       }
@@ -13090,6 +13874,38 @@
         }
       }
     },
+    "Stream options": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stream options"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "画质与音频选项"
+          }
+        }
+      }
+    },
+    "Stream single window": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Stream single window"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "单窗口推流"
+          }
+        }
+      }
+    },
     "Streaming…": {
       "localizations": {
         "en": {
@@ -13186,6 +14002,22 @@
         }
       }
     },
+    "Switch to Direct Touch": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch to Direct Touch"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换为直触模式"
+          }
+        }
+      }
+    },
     "Switch to Files to browse this workspace directory.": {
       "localizations": {
         "en": {
@@ -13214,6 +14046,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "切换到终端"
+          }
+        }
+      }
+    },
+    "Switch to Trackpad": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Switch to Trackpad"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换为触控板模式"
           }
         }
       }
@@ -13294,6 +14142,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "跟随系统"
+          }
+        }
+      }
+    },
+    "Tab": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tab"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Tab 键"
           }
         }
       }
@@ -13650,6 +14514,22 @@
         }
       }
     },
+    "This Mac does not currently support privacy curtain exclusion.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This Mac does not currently support privacy curtain exclusion."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前 Mac 不支持隐私黑屏流排除。"
+          }
+        }
+      }
+    },
     "This archived session has no readable transcript messages.": {
       "localizations": {
         "en": {
@@ -13923,6 +14803,22 @@
         }
       }
     },
+    "Toggle performance HUD": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Toggle performance HUD"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切换性能浮层"
+          }
+        }
+      }
+    },
     "Token budget": {
       "localizations": {
         "en": {
@@ -14015,6 +14911,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "总 Token"
+          }
+        }
+      }
+    },
+    "Trackpad": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Trackpad"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "触控板"
           }
         }
       }
@@ -14515,6 +15427,38 @@
         }
       }
     },
+    "Unlock": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlock"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解锁"
+          }
+        }
+      }
+    },
+    "Unlock remote Mac": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unlock remote Mac"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解锁远程 Mac"
+          }
+        }
+      }
+    },
     "Unmute": {
       "localizations": {
         "en": {
@@ -14771,6 +15715,22 @@
         }
       }
     },
+    "Video Quality": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Video Quality"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "视频画质"
+          }
+        }
+      }
+    },
     "View Diff": {
       "localizations": {
         "en": {
@@ -14831,6 +15791,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "正在等待宿主桥接"
+          }
+        }
+      }
+    },
+    "Waiting for first frame…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for first frame…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在等待首帧画面…"
           }
         }
       }
@@ -14991,6 +15967,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "Webhook 事件（如 pull_request.opened）"
+          }
+        }
+      }
+    },
+    "Windows": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Windows"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "窗口列表"
           }
         }
       }

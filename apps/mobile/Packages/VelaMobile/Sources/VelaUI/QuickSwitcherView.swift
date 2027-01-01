@@ -10,6 +10,7 @@ public struct QuickSwitcherView: View {
     @Binding private var path: NavigationPath
     private let onTapNewAgent: (NewAgentSpacePrefill?) -> Void
     private let onOpenProject: ((String) -> Void)?
+    private let onOpenRemoteScreen: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
@@ -21,12 +22,26 @@ public struct QuickSwitcherView: View {
         session: BridgeSessionModel,
         path: Binding<NavigationPath>,
         onTapNewAgent: @escaping (NewAgentSpacePrefill?) -> Void,
-        onOpenProject: ((String) -> Void)? = nil
+        onOpenProject: ((String) -> Void)? = nil,
+        onOpenRemoteScreen: (() -> Void)? = nil
     ) {
         self.session = session
         _path = path
         self.onTapNewAgent = onTapNewAgent
         self.onOpenProject = onOpenProject
+        self.onOpenRemoteScreen = onOpenRemoteScreen
+    }
+
+    private var showsRemoteScreenRow: Bool {
+        guard let creds = session.credentials, onOpenRemoteScreen != nil else { return false }
+        guard !normalizedQuery.isEmpty else { return true }
+        let q = normalizedQuery
+        return "remote screen".contains(q)
+            || "screen".contains(q)
+            || "desktop".contains(q)
+            || "远程控屏".contains(q)
+            || "屏幕".contains(q)
+            || creds.name.lowercased().contains(q)
     }
 
     private var normalizedQuery: String {
@@ -63,7 +78,7 @@ public struct QuickSwitcherView: View {
 
         NavigationStack(path: $path) {
             List {
-                if matchingProjects.isEmpty && matchingLive.isEmpty && matchingFinished.isEmpty && transcriptSearch.hits.isEmpty && !transcriptSearch.isSearching {
+                if !showsRemoteScreenRow && matchingProjects.isEmpty && matchingLive.isEmpty && matchingFinished.isEmpty && transcriptSearch.hits.isEmpty && !transcriptSearch.isSearching {
                     ContentUnavailableView(
                         normalizedQuery.isEmpty ? VelaL10n.r("Quick Switcher Ready") : VelaL10n.r("No Matching Sessions"),
                         systemImage: "magnifyingglass",
@@ -74,6 +89,30 @@ public struct QuickSwitcherView: View {
                         )
                     )
                 } else {
+                    if showsRemoteScreenRow, let creds = session.credentials, let onOpenRemoteScreen {
+                        Section(VelaL10n.r("Remote Screen", locale: locale)) {
+                            Button(action: onOpenRemoteScreen) {
+                                HStack(spacing: 11) {
+                                    Image(systemName: "display")
+                                        .font(.body.weight(.semibold))
+                                        .foregroundStyle(colors.ink)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(verbatim: creds.name)
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(colors.ink)
+                                        Text(VelaL10n.r("Control Mac screen natively", locale: locale))
+                                            .font(.caption)
+                                            .foregroundStyle(colors.inkSecondary)
+                                    }
+                                    Spacer()
+                                    VelaStatusDot(state: session.connectionStatus.signalState, size: 7)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("quickSwitcherRemoteScreenRow")
+                        }
+                    }
+
                     if hasTranscriptSearch && (transcriptSearch.isSearching || !transcriptSearch.hits.isEmpty) {
                         Section(
                             transcriptSearch.isSearching && transcriptSearch.hits.isEmpty

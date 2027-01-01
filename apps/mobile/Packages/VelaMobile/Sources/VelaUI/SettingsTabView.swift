@@ -11,6 +11,7 @@ public struct SettingsTabView: View {
     private let onRepairBridge: () -> Void
     private let onReplayPaperPress: () -> Void
     private let onUnpairError: (String) -> Void
+    private let onOpenRemoteScreen: (() -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openURL) private var openURL
@@ -27,12 +28,14 @@ public struct SettingsTabView: View {
         session: BridgeSessionModel,
         onRepairBridge: @escaping () -> Void,
         onReplayPaperPress: @escaping () -> Void,
-        onUnpairError: @escaping (String) -> Void
+        onUnpairError: @escaping (String) -> Void,
+        onOpenRemoteScreen: (() -> Void)? = nil
     ) {
         self.session = session
         self.onRepairBridge = onRepairBridge
         self.onReplayPaperPress = onReplayPaperPress
         self.onUnpairError = onUnpairError
+        self.onOpenRemoteScreen = onOpenRemoteScreen
     }
 
     private var machines: [HerdrMachine] {
@@ -236,6 +239,13 @@ public struct SettingsTabView: View {
                         .foregroundStyle(colors.inkSecondary)
                 }
                 .accessibilityIdentifier("bridgeInfoDetails")
+            }
+
+            if session.credentials != nil, let onOpenRemoteScreen {
+                Button(action: onOpenRemoteScreen) {
+                    Label(VelaL10n.r("Remote Screen"), systemImage: "display")
+                }
+                .accessibilityIdentifier("settingsRemoteScreenButton")
             }
 
             Button {

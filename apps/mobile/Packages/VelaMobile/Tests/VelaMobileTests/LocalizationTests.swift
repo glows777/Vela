@@ -399,6 +399,16 @@ struct LocalizationTests {
             #expect(VelaL10n.tr("Open Session", locale: zh, bundle: bundle) == "查看会话")
             #expect(VelaL10n.tr("Needs your attention", locale: zh, bundle: bundle) == "等待你处理")
             #expect(VelaL10n.tr("Watched URL", locale: zh, bundle: bundle) == "监听链接")
+
+            // Epic #1497 Slice 6 Remote Screen Control strings in en + zh-Hans
+            #expect(VelaL10n.tr("Remote Screen", locale: en, bundle: bundle) == "Remote Screen")
+            #expect(VelaL10n.tr("Remote Screen", locale: zh, bundle: bundle) == "远程控屏")
+            #expect(VelaL10n.tr("Fit to Phone", locale: zh, bundle: bundle) == "适配手机比例")
+            #expect(VelaL10n.tr("Privacy Screen", locale: zh, bundle: bundle) == "隐私黑屏")
+            #expect(VelaL10n.tr("Trackpad", locale: zh, bundle: bundle) == "触控板")
+            #expect(VelaL10n.tr("Direct Touch", locale: zh, bundle: bundle) == "直触")
+            #expect(VelaL10n.tr("Remote Mac is locked", locale: zh, bundle: bundle) == "远程 Mac 已锁屏")
+            #expect(VelaL10n.tr("Reconnecting (#\(2))…", locale: zh, bundle: bundle) == "正在重连（第 2 次）…")
         }
     }
 

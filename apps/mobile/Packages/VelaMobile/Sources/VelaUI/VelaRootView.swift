@@ -77,7 +77,8 @@ public struct VelaRootView: View {
                     onTapNewAgent: { presentNewAgent(prefill: $0) },
                     onOpenProject: { slug, threadId in
                         openProject(slug: slug, threadId: threadId)
-                    }
+                    },
+                    onOpenRemoteScreen: { session.openRemoteScreen() }
                 )
             }
             .badge(needsYouCount)
@@ -107,7 +108,8 @@ public struct VelaRootView: View {
                     session: session,
                     onRepairBridge: { showingPairingSheet = true },
                     onReplayPaperPress: onReplayPaperPress,
-                    onUnpairError: { unpairError = $0 }
+                    onUnpairError: { unpairError = $0 },
+                    onOpenRemoteScreen: { session.openRemoteScreen() }
                 )
             }
 
@@ -118,13 +120,31 @@ public struct VelaRootView: View {
                     onTapNewAgent: { presentNewAgent(prefill: $0) },
                     onOpenProject: { slug in
                         openProject(slug: slug, threadId: nil)
-                    }
+                    },
+                    onOpenRemoteScreen: { session.openRemoteScreen() }
                 )
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
         .tint(VelaMonoColors.adaptiveInk)
         .environment(\.colorScheme, effectiveScheme)
+        .overlay(alignment: .bottom) {
+            if session.remoteScreen.isMinimized {
+                ScreenFloatingPiPBar(model: session.remoteScreen)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 64)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(reduced ? nil : .spring(duration: 0.28, bounce: 0.08), value: session.remoteScreen.isMinimized)
+        .fullScreenCover(
+            isPresented: Binding(
+                get: { session.remoteScreen.isFullScreenPresented },
+                set: { session.remoteScreen.isFullScreenPresented = $0 }
+            )
+        ) {
+            ScreenLiveView(model: session.remoteScreen)
+        }
         .sheet(
             isPresented: $showingPairingSheet,
             onDismiss: {
