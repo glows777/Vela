@@ -52,7 +52,18 @@ export async function dispatchHerdrCoreRequest(
 ): Promise<unknown> {
   const findTerminal = (address: string) =>
     client.getSnapshot().terminals.find((item) => item.address === address)
-  const forgetTerminal = (address: string, cancelRetry = true) => {
+  const lifecycle =
+    extras?.terminalLifecycle ??
+    extras?.replaceProjectTerminal?.terminalLifecycle
+  const forgetTerminal = (
+    address: string,
+    reason: 'killed' | 'removed' | 'replaced',
+    cancelRetry = true,
+  ) => {
+    if (lifecycle) {
+      lifecycle.forgetTerminal(address, { reason, cancelRetry })
+      return
+    }
     registry.evictParked(address)
     if (cancelRetry) extras?.transportRetryService?.cancel(address)
     extras?.sleepService?.forgetTerminal(address)
@@ -65,9 +76,11 @@ export async function dispatchHerdrCoreRequest(
       ? extras.launchTerminal(input)
       : launchHerdrTerminal(client, input, extras?.launchOptions)
   const ensureAwake = (terminal: string) =>
-    extras?.sleepService
-      ? extras.sleepService.ensureAwakeForSend(terminal)
-      : Promise.resolve(terminal)
+    lifecycle
+      ? lifecycle.ensureAwakeForSend(terminal)
+      : extras?.sleepService
+        ? extras.sleepService.ensureAwakeForSend(terminal)
+        : Promise.resolve(terminal)
   const cancelPendingInput = (terminal: string) => {
     extras?.transportRetryService?.cancel(terminal)
     extras?.snoozeService?.cancelOnManualInput(terminal)
@@ -156,10 +169,10 @@ export async function dispatchHerdrCoreRequest(
     case 'get':
       return client.get(req.terminal)
     case 'kill':
-      forgetTerminal(req.terminal)
+      forgetTerminal(req.terminal, 'killed')
       return client.kill(req.terminal)
     case 'rm':
-      forgetTerminal(req.terminal)
+      forgetTerminal(req.terminal, 'removed')
       return client.rm(req.terminal)
     case 'restartTerminal': {
       if (!extras?.permissionService?.restartTerminal) {
@@ -177,7 +190,7 @@ export async function dispatchHerdrCoreRequest(
         req.terminal,
       )
       if (restarted.ok && restarted.terminal.address !== req.terminal) {
-        forgetTerminal(req.terminal, false)
+        forgetTerminal(req.terminal, 'replaced', false)
       }
       return restarted
     }

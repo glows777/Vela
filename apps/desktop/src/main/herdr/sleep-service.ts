@@ -39,9 +39,11 @@ import {
   type HerdrSleepClient,
   isTerminalAutoSleepBlocked,
   loadPersistedSleepRecords,
+  type ManagedTerminalLifecycle,
   type ManagedTerminalSpawnFn,
   type ManagedTerminalWakeOptions,
   PeriodicSweepController,
+  publishTerminalFacet,
   reclaimSleepingTabsWithHeadroom,
   reconcileSleepingRecordsWithSnapshot,
   resolveNonSleepingWakeTarget,
@@ -85,6 +87,15 @@ const SLEEP_FILE_NAME = 'herdr-sleeping.json'
 
 export type HerdrSleepServiceOptions = {
   client: HerdrSleepClient
+  lifecycle?: Pick<
+    ManagedTerminalLifecycle,
+    | 'getTerminal'
+    | 'getPhase'
+    | 'getLastActiveAtMs'
+    | 'replaceFacetMap'
+    | 'migrateTerminal'
+    | 'resolveLiveAlias'
+  >
   launchTerminal: ManagedTerminalSpawnFn
   prepareShellWakeArgv?: (
     rec: StoredSleepRecord,
@@ -233,6 +244,37 @@ export class HerdrSleepService {
     if (changed) this.persistAndPublish()
   }
 
+  private effectiveAutoSleepGuards() {
+    const lifecycle = this.opts.lifecycle
+    if (!lifecycle) return this.opts
+    return {
+      isViewed: this.opts.isViewed,
+      hasDraftOrTyping: this.opts.hasDraftOrTyping,
+      hasQueuedMessages:
+        this.opts.hasQueuedMessages ??
+        ((address: string) =>
+          Boolean(lifecycle.getTerminal(address)?.queue?.items.length)),
+      isOngoing:
+        this.opts.isOngoing ??
+        ((address: string) =>
+          lifecycle.getTerminal(address)?.ongoing?.blocksAutoSleep === true),
+      checkOngoingBeforeSleep: this.opts.checkOngoingBeforeSleep,
+      hasActiveSubagents:
+        this.opts.hasActiveSubagents ??
+        ((address: string) =>
+          (lifecycle.getTerminal(address)?.activeSubagents?.count ?? 0) > 0),
+      checkActiveSubagentsBeforeSleep:
+        this.opts.checkActiveSubagentsBeforeSleep,
+      isSnoozeWakeImminent:
+        this.opts.isSnoozeWakeImminent ??
+        ((address: string) => {
+          const snooze = lifecycle.getTerminal(address)?.snooze
+          if (!snooze || snooze.lastError) return false
+          return snooze.resumeAtMs - this.now() <= 5 * 60_000
+        }),
+    }
+  }
+
   pickSleepableTerminals(
     snapshot: HerdrSnapshot,
     nowMs = this.now(),
@@ -244,6 +286,7 @@ export class HerdrSleepService {
     const idleMs =
       idleMsOverride !== undefined ? idleMsOverride : minutes * 60_000
     if (idleMs <= 0 || snapshot.connection !== 'connected') return []
+    const guards = this.effectiveAutoSleepGuards()
     return selectOldestIdleCandidates({
       items: snapshot.terminals,
       nowMs,
@@ -255,16 +298,18 @@ export class HerdrSleepService {
         if (terminal.labels[PROJECT_LABEL_KEY]?.trim()) return null
         const addr = terminal.address
         if (this.records.has(addr) || this.isSleepingOrBusy(addr)) return null
+        if (this.opts.lifecycle?.getPhase(addr) === 'bare_shell') return null
         const busyUntil = this.sleepBusyUntilMs.get(addr)
         if (busyUntil !== undefined && nowMs < busyUntil) return null
         const st = terminal.status?.state
         if (st === 'working' || st === 'blocked' || st === 'error') return null
-        if (isTerminalAutoSleepBlocked(addr, snapshot, this.opts)) return null
+        if (isTerminalAutoSleepBlocked(addr, snapshot, guards)) return null
         if (!detectResumableEngine(terminal)) return null
         return {
           address: addr,
           lastActive: Math.max(
             this.activity.get(addr),
+            this.opts.lifecycle?.getLastActiveAtMs(addr) ?? 0,
             terminal.status_ms ?? 0,
             terminal.created_ms ?? 0,
           ),
@@ -312,7 +357,10 @@ export class HerdrSleepService {
     if (!terminal) return { slept: false, reason: 'not_found' }
     if (terminal.machine !== null) return { slept: false, reason: 'remote' }
     if (terminal.state !== 'live') return { slept: false, reason: 'not_live' }
-    if (snapshot.disconnected?.[address]) {
+    if (
+      snapshot.disconnected?.[address] ||
+      this.opts.lifecycle?.getPhase(address) === 'bare_shell'
+    ) {
       return { slept: false, reason: 'disconnected' }
     }
     if (
@@ -323,7 +371,7 @@ export class HerdrSleepService {
     }
 
     const preconditionError = await evaluateSleepPreconditions({
-      ...this.opts,
+      ...this.effectiveAutoSleepGuards(),
       address,
       terminal,
       snapshot,
@@ -427,6 +475,8 @@ export class HerdrSleepService {
   }
 
   resolveLiveAlias(address: string): string {
+    const fromLifecycle = this.opts.lifecycle?.resolveLiveAlias(address)
+    if (fromLifecycle && fromLifecycle !== address) return fromLifecycle
     return resolveRelaunchAliasTarget(
       this.relaunchAliases,
       address,
@@ -535,7 +585,13 @@ export class HerdrSleepService {
 
       const { reclaimedPtys, headroom } = await runPtyHeadroomReclaimSweep({
         readPtyUsage: this.opts.readPtyUsage,
-        setPtyHeadroom: (h) => this.opts.client.setPtyHeadroom(h),
+        setPtyHeadroom: (h) => {
+          if (this.opts.client.setOverlays) {
+            this.opts.client.setOverlays({ ptyHeadroom: h })
+          } else {
+            this.opts.client.setPtyHeadroom?.(h)
+          }
+        },
         reclaim: (need, reason) => this.reclaimIdleSleepingPtys(need, reason),
       })
       return { slept: slept.length, rested, reclaimedPtys, headroom }
@@ -552,6 +608,17 @@ export class HerdrSleepService {
     for (const [oldAddr, entry] of [...this.relaunchAliases]) {
       if (entry.target === address) this.relaunchAliases.delete(oldAddr)
     }
+    if (existed) this.persistAndPublish()
+  }
+
+  onTerminalMigrated(oldAddress: string, newAddress: string): void {
+    if (oldAddress === newAddress) return
+    const existed = this.records.delete(oldAddress)
+    this.activity.forget(oldAddress)
+    this.sleepBusyUntilMs.delete(oldAddress)
+    this.missingSinceMs.delete(oldAddress)
+    this.restCheckedMs.delete(oldAddress)
+    this.activity.touch(newAddress, this.now())
     if (existed) this.persistAndPublish()
   }
 
@@ -607,11 +674,22 @@ export class HerdrSleepService {
     this.restCheckedMs.delete(address)
     this.activity.touch(outcome.terminal.address, this.now())
     if (outcome.relaunchedFrom) {
-      this.relaunchAliases.set(outcome.relaunchedFrom, {
-        target: outcome.terminal.address,
-        expiresAtMs: this.now() + RELAUNCH_ALIAS_TTL_MS,
-      })
-      this.opts.onRelaunched?.(outcome.relaunchedFrom, outcome.terminal.address)
+      if (this.opts.lifecycle) {
+        this.opts.lifecycle.migrateTerminal(
+          outcome.relaunchedFrom,
+          outcome.terminal.address,
+          'sleep_wake',
+        )
+      } else {
+        this.relaunchAliases.set(outcome.relaunchedFrom, {
+          target: outcome.terminal.address,
+          expiresAtMs: this.now() + RELAUNCH_ALIAS_TTL_MS,
+        })
+        this.opts.onRelaunched?.(
+          outcome.relaunchedFrom,
+          outcome.terminal.address,
+        )
+      }
     }
     this.persistAndPublish()
     if (
@@ -635,6 +713,10 @@ export class HerdrSleepService {
 
   private publishSleeping(): void {
     if (this.sweeper.isDisposed()) return
-    this.opts.client.setSleeping(this.getSleepingSnapshot())
+    publishTerminalFacet('sleep', this.getSleepingSnapshot(), {
+      lifecycle: this.opts.lifecycle,
+      setOverlays: this.opts.client.setOverlays?.bind(this.opts.client),
+      legacySetter: this.opts.client.setSleeping?.bind(this.opts.client),
+    })
   }
 }

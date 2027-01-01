@@ -1,12 +1,16 @@
 /**
- * Single-owner `ManagedTerminalLifecycle` hub uniting terminal launch,
- * lease-guarded replacement, sleep/wake delegation, and hardened text delivery
- * across `HerdrRuntime` and `ProjectRuntime`.
+ * Single-owner `ManagedTerminalLifecycle` hub uniting the Per-Terminal
+ * Lifecycle State Machine (`TerminalLifecycleStore`), typed staged event bus,
+ * terminal launch, lease-guarded replacement, sleep/wake delegation, atomic
+ * slot migration/teardown, and hardened text delivery across `HerdrRuntime`
+ * and `ProjectRuntime`.
  */
 
 import type { HerdrRunInput, HerdrTerminal } from '../../../shared/herdr.ts'
 import type { ManagedTrustPolicy } from '../worktree-trust.ts'
 import { deliverManagedTerminalText } from './deliver-text.ts'
+import type { TerminalLifecycleMigrateReason } from './state-machine.ts'
+import { TerminalLifecycleStore } from './store.ts'
 import type {
   DeliverableHerdrClient,
   HubDeliverTextInput,
@@ -25,20 +29,49 @@ const LEGACY_REPLACER_LEASE_ID = 'legacy-project-replacer'
 
 export type ManagedTerminalLifecycleOptions = {
   client: DeliverableHerdrClient
-  sleepBackend: ManagedSleepBackend
+  sleepBackend?: ManagedSleepBackend | null
   launchTerminal: ManagedTerminalSpawnFn
   onRelaunched?: (oldAddress: string, newAddress: string) => void
+  now?: () => number
 }
 
 export function createManagedTerminalLifecycle(
   options: ManagedTerminalLifecycleOptions,
 ): ManagedTerminalLifecycle {
-  const { client, sleepBackend, launchTerminal, onRelaunched } = options
+  const { client, launchTerminal, onRelaunched } = options
+  let sleepBackend: ManagedSleepBackend | null = options.sleepBackend ?? null
   const leases = new Map<string, TerminalOwnerLease>()
   const replaceOps = new Map<string, Promise<unknown>>()
   let replaceLeasesDisabled = false
   let wakeDelegateWired = false
   let disposed = false
+
+  const store = new TerminalLifecycleStore({
+    now: options.now,
+    publishOverlays: client.setOverlays
+      ? (patch) => client.setOverlays!(patch)
+      : undefined,
+    resolveLeaseId: (terminal) => {
+      for (const lease of leases.values()) {
+        if (lease.ownsTerminal?.(terminal)) return lease.id
+      }
+      return null
+    },
+  })
+
+  store.registerTeardownHandler((address) => {
+    sleepBackend?.forgetTerminal(address)
+    for (const lease of [...leases.values()]) {
+      lease.onTerminalForgotten?.(address)
+    }
+  })
+
+  store.registerMigrationHandler((oldAddress, newAddress) => {
+    onRelaunched?.(oldAddress, newAddress)
+    for (const lease of [...leases.values()]) {
+      lease.onTerminalRelaunched?.(oldAddress, newAddress)
+    }
+  })
 
   const serializeReplace = <T>(
     address: string,
@@ -58,7 +91,7 @@ export function createManagedTerminalLifecycle(
   }
 
   const syncWakeDelegate = () => {
-    if (disposed) return
+    if (disposed || !sleepBackend) return
     const hasWakeLease = [...leases.values()].some(
       (lease) => typeof lease.wakeTerminal === 'function',
     )
@@ -81,14 +114,6 @@ export function createManagedTerminalLifecycle(
     }
   }
 
-  const notifyRelaunched = (oldAddress: string, newAddress: string) => {
-    if (oldAddress === newAddress) return
-    onRelaunched?.(oldAddress, newAddress)
-    for (const lease of [...leases.values()]) {
-      lease.onTerminalRelaunched?.(oldAddress, newAddress)
-    }
-  }
-
   const tryLeaseReplace = async (
     req: ManagedTerminalReplaceRequest,
   ): Promise<HerdrTerminal | null> => {
@@ -101,10 +126,14 @@ export function createManagedTerminalLifecycle(
     return null
   }
 
-  const launch = (
+  const launch = async (
     input: HerdrRunInput,
     extra?: { managedTrustPolicy?: ManagedTrustPolicy },
-  ): Promise<HerdrTerminal> => launchTerminal(input, extra)
+  ): Promise<HerdrTerminal> => {
+    const spawned = await launchTerminal(input, extra)
+    if (!disposed) store.markStarted(spawned.address)
+    return spawned
+  }
 
   const replace = (
     input: ManagedTerminalReplaceInput,
@@ -115,29 +144,39 @@ export function createManagedTerminalLifecycle(
           `ManagedTerminalLifecycle is disposed; cannot replace terminal "${input.sourceTerminal.address}".`,
         )
       }
-      const spawn = input.spawn ?? launch
-      const req: ManagedTerminalReplaceRequest = {
-        sourceTerminal: input.sourceTerminal,
-        engine: input.engine,
-        sessionId: input.sessionId,
-        ...(input.piPath !== undefined ? { piPath: input.piPath } : {}),
-        baseRunInput: input.baseRunInput,
-        ...(input.reason !== undefined ? { reason: input.reason } : {}),
-        ...(input.beforeSpawn ? { beforeSpawn: input.beforeSpawn } : {}),
-        spawn,
+      const sourceAddress = input.sourceTerminal.address
+      store.setReplacing(sourceAddress, true)
+      try {
+        const spawn = input.spawn ?? launch
+        const req: ManagedTerminalReplaceRequest = {
+          sourceTerminal: input.sourceTerminal,
+          engine: input.engine,
+          sessionId: input.sessionId,
+          ...(input.piPath !== undefined ? { piPath: input.piPath } : {}),
+          baseRunInput: input.baseRunInput,
+          ...(input.reason !== undefined ? { reason: input.reason } : {}),
+          ...(input.beforeSpawn ? { beforeSpawn: input.beforeSpawn } : {}),
+          spawn,
+        }
+        const leaseReplaced = await tryLeaseReplace(req)
+        let spawned: HerdrTerminal
+        if (leaseReplaced) {
+          spawned = leaseReplaced
+        } else {
+          if (input.beforeSpawn) await input.beforeSpawn()
+          spawned = await spawn(input.baseRunInput)
+        }
+        if (spawned.address !== sourceAddress) {
+          const reason: TerminalLifecycleMigrateReason =
+            input.reason ?? 'external'
+          store.migrateTerminal(sourceAddress, spawned.address, reason)
+        } else {
+          store.markStarted(spawned.address)
+        }
+        return spawned
+      } finally {
+        store.setReplacing(sourceAddress, false)
       }
-      const leaseReplaced = await tryLeaseReplace(req)
-      let spawned: HerdrTerminal
-      if (leaseReplaced) {
-        spawned = leaseReplaced
-      } else {
-        if (input.beforeSpawn) await input.beforeSpawn()
-        spawned = await spawn(input.baseRunInput)
-      }
-      if (spawned.address !== input.sourceTerminal.address) {
-        notifyRelaunched(input.sourceTerminal.address, spawned.address)
-      }
-      return spawned
     })
 
   const deliverText = async (
@@ -145,7 +184,7 @@ export function createManagedTerminalLifecycle(
   ): Promise<ManagedTerminalDeliverTextResult> => {
     let targetAddress = input.address
     if (input.ensureAwake) {
-      targetAddress = await sleepBackend.ensureAwakeForSend(targetAddress)
+      targetAddress = await hub.ensureAwakeForSend(targetAddress)
     }
     let deliveredAddress = targetAddress
     const outcome = await deliverManagedTerminalText({
@@ -158,7 +197,7 @@ export function createManagedTerminalLifecycle(
       },
     })
     if (outcome.ok && input.touchActivity !== false) {
-      sleepBackend.touchActivity(deliveredAddress)
+      hub.touchActivity(deliveredAddress)
     }
     return outcome
   }
@@ -183,10 +222,12 @@ export function createManagedTerminalLifecycle(
     replace,
     sleep: async (address, opts) => {
       if (replaceOps.has(address)) return { slept: false, reason: 'busy' }
+      if (!sleepBackend) return { slept: false, reason: 'unavailable' }
       return await sleepBackend.sleepTerminal(address, opts)
     },
     wake: async (address, opts?: ManagedTerminalWakeOptions) => {
       if (replaceOps.has(address)) return { woken: false, reason: 'busy' }
+      if (!sleepBackend) return { woken: false, reason: 'unavailable' }
       return await sleepBackend.wakeTerminal(address, opts)
     },
     ensureAwakeForSend: async (address) => {
@@ -195,14 +236,63 @@ export function createManagedTerminalLifecycle(
           `Cannot wake terminal ${address} while replacement is in progress.`,
         )
       }
-      return await sleepBackend.ensureAwakeForSend(address)
+      const aliased = store.resolveLiveAlias(
+        address,
+        client.getSnapshot().terminals,
+      )
+      if (!sleepBackend) {
+        store.touchActivity(aliased)
+        return aliased
+      }
+      return await sleepBackend.ensureAwakeForSend(aliased)
     },
     deliverText,
-    isSleeping: (address) => sleepBackend.isSleeping(address),
+    isSleeping: (address) =>
+      store.getPhase(address) === 'sleeping' ||
+      Boolean(sleepBackend?.isSleeping(address)),
     isSleepingOrBusy: (address) =>
-      sleepBackend.isSleepingOrBusy(address) || replaceOps.has(address),
-    touchActivity: (address) => sleepBackend.touchActivity(address),
-    forgetTerminal: (address) => sleepBackend.forgetTerminal(address),
+      store.getPhase(address) === 'sleeping' ||
+      Boolean(sleepBackend?.isSleepingOrBusy(address)) ||
+      replaceOps.has(address),
+    touchActivity: (address, atMs) => {
+      store.touchActivity(address, atMs)
+      sleepBackend?.touchActivity(address)
+    },
+    getLastActiveAtMs: (address) => store.getLastActiveAtMs(address),
+    observeSnapshot: (snapshot) => store.observeSnapshot(snapshot),
+    subscribe: (listener, stage) => store.subscribe(listener, stage),
+    getTerminal: (address) => store.getTerminal(address),
+    getPhase: (address) => store.getPhase(address),
+    listTerminals: () => store.listTerminals(),
+    listByPhase: (phase) => store.listByPhase(phase),
+    getSlotCount: () => store.getSlotCount(),
+    setFacet: (key, address, value) => store.setFacet(key, address, value),
+    replaceFacetMap: (key, next) => store.replaceFacetMap(key, next),
+    batch: (fn) => store.batch(fn),
+    markStarted: (address, nowMs) => store.markStarted(address, nowMs),
+    markStartupBlocked: (address, info) =>
+      store.markStartupBlocked(address, info),
+    clearStartupBlocked: (address) => store.clearStartupBlocked(address),
+    recordScreenState: (address, state, inspectedAtMs) =>
+      store.recordScreenState(address, state, inspectedAtMs),
+    resolveLiveAlias: (address) =>
+      store.resolveLiveAlias(address, client.getSnapshot().terminals),
+    migrateTerminal: (oldAddress, newAddress, reason) =>
+      store.migrateTerminal(oldAddress, newAddress, reason),
+    forgetTerminal: (address, opts) => store.forgetTerminal(address, opts),
+    registerTeardownHandler: (handler) =>
+      store.registerTeardownHandler(handler),
+    registerMigrationHandler: (handler) =>
+      store.registerMigrationHandler(handler),
+    attachSleepBackend(backend) {
+      if (disposed) return
+      if (sleepBackend && wakeDelegateWired) {
+        wakeDelegateWired = false
+        sleepBackend.setWakeDelegate(null)
+      }
+      sleepBackend = backend
+      syncWakeDelegate()
+    },
     registerOwnerLease,
     asProjectTerminalReplacer(): ManagedTerminalLifecycleReplacer {
       const bridge: ManagedTerminalLifecycleReplacer = (req) =>
@@ -228,10 +318,12 @@ export function createManagedTerminalLifecycle(
       leases.clear()
       replaceOps.clear()
       replaceLeasesDisabled = false
-      if (wakeDelegateWired) {
+      if (sleepBackend && wakeDelegateWired) {
         wakeDelegateWired = false
         sleepBackend.setWakeDelegate(null)
       }
+      sleepBackend = null
+      store.dispose()
     },
   }
 

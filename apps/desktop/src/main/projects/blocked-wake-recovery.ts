@@ -25,6 +25,7 @@ import { isRestingTerminal } from '../herdr/shell-rest.ts'
 import {
   isTerminalNotFoundError,
   type ManagedTerminalDeliverTextResult,
+  type TerminalLifecycleEvent,
 } from '../herdr/terminal-lifecycle/index.ts'
 import type { ProjectMcpTurnCloseEvent } from './mcp-tools.ts'
 import type { ProjectWakeReason } from './presence.ts'
@@ -464,6 +465,12 @@ export class BlockedWakeRecoveryManager {
       existing.lastSawBlockedStatus ||= isBlockedNow
       existing.lastSawShellCandidate = false
       resetShellCheck(existing.shellCheck)
+      this.ctx.herdr.terminalLifecycle?.markStartupBlocked?.(terminalAddress, {
+        engine,
+        dialogKind,
+        reason: info.dialogKind ?? dialogKind,
+        blockedAtMs: nowMs,
+      })
       if (!existing.checking) this.armTimer(existing)
       return true
     }
@@ -487,8 +494,62 @@ export class BlockedWakeRecoveryManager {
       checking: false,
     }
     this.entries.set(key, entry)
+    this.ctx.herdr.terminalLifecycle?.markStartupBlocked?.(terminalAddress, {
+      engine,
+      dialogKind,
+      reason: info.dialogKind ?? dialogKind,
+      blockedAtMs: nowMs,
+    })
     this.armTimer(entry)
     return true
+  }
+
+  observeLifecycleEvent(event: TerminalLifecycleEvent): void {
+    if (this.inactive || this.entries.size === 0) return
+    if (event.type === 'phase_changed') {
+      for (const [key, entry] of [...this.entries.entries()]) {
+        if (entry.terminalAddress !== event.address) continue
+        if (
+          event.phase === 'sleeping' ||
+          event.phase === 'exited' ||
+          event.phase === 'bare_shell'
+        ) {
+          this.abandonEntry(entry)
+          continue
+        }
+        if (
+          (event.previousPhase === 'blocked_startup' ||
+            event.previousPhase === 'awaiting_approval') &&
+          event.phase === 'idle' &&
+          !entry.checking
+        ) {
+          void this.checkEntry(key, entry)
+        }
+      }
+      return
+    }
+    if (event.type === 'terminal_removed') {
+      for (const entry of [...this.entries.values()]) {
+        if (
+          entry.terminalAddress === event.address &&
+          entry.sawLiveInSnapshot
+        ) {
+          this.abandonEntry(entry)
+        }
+      }
+      return
+    }
+    if (event.type === 'terminal_migrated') {
+      for (const entry of [...this.entries.values()]) {
+        if (entry.terminalAddress === event.oldAddress) {
+          this.cancelEntry(entry)
+        }
+      }
+      return
+    }
+    if (event.type === 'snapshot_reconciled') {
+      this.observeSnapshot(event.snapshot)
+    }
   }
 
   observeSnapshot(snapshot: HerdrSnapshot): void {
@@ -562,6 +623,7 @@ export class BlockedWakeRecoveryManager {
     if (!e) return null
     this.clearTimer(e)
     this.entries.delete(key)
+    this.ctx.herdr.terminalLifecycle?.clearStartupBlocked?.(e.terminalAddress)
     return e
   }
 
@@ -696,6 +758,11 @@ export class BlockedWakeRecoveryManager {
         phase: 'startup',
         nowMs,
       })
+      this.ctx.herdr.terminalLifecycle?.recordScreenState?.(
+        e.terminalAddress,
+        decision.state,
+        nowMs,
+      )
       if (
         evaluateBareShellAbandonment(
           latestTerm,

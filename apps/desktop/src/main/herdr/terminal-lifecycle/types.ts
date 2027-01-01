@@ -18,8 +18,27 @@ import type {
   HerdrWakeTerminalResult,
 } from '../../../shared/herdr.ts'
 import type { ResumableEngineId } from '../../../shared/herdr-resume.ts'
+import type { HerdrOverlayPatch } from '../client-snapshot.ts'
+import type { TerminalScreenState } from '../screen-state/types.ts'
 import type { DeliverHardenedPromptOptions } from '../submit-guard.ts'
 import type { ManagedTrustPolicy } from '../worktree-trust.ts'
+import type {
+  LifecycleEventStage,
+  TerminalLifecycleListener,
+} from './event-bus.ts'
+import type {
+  TerminalFacetKey,
+  TerminalFacetValueMap,
+  TerminalLifecycleMigrateReason,
+  TerminalLifecyclePhase,
+  TerminalLifecycleRecord,
+  TerminalStartupBlockInfo,
+} from './state-machine.ts'
+import type {
+  TerminalForgetOptions,
+  TerminalMigrationHandler,
+  TerminalTeardownHandler,
+} from './store.ts'
 
 type ManagedTerminalReplaceReason =
   | 'rewind'
@@ -96,6 +115,7 @@ export type TerminalOwnerLease = {
     oldAddress: string,
     newAddress: string,
   ) => void
+  readonly onTerminalForgotten?: (address: string) => void
 }
 
 export type HerdrSendFailureKind =
@@ -116,6 +136,7 @@ export type SendPrecheckFn = (
 
 export type DeliverableHerdrClient = {
   getSnapshot(): Pick<HerdrSnapshot, 'terminals'>
+  setOverlays?(patch: HerdrOverlayPatch): void
   get?(terminal: string): Promise<HerdrTerminal>
   send?(
     terminal: string,
@@ -229,8 +250,46 @@ export type ManagedTerminalLifecycle = {
   ): Promise<ManagedTerminalDeliverTextResult>
   isSleeping(address: string): boolean
   isSleepingOrBusy(address: string): boolean
-  touchActivity(address: string): void
-  forgetTerminal(address: string): void
+  touchActivity(address: string, atMs?: number): void
+  getLastActiveAtMs(address: string): number
+  observeSnapshot(snapshot: HerdrSnapshot): void
+  subscribe(
+    listener: TerminalLifecycleListener,
+    stage?: LifecycleEventStage,
+  ): () => void
+  getTerminal(address: string): TerminalLifecycleRecord | null
+  getPhase(address: string): TerminalLifecyclePhase | null
+  listTerminals(): TerminalLifecycleRecord[]
+  listByPhase(phase: TerminalLifecyclePhase): TerminalLifecycleRecord[]
+  getSlotCount(): number
+  setFacet<K extends TerminalFacetKey>(
+    key: K,
+    address: string,
+    value: TerminalFacetValueMap[K] | null,
+  ): void
+  replaceFacetMap<K extends TerminalFacetKey>(
+    key: K,
+    next: Readonly<Record<string, TerminalFacetValueMap[K]>>,
+  ): void
+  batch<T>(fn: () => T): T
+  markStarted(address: string, nowMs?: number): void
+  markStartupBlocked(address: string, info: TerminalStartupBlockInfo): void
+  clearStartupBlocked(address: string): void
+  recordScreenState(
+    address: string,
+    state: TerminalScreenState,
+    inspectedAtMs?: number,
+  ): void
+  resolveLiveAlias(address: string): string
+  migrateTerminal(
+    oldAddress: string,
+    newAddress: string,
+    reason?: TerminalLifecycleMigrateReason,
+  ): TerminalLifecycleRecord | null
+  forgetTerminal(address: string, options?: TerminalForgetOptions): void
+  registerTeardownHandler(handler: TerminalTeardownHandler): () => void
+  registerMigrationHandler(handler: TerminalMigrationHandler): () => void
+  attachSleepBackend(backend: ManagedSleepBackend): void
   registerOwnerLease(lease: TerminalOwnerLease): () => void
   /** Returns a `HerdrProjectTerminalReplacer`-compatible bridge for external callers. */
   asProjectTerminalReplacer(): ManagedTerminalLifecycleReplacer

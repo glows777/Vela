@@ -97,8 +97,10 @@ import {
 import {
   deliverProjectWakePacket,
   forwardRemoteReconcileWakes,
+  observeV3LifecycleEvent,
   observeV3Snapshot,
   type PrevTerminalStateEntry,
+  syncV3FromLifecycle,
   type V3WakeDeliveryState,
 } from './v3-wake-delivery.ts'
 import {
@@ -152,8 +154,11 @@ export class ProjectV3Harness {
     string,
     PrevTerminalStateEntry
   >()
+  private readonly seenLifecycleAddresses = new Set<string>()
   private mcpServer: ProjectMcpServerHandle | null = null
   private mcpPorts: ProjectMcpRuntimePorts | null = null
+  private unsubscribeLifecycle: (() => void) | null = null
+  private sawLifecycleReconcile = false
 
   constructor(deps: ProjectV3HarnessDeps) {
     const emit = wrapProjectMessageEmitter(deps.emit)
@@ -216,6 +221,7 @@ export class ProjectV3Harness {
       ...createV3WakeWatchdogHooks({
         agentDir: deps.store.root.agentDir,
         getSnapshot: () => deps.herdr.client.getSnapshot(),
+        terminalLifecycle: deps.herdr.terminalLifecycle,
         now: deps.now,
       }),
       onTurnStatus: (status) => {
@@ -276,6 +282,7 @@ export class ProjectV3Harness {
       autoLaunchingMainSlugs: this.autoLaunchingMainSlugs,
       stalledThreads: this.stalledThreads,
       prevTermStateByAddr: this.prevTermStateByAddr,
+      seenLifecycleAddresses: this.seenLifecycleAddresses,
     }
     this.deliverP2PToMain = createSerializedP2PWakeDeliverer({
       store: deps.store,
@@ -372,6 +379,25 @@ export class ProjectV3Harness {
     ) {
       this.mcpServer = null
       await startedHere.close().catch(() => {})
+      return
+    }
+    const lifecycle = this.context.herdr.terminalLifecycle
+    if (
+      lifecycle &&
+      typeof lifecycle.subscribe === 'function' &&
+      !this.unsubscribeLifecycle
+    ) {
+      this.unsubscribeLifecycle = lifecycle.subscribe((event) => {
+        if (event.type === 'snapshot_reconciled') {
+          this.sawLifecycleReconcile = true
+        }
+        observeV3LifecycleEvent(
+          this.context,
+          this.deliveryState,
+          event,
+          lifecycle,
+        )
+      }, 'broadcast')
     }
   }
 
@@ -392,10 +418,28 @@ export class ProjectV3Harness {
     )
   }
 
+  syncFromLifecycle(
+    lifecycle: NonNullable<ProjectRuntimeHerdrHost['terminalLifecycle']>,
+    snapshot: HerdrSnapshot,
+  ): void {
+    syncV3FromLifecycle(
+      this.context,
+      this.deliveryState,
+      lifecycle,
+      snapshot,
+      !this.sawLifecycleReconcile,
+    )
+    this.sawLifecycleReconcile = true
+  }
+
   handleRemoteReconcileWakes = (events: readonly ReconcileWakeEvent[]) =>
     forwardRemoteReconcileWakes(this.context, events)
 
   async dispose(): Promise<void> {
+    this.unsubscribeLifecycle?.()
+    this.unsubscribeLifecycle = null
+    this.sawLifecycleReconcile = false
+    this.seenLifecycleAddresses.clear()
     this.blockedWakeRecovery.dispose()
     this.routineCoordinator.dispose()
     this.wakeScheduler.dispose()
@@ -534,8 +578,20 @@ export class ProjectV3Harness {
     })
   }
 
-  observeSnapshot = (snapshot: HerdrSnapshot) =>
+  observeSnapshot = (snapshot: HerdrSnapshot) => {
+    const lifecycle = this.context.herdr.terminalLifecycle
+    if (lifecycle && this.unsubscribeLifecycle) {
+      lifecycle.observeSnapshot(snapshot)
+      return
+    }
     observeV3Snapshot(this.context, this.deliveryState, snapshot)
+  }
+
+  handleTerminalForgotten(address: string): void {
+    for (const [key, entry] of [...this.stalledThreads.entries()]) {
+      if (entry.terminalAddress === address) this.stalledThreads.delete(key)
+    }
+  }
 
   async handleRoutineNonSilentRun(
     project: ProjectRecord,

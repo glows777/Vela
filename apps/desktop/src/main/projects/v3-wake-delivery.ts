@@ -5,6 +5,11 @@
 
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import { PROJECT_THREAD_LABEL_KEY } from '../../shared/projects.ts'
+import type {
+  ManagedTerminalLifecycle,
+  TerminalLifecycleEvent,
+  TerminalLifecycleRecord,
+} from '../herdr/terminal-lifecycle/index.ts'
 import {
   type BlockedWakeRecoveryManager,
   buildAutoRecoveringStartupBlockedError,
@@ -40,6 +45,7 @@ export type V3WakeDeliveryState = {
     { terminalAddress: string; turn: number }
   >
   readonly prevTermStateByAddr: Map<string, PrevTerminalStateEntry>
+  readonly seenLifecycleAddresses?: Set<string>
 }
 
 export async function deliverProjectWakePacket(
@@ -254,6 +260,240 @@ async function handleV3SessionExited(
     notifyCoordinatorReason: detail,
     errorReason: `Thread session exited mid-turn (${detail}).`,
   })
+}
+
+function wakeTargetFromRecord(record: TerminalLifecycleRecord | null): {
+  slug: string
+  role: 'main' | 'thread'
+  threadId: string | null
+  target: ProjectWakeTarget
+} | null {
+  const own = record?.ownership
+  if (!own || (own.role !== 'main' && own.role !== 'thread')) return null
+  if (own.role === 'thread' && !own.threadId) return null
+  return {
+    slug: own.projectSlug,
+    role: own.role,
+    threadId: own.threadId,
+    target:
+      own.role === 'main'
+        ? { role: 'coordinator' }
+        : { role: 'thread', threadId: own.threadId! },
+  }
+}
+
+function notifyInFlightSessionExited(
+  ctx: ProjectContext,
+  state: V3WakeDeliveryState,
+  slug: string,
+  target: ProjectWakeTarget,
+  term: Pick<HerdrTerminal, 'address' | 'exit_code' | 'signal' | 'reason'>,
+): void {
+  const inFlight = ctx.wakeScheduler.getInFlightWake(slug, target)
+  if (!inFlight || inFlight.turnClosed) return
+  void handleV3SessionExited(
+    ctx,
+    state.blockedWakeRecovery,
+    slug,
+    target,
+    term,
+  ).catch(ctx.reportBackgroundError)
+}
+
+function dispatchV3TerminalPhaseState(
+  ctx: ProjectContext,
+  state: V3WakeDeliveryState,
+  rec: TerminalLifecycleRecord,
+  options: {
+    allowExit: boolean
+    drainIfIdle: boolean
+    snapshot: HerdrSnapshot | null
+  },
+): void {
+  const info = wakeTargetFromRecord(rec)
+  if (!info || !rec.raw) return
+  if (
+    options.allowExit &&
+    rec.phase === 'exited' &&
+    !ctx.isTerminalSleeping(rec.address, options.snapshot ?? undefined)
+  ) {
+    notifyInFlightSessionExited(ctx, state, info.slug, info.target, rec.raw)
+    return
+  }
+  if (rec.phase === 'working') {
+    ctx.wakeScheduler.observeSessionWorking(info.slug, info.target)
+    if (info.role === 'thread' && info.threadId) {
+      state.stalledThreads.delete(`${info.slug}:${info.threadId}`)
+    }
+    return
+  }
+  if (
+    rec.phase === 'awaiting_approval' &&
+    info.role === 'thread' &&
+    info.threadId
+  ) {
+    void notifyPhysicalThreadBlocked(
+      ctx,
+      info.slug,
+      info.threadId,
+      rec.raw,
+    ).catch(ctx.reportBackgroundError)
+    return
+  }
+  if (
+    options.drainIfIdle &&
+    rec.phase === 'idle' &&
+    (rec.effectiveStatusState === 'done' ||
+      rec.effectiveStatusState === 'idle') &&
+    !ctx.wakeScheduler.getInFlightWake(info.slug, info.target)
+  ) {
+    void ctx.wakeScheduler
+      .drainPendingIfIdle(info.slug, info.target)
+      ?.catch(ctx.reportBackgroundError)
+  }
+}
+
+export function observeV3LifecycleEvent(
+  ctx: ProjectContext,
+  state: V3WakeDeliveryState,
+  event: TerminalLifecycleEvent,
+  lifecycle: ManagedTerminalLifecycle,
+): void {
+  if (ctx.isDisposed()) return
+
+  if (event.type === 'terminal_migrated') {
+    for (const [key, entry] of [...state.stalledThreads.entries()]) {
+      if (entry.terminalAddress === event.oldAddress) {
+        state.stalledThreads.delete(key)
+      }
+    }
+    state.blockedWakeRecovery.observeLifecycleEvent(event)
+    return
+  }
+
+  if (event.type === 'terminal_removed') {
+    state.seenLifecycleAddresses?.delete(event.address)
+    const info = wakeTargetFromRecord(event.previous)
+    if (
+      info &&
+      event.previous &&
+      event.previous.phase !== 'exited' &&
+      event.previous.phase !== 'sleeping' &&
+      !ctx.isTerminalSleeping(event.address, event.snapshot ?? undefined)
+    ) {
+      notifyInFlightSessionExited(ctx, state, info.slug, info.target, {
+        address: event.address,
+        exit_code: null,
+        signal: null,
+        reason: 'terminal_removed',
+      })
+    }
+    state.blockedWakeRecovery.observeLifecycleEvent(event)
+    return
+  }
+
+  if (event.type === 'terminal_appeared') {
+    state.seenLifecycleAddresses?.add(event.address)
+    dispatchV3TerminalPhaseState(ctx, state, event.record, {
+      allowExit: true,
+      drainIfIdle: true,
+      snapshot: event.snapshot,
+    })
+    return
+  }
+
+  if (event.type === 'phase_changed') {
+    state.seenLifecycleAddresses?.add(event.address)
+    dispatchV3TerminalPhaseState(ctx, state, event.current, {
+      allowExit: event.previousPhase !== 'sleeping',
+      drainIfIdle: false,
+      snapshot: event.snapshot,
+    })
+    state.blockedWakeRecovery.observeLifecycleEvent(event)
+    return
+  }
+
+  if (event.type === 'status_changed') {
+    const rec = event.current
+    const info = wakeTargetFromRecord(rec)
+    if (info && rec.raw?.state === 'live') {
+      const isIdleOrDone =
+        event.effectiveStatus === 'done' || event.effectiveStatus === 'idle'
+      if (isIdleOrDone) {
+        const becameIdle =
+          event.previousEffectiveStatus === 'working' ||
+          event.turn > event.previousTurn
+        const inFlight = ctx.wakeScheduler.getInFlightWake(
+          info.slug,
+          info.target,
+        )
+        if (becameIdle && inFlight && !inFlight.turnClosed) {
+          void ctx.wakeScheduler
+            .onSessionIdle(info.slug, info.target, {
+              terminalTurn: event.turn,
+              prevWasWorking: event.previousEffectiveStatus === 'working',
+              isDone: event.effectiveStatus === 'done',
+            })
+            .catch(ctx.reportBackgroundError)
+        } else if (!inFlight) {
+          void ctx.wakeScheduler
+            .drainPendingIfIdle(info.slug, info.target)
+            ?.catch(ctx.reportBackgroundError)
+        }
+      }
+    }
+    return
+  }
+
+  if (event.type === 'snapshot_reconciled') {
+    if (event.snapshot.connection === 'connected') {
+      for (const rec of lifecycle.listByPhase('idle')) {
+        const info = wakeTargetFromRecord(rec)
+        if (
+          !info ||
+          (rec.effectiveStatusState !== 'done' &&
+            rec.effectiveStatusState !== 'idle')
+        ) {
+          continue
+        }
+        if (!ctx.wakeScheduler.getInFlightWake(info.slug, info.target)) {
+          void ctx.wakeScheduler
+            .drainPendingIfIdle(info.slug, info.target)
+            ?.catch(ctx.reportBackgroundError)
+        }
+      }
+    }
+    state.blockedWakeRecovery.observeLifecycleEvent(event)
+  }
+}
+
+/**
+ * Seeds `ProjectV3Harness` from already-populated `ManagedTerminalLifecycle`
+ * records when `ProjectRuntime.start()` attaches after `HerdrRuntime` already
+ * observed the initial connected snapshot.
+ */
+export function syncV3FromLifecycle(
+  ctx: ProjectContext,
+  state: V3WakeDeliveryState,
+  lifecycle: ManagedTerminalLifecycle,
+  snapshot: HerdrSnapshot,
+  includeRecoverySnapshot = true,
+): void {
+  if (ctx.isDisposed()) return
+  if (snapshot.connection === 'connected') {
+    for (const rec of lifecycle.listTerminals()) {
+      if (state.seenLifecycleAddresses?.has(rec.address)) continue
+      state.seenLifecycleAddresses?.add(rec.address)
+      dispatchV3TerminalPhaseState(ctx, state, rec, {
+        allowExit: true,
+        drainIfIdle: true,
+        snapshot,
+      })
+    }
+  }
+  if (includeRecoverySnapshot) {
+    state.blockedWakeRecovery.observeSnapshot(snapshot)
+  }
 }
 
 export function observeV3Snapshot(

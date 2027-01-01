@@ -23,21 +23,31 @@ import type {
   HerdrTerminal,
 } from '../../shared/herdr.ts'
 import type { HerdrClient } from './client.ts'
+import type { HerdrOverlayPatch } from './client-snapshot.ts'
 import { deliverTerminalPrompt } from './commands.ts'
 import { closeMention, shouldCloseMentionForAddress } from './slash-commands.ts'
+import {
+  type ManagedTerminalLifecycle,
+  publishTerminalFacet,
+} from './terminal-lifecycle/index.ts'
 
 const MAX_SCHEDULED_ENTRIES = 128
 const MAX_TIMER_DELAY_MS = 60_000
 
 export type HerdrScheduledSendClient = Pick<
   HerdrClient,
-  'getSnapshot' | 'get' | 'send' | 'keys' | 'setScheduledSends'
+  'getSnapshot' | 'get' | 'send' | 'keys'
 > & {
   readScreen?: HerdrClient['readScreen']
+  setOverlays?: (patch: HerdrOverlayPatch) => void
+  setScheduledSends?: (
+    next: Readonly<Record<string, HerdrScheduledSend>>,
+  ) => void
 }
 
 export type HerdrScheduledSendServiceOptions = {
   client: HerdrScheduledSendClient
+  lifecycle?: Pick<ManagedTerminalLifecycle, 'replaceFacetMap'>
   userDataDir?: string
   notifySent?: (address: string) => void
   withPromptSend?: <T>(
@@ -138,6 +148,7 @@ function writeEntriesAtomic(
 
 export class HerdrScheduledSendService {
   private readonly client: HerdrScheduledSendClient
+  private readonly lifecycle?: Pick<ManagedTerminalLifecycle, 'replaceFacetMap'>
   private readonly filePath: string
   private readonly notifySent?: (address: string) => void
   private readonly now: () => number
@@ -150,6 +161,7 @@ export class HerdrScheduledSendService {
 
   constructor(options: HerdrScheduledSendServiceOptions) {
     this.client = options.client
+    this.lifecycle = options.lifecycle
     this.filePath = resolveStorePath(options.userDataDir)
     this.notifySent = options.notifySent
     this.now = options.now ?? (() => Date.now())
@@ -286,6 +298,33 @@ export class HerdrScheduledSendService {
     }
   }
 
+  forgetTerminal(address: string): void {
+    if (this.disposed) return
+    if (!this.entries.delete(address)) return
+    this.persist()
+    this.publish()
+    this.armTimer()
+  }
+
+  migrateTerminal(oldAddress: string, newAddress: string): void {
+    if (
+      this.disposed ||
+      !oldAddress ||
+      !newAddress ||
+      oldAddress === newAddress
+    )
+      return
+    const entry = this.entries.get(oldAddress)
+    if (!entry) return
+    this.entries.delete(oldAddress)
+    if (!this.inFlight.has(oldAddress) && !this.entries.has(newAddress)) {
+      this.entries.set(newAddress, { ...entry, terminal: newAddress })
+    }
+    this.persist()
+    this.publish()
+    this.armTimer()
+  }
+
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
@@ -371,7 +410,11 @@ export class HerdrScheduledSendService {
     if (this.disposed) return
     this.publishing = true
     try {
-      this.client.setScheduledSends(this.getSnapshot())
+      publishTerminalFacet('scheduledSend', this.getSnapshot(), {
+        lifecycle: this.lifecycle,
+        setOverlays: this.client.setOverlays?.bind(this.client),
+        legacySetter: this.client.setScheduledSends?.bind(this.client),
+      })
     } finally {
       this.publishing = false
     }

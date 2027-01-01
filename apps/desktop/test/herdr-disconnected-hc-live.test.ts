@@ -121,12 +121,14 @@ if (args[0] === '--resume') {
         const tPlainShell = await spawnShell({})
         const tSleeping = await spawnShell({ 'vela.gui': '1' })
 
-        client.setSleeping({
-          [tSleeping]: {
-            agent: 'codex',
-            sessionId: CODEX_UUID,
-            sleptAtMs: Date.now(),
-            resting: true,
+        client.setOverlays({
+          sleeping: {
+            [tSleeping]: {
+              agent: 'codex',
+              sessionId: CODEX_UUID,
+              sleptAtMs: Date.now(),
+              resting: true,
+            },
           },
         })
 

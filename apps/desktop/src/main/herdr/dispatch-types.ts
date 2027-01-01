@@ -31,6 +31,7 @@ import type { HerdrSlashCommandServiceLike } from './slash-commands.ts'
 import type { HerdrSleepService } from './sleep-service.ts'
 import type { HerdrSnoozeService } from './snooze-service.ts'
 import type { HerdrSubagentTranscriptServiceLike } from './subagent-transcript.ts'
+import type { ManagedTerminalLifecycle } from './terminal-lifecycle/index.ts'
 import type { HerdrTranscriptSearchServiceLike } from './transcript-search.ts'
 import type { HerdrTransportRetryService } from './transport-retry.ts'
 import type { GitWorktreeService } from './worktree-service.ts'
@@ -100,6 +101,7 @@ export type HerdrDispatchExtras = {
   transportRetryService?: Pick<HerdrTransportRetryService, 'cancel'>
   launchTerminal?: (input: HerdrRunInput) => Promise<HerdrTerminal>
   withPtyReclamation?: <T>(action: () => Promise<T>) => Promise<T>
+  terminalLifecycle?: ManagedTerminalLifecycle
   replaceProjectTerminal?: HerdrProjectTerminalReplacer
   onTerminalRelaunched?: (oldAddress: string, newAddress: string) => void
 }

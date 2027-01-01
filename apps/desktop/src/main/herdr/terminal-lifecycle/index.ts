@@ -1,6 +1,7 @@
 /**
- * Barrel exports for the Electron-free `terminal-lifecycle` hub, owner lease
- * contracts, unified text delivery, and shared sleep/wake runner.
+ * Barrel exports for the Electron-free `terminal-lifecycle` Per-Terminal FSM,
+ * staged event bus, authoritative state store, owner lease contracts, unified
+ * text delivery, and shared sleep/wake runner.
  */
 
 export {
@@ -50,6 +51,11 @@ export {
   restEligibleSleepingShells,
   SleepActivityLedger,
 } from './sleep-runner.ts'
+export { publishTerminalFacet, updateConnectedMachines } from './slot-ops.ts'
+export type {
+  TerminalLifecycleEvent,
+  TerminalLifecycleRecord,
+} from './state-machine.ts'
 export type {
   HubDeliverTextInput,
   ManagedTerminalDeliverTextResult,

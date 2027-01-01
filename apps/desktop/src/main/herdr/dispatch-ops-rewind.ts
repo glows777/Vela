@@ -33,7 +33,9 @@ export async function dispatchHerdrOpsRewindRequest(
   transcriptService?: HerdrTranscriptService,
   extras?: HerdrDispatchExtras,
 ): Promise<unknown> {
-  const lifecycle = extras?.replaceProjectTerminal?.terminalLifecycle
+  const lifecycle =
+    extras?.terminalLifecycle ??
+    extras?.replaceProjectTerminal?.terminalLifecycle
   const wakeForQueue = async (terminal: string): Promise<string> => {
     extras?.transportRetryService?.cancel(terminal)
     extras?.snoozeService?.cancelOnManualInput(terminal)
@@ -177,12 +179,15 @@ export async function dispatchHerdrOpsRewindRequest(
       return scheduled().sendScheduledNow(req.terminal)
     case 'archiveTerminal': {
       const archived = await archive().archiveTerminal(req.terminal)
-      transcriptService?.markTerminalClosed(req.terminal)
-      if (lifecycle) lifecycle.forgetTerminal(req.terminal)
-      else extras?.sleepService?.forgetTerminal(req.terminal)
-      extras?.snoozeService?.forgetTerminal(req.terminal)
-      extras?.disconnectedService?.forgetTerminal(req.terminal)
-      extras?.transportRetryService?.cancel(req.terminal)
+      if (lifecycle) {
+        lifecycle.forgetTerminal(req.terminal, { reason: 'archived' })
+      } else {
+        transcriptService?.markTerminalClosed(req.terminal)
+        extras?.sleepService?.forgetTerminal(req.terminal)
+        extras?.snoozeService?.forgetTerminal(req.terminal)
+        extras?.disconnectedService?.forgetTerminal(req.terminal)
+        extras?.transportRetryService?.cancel(req.terminal)
+      }
       return archived
     }
     case 'listArchivedChats':

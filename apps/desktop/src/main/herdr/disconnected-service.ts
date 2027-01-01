@@ -22,7 +22,9 @@ import type {
   HerdrWakeTerminalResult,
 } from '../../shared/herdr.ts'
 import { buildResumedEngineArgv } from '../../shared/herdr-ops.ts'
+import type { HerdrOverlayPatch } from './client-snapshot.ts'
 import {
+  buildRememberedDisconnectedAgent,
   canResumeDisconnectedInPlace,
   type DisconnectedReconnectClient,
   executeDisconnectedInPlaceResume,
@@ -49,6 +51,7 @@ import {
 import { isRestingTerminal } from './shell-rest.ts'
 import {
   type ManagedTerminalLifecycle,
+  publishTerminalFacet,
   resolveTerminalSnapshotOrGet,
   validateSafeLocalPiPath,
 } from './terminal-lifecycle/index.ts'
@@ -59,7 +62,10 @@ const DEFAULT_POLL_MS = 150
 const DEFAULT_PROBE_RETRY_DELAYS_MS: readonly number[] = [250, 750]
 
 type HerdrDisconnectedClient = DisconnectedReconnectClient & {
-  setDisconnected(next: Readonly<Record<string, HerdrDisconnectedInfo>>): void
+  setOverlays?: (patch: HerdrOverlayPatch) => void
+  setDisconnected?: (
+    next: Readonly<Record<string, HerdrDisconnectedInfo>>,
+  ) => void
 }
 
 export type HerdrDisconnectedServiceOptions = {
@@ -67,7 +73,8 @@ export type HerdrDisconnectedServiceOptions = {
   lifecycle?: Pick<
     ManagedTerminalLifecycle,
     'replace' | 'wake' | 'isSleepingOrBusy'
-  >
+  > &
+    Partial<Pick<ManagedTerminalLifecycle, 'replaceFacetMap' | 'getPhase'>>
   launchTerminal?: (
     input: HerdrRunInput,
     extra?: { managedTrustPolicy?: ManagedTrustPolicy },
@@ -211,31 +218,19 @@ export class HerdrDisconnectedService {
         this.reconnectedGraceUntil.delete(addr)
         this.relaunchedSuppressed.delete(addr)
         this.clearProbeRetry(addr)
-        const staticIdentity = resolveTerminalSessionIdentity({
-          terminal,
-          cachedBinding: this.opts.getCachedBinding?.(addr),
-        })
-        const prev = this.lastKnownAgent.get(addr)
-        this.lastKnownAgent.set(addr, {
-          agent: runningAgent,
-          argv: terminal.foreground?.argv.length
-            ? [...terminal.foreground.argv]
-            : [...terminal.argv],
-          sessionId:
-            staticIdentity?.engine === runningAgent
-              ? staticIdentity.sessionId
-              : prev?.agent === runningAgent
-                ? prev.sessionId
-                : undefined,
-          path:
-            staticIdentity?.engine === runningAgent
-              ? staticIdentity.path
-              : prev?.agent === runningAgent
-                ? prev.path
-                : undefined,
-          lastStatusState: terminal.status?.state,
-          seenAtMs: this.now(),
-        })
+        this.lastKnownAgent.set(
+          addr,
+          buildRememberedDisconnectedAgent({
+            terminal,
+            runningAgent,
+            staticIdentity: resolveTerminalSessionIdentity({
+              terminal,
+              cachedBinding: this.opts.getCachedBinding?.(addr),
+            }),
+            prev: this.lastKnownAgent.get(addr),
+            nowMs: this.now(),
+          }),
+        )
         if (this.items.delete(addr)) changed = true
         this.probedSig.delete(addr)
         continue
@@ -344,12 +339,26 @@ export class HerdrDisconnectedService {
   }
 
   forgetTerminal(address: string): void {
+    this.clearAddressTracking(address, true)
+    if (this.items.delete(address)) this.publish()
+  }
+
+  onTerminalMigrated(oldAddress: string, newAddress: string): void {
+    if (this.disposed || oldAddress === newAddress) return
+    this.clearAddressTracking(oldAddress, false)
+    this.relaunchedSuppressed.add(oldAddress)
+    if (this.items.delete(oldAddress)) this.publish()
+  }
+
+  private clearAddressTracking(
+    address: string,
+    clearSuppressed: boolean,
+  ): void {
     this.lastKnownAgent.delete(address)
     this.probedSig.delete(address)
-    this.relaunchedSuppressed.delete(address)
+    if (clearSuppressed) this.relaunchedSuppressed.delete(address)
     this.reconnectedGraceUntil.delete(address)
     this.clearProbeRetry(address)
-    if (this.items.delete(address)) this.publish()
   }
 
   dispose(): void {
@@ -774,7 +783,11 @@ export class HerdrDisconnectedService {
     if (this.disposed) return
     this.publishing = true
     try {
-      this.opts.client.setDisconnected(this.getSnapshot())
+      publishTerminalFacet('disconnected', this.getSnapshot(), {
+        lifecycle: this.opts.lifecycle,
+        setOverlays: this.opts.client.setOverlays?.bind(this.opts.client),
+        legacySetter: this.opts.client.setDisconnected?.bind(this.opts.client),
+      })
     } finally {
       this.publishing = false
     }

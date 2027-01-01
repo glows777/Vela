@@ -26,6 +26,7 @@ import {
 } from '../../shared/herdr.ts'
 import { isEqualJson } from '../../shared/structural-reconcile.ts'
 import type { HerdrClient } from './client.ts'
+import type { HerdrOverlayPatch } from './client-snapshot.ts'
 import { isTranscriptEngine } from './parsers/normalize.ts'
 import type { SessionBinding, TranscriptEngine } from './parsers/types.ts'
 import {
@@ -38,6 +39,10 @@ import {
   snapshotPendingSubagents,
 } from './subagent-active-detect.ts'
 import { parseJsonObj } from './subagent-active-liveness.ts'
+import {
+  type ManagedTerminalLifecycle,
+  publishTerminalFacet,
+} from './terminal-lifecycle/index.ts'
 
 const DEFAULT_ACTIVE_RECHECK_MS = 3_000
 const SIDE_CHECK_THROTTLE_MS = 2_000
@@ -63,13 +68,16 @@ type FileSubagentCache = {
   lastUsedMs: number
 }
 
-type HerdrActiveSubagentsClient = Pick<
-  HerdrClient,
-  'getSnapshot' | 'setActiveSubagents'
->
+type HerdrActiveSubagentsClient = Pick<HerdrClient, 'getSnapshot'> & {
+  setOverlays?: (patch: HerdrOverlayPatch) => void
+  setActiveSubagents?: (
+    next: Readonly<Record<string, HerdrActiveSubagentsState>>,
+  ) => void
+}
 
 export type HerdrActiveSubagentsServiceOptions = {
   client: HerdrActiveSubagentsClient
+  lifecycle?: Pick<ManagedTerminalLifecycle, 'replaceFacetMap'>
   resolveActiveBinding?: (
     address: string,
   ) => Promise<{ binding: SessionBinding } | null>
@@ -470,7 +478,11 @@ export class HerdrActiveSubagentsService {
 
   private publish(): void {
     if (this.disposed) return
-    this.opts.client.setActiveSubagents(this.getSnapshot())
+    publishTerminalFacet('activeSubagents', this.getSnapshot(), {
+      lifecycle: this.opts.lifecycle,
+      setOverlays: this.opts.client.setOverlays?.bind(this.opts.client),
+      legacySetter: this.opts.client.setActiveSubagents?.bind(this.opts.client),
+    })
   }
 
   private syncRecheckTimer(): void {

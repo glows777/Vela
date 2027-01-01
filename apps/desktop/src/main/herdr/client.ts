@@ -7,13 +7,10 @@
 
 import {
   HERDR_APP_DOC,
-  type HerdrActiveSubagentsState,
   type HerdrAppDoc,
-  type HerdrArchivedChat,
   type HerdrAttachHandle,
   type HerdrAttachOptions,
   type HerdrConnectionState,
-  type HerdrDisconnectedInfo,
   type HerdrExecOptions,
   type HerdrExecResult,
   type HerdrFileReadOptions,
@@ -22,33 +19,23 @@ import {
   type HerdrKeysResult,
   type HerdrMachine,
   type HerdrMachineAddInput,
-  type HerdrOngoingState,
-  type HerdrPtyHeadroom,
   type HerdrPutResult,
   type HerdrReadResult,
   type HerdrRunInput,
-  type HerdrScheduledSend,
   type HerdrSendOptions,
-  type HerdrSleepState,
   type HerdrSnapshot,
-  type HerdrSnoozeState,
   type HerdrTemplate,
   type HerdrTerminal,
-  type HerdrTerminalQueueState,
-  type HerdrTransportRetryState,
 } from '../../shared/herdr.ts'
 import {
-  applyHerdrArchivedChats,
-  applyHerdrMapOverlay,
-  applyHerdrPastChatsCount,
+  applyHerdrOverlayPatch,
   buildReconciledHerdrSnapshot,
   collectConnectedDocTargets,
   createEmptyHerdrOverlays,
   fetchAndApplyHerdrDoc,
-  type HerdrArbitratedStatusOverride,
   type HerdrClientConfig,
   type HerdrClientOverlays,
-  type HerdrMapOverlayKey,
+  type HerdrOverlayPatch,
   type HerdrSnapshotBuildState,
   HerdrSnapshotCoalescer,
   type HerdrSnapshotDeltaUpdate,
@@ -241,62 +228,14 @@ export class HerdrClient {
     return () => void this.removedListeners.delete(listener)
   }
 
-  private setMapOverlay<K extends HerdrMapOverlayKey>(
-    key: K,
-    next: Readonly<HerdrClientOverlays[K]>,
-    skipEmpty = false,
-  ): void {
-    if (applyHerdrMapOverlay(this.overlays, key, next, skipEmpty)) {
-      this.emitSnapshot('immediate')
-    }
-  }
-  setSessionTitles(next: Readonly<Record<string, string>>): void {
-    this.setMapOverlay('sessionTitles', next)
-  }
-  setQueues(next: Readonly<Record<string, HerdrTerminalQueueState>>): void {
-    this.setMapOverlay('queues', next, true)
-  }
-  setSleeping(next: Readonly<Record<string, HerdrSleepState>>): void {
-    this.setMapOverlay('sleeping', next)
-  }
-  setTransportRetries(
-    next: Readonly<Record<string, HerdrTransportRetryState>>,
-  ): void {
-    this.setMapOverlay('transportRetries', next)
-  }
-  setPtyHeadroom(headroom: HerdrPtyHeadroom | undefined): void {
-    this.overlays.ptyHeadroom = headroom
-    this.emitSnapshot('immediate')
-  }
-  setScheduledSends(next: Readonly<Record<string, HerdrScheduledSend>>): void {
-    this.setMapOverlay('scheduledSends', next, true)
-  }
-  setSnoozed(next: Readonly<Record<string, HerdrSnoozeState>>): void {
-    this.setMapOverlay('snoozed', next, true)
-  }
-  setOngoing(next: Readonly<Record<string, HerdrOngoingState>>): void {
-    this.setMapOverlay('ongoing', next, true)
-  }
-  setDisconnected(next: Readonly<Record<string, HerdrDisconnectedInfo>>): void {
-    this.setMapOverlay('disconnected', next, true)
-  }
-  setStatusOverrides(
-    next: Readonly<Record<string, HerdrArbitratedStatusOverride>>,
-  ): void {
-    this.setMapOverlay('statusOverrides', next, true)
-  }
-  setActiveSubagents(
-    next: Readonly<Record<string, HerdrActiveSubagentsState>>,
-  ): void {
-    this.setMapOverlay('activeSubagents', next, true)
-  }
-  setArchivedChats(next: readonly HerdrArchivedChat[]): void {
-    if (applyHerdrArchivedChats(this.overlays, next)) {
-      this.emitSnapshot('immediate')
-    }
-  }
-  setPastChatsCount(count: number): void {
-    if (applyHerdrPastChatsCount(this.overlays, count)) {
+  /**
+   * Single atomic overlay writer replacing per-service competing overlay
+   * mutations. Per-terminal facets are projected coherently from
+   * `TerminalLifecycleStore`; host-global facets (`ptyHeadroom`,
+   * `archivedChats`, `pastChatsCount`) share the same single entry point.
+   */
+  setOverlays(patch: HerdrOverlayPatch): void {
+    if (applyHerdrOverlayPatch(this.overlays, patch)) {
       this.emitSnapshot('immediate')
     }
   }

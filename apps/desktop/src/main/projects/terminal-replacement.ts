@@ -582,6 +582,7 @@ async function replaceProjectWorkerTerminal(
 export function createProjectTerminalOwnerLease(
   deps: ProjectTerminalReplacerDeps & {
     wakeTerminal?: (address: string) => Promise<HerdrWakeTerminalResult | null>
+    onTerminalForgotten?: (address: string) => void
   },
 ): {
   readonly lease: TerminalOwnerLease
@@ -705,6 +706,9 @@ export function createProjectTerminalOwnerLease(
       ownsTerminal: (t) => Boolean(t.labels[PROJECT_LABEL_KEY]?.trim()),
       replaceTerminal: replacer,
       ...(deps.wakeTerminal ? { wakeTerminal: deps.wakeTerminal } : {}),
+      ...(deps.onTerminalForgotten
+        ? { onTerminalForgotten: deps.onTerminalForgotten }
+        : {}),
     },
     replacer,
     prepareReconcileSnapshot: (s) => detacher.prepareReconcileSnapshot(s),

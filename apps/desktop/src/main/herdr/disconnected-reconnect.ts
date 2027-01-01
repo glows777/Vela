@@ -340,3 +340,33 @@ export async function executeDisconnectedRelaunch(opts: {
   }
   return opts.launchTerminal(baseRunInput)
 }
+
+export function buildRememberedDisconnectedAgent(params: {
+  terminal: HerdrTerminal
+  runningAgent: string
+  staticIdentity: {
+    engine: string
+    sessionId: string
+    path?: string
+  } | null
+  prev: RememberedDisconnectedAgent | undefined
+  nowMs: number
+}): RememberedDisconnectedAgent {
+  const { terminal, runningAgent, staticIdentity, prev, nowMs } = params
+  const sameStatic = staticIdentity?.engine === runningAgent
+  const samePrev = prev?.agent === runningAgent
+  return {
+    agent: runningAgent,
+    argv: terminal.foreground?.argv.length
+      ? [...terminal.foreground.argv]
+      : [...terminal.argv],
+    sessionId: sameStatic
+      ? staticIdentity.sessionId
+      : samePrev
+        ? prev.sessionId
+        : undefined,
+    path: sameStatic ? staticIdentity.path : samePrev ? prev.path : undefined,
+    lastStatusState: terminal.status?.state,
+    seenAtMs: nowMs,
+  }
+}
