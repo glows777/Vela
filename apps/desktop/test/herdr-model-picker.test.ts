@@ -2,12 +2,12 @@ import { expect, test } from 'bun:test'
 import type { Page } from 'playwright'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { HerdrModelControl } from '../src/renderer/herdr/herdr-model-picker.tsx'
+import { HerdrModelControl } from '../src/renderer/conversation-chrome/model-picker.tsx'
 import {
   detectHerdrModelVia,
   filterHerdrModels,
   type HerdrModelApi,
-} from '../src/renderer/herdr/use-herdr-model.ts'
+} from '../src/renderer/conversation-chrome/use-model-control.ts'
 import type {
   HerdrTerminal,
   HerdrTranscriptState,

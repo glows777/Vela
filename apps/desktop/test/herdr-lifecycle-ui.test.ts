@@ -1,11 +1,11 @@
 import { describe, expect, test } from 'bun:test'
 import type { Page } from 'playwright'
+import { formatHerdrSnoozeCountdown } from '../src/renderer/conversation-chrome/snooze-banner.tsx'
 import { formatHerdrOngoingElapsed } from '../src/renderer/herdr/herdr-ongoing-chip.tsx'
 import {
   herdrActiveAgents,
   herdrNeedsYou,
 } from '../src/renderer/herdr/herdr-sidebar-model.ts'
-import { formatHerdrSnoozeCountdown } from '../src/renderer/herdr/herdr-snooze-shelf.tsx'
 import { extractHerdrSubagents } from '../src/renderer/herdr/herdr-subagent-pill.tsx'
 import { formatSubagentTranscriptForCopy } from '../src/renderer/herdr/herdr-subagent-transcript-view.tsx'
 import type { Message } from '../src/shared/bridge.ts'

@@ -27,7 +27,7 @@ import {
   herdrTerminalCacheIdentity,
   readCachedHerdrModel,
   writeCachedHerdrModel,
-} from './herdr-transcript-cache.ts'
+} from './renderer-cache.ts'
 
 export type HerdrModelApi = Pick<
   HerdrBridge,

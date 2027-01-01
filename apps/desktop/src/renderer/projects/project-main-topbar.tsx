@@ -14,8 +14,11 @@ import {
   type ProjectKey,
   type RemoteHostSummary,
 } from '../../shared/remote-hosts.ts'
-import { HerdrViewModeSwitch } from '../herdr/herdr-topbar.tsx'
-import { formatHerdrCwd, type HerdrViewMode } from '../herdr/view-helpers.ts'
+import { HerdrViewModeSwitch } from '../conversation-chrome/conversation-chrome.tsx'
+import {
+  formatHerdrCwd,
+  type HerdrViewMode,
+} from '../conversation-chrome/helpers.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { useAnchoredPopover } from '../ui/dialog.tsx'

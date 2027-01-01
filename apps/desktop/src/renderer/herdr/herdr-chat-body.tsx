@@ -10,9 +10,10 @@ import type {
   HerdrTranscriptState,
 } from '../../shared/herdr.ts'
 import type { ScrollAnchor } from '../components/conversation-stage.tsx'
+import type { HerdrMessageAttachment } from '../conversation-chrome/attachment-chips.tsx'
+import { herdrAssistantLabel } from '../conversation-chrome/helpers.ts'
 import { useI18n } from '../i18n.tsx'
 import { StatusMark } from '../ui/status-mark.tsx'
-import type { HerdrMessageAttachment } from './herdr-attachment-chips.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import { HerdrEmptyStageHero } from './herdr-empty-stage.tsx'
 import { HerdrFinishedScreen } from './herdr-finished-bar.tsx'
@@ -21,10 +22,7 @@ import {
   HerdrStartupBody,
   type HerdrStartupState,
 } from './herdr-startup-card.tsx'
-import {
-  HerdrTranscriptBody,
-  herdrAssistantLabel,
-} from './herdr-transcript.tsx'
+import { HerdrTranscriptBody } from './herdr-transcript.tsx'
 import { TerminalPane } from './terminal-pane.tsx'
 import type { ActiveHerdrStartup } from './use-herdr-launch.ts'
 

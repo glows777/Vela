@@ -25,6 +25,7 @@ import {
   type HerdrSubagentItem,
   stripSubagentAnsi,
 } from '../../shared/herdr-subagent-projection.ts'
+import { useHerdrSubagentDetail } from '../conversation-chrome/interaction-store.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { CopyIcon } from '../ui/copy-icon.tsx'
@@ -37,7 +38,6 @@ import {
   HerdrSubagentTranscriptView,
   resolveSubagentTurns,
 } from './herdr-subagent-transcript-view.tsx'
-import { useHerdrSubagentDetail } from './use-herdr-approval-poll.ts'
 import { formatHerdrElapsed } from './view-helpers.ts'
 
 export { extractHerdrSubagents, type HerdrSubagentItem, stripSubagentAnsi }

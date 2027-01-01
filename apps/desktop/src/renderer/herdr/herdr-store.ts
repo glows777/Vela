@@ -5,10 +5,8 @@
  */
 
 import { useMemo, useSyncExternalStore } from 'react'
-import type { Message } from '../../shared/bridge.ts'
 import type {
   HerdrActiveSubagentsState,
-  HerdrBridge,
   HerdrDisconnectedInfo,
   HerdrSleepState,
   HerdrSnapshot,
@@ -16,9 +14,10 @@ import type {
 } from '../../shared/herdr.ts'
 import { reconcileHerdrSnapshot } from '../../shared/herdr-snapshot-delta.ts'
 import { isBridgeTerminalAddress } from '../../shared/remote-hosts.ts'
+import { getHerdrBridge } from '../conversation-chrome/bridge.ts'
 import { shallowEqual, useExternalStoreSelector } from '../desktop-store.ts'
 
-export { shallowEqual }
+export { getHerdrBridge, shallowEqual }
 
 const DISABLED_HERDR_SNAPSHOT: HerdrSnapshot = {
   connection: 'disabled',
@@ -50,11 +49,6 @@ const listeners = new Set<Listener>()
 
 function emit() {
   for (const listener of listeners) listener()
-}
-
-export function getHerdrBridge(): HerdrBridge<Message> | undefined {
-  if (typeof window === 'undefined') return undefined
-  return window.vela?.herdr
 }
 
 function startHerdrStore(): void {

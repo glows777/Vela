@@ -59,13 +59,21 @@ struct ProjectTurnStatusBannerView: View {
         return nil
     }
 
+    private var bannerFlags: ConversationTurnBannerFlags {
+        ConversationChromePolicy.resolveBannerFlags(
+            hasActivePhase: activePhase != nil,
+            hasTurnError: turnStatus?.phase == .error,
+            hasTerminalError: terminal?.isLive == true && terminal?.status?.state == "error",
+            isSnoozed: isSnoozed,
+            isDisconnected: isDisconnected
+        )
+    }
+
     private var activeErrorKey: String? {
-        if let turnStatus, turnStatus.phase == .error {
+        if bannerFlags.showTurnError, let turnStatus {
             return "turn:\(turnStatus.projectSlug):\(turnStatus.target):\(turnStatus.updatedAt)"
         }
-        if !isSnoozed && !isDisconnected,
-           terminal?.isLive == true,
-           terminal?.status?.state == "error" {
+        if bannerFlags.showTerminalError {
             let msg = terminal?.status?.msg ?? terminal?.status?.title ?? ""
             return "term:\(terminal?.address ?? ""):\(terminal?.turn ?? 0):\(msg)"
         }
@@ -73,13 +81,11 @@ struct ProjectTurnStatusBannerView: View {
     }
 
     private var activeErrorDetail: String? {
-        if let turnStatus, turnStatus.phase == .error {
+        if bannerFlags.showTurnError, let turnStatus {
             let raw = turnStatus.error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             return raw.isEmpty ? VelaL10n.tr("Something went wrong while running this turn.", locale: locale) : raw
         }
-        if !isSnoozed && !isDisconnected,
-           terminal?.isLive == true,
-           terminal?.status?.state == "error" {
+        if bannerFlags.showTerminalError {
             let parts = [terminal?.status?.msg, terminal?.status?.title]
                 .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
@@ -106,7 +112,7 @@ struct ProjectTurnStatusBannerView: View {
                     silentRow(durationMs: turnStatus.durationMs, colors: colors)
                 case .completed:
                     if lastMessageIsAgent, let dur = turnStatus.durationMs, dur >= 1_000 {
-                        completedDivider(durationMs: dur, colors: colors)
+                        ConversationWorkedDivider(durationMs: dur)
                     }
                 default:
                     EmptyView()
@@ -142,7 +148,7 @@ struct ProjectTurnStatusBannerView: View {
                     .lineLimit(1)
                 if let startedAtMs = activeStartedAtMs {
                     let elapsedMs = max(0, Int(context.date.timeIntervalSince1970 * 1000) - Int(startedAtMs))
-                    Text(verbatim: "· \(formatElapsed(elapsedMs))")
+                    Text(verbatim: "· \(ConversationChromePolicy.formatElapsed(elapsedMs))")
                         .font(.caption2.monospaced())
                         .monospacedDigit()
                         .foregroundStyle(colors.inkTertiary)
@@ -173,7 +179,7 @@ struct ProjectTurnStatusBannerView: View {
                 .foregroundStyle(colors.inkTertiary)
                 .lineLimit(1)
             if let durationMs, durationMs >= 1_000 {
-                Text(verbatim: "· \(formatElapsed(durationMs))")
+                Text(verbatim: "· \(ConversationChromePolicy.formatElapsed(durationMs))")
                     .font(.caption2.monospaced())
                     .monospacedDigit()
                     .foregroundStyle(colors.inkTertiary)
@@ -190,19 +196,6 @@ struct ProjectTurnStatusBannerView: View {
             }
         }
         .accessibilityIdentifier("projectTurnStatus_silent")
-    }
-
-    private func completedDivider(durationMs: Int, colors: VelaMonoColors) -> some View {
-        let durText = formatElapsed(durationMs)
-        return HStack(spacing: 8) {
-            Rectangle().fill(colors.hairline).frame(height: 0.5)
-            Text(VelaL10n.r("Worked \(durText)", locale: locale))
-                .font(.caption2.monospaced())
-                .monospacedDigit()
-                .foregroundStyle(colors.inkTertiary)
-            Rectangle().fill(colors.hairline).frame(height: 0.5)
-        }
-        .accessibilityIdentifier("projectTurnStatus_completed")
     }
 
     private func errorAlertCard(detail: String, errorKey: String, colors: VelaMonoColors) -> some View {
@@ -284,14 +277,6 @@ struct ProjectTurnStatusBannerView: View {
             }
             return VelaL10n.tr("Working…", locale: locale)
         }
-    }
-
-    private func formatElapsed(_ ms: Int) -> String {
-        let secs = max(0, ms / 1000)
-        if secs < 60 { return "\(secs)s" }
-        let mins = secs / 60
-        let rem = secs % 60
-        return rem > 0 ? "\(mins)m \(rem)s" : "\(mins)m"
     }
 }
 #endif

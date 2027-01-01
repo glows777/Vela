@@ -7,7 +7,7 @@ import {
   reconcileTranscriptState,
   writeCachedHerdrModel,
   writeCachedHerdrTranscript,
-} from '../src/renderer/herdr/herdr-transcript-cache.ts'
+} from '../src/renderer/conversation-chrome/renderer-cache.ts'
 import type { DisplayMessage, Message } from '../src/shared/bridge.ts'
 import type {
   HerdrTerminal,

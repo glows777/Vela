@@ -23,7 +23,7 @@ import {
 import { levelName } from '../components/thinking-slider.tsx'
 import { useI18n } from '../i18n.tsx'
 import { velaMotion } from '../ui/motion.ts'
-import { pickerStyles as styles } from './herdr-model-picker-styles.ts'
+import { pickerStyles as styles } from './model-picker-styles.ts'
 
 export const HERDR_MODEL_ENGINE_TITLES: Readonly<
   Record<HerdrModelVia, string>

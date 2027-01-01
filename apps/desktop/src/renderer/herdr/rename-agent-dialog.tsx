@@ -1,9 +1,9 @@
 /** Warm 420px modal dialog for renaming a Herdr agent or terminal (`vela.title` + `herdr-app do pane.rename`). */
 
 import type { HerdrTerminal } from '../../shared/herdr.ts'
+import { RenameFieldDialog } from '../conversation-chrome/rename-field-dialog.tsx'
 import { useI18n } from '../i18n.tsx'
 import { getHerdrBridge } from './herdr-store.ts'
-import { RenameFieldDialog } from './rename-field-dialog.tsx'
 
 export function RenameAgentDialog({
   open,

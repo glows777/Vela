@@ -14,41 +14,18 @@ struct ProjectThreadApprovalBannerView: View {
     let onOpenTerminal: () -> Void
     let onRefresh: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.locale) private var locale
-
     var body: some View {
-        let colors = VelaMonoColors.palette(for: colorScheme)
-
-        if let conflictNotice {
-            VelaErrorBanner(
-                message: conflictNotice,
-                layout: .compactCard,
-                showDot: false,
-                leadingSystemImage: "exclamationmark.triangle.fill",
-                onDismiss: onDismissConflict
-            )
-            .accessibilityIdentifier("threadApprovalConflictBanner")
-        }
-
-        if let approval {
-            VStack(alignment: .trailing, spacing: 4) {
-                Text(verbatim: "v\(approval.version)")
-                    .font(.caption2.monospaced().weight(.semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(colors.inkTertiary)
-                    .padding(.horizontal, 6)
-
-                ChatApprovalCardView(
-                    snapshot: approval.snapshot,
-                    isResolving: isResolvingApproval,
-                    errorMessage: approvalError,
-                    onAction: onAction,
-                    onOpenTerminal: onOpenTerminal,
-                    onRefresh: onRefresh
-                )
-            }
-        }
+        ConversationApprovalBannerSlot(
+            conflictNotice: conflictNotice,
+            version: approval?.version,
+            snapshot: approval?.snapshot,
+            isResolving: isResolvingApproval,
+            errorMessage: approvalError,
+            onDismissConflict: onDismissConflict,
+            onAction: onAction,
+            onOpenTerminal: onOpenTerminal,
+            onRefresh: onRefresh
+        )
     }
 }
 

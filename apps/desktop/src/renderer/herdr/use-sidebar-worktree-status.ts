@@ -7,15 +7,15 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
-import type {
-  HerdrWorktreeInspection,
-  HerdrWorktreePrInfo,
-} from '../../shared/herdr-worktree.ts'
+import type { HerdrWorktreePrInfo } from '../../shared/herdr-worktree.ts'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
 import { isEqualJson } from '../../shared/structural-reconcile.ts'
+import { shouldQueryPrForInspection } from '../conversation-chrome/helpers.ts'
 import { getHerdrBridge } from './herdr-store.ts'
 import { classifyHerdrTerminal } from './view-helpers.ts'
 import { recordWorktreeKnowledge } from './worktree-history.ts'
+
+export { shouldQueryPrForInspection }
 
 export type SidebarWorktreeRowStatus = {
   isGitRepo: boolean
@@ -32,7 +32,6 @@ export type SidebarWorktreeRowStatus = {
 
 const MAX_CONCURRENT_PROBES = 2
 const REFRESH_TTL_MS = 60_000
-const DEFAULT_BRANCH_NAMES = new Set(['main', 'master', 'HEAD'])
 
 /** Validates that an external PR link strictly uses `http:` or `https:`. */
 export function isSafeHttpUrl(raw: string | null | undefined): boolean {
@@ -55,21 +54,6 @@ export function buildFixCiPrompt(
     return t('herdr.sidebar.fixCiPrompt', { number: pr.number, url: safeUrl })
   }
   return t('herdr.sidebar.fixCiPromptNoUrl', { number: pr.number })
-}
-
-/**
- * Queries `gh pr` only for feature/worktree branches so main-branch checkouts
- * avoid unnecessary subprocess overhead.
- */
-export function shouldQueryPrForInspection(
-  inspection: HerdrWorktreeInspection,
-): boolean {
-  if (!inspection.isGitRepo || !inspection.branchName) return false
-  if (inspection.isWorktree) return true
-  if (inspection.defaultBranch) {
-    return inspection.branchName !== inspection.defaultBranch
-  }
-  return !DEFAULT_BRANCH_NAMES.has(inspection.branchName)
 }
 
 type ProbeTarget = {

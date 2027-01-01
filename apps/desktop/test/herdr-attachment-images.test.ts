@@ -27,7 +27,7 @@ import {
 import { SeenTracker } from '../src/main/herdr/labels.ts'
 import { normalizeSessionTitle } from '../src/main/herdr/parsers/normalize.ts'
 import { imageHeader } from '../src/main/image-data.ts'
-import { prepareHerdrSendAttachments } from '../src/renderer/herdr/herdr-chat-hooks.ts'
+import { prepareHerdrSendAttachments } from '../src/renderer/conversation-chrome/attachment-chips.tsx'
 import {
   HERDR_MAX_PUT_BYTES,
   type HerdrExecOptions,

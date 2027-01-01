@@ -22,9 +22,9 @@ import type {
 import type { ProjectKey } from '../../shared/remote-hosts.ts'
 import { composerDraft } from '../components/composer-drafts.ts'
 import type { MessageActionHandlers } from '../components/message-actions.tsx'
+import { HerdrEditResendBanner } from '../conversation-chrome/edit-resend-banner.tsx'
+import { HerdrQueueDock } from '../conversation-chrome/queue-dock.tsx'
 import { errorMessage } from '../errors.ts'
-import { HerdrEditResendBanner } from '../herdr/herdr-message-actions.tsx'
-import { HerdrQueueDock } from '../herdr/herdr-queue-dock.tsx'
 import { useI18n } from '../i18n.tsx'
 import { splitProjectKey } from './project-key-helpers.ts'
 import {

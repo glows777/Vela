@@ -39,14 +39,10 @@ public struct AgentDetailShellView: View {
     @State private var activeAddress: String
     @State private var stageMode: AgentStageMode = .chat
     @State private var hasInitializedMode: Bool = false
-    @State private var showFindBar: Bool = false
-    @State private var showBindSheet: Bool = false
-    @State private var showRewindSheet: Bool = false
-    @State private var showScheduleSheet: Bool = false
+    @State private var stageSheets = ConversationStageSheetState()
     @State private var showOngoingSheet: Bool = false
     @State private var showWorkspaceInspector: Bool = false
     @State private var workspaceDirtyCount: Int = 0
-    @State private var pendingDraftInsertion: String? = nil
     @State private var actions = TerminalActionState()
 
     public init(
@@ -104,53 +100,28 @@ public struct AgentDetailShellView: View {
                         }
                     }
 
-                    if effectiveMode == .terminal {
-                        if let disconnected = session.disconnectedInfo(for: terminal.address) {
-                            ChatDisconnectedBanner(
-                                terminal: terminal,
-                                disconnected: disconnected,
-                                session: session,
-                                compact: true,
-                                onOpenTerminal: nil,
-                                onReconnected: { resumed in
-                                    if resumed.address != terminal.address {
-                                        activeAddress = resumed.address
-                                    }
-                                }
-                            )
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
+                    ConversationSessionStageView(
+                        session: session,
+                        terminal: terminal,
+                        isTerminalStage: effectiveMode == .terminal,
+                        showTerminalSpaceStrip: kind == .agent,
+                        showDisconnectedBannerInTerminal: true,
+                        sheets: $stageSheets,
+                        initialSearchQuery: initialSearchQuery,
+                        onSwitchToTerminal: {
+                            stageMode = .terminal
+                        },
+                        onJumpToTerminal: { target in
+                            activeAddress = target
+                        },
+                        onNewAgentHere: onNewAgentHere,
+                        onRemovedFinished: {
+                            dismiss()
+                        },
+                        onOpenWorkspaceInspector: {
+                            showWorkspaceInspector = true
                         }
-                        TerminalStageView(
-                            session: session,
-                            terminal: terminal,
-                            showSpaceStrip: kind == .agent
-                        )
-                    } else {
-                        ChatStageView(
-                            session: session,
-                            terminal: terminal,
-                            showFindBar: $showFindBar,
-                            showBindSheet: $showBindSheet,
-                            showRewindSheet: $showRewindSheet,
-                            showScheduleSheet: $showScheduleSheet,
-                            pendingDraftInsertion: $pendingDraftInsertion,
-                            initialSearchQuery: initialSearchQuery,
-                            onSwitchToTerminal: {
-                                stageMode = .terminal
-                            },
-                            onJumpToTerminal: { target in
-                                activeAddress = target
-                            },
-                            onNewAgentHere: onNewAgentHere,
-                            onRemovedFinished: {
-                                dismiss()
-                            },
-                            onOpenWorkspaceInspector: {
-                                showWorkspaceInspector = true
-                            }
-                        )
-                    }
+                    )
                 }
             } else if session.snapshot == nil && (session.connectionStatus == .connecting || session.connectionStatus.isConnected) {
                 VStack(spacing: 12) {
@@ -168,14 +139,10 @@ public struct AgentDetailShellView: View {
                 )
             }
         }
-        .background(colors.canvas.ignoresSafeArea())
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .tabBar)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                headerTitle(colors: colors)
-            }
-            ToolbarItemGroup(placement: .topBarTrailing) {
+        .velaConversationNavigationChrome(
+            colors: colors,
+            principal: { headerTitle(colors: colors) },
+            trailing: {
                 if let terminal {
                     Button {
                         showWorkspaceInspector = true
@@ -213,10 +180,10 @@ public struct AgentDetailShellView: View {
                         }
                         if effectiveMode == .chat {
                             Button {
-                                showFindBar.toggle()
+                                stageSheets.showFindBar.toggle()
                             } label: {
                                 Label(
-                                    showFindBar ? VelaL10n.r("Hide Find") : VelaL10n.r("Find in Chat"),
+                                    stageSheets.showFindBar ? VelaL10n.r("Hide Find") : VelaL10n.r("Find in Chat"),
                                     systemImage: "magnifyingglass"
                                 )
                             }
@@ -228,7 +195,7 @@ public struct AgentDetailShellView: View {
                                     isLive: terminal.isLive
                                 ) {
                                     Button {
-                                        showRewindSheet = true
+                                        stageSheets.showRewindSheet = true
                                     } label: {
                                         Label(
                                             HerdrRewindGating.isBranchableEngine(engine)
@@ -239,12 +206,12 @@ public struct AgentDetailShellView: View {
                                     }
                                 }
                                 Button {
-                                    showScheduleSheet = true
+                                    stageSheets.showScheduleSheet = true
                                 } label: {
                                     Label(VelaL10n.r("Schedule Send…"), systemImage: "clock")
                                 }
                                 Button {
-                                    showBindSheet = true
+                                    stageSheets.showBindSheet = true
                                 } label: {
                                     Label(VelaL10n.r("Bind Transcript…"), systemImage: "link")
                                 }
@@ -270,7 +237,7 @@ public struct AgentDetailShellView: View {
                     .accessibilityIdentifier("agentActionsMenu")
                 }
             }
-        }
+        )
         .onAppear {
             if !hasInitializedMode {
                 hasInitializedMode = true
@@ -337,7 +304,7 @@ public struct AgentDetailShellView: View {
                     },
                     onMentionFile: canMentionInChat ? { relPath in
                         stageMode = .chat
-                        pendingDraftInsertion = WorkspaceInspectorHelpers.formatFileMention(relPath)
+                        stageSheets.pendingDraftInsertion = WorkspaceInspectorHelpers.formatFileMention(relPath)
                     } : nil
                 )
             }

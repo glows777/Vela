@@ -16,7 +16,7 @@ import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
-import { getHerdrBridge } from './herdr-store.ts'
+import { getHerdrBridge } from './bridge.ts'
 
 const RESUMABLE_ENGINES = new Set(['claude', 'codex', 'agy', 'pi', 'vela'])
 

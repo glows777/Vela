@@ -36,22 +36,22 @@ import { isFreeTextPlaceholderLabel } from '../../shared/herdr-approval-scroll.t
 import type { TranslateFn } from '../../shared/i18n/index.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { styles as cardStyles } from '../components/approval-card-styles.ts'
+import { HerdrApprovalContextView } from '../conversation-chrome/approval-context.tsx'
+import {
+  HerdrApprovalOptions,
+  optionStableKey,
+} from '../conversation-chrome/approval-options.tsx'
+import {
+  type ApprovalResolutionTracker,
+  useHerdrApprovalKeyboardShortcuts,
+  useHerdrApprovalSlotState,
+} from '../conversation-chrome/use-approval-slot-state.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { vela } from '../vela.ts'
-import { HerdrApprovalContextView } from './herdr-approval-context.tsx'
-import {
-  HerdrApprovalOptions,
-  optionStableKey,
-} from './herdr-approval-options.tsx'
 import { TerminalPane } from './terminal-pane.tsx'
-import {
-  type ApprovalResolutionTracker,
-  useHerdrApprovalKeyboardShortcuts,
-  useHerdrApprovalSlotState,
-} from './use-herdr-approval-poll.ts'
 import {
   detectHerdrTerminalEngine,
   formatHerdrEngineLabel,

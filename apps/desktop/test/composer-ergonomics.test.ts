@@ -22,7 +22,7 @@ import {
   filterMentionSkills,
 } from '../src/renderer/components/mention-trigger.ts'
 import { classifyTypeFocusKeyDown } from '../src/renderer/components/use-composer-type-focus.ts'
-import { detectHerdrUsageLimit } from '../src/renderer/herdr/herdr-usage-limit.tsx'
+import { detectHerdrUsageLimit } from '../src/renderer/conversation-chrome/usage-limit-banner.tsx'
 import type { Message, Project, Session } from '../src/shared/bridge.ts'
 import type {
   HerdrSlashCommand,

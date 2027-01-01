@@ -23,10 +23,14 @@ import {
 } from '../../shared/remote-hosts.ts'
 import { SessionArtifactsContext } from '../artifacts/artifact-context.tsx'
 import type { SessionArtifactItem } from '../artifacts/artifact-types.ts'
+import { ConversationChrome } from '../conversation-chrome/conversation-chrome.tsx'
+import {
+  formatHerdrCwd,
+  type HerdrViewMode,
+} from '../conversation-chrome/helpers.ts'
+import { useHerdrInteractionState } from '../conversation-chrome/interaction-store.ts'
 import { useHerdrApprovalSlot } from '../herdr/herdr-approval.tsx'
 import { HerdrChatView } from '../herdr/herdr-chat-view.tsx'
-import { useHerdrInteractionState } from '../herdr/use-herdr-approval-poll.ts'
-import { formatHerdrCwd, type HerdrViewMode } from '../herdr/view-helpers.ts'
 import { useI18n } from '../i18n.tsx'
 import { P2PApprovalCard } from './p2p-approval-card.tsx'
 import { ProjectArtifactModal } from './project-artifact-modal.tsx'
@@ -520,145 +524,152 @@ export function ProjectMainPane(
 
   return (
     <>
-      <main
-        ref={mainRef}
+      <ConversationChrome
+        containerRef={mainRef}
         className={styles.mainCol}
-        data-project-main-pane={projectKey}
-        data-project-main-mode="messages"
-      >
-        <ProjectMainTopbar
-          {...sharedTopbarProps}
-          canToggleViewMode={false}
-          viewMode="chat"
-          onChangeViewMode={() => {}}
-        />
-
-        {remoteStrip}
-
-        {isFreshEmptyProject ? (
-          <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4 flex flex-col">
-            <div className="w-full max-w-[720px] mx-auto my-auto flex flex-col gap-5">
-              <ProjectErrorAlert
-                message={bannerError || feed.error}
-                className="rounded-[10px]"
-              />
-
-              <div className="flex flex-col gap-2">
-                <h2 className="m-0 text-[20px] font-semibold tracking-[-0.02em] text-ink">
-                  {project.name}
-                </h2>
-                <p className="m-0 text-[13.5px] text-muted leading-[1.55]">
-                  {project.goal || t('projects.main.emptySubtitle')}
-                </p>
-                {project.repos.length > 0 ? (
-                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                    {project.repos.map((repo) => (
-                      <span
-                        key={repo.id}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] bg-fill-quiet text-muted font-mono text-[11.5px]"
-                      >
-                        <Folder size={12} aria-hidden="true" />
-                        <span>{formatHerdrCwd(repo.path)}</span>
-                        {repo.machine ? (
-                          <span className="text-subtle">
-                            {t('projects.main.sshRepoTag', {
-                              machine: repo.machine,
-                            })}
-                          </span>
-                        ) : null}
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-
-              {liveCards}
-            </div>
-          </div>
-        ) : (
-          <SessionArtifactsContext.Provider
-            value={mainMessagesArtifacts.contextValue}
-          >
-            <ProjectMessageStream
-              projectSlug={projectKey}
-              target="channel"
-              scrollScope="main"
-              messages={feed.messages}
-              hasMore={feed.hasMore}
-              loading={feed.loading}
-              loadingEarlier={feed.loadingEarlier}
-              loaded={feed.loaded}
-              error={isRemoteOffline ? null : bannerError || feed.error}
-              terminalAddress={
-                mainTerminal?.address ??
-                project.mainTerminalAddress ??
-                undefined
-              }
-              composerDraftKey={
-                isRemoteOffline ? undefined : `${projectKey}:channel`
-              }
-              isWorking={isMainWorking}
-              onLoadEarlier={handleLoadEarlier}
-              onSendFollowUp={
-                isRemoteOffline ? undefined : interactions.handleSend
-              }
-              getHumanMessageActions={interactions.getHumanMessageActions}
-              footerSlot={liveCards}
-            />
-          </SessionArtifactsContext.Provider>
-        )}
-
-        {mainTerminal && mainTerminal.state === 'live' && !isRemoteOffline ? (
-          <ProjectMainApprovalSlot
-            projectSlug={projectKey}
-            terminal={mainTerminal}
-            queue={herdrSnapshot?.queues?.[mainTerminal.address]}
-            onOpenSessionTerminal={handleOpenSessionTerminal}
-            onFocusComposer={handleFocusMainComposer}
+        dataAttrs={{
+          'data-project-main-pane': projectKey,
+          'data-project-main-mode': 'messages',
+        }}
+        topbar={
+          <ProjectMainTopbar
+            {...sharedTopbarProps}
+            canToggleViewMode={false}
+            viewMode="chat"
+            onChangeViewMode={() => {}}
           />
-        ) : null}
+        }
+        banners={remoteStrip}
+        stream={
+          isFreshEmptyProject ? (
+            <div className="flex-1 min-h-0 overflow-y-auto px-6 py-4 flex flex-col">
+              <div className="w-full max-w-[720px] mx-auto my-auto flex flex-col gap-5">
+                <ProjectErrorAlert
+                  message={bannerError || feed.error}
+                  className="rounded-[10px]"
+                />
 
-        <ProjectMessageComposer
-          key={`channel:${projectKey}`}
-          draftKey={`${projectKey}:channel`}
-          target="channel"
-          messages={feed.messages}
-          turnStatus={turnStatus}
-          herdrSnapshot={herdrSnapshot}
-          placeholder={t('projects.v3.messages.sendPlaceholderChannel')}
-          sendAria={t('projects.v3.messages.sendAria')}
-          disabled={isRemoteOffline}
-          terminal={arbitratedMainTerminal}
-          boundTranscript={mainTranscript}
-          fallbackEngine={project.engineDefaults.coordinator.engine}
-          fallbackModel={project.engineDefaults.coordinator.model}
-          typeFocusContainerRef={mainRef}
-          inputDataAttr={`channel:${projectKey}`}
-          sendDataAttr={`channel:${projectKey}`}
-          statusSlot={
-            interactions.interactionError ? (
-              <p
-                className="m-0 px-1 text-[11.5px] text-accent-ink"
-                role="alert"
-              >
-                {interactions.interactionError}
-              </p>
-            ) : undefined
-          }
-          {...interactions.composerProps}
-          onDraftChange={props.onMainDraftChange}
-          onOpenSession={
-            mainTerminal ? () => handleChangePaneMode('session') : undefined
-          }
-          onOpenTerminal={mainTerminal ? handleOpenSessionTerminal : undefined}
-          onOpenSettings={
-            props.onOpenSettings
-              ? () => props.onOpenSettings!(projectKey)
-              : undefined
-          }
-          hint={!mainTerminal ? t('projects.main.startHint') : undefined}
-        />
-      </main>
+                <div className="flex flex-col gap-2">
+                  <h2 className="m-0 text-[20px] font-semibold tracking-[-0.02em] text-ink">
+                    {project.name}
+                  </h2>
+                  <p className="m-0 text-[13.5px] text-muted leading-[1.55]">
+                    {project.goal || t('projects.main.emptySubtitle')}
+                  </p>
+                  {project.repos.length > 0 ? (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      {project.repos.map((repo) => (
+                        <span
+                          key={repo.id}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[8px] bg-fill-quiet text-muted font-mono text-[11.5px]"
+                        >
+                          <Folder size={12} aria-hidden="true" />
+                          <span>{formatHerdrCwd(repo.path)}</span>
+                          {repo.machine ? (
+                            <span className="text-subtle">
+                              {t('projects.main.sshRepoTag', {
+                                machine: repo.machine,
+                              })}
+                            </span>
+                          ) : null}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+
+                {liveCards}
+              </div>
+            </div>
+          ) : (
+            <SessionArtifactsContext.Provider
+              value={mainMessagesArtifacts.contextValue}
+            >
+              <ProjectMessageStream
+                projectSlug={projectKey}
+                target="channel"
+                scrollScope="main"
+                messages={feed.messages}
+                hasMore={feed.hasMore}
+                loading={feed.loading}
+                loadingEarlier={feed.loadingEarlier}
+                loaded={feed.loaded}
+                error={isRemoteOffline ? null : bannerError || feed.error}
+                terminalAddress={
+                  mainTerminal?.address ??
+                  project.mainTerminalAddress ??
+                  undefined
+                }
+                composerDraftKey={
+                  isRemoteOffline ? undefined : `${projectKey}:channel`
+                }
+                isWorking={isMainWorking}
+                onLoadEarlier={handleLoadEarlier}
+                onSendFollowUp={
+                  isRemoteOffline ? undefined : interactions.handleSend
+                }
+                getHumanMessageActions={interactions.getHumanMessageActions}
+                footerSlot={liveCards}
+              />
+            </SessionArtifactsContext.Provider>
+          )
+        }
+        approval={
+          mainTerminal && mainTerminal.state === 'live' && !isRemoteOffline ? (
+            <ProjectMainApprovalSlot
+              projectSlug={projectKey}
+              terminal={mainTerminal}
+              queue={herdrSnapshot?.queues?.[mainTerminal.address]}
+              onOpenSessionTerminal={handleOpenSessionTerminal}
+              onFocusComposer={handleFocusMainComposer}
+            />
+          ) : null
+        }
+        composerDock={
+          <ProjectMessageComposer
+            key={`channel:${projectKey}`}
+            draftKey={`${projectKey}:channel`}
+            target="channel"
+            messages={feed.messages}
+            turnStatus={turnStatus}
+            herdrSnapshot={herdrSnapshot}
+            placeholder={t('projects.v3.messages.sendPlaceholderChannel')}
+            sendAria={t('projects.v3.messages.sendAria')}
+            disabled={isRemoteOffline}
+            terminal={arbitratedMainTerminal}
+            boundTranscript={mainTranscript}
+            fallbackEngine={project.engineDefaults.coordinator.engine}
+            fallbackModel={project.engineDefaults.coordinator.model}
+            typeFocusContainerRef={mainRef}
+            inputDataAttr={`channel:${projectKey}`}
+            sendDataAttr={`channel:${projectKey}`}
+            statusSlot={
+              interactions.interactionError ? (
+                <p
+                  className="m-0 px-1 text-[11.5px] text-accent-ink"
+                  role="alert"
+                >
+                  {interactions.interactionError}
+                </p>
+              ) : undefined
+            }
+            {...interactions.composerProps}
+            onDraftChange={props.onMainDraftChange}
+            onOpenSession={
+              mainTerminal ? () => handleChangePaneMode('session') : undefined
+            }
+            onOpenTerminal={
+              mainTerminal ? handleOpenSessionTerminal : undefined
+            }
+            onOpenSettings={
+              props.onOpenSettings
+                ? () => props.onOpenSettings!(projectKey)
+                : undefined
+            }
+            hint={!mainTerminal ? t('projects.main.startHint') : undefined}
+          />
+        }
+      />
       {artifactModalNode}
       {interactions.rewindDialogNode}
     </>

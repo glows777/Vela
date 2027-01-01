@@ -7,8 +7,8 @@ import { X } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
-import { localizeHerdrEffort } from './herdr-model-list.tsx'
-import { pickerStyles as styles } from './herdr-model-picker-styles.ts'
+import { localizeHerdrEffort } from './model-list.tsx'
+import { pickerStyles as styles } from './model-picker-styles.ts'
 
 const MODEL_SWITCH_CONTINUE_SETTLE_MS = 600
 

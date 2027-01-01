@@ -25,11 +25,7 @@ public struct ProjectMainView: View {
     @State private var showSettingsSheet = false
     @State private var showHandoffSheet = false
     @State private var showP2PComposeSheet = false
-    @State private var showFindBar = false
-    @State private var showBindSheet = false
-    @State private var showRewindSheet = false
-    @State private var showScheduleSheet = false
-    @State private var pendingDraftInsertion: String?
+    @State private var stageSheets = ConversationStageSheetState()
     @State private var initialGoalDraft = ""
     @State private var isLaunchingMain = false
     @State private var launchError: String?
@@ -182,47 +178,36 @@ public struct ProjectMainView: View {
                     }
                 )
             } else if let terminal = mainTerminal {
-                if stageMode == .terminal && terminal.isLive {
-                    TerminalStageView(session: session, terminal: terminal, showSpaceStrip: false)
-                } else {
-                    ChatStageView(
-                        session: session,
-                        terminal: terminal,
-                        showFindBar: $showFindBar,
-                        showBindSheet: $showBindSheet,
-                        showRewindSheet: $showRewindSheet,
-                        showScheduleSheet: $showScheduleSheet,
-                        pendingDraftInsertion: $pendingDraftInsertion,
-                        onSwitchToTerminal: { stageMode = .terminal },
-                        onJumpToTerminal: { target in
-                            if let thread = projectsModel.threads(for: projectSlug).first(where: { $0.terminalAddress == target }) {
-                                onOpenThread(thread.id)
-                            } else {
-                                onOpenReadOnlySession(target)
-                            }
-                        },
-                        onNewAgentHere: onNewAgentHere,
-                        onRemovedFinished: {},
-                        projectInlineHandlers: inlineHandlers
-                    )
-                }
+                ConversationSessionStageView(
+                    session: session,
+                    terminal: terminal,
+                    isTerminalStage: stageMode == .terminal,
+                    showTerminalSpaceStrip: false,
+                    sheets: $stageSheets,
+                    onSwitchToTerminal: { stageMode = .terminal },
+                    onJumpToTerminal: { target in
+                        if let thread = projectsModel.threads(for: projectSlug).first(where: { $0.terminalAddress == target }) {
+                            onOpenThread(thread.id)
+                        } else {
+                            onOpenReadOnlySession(target)
+                        }
+                    },
+                    onNewAgentHere: onNewAgentHere,
+                    onRemovedFinished: {},
+                    projectInlineHandlers: inlineHandlers
+                )
             } else {
                 emptyMainStarterView(colors: colors)
             }
         }
-        .background(colors.canvas.ignoresSafeArea())
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .tabBar)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                headerTitle(colors: colors)
-            }
-
-            ToolbarItemGroup(placement: .topBarTrailing) {
+        .velaConversationNavigationChrome(
+            colors: colors,
+            principal: { headerTitle(colors: colors) },
+            trailing: {
                 overviewToolbarButton(colors: colors)
                 overflowMenu
             }
-        }
+        )
         .task(id: "\(projectSlug)::\(session.connectionStatus.isConnected ? 1 : 0)") {
             guard session.connectionStatus.isConnected else { return }
             await projectsModel.openProject(slug: projectSlug)

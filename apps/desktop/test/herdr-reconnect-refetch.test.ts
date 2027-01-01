@@ -6,7 +6,7 @@ import { type BridgeServer, createBridgeServer } from '../src/bridge/server.ts'
 import { RemoteHostBridgeClient } from '../src/main/remote-hosts/bridge-client.ts'
 import { createRemoteHerdrProxy } from '../src/main/remote-hosts/herdr-proxy.ts'
 import type { RemoteHostRegistry } from '../src/main/remote-hosts/registry.ts'
-import { TranscriptRefetchGuard } from '../src/renderer/herdr/transcript-refetch-guard.ts'
+import { TranscriptRefetchGuard } from '../src/renderer/conversation-chrome/transcript-refetch-guard.ts'
 import type { Message } from '../src/shared/bridge-messages.ts'
 import type {
   HerdrSnapshot,

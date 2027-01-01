@@ -11,9 +11,9 @@ import {
   type ProjectThreadRef,
 } from '../../shared/projects.ts'
 import type { ProjectKey } from '../../shared/remote-hosts.ts'
+import { formatHerdrCwd } from '../conversation-chrome/helpers.ts'
 import { createPaletteTranslators } from '../frame/app-palette-inline-settings.ts'
 import type { CommandPaletteItem } from '../frame/command-palette-model.ts'
-import { formatHerdrCwd } from '../herdr/view-helpers.ts'
 import type { ProjectSettingsTab } from './project-settings-dialog.tsx'
 import {
   getProjectsStoreSnapshot,

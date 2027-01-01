@@ -37,20 +37,20 @@ import { ReplyText } from '../components/streaming-markdown.tsx'
 import { ThinkingBlock } from '../components/thinking-block.tsx'
 import { LIVE_THINKING_BLOCK } from '../components/thinking-state.ts'
 import type { StepGroupSummaryMeta } from '../components/tool-summary.ts'
+import {
+  HerdrAttachmentChips,
+  type HerdrMessageAttachment,
+} from '../conversation-chrome/attachment-chips.tsx'
+import { HerdrWorkedDivider } from '../conversation-chrome/worked-divider.tsx'
 import { formatClock } from '../format.ts'
 import { useI18n } from '../i18n.tsx'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { resolveHerdrLiveStatus, StatusMark } from '../ui/status-mark.tsx'
 import { StatusShimmer } from '../ui/status-shimmer.tsx'
-import {
-  HerdrAttachmentChips,
-  type HerdrMessageAttachment,
-} from './herdr-attachment-chips.tsx'
 import { chatStyles } from './herdr-chat-styles.ts'
 import { HerdrFileCards } from './herdr-file-cards.tsx'
 import type { extractHcReports } from './herdr-hc-reports.ts'
 import { HerdrSubagentPill } from './herdr-subagent-pill.tsx'
-import { HerdrWorkedDivider } from './herdr-worked-divider.tsx'
 import {
   type HerdrRevealStore,
   useHerdrRevealSnapshot,

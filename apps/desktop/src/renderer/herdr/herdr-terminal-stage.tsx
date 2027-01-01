@@ -8,9 +8,9 @@ import type {
   HerdrDisconnectedInfo,
   HerdrTerminal,
 } from '../../shared/herdr.ts'
+import { HerdrDisconnectedBanner } from '../conversation-chrome/disconnected-banner.tsx'
 import { cn } from '../ui/cn.ts'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
-import { HerdrDisconnectedBanner } from './herdr-disconnected-banner.tsx'
 import type { HerdrDrawerController } from './herdr-drawer-controller.ts'
 import { HerdrDrawerTerminalTabs } from './herdr-drawer-terminal-tabs.tsx'
 import { TerminalPane } from './terminal-pane.tsx'

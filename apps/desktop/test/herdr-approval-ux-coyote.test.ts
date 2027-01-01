@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { Page } from 'playwright'
-import { APPROVAL_FOLLOW_UP_DELAYS_MS } from '../src/renderer/herdr/use-herdr-approval-poll.ts'
+import { APPROVAL_FOLLOW_UP_DELAYS_MS } from '../src/renderer/conversation-chrome/use-approval-slot-state.ts'
 import type { Message } from '../src/shared/bridge.ts'
 import type {
   HerdrApprovalSnapshot,

@@ -7,11 +7,10 @@ import {
   useState,
 } from 'react'
 import type { DisplayMessage, Message } from '../../shared/bridge.ts'
-import {
-  type HerdrLivePreview,
-  type HerdrTerminal,
-  type HerdrTranscriptState,
-  normalizeHerdrEngine,
+import type {
+  HerdrLivePreview,
+  HerdrTerminal,
+  HerdrTranscriptState,
 } from '../../shared/herdr.ts'
 import type {
   CanonicalLiveTurn,
@@ -29,12 +28,14 @@ import { isBridgeTerminalAddress } from '../../shared/remote-hosts.ts'
 import { sameStringArray } from '../../shared/structural-reconcile.ts'
 import type { WorkspaceInspectorTarget } from '../../shared/workspace-inspector.ts'
 import type { HerdrConversationSource } from '../components/conversation-stage.tsx'
-import { useI18n } from '../i18n.tsx'
-import { ProjectForwardedTurn } from '../projects/project-forwarded-turn.tsx'
 import {
   type HerdrMessageAttachment,
   parseHerdrMessageAttachments,
-} from './herdr-attachment-chips.tsx'
+} from '../conversation-chrome/attachment-chips.tsx'
+import { herdrAssistantLabel } from '../conversation-chrome/helpers.ts'
+import { computeHerdrTurnDurationMs } from '../conversation-chrome/worked-divider.tsx'
+import { useI18n } from '../i18n.tsx'
+import { ProjectForwardedTurn } from '../projects/project-forwarded-turn.tsx'
 import { HerdrCompactedDivider } from './herdr-compacted-divider.tsx'
 import { extractHcReports } from './herdr-hc-reports.ts'
 import {
@@ -48,21 +49,8 @@ import {
 } from './herdr-message-actions.tsx'
 import { HerdrSlashEchoCard } from './herdr-slash-echo-card.tsx'
 import { mergeHerdrAssistantTurns } from './herdr-turn-merge.ts'
-import { computeHerdrTurnDurationMs } from './herdr-worked-divider.tsx'
 
 const AUTO_LOAD_TOP_THRESHOLD_PX = 600
-const ASSISTANT_LABELS: Readonly<Record<string, string>> = {
-  claude: 'Claude',
-  agy: 'Antigravity',
-  pi: 'pi',
-  codex: 'Codex',
-  vela: 'Vela',
-}
-
-export function herdrAssistantLabel(engine: string): string {
-  const normalized = normalizeHerdrEngine(engine) ?? engine.trim().toLowerCase()
-  return ASSISTANT_LABELS[normalized] ?? (engine.trim() || 'Agent')
-}
 
 type ProjectedCanonicalTurnEntry = {
   readonly canonical: CanonicalTurn

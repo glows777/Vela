@@ -7,7 +7,6 @@
  */
 
 import {
-  AppWindow,
   ChevronDown,
   ChevronUp,
   GitPullRequest,
@@ -40,19 +39,23 @@ import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
 import { Composer } from '../components/composer.tsx'
 import { composerDraft } from '../components/composer-drafts.ts'
 import { HERDR_STOP_PATIENCE_MS } from '../components/composer-stop-guard.ts'
-import { errorMessage } from '../errors.ts'
-import { formatClock, formatFullTime } from '../format.ts'
 import {
   prepareHerdrSendAttachments,
   toHerdrQueueAttachments,
-} from '../herdr/herdr-chat-hooks.ts'
-import { chatStyles } from '../herdr/herdr-chat-styles.ts'
-import { HerdrContextRing } from '../herdr/herdr-context-ring.tsx'
+} from '../conversation-chrome/attachment-chips.tsx'
+import { conversationChromeStyles as chatStyles } from '../conversation-chrome/chrome-styles.ts'
+import { HerdrContextRing } from '../conversation-chrome/context-ring.tsx'
+import {
+  ConversationArtifactsTrigger,
+  ConversationComposerDock,
+} from '../conversation-chrome/conversation-chrome.tsx'
 import {
   HerdrModelControl,
   type HerdrModelControlHandle,
-} from '../herdr/herdr-model-picker.tsx'
-import { HerdrPermissionChip } from '../herdr/herdr-permission-chip.tsx'
+} from '../conversation-chrome/model-picker.tsx'
+import { HerdrPermissionChip } from '../conversation-chrome/permission-chip.tsx'
+import { errorMessage } from '../errors.ts'
+import { formatClock, formatFullTime } from '../format.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { MacSegmented } from '../ui/mac-segmented.tsx'
@@ -91,35 +94,26 @@ export function ProjectArtifactsTriggerButton({
   onClick: () => void
 }) {
   const { t } = useI18n()
-  if (count <= 0) return null
   const label = t('projects.topbar.artifactsCountAria', { count })
   const attr =
     dataAttr === 'project'
       ? { 'data-project-artifacts-btn': 'true' }
       : { 'data-fullscreen-artifacts-btn': 'true' }
   return (
-    <button
-      type="button"
+    <ConversationArtifactsTrigger
+      count={count}
+      active={active}
+      ariaPressed={dataAttr === 'project' ? active : undefined}
+      label={label}
+      textLabel={t('projects.topbar.artifacts')}
+      textLabelClassName={
+        responsiveLabel ? 'hidden @[620px]:inline' : undefined
+      }
       className={styles.overviewToggle}
-      data-active={active ? 'true' : undefined}
-      aria-pressed={dataAttr === 'project' ? active : undefined}
-      aria-label={label}
-      title={label}
-      data-artifact-count={count}
-      {...attr}
+      badgeClassName="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-fill-quiet font-mono text-[11px] font-medium leading-none text-muted tabular-nums"
+      dataAttrs={{ 'data-artifact-count': count, ...attr }}
       onClick={onClick}
-    >
-      <AppWindow size={14} aria-hidden="true" />
-      <span className={responsiveLabel ? 'hidden @[620px]:inline' : undefined}>
-        {t('projects.topbar.artifacts')}
-      </span>
-      <span
-        className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-fill-quiet font-mono text-[11px] font-medium leading-none text-muted tabular-nums"
-        aria-hidden="true"
-      >
-        {count}
-      </span>
-    </button>
+    />
   )
 }
 
@@ -522,135 +516,122 @@ export function ProjectMessageComposer(props: {
     )
 
   return (
-    <div
-      className={
-        compact
-          ? 'flex-none px-3 pt-2 pb-3 border-t border-t-hairline bg-paper flex flex-col gap-1.5'
-          : 'flex-none px-6 pb-4 pt-1.5 bg-canvas'
-      }
-    >
-      <div
-        className={cn(
-          'flex flex-col gap-1.5',
-          !compact && 'max-w-[720px] mx-auto w-full',
-        )}
-      >
-        {target !== undefined ? (
-          <ProjectTurnStatusBar
-            target={target}
-            turnStatus={turnStatus ?? null}
-            terminal={terminal}
-            herdrSnapshot={props.herdrSnapshot}
-            boundTranscript={boundTranscript}
-            lastMessageIsAgent={lastMessageIsAgent}
-            compact={compact}
-            disabled={disabled}
-            onRetry={
-              !disabled && retryableHumanPrompt
-                ? () =>
-                    void onSend(retryableHumanPrompt).catch((cause) =>
-                      setSendError(errorMessage(cause)),
-                    )
-                : undefined
-            }
-            onSwitchModel={
-              !disabled && isLiveTerminal
-                ? () => internalModelRef.current?.openModel()
-                : undefined
-            }
-            onOpenSession={props.onOpenSession}
-            onOpenTerminal={props.onOpenTerminal}
-          />
-        ) : null}
-        {props.statusSlot}
-        {sendError ? (
-          <p className="m-0 px-1 text-[11.5px] text-accent-ink" role="alert">
-            {sendError}
-          </p>
-        ) : null}
-        <div ref={setModelErrorSlot} className="empty:hidden" />
-        {props.queueSlot}
-        <Composer
-          label={props.placeholder}
-          runningPlaceholder={props.placeholder}
-          draftKey={effectiveKey}
-          running={isTurnRunning}
+    <ConversationComposerDock variant={compact ? 'compact' : 'project'}>
+      {target !== undefined ? (
+        <ProjectTurnStatusBar
+          target={target}
+          turnStatus={turnStatus ?? null}
+          terminal={terminal}
+          herdrSnapshot={props.herdrSnapshot}
+          boundTranscript={boundTranscript}
+          lastMessageIsAgent={lastMessageIsAgent}
+          compact={compact}
           disabled={disabled}
-          allowAttachments={!disabled}
-          inputDataAttr={props.inputDataAttr}
-          sendDataAttr={props.sendDataAttr}
-          mentionTarget={
-            isLiveTerminal && terminal && !disabled
-              ? { kind: 'herdr', address: terminal.address }
-              : null
-          }
-          typeFocusContainerRef={props.typeFocusContainerRef}
-          enableTypeFocus={!compact && !disabled}
-          sendLabel={props.sendAria}
-          sendTitle={props.sendAria}
-          onSend={handleComposerSend}
-          onSteer={
-            isTurnRunning && !disabled && onSteer
-              ? handleComposerSteer
+          onRetry={
+            !disabled && retryableHumanPrompt
+              ? () =>
+                  void onSend(retryableHumanPrompt).catch((cause) =>
+                    setSendError(errorMessage(cause)),
+                  )
               : undefined
           }
-          onQueuePopLast={disabled ? undefined : props.onQueuePopLast}
-          onQueueSteerFirst={disabled ? undefined : props.onQueueSteerFirst}
-          onStop={
-            isTurnRunning && !disabled && (onStop || isLiveTerminal)
-              ? handleStop
+          onSwitchModel={
+            !disabled && isLiveTerminal
+              ? () => internalModelRef.current?.openModel()
               : undefined
           }
-          stopPatienceMs={HERDR_STOP_PATIENCE_MS}
-          headerSlot={props.editBannerSlot}
-          hint={props.hint}
-          toolbarEnd={
-            <>
-              <HerdrContextRing usage={boundTranscript?.contextUsage} />
-              {props.toolbarExtraRight}
-            </>
-          }
-          renderToolbar={({ pickFiles }) => (
-            <>
-              <button
-                type="button"
-                className={chatStyles.attachBtn}
-                disabled={disabled}
-                aria-label={t('herdr.composer.attachAria')}
-                title={t('herdr.composer.attachTitle')}
-                data-project-composer-attach="true"
-                onClick={pickFiles}
-              >
-                <Paperclip size={15} aria-hidden="true" />
-              </button>
-              {!disabled && isLiveTerminal && terminal ? (
-                <HerdrModelControl
-                  controlRef={internalModelRef}
-                  terminal={terminal}
-                  transcriptModel={boundTranscript?.model}
-                  transcriptEffort={boundTranscript?.effort}
-                  transcriptMode={boundTranscript?.permissionMode}
-                  fallbackLabel={resolvedModelText}
-                  fallbackClassName={chatStyles.engineBadge}
-                  onOpenTerminal={props.onOpenTerminal ?? props.onOpenSession}
-                  errorContainer={modelErrorSlot}
-                  fallback={staticEngineChip}
-                />
-              ) : (
-                staticEngineChip
-              )}
-              {!compact && isLiveTerminal && terminal ? (
-                <HerdrPermissionChip
-                  terminal={terminal}
-                  transcriptPermissionMode={boundTranscript?.permissionMode}
-                  disabled={disabled || isBlocked}
-                  onError={setSendError}
-                />
-              ) : null}
-            </>
-          )}
+          onOpenSession={props.onOpenSession}
+          onOpenTerminal={props.onOpenTerminal}
         />
-      </div>
-    </div>
+      ) : null}
+      {props.statusSlot}
+      {sendError ? (
+        <p className="m-0 px-1 text-[11.5px] text-accent-ink" role="alert">
+          {sendError}
+        </p>
+      ) : null}
+      <div ref={setModelErrorSlot} className="empty:hidden" />
+      {props.queueSlot}
+      <Composer
+        label={props.placeholder}
+        runningPlaceholder={props.placeholder}
+        draftKey={effectiveKey}
+        running={isTurnRunning}
+        disabled={disabled}
+        allowAttachments={!disabled}
+        inputDataAttr={props.inputDataAttr}
+        sendDataAttr={props.sendDataAttr}
+        mentionTarget={
+          isLiveTerminal && terminal && !disabled
+            ? { kind: 'herdr', address: terminal.address }
+            : null
+        }
+        typeFocusContainerRef={props.typeFocusContainerRef}
+        enableTypeFocus={!compact && !disabled}
+        sendLabel={props.sendAria}
+        sendTitle={props.sendAria}
+        onSend={handleComposerSend}
+        onSteer={
+          isTurnRunning && !disabled && onSteer
+            ? handleComposerSteer
+            : undefined
+        }
+        onQueuePopLast={disabled ? undefined : props.onQueuePopLast}
+        onQueueSteerFirst={disabled ? undefined : props.onQueueSteerFirst}
+        onStop={
+          isTurnRunning && !disabled && (onStop || isLiveTerminal)
+            ? handleStop
+            : undefined
+        }
+        stopPatienceMs={HERDR_STOP_PATIENCE_MS}
+        headerSlot={props.editBannerSlot}
+        hint={props.hint}
+        toolbarEnd={
+          <>
+            <HerdrContextRing usage={boundTranscript?.contextUsage} />
+            {props.toolbarExtraRight}
+          </>
+        }
+        renderToolbar={({ pickFiles }) => (
+          <>
+            <button
+              type="button"
+              className={chatStyles.attachBtn}
+              disabled={disabled}
+              aria-label={t('herdr.composer.attachAria')}
+              title={t('herdr.composer.attachTitle')}
+              data-project-composer-attach="true"
+              onClick={pickFiles}
+            >
+              <Paperclip size={15} aria-hidden="true" />
+            </button>
+            {!disabled && isLiveTerminal && terminal ? (
+              <HerdrModelControl
+                controlRef={internalModelRef}
+                terminal={terminal}
+                transcriptModel={boundTranscript?.model}
+                transcriptEffort={boundTranscript?.effort}
+                transcriptMode={boundTranscript?.permissionMode}
+                fallbackLabel={resolvedModelText}
+                fallbackClassName={chatStyles.engineBadge}
+                onOpenTerminal={props.onOpenTerminal ?? props.onOpenSession}
+                errorContainer={modelErrorSlot}
+                fallback={staticEngineChip}
+              />
+            ) : (
+              staticEngineChip
+            )}
+            {!compact && isLiveTerminal && terminal ? (
+              <HerdrPermissionChip
+                terminal={terminal}
+                transcriptPermissionMode={boundTranscript?.permissionMode}
+                disabled={disabled || isBlocked}
+                onError={setSendError}
+              />
+            ) : null}
+          </>
+        )}
+      />
+    </ConversationComposerDock>
   )
 }

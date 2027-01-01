@@ -475,43 +475,18 @@ struct ChatLoadEarlierHeader: View {
     let onManualLoad: () -> Void
     let onAutoLoad: () -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.locale) private var locale
-
     var body: some View {
-        let colors = VelaMonoColors.palette(for: colorScheme)
-
-        HStack {
-            Spacer()
-            Button(action: onManualLoad) {
-                HStack(spacing: 6) {
-                    if isLoadingEarlier {
-                        ProgressView().controlSize(.mini)
-                    } else {
-                        Image(systemName: "arrow.up.circle")
-                            .font(.caption.weight(.semibold))
-                    }
-                    Text(
-                        isLoadingEarlier
-                            ? VelaL10n.r("Loading earlier…", locale: locale)
-                            : VelaL10n.r("Load earlier messages", locale: locale)
-                    )
-                    .font(.caption.weight(.semibold))
-                }
-                .foregroundStyle(colors.inkSecondary)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .velaCapsulePill(fill: colors.surface, border: colors.hairline)
-            }
-            .buttonStyle(.plain)
-            .disabled(isLoadingEarlier)
-            .accessibilityIdentifier("loadEarlierButton")
-            .onAppear {
+        ConversationLoadEarlierPill(
+            isLoading: isLoadingEarlier,
+            showArrowIcon: true,
+            useStrongBorder: false,
+            accessibilityId: "loadEarlierButton",
+            onTap: onManualLoad,
+            onAppearAutoLoad: {
                 guard hasUserScrolled, !isPinnedToBottom, !isLoadingEarlier else { return }
                 onAutoLoad()
             }
-            Spacer()
-        }
+        )
     }
 }
 #endif

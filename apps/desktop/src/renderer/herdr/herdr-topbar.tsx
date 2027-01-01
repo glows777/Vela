@@ -6,25 +6,25 @@
  */
 
 import {
-  AppWindow,
   ChevronDown,
   FileDiff,
   FolderTree,
   GitCommitHorizontal,
   Layers,
-  MessageSquare,
   PanelLeft,
   Pencil,
-  Terminal as TerminalIcon,
 } from 'lucide-react'
 import { type ReactNode, useMemo } from 'react'
 import type { HerdrOngoingState, HerdrTerminal } from '../../shared/herdr.ts'
 import { isBridgeTerminalAddress } from '../../shared/remote-hosts.ts'
 import { AgentIcon, agentDisplayName } from '../components/agent-icon.tsx'
+import {
+  ConversationArtifactsTrigger,
+  HerdrViewModeSwitch,
+} from '../conversation-chrome/conversation-chrome.tsx'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { useAnchoredPopover } from '../ui/dialog.tsx'
-import { MacSegmented } from '../ui/mac-segmented.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import { HerdrOngoingChip } from './herdr-ongoing-chip.tsx'
 import { useHerdrSelector } from './herdr-store.ts'
@@ -95,46 +95,6 @@ export type HerdrTopbarSlotCtx = {
   toggleViewMode: () => void
   isLive: boolean
   isGuiChat: boolean
-}
-
-export function HerdrViewModeSwitch({
-  viewMode,
-  onChangeViewMode,
-  shortcutHint,
-  className,
-}: {
-  viewMode: HerdrViewMode
-  onChangeViewMode: (mode: HerdrViewMode) => void
-  shortcutHint: string
-  className?: string
-}) {
-  const { t } = useI18n()
-  return (
-    <MacSegmented<HerdrViewMode>
-      label={t('herdr.topbar.viewModeAria')}
-      value={viewMode}
-      onChange={onChangeViewMode}
-      className={className}
-      options={[
-        {
-          value: 'chat',
-          label: t('herdr.topbar.modeChat'),
-          icon: <MessageSquare size={12.5} aria-hidden="true" />,
-          title: t('herdr.topbar.modeChatTitle', {
-            shortcut: shortcutHint,
-          }),
-        },
-        {
-          value: 'terminal',
-          label: t('herdr.topbar.modeTerminal'),
-          icon: <TerminalIcon size={12.5} aria-hidden="true" />,
-          title: t('herdr.topbar.modeTerminalTitle', {
-            shortcut: shortcutHint,
-          }),
-        },
-      ]}
-    />
-  )
 }
 
 export function HerdrTopbar({
@@ -337,32 +297,22 @@ export function HerdrTopbar({
           <span className={styles.topbarDivider} aria-hidden="true" />
         ) : null}
 
-        {artifactCount > 0 ? (
-          <button
-            type="button"
-            className={styles.inspectorBtn}
-            aria-label={t('herdr.topbar.artifactsCountAria', {
-              count: artifactCount,
-            })}
-            title={t('herdr.drawer.title.artifacts')}
-            data-inspector-trigger="artifacts"
-            data-active={effectiveDrawer === 'artifacts' ? 'true' : undefined}
-            aria-pressed={effectiveDrawer === 'artifacts'}
-            onClick={() => onToggleDrawer('artifacts')}
-          >
-            <AppWindow size={14} aria-hidden="true" />
-            <span className="hidden @[560px]:inline">
-              {t('herdr.drawer.title.artifacts')}
-            </span>
-            <span
-              className={styles.dirtyBadge}
-              data-artifact-count={artifactCount}
-              aria-hidden="true"
-            >
-              {artifactCount}
-            </span>
-          </button>
-        ) : null}
+        <ConversationArtifactsTrigger
+          count={artifactCount}
+          active={effectiveDrawer === 'artifacts'}
+          ariaPressed={effectiveDrawer === 'artifacts'}
+          label={t('herdr.topbar.artifactsCountAria', {
+            count: artifactCount,
+          })}
+          title={t('herdr.drawer.title.artifacts')}
+          textLabel={t('herdr.drawer.title.artifacts')}
+          textLabelClassName="hidden @[560px]:inline"
+          className={styles.inspectorBtn}
+          badgeClassName={styles.dirtyBadge}
+          dataAttrs={{ 'data-inspector-trigger': 'artifacts' }}
+          badgeDataAttrs={{ 'data-artifact-count': artifactCount }}
+          onClick={() => onToggleDrawer('artifacts')}
+        />
 
         <button
           type="button"

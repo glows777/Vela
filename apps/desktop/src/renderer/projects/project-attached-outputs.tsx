@@ -27,8 +27,8 @@ import {
   type ProjectAttachedOutput,
 } from '../../shared/projects.ts'
 import { useSessionArtifactsContext } from '../artifacts/artifact-context.tsx'
-import { HerdrAttachmentImage } from '../herdr/herdr-attachment-chips.tsx'
-import { formatHerdrCwd } from '../herdr/view-helpers.ts'
+import { HerdrAttachmentImage } from '../conversation-chrome/attachment-chips.tsx'
+import { formatHerdrCwd } from '../conversation-chrome/helpers.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { useProjectInlineContext } from './project-inline-context.tsx'

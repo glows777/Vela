@@ -357,6 +357,85 @@ async function checkDesktopBoundaries(desktopRoot: string): Promise<void> {
       `Herdr Vela direct-read modules violate decoupling:\n${[...velaDirectCheck.electron, ...velaDirectCheck.legacyRuntime].join('\n')}`,
     )
   }
+
+  const chromeBoundaryErrors =
+    await checkConversationChromeBoundaries(desktopRoot)
+  if (chromeBoundaryErrors.length > 0) {
+    throw new Error(chromeBoundaryErrors.join('\n'))
+  }
+}
+
+const PROJECTS_ALLOWED_HERDR_PUBLIC_IMPORTS = new Set([
+  'src/renderer/herdr/herdr-approval.tsx',
+  'src/renderer/herdr/herdr-chat-view.tsx',
+  'src/renderer/herdr/herdr-store.ts',
+  'src/renderer/herdr/herdr-transcript.tsx',
+])
+const MAX_PROJECTS_TO_HERDR_IMPORTS = 5
+
+/**
+ * Enforces the shared `src/renderer/conversation-chrome/` boundary:
+ * - `conversation-chrome/` must not depend on `renderer/herdr/` or `renderer/projects/`.
+ * - `renderer/projects/` may only reach into the explicit public `renderer/herdr/` surface
+ *   (`HerdrChatView`, `HerdrTranscriptBody`, `herdr-store`, `useHerdrApprovalSlot`), capped
+ *   at `<= 5` total imports across the folder.
+ */
+export async function checkConversationChromeBoundaries(
+  desktopRoot: string,
+): Promise<string[]> {
+  const errors: string[] = []
+  let projectsToHerdrCount = 0
+
+  for await (const path of new Glob(
+    'src/renderer/conversation-chrome/**/*.{ts,tsx}',
+  ).scan(desktopRoot)) {
+    const abs = resolve(desktopRoot, path)
+    const source = await Bun.file(abs).text()
+    for (const imported of ts.preProcessFile(source, true, true)
+      .importedFiles) {
+      if (!imported.fileName.startsWith('.')) continue
+      const target = resolveLocalModuleTarget(abs, imported.fileName)
+      if (!target) continue
+      const relTarget = relative(desktopRoot, target).replaceAll('\\', '/')
+      if (
+        relTarget.startsWith('src/renderer/herdr/') ||
+        relTarget.startsWith('src/renderer/projects/')
+      ) {
+        errors.push(
+          `${path} must not import feature-private module ${relTarget} (keep conversation-chrome one-way)`,
+        )
+      }
+    }
+  }
+
+  for await (const path of new Glob('src/renderer/projects/**/*.{ts,tsx}').scan(
+    desktopRoot,
+  )) {
+    const abs = resolve(desktopRoot, path)
+    const source = await Bun.file(abs).text()
+    for (const imported of ts.preProcessFile(source, true, true)
+      .importedFiles) {
+      if (!imported.fileName.startsWith('.')) continue
+      const target = resolveLocalModuleTarget(abs, imported.fileName)
+      if (!target) continue
+      const relTarget = relative(desktopRoot, target).replaceAll('\\', '/')
+      if (!relTarget.startsWith('src/renderer/herdr/')) continue
+      projectsToHerdrCount += 1
+      if (!PROJECTS_ALLOWED_HERDR_PUBLIC_IMPORTS.has(relTarget)) {
+        errors.push(
+          `${path} imports private Herdr module ${relTarget}; extract shared chrome into src/renderer/conversation-chrome/`,
+        )
+      }
+    }
+  }
+
+  if (projectsToHerdrCount > MAX_PROJECTS_TO_HERDR_IMPORTS) {
+    errors.push(
+      `src/renderer/projects/ has ${projectsToHerdrCount} imports into src/renderer/herdr/ (ceiling ${MAX_PROJECTS_TO_HERDR_IMPORTS})`,
+    )
+  }
+
+  return errors
 }
 
 export async function checkDesktopSecurity(

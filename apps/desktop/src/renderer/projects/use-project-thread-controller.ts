@@ -9,8 +9,8 @@ import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import type { ProjectThreadRef } from '../../shared/projects.ts'
 import type { ProjectKey } from '../../shared/remote-hosts.ts'
 import type { SessionArtifactItem } from '../artifacts/artifact-types.ts'
+import { useHerdrTranscript } from '../conversation-chrome/use-transcript.ts'
 import { errorMessage } from '../errors.ts'
-import { useHerdrTranscript } from '../herdr/herdr-transcript.tsx'
 import {
   createProjectMessageFeedbackSender,
   useProjectMessageArtifacts,

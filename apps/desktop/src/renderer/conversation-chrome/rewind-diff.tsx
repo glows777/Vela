@@ -20,7 +20,7 @@ import type { TranslateFn } from '../../shared/i18n/index.ts'
 import { collapseLineDiff } from '../../shared/line-diff.ts'
 import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
-import { parseHerdrMessageAttachments } from './herdr-attachment-chips.tsx'
+import { parseHerdrMessageAttachments } from './attachment-chips.tsx'
 
 export function summarizeRewindPrompt(raw: string): string {
   const clean = parseHerdrMessageAttachments(raw).text.trim()

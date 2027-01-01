@@ -9,6 +9,9 @@ import {
 } from '../components/conversation-stage.tsx'
 import { SessionFindBar } from '../components/session-find.tsx'
 import { TurnContextsProvider } from '../components/turn-changes-footer.tsx'
+import { ConversationChrome } from '../conversation-chrome/conversation-chrome.tsx'
+import { useHerdrReconnectHandler } from '../conversation-chrome/disconnected-banner.tsx'
+import type { HerdrModelControlHandle } from '../conversation-chrome/model-picker.tsx'
 import { useI18n } from '../i18n.tsx'
 import {
   IntelligentUiContext,
@@ -32,7 +35,6 @@ import {
 } from './herdr-chat-stage.tsx'
 import { chatStyles as styles } from './herdr-chat-styles.ts'
 import { useHerdrInterruptedTurn } from './herdr-composer-hints.ts'
-import { useHerdrReconnectHandler } from './herdr-disconnected-banner.tsx'
 import { useHerdrDrawerController } from './herdr-drawer-controller.ts'
 import {
   HerdrEmptyStarterPills,
@@ -40,7 +42,6 @@ import {
 } from './herdr-empty-stage.tsx'
 import { useHerdrInspectorStatus } from './herdr-inspector-state.ts'
 import { useHerdrMessageActions } from './herdr-message-actions.tsx'
-import type { HerdrModelControlHandle } from './herdr-model-picker.tsx'
 import {
   appendSideChatQuote,
   isSideChatSupportedTerminal,
@@ -510,84 +511,90 @@ export function HerdrChatView({
       className={styles.shell}
       data-herdr-terminal={terminal.address}
     >
-      <main
-        ref={mainRef}
+      <ConversationChrome
+        containerRef={mainRef}
         className={cn(
           styles.main,
           'vela-session-wrap',
           sessionArtifacts.hideMainStage && 'hidden',
         )}
-        data-has-topbar="true"
-        data-session-view={isGuiChat ? 'true' : undefined}
-        data-view-mode={isTerminalMode ? 'terminal' : 'chat'}
-        aria-label={title}
-      >
-        {topbarSlot ? (
-          topbarSlot({
-            viewMode: drawerCtrl.effectiveViewMode,
-            setViewMode: drawerCtrl.setViewMode,
-            toggleViewMode: drawerCtrl.toggleViewMode,
-            isLive,
-            isGuiChat,
-          })
-        ) : (
-          <HerdrTopbar
-            terminal={terminal}
-            engine={detectedEngine}
-            title={title}
-            subtitle={subtitle}
-            cwd={cwd}
-            isGuiChat={isGuiChat}
-            viewMode={drawerCtrl.effectiveViewMode}
-            effectiveDrawer={sessionArtifacts.topbarEffectiveDrawer}
-            artifactCount={sessionArtifacts.count}
-            changedCount={inspectorStatus.changedCount}
-            ongoing={snapshot?.ongoing?.[terminal.address]}
-            herdrAppAvailable={chatSnap.herdrAppAvailable}
-            sidebarCollapsed={sidebarCollapsed}
-            isMac={isMac}
-            tabPanes={chatSnap.tabPanes}
-            onSelectTerminal={onSelectTerminal}
-            onToggleSidebar={onToggleSidebar}
-            onChangeViewMode={drawerCtrl.setViewMode}
-            onToggleViewMode={drawerCtrl.toggleViewMode}
-            onToggleDrawer={sessionArtifacts.handleToggleTopbarDrawer}
-            onOpenInHerdr={actions.handleOpenInHerdr}
-            openFolderTerminalLabel={actions.openFolderTerminalLabel}
-            onOpenFolderInTerminal={actions.handleOpenFolderInTerminal}
-            restartingAgent={actions.restartingAgent}
-            onRestartAgent={actions.handleRestartAgent}
-            onCopyAddress={actions.handleCopyAddress}
-            onRename={() => setRenameOpen(true)}
-            extraRight={topbarExtraRight}
-          />
-        )}
-
-        {!isTerminalMode && isGuiChat ? (
-          <SessionFindBar
-            open={findCtrl.findOpen}
-            containerRef={mainRef}
-            contentVersion={`${terminal.address}:${boundTranscript?.messages.length ?? 0}:${boundTranscript?.totalLines ?? 0}`}
-            focusSeq={findCtrl.findFocusSeq}
-            initialQuery={findCtrl.initialQuery}
-            initialAnchor={findCtrl.initialAnchor}
-            initialQuerySeq={findCtrl.initialQuerySeq}
-            preferLatest={findCtrl.preferLatest}
-            loadingInitial={
-              tier1Content === undefined &&
-              (!boundTranscript
-                ? autoTranscript.loading
-                : !boundTranscript.hasEarlier && autoTranscript.revalidating)
-            }
-            hasEarlier={Boolean(boundTranscript?.hasEarlier)}
-            loadingEarlier={autoTranscript.loadingEarlier}
-            onLoadEarlier={autoTranscript.loadEarlier}
-            onClose={findCtrl.closeFind}
-          />
-        ) : null}
-
-        <div className={styles.stageContainer}>
-          {shouldMountTerminalStage ? (
+        ariaLabel={title}
+        dataAttrs={{
+          'data-has-topbar': 'true',
+          'data-session-view': isGuiChat ? 'true' : undefined,
+          'data-view-mode': isTerminalMode ? 'terminal' : 'chat',
+        }}
+        wrapStage
+        centered={isEmptyLaunch}
+        hideStream={isTerminalMode}
+        topbar={
+          topbarSlot ? (
+            topbarSlot({
+              viewMode: drawerCtrl.effectiveViewMode,
+              setViewMode: drawerCtrl.setViewMode,
+              toggleViewMode: drawerCtrl.toggleViewMode,
+              isLive,
+              isGuiChat,
+            })
+          ) : (
+            <HerdrTopbar
+              terminal={terminal}
+              engine={detectedEngine}
+              title={title}
+              subtitle={subtitle}
+              cwd={cwd}
+              isGuiChat={isGuiChat}
+              viewMode={drawerCtrl.effectiveViewMode}
+              effectiveDrawer={sessionArtifacts.topbarEffectiveDrawer}
+              artifactCount={sessionArtifacts.count}
+              changedCount={inspectorStatus.changedCount}
+              ongoing={snapshot?.ongoing?.[terminal.address]}
+              herdrAppAvailable={chatSnap.herdrAppAvailable}
+              sidebarCollapsed={sidebarCollapsed}
+              isMac={isMac}
+              tabPanes={chatSnap.tabPanes}
+              onSelectTerminal={onSelectTerminal}
+              onToggleSidebar={onToggleSidebar}
+              onChangeViewMode={drawerCtrl.setViewMode}
+              onToggleViewMode={drawerCtrl.toggleViewMode}
+              onToggleDrawer={sessionArtifacts.handleToggleTopbarDrawer}
+              onOpenInHerdr={actions.handleOpenInHerdr}
+              openFolderTerminalLabel={actions.openFolderTerminalLabel}
+              onOpenFolderInTerminal={actions.handleOpenFolderInTerminal}
+              restartingAgent={actions.restartingAgent}
+              onRestartAgent={actions.handleRestartAgent}
+              onCopyAddress={actions.handleCopyAddress}
+              onRename={() => setRenameOpen(true)}
+              extraRight={topbarExtraRight}
+            />
+          )
+        }
+        findBar={
+          !isTerminalMode && isGuiChat ? (
+            <SessionFindBar
+              open={findCtrl.findOpen}
+              containerRef={mainRef}
+              contentVersion={`${terminal.address}:${boundTranscript?.messages.length ?? 0}:${boundTranscript?.totalLines ?? 0}`}
+              focusSeq={findCtrl.findFocusSeq}
+              initialQuery={findCtrl.initialQuery}
+              initialAnchor={findCtrl.initialAnchor}
+              initialQuerySeq={findCtrl.initialQuerySeq}
+              preferLatest={findCtrl.preferLatest}
+              loadingInitial={
+                tier1Content === undefined &&
+                (!boundTranscript
+                  ? autoTranscript.loading
+                  : !boundTranscript.hasEarlier && autoTranscript.revalidating)
+              }
+              hasEarlier={Boolean(boundTranscript?.hasEarlier)}
+              loadingEarlier={autoTranscript.loadingEarlier}
+              onLoadEarlier={autoTranscript.loadEarlier}
+              onClose={findCtrl.closeFind}
+            />
+          ) : null
+        }
+        stageOverlay={
+          shouldMountTerminalStage ? (
             <HerdrTerminalStage
               key={terminal.address}
               terminal={terminal}
@@ -597,128 +604,110 @@ export function HerdrChatView({
               onReconnected={handleReconnected}
               visible={isTerminalMode}
             />
-          ) : null}
-
-          {!isTerminalMode ? (
-            <>
-              {resolvedBanner ? (
-                <div className={styles.bannerSlot}>{resolvedBanner}</div>
-              ) : null}
-
-              <div
-                className={cn(
-                  styles.stageWrap,
-                  isEmptyLaunch && styles.stageCentered,
-                )}
-              >
-                <div
-                  className={cn(
-                    styles.stageInner,
-                    isEmptyLaunch && styles.stageInnerCentered,
-                  )}
-                >
-                  <HerdrChatStageBody
-                    terminal={approval.terminal}
-                    title={title}
-                    detectedEngine={detectedEngine}
-                    cwd={cwd}
-                    branch={branch}
-                    isLive={isLive}
-                    isEmptyLaunch={isEmptyLaunch}
-                    isStartingLaunch={isStartingLaunch}
-                    tier1Content={tier1Content}
-                    startupState={startupState}
-                    activeStartup={activeStartup}
-                    effectiveTranscript={effectiveTranscript}
-                    livePreview={autoTranscript.livePreview}
-                    loading={autoTranscript.loading}
-                    revalidating={autoTranscript.revalidating}
-                    silentSyncSeq={autoTranscript.silentSyncSeq}
-                    optimisticMessages={optimistic.messages}
-                    optimisticAttachments={optimistic.attachmentsById}
-                    loadingEarlier={autoTranscript.loadingEarlier}
-                    loadEarlierError={autoTranscript.loadEarlierError}
-                    foldLeadingForwardedPrompt={foldLeadingForwardedPrompt}
-                    footerSlots={renderedStreamFooter}
-                    awaitingTranscript={awaitingTranscript}
-                    showColdLoading={showColdLoading}
-                    onLoadEarlier={autoTranscript.loadEarlier}
-                    onSelectTerminal={onSelectTerminal}
-                    onOpenTerminal={openInteractiveTerminal}
-                    onOpenWorkspaceFile={inspectorStatus.onOpenWorkspaceFile}
-                    messageActionCallbacks={messageActions.callbacks}
-                    conversationRef={conversationRef}
-                  />
-                  {approval.node ? (
-                    <div className={styles.approvalSlot}>{approval.node}</div>
-                  ) : null}
-                  <HerdrChatComposerDock
-                    terminal={approval.terminal}
-                    snapshot={snapshot}
-                    title={title}
-                    isLive={isLive}
-                    isGuiChat={isGuiChat}
-                    isWorking={approval.isWorking}
-                    isMac={isMac}
-                    supportsSideChat={supportsSideChat}
-                    queue={terminalQueue}
-                    queueBusy={queueActions.busy}
-                    scheduledSend={snapshot?.scheduledSends?.[terminal.address]}
-                    snooze={snapshot?.snoozed?.[terminal.address]}
-                    notice={notice}
-                    boundTranscript={boundTranscript}
-                    detectedEngine={detectedEngine}
-                    engineLabel={engineLabel}
-                    composerFocusSignal={composerFocusSignal}
-                    slashCommands={commands.items}
-                    engineSkills={commands.skills}
-                    supportsCompact={commands.supportsCompact}
-                    stageContainerRef={mainRef}
-                    modelControlRef={modelControlRef}
-                    modelErrorSlot={modelErrorSlot}
-                    onSetModelErrorSlot={setModelErrorSlot}
-                    onAddSideQuote={handleAddSideQuote}
-                    onFocusComposer={focusComposer}
-                    onConfirmSend={handleConfirmSend}
-                    onSend={handleSend}
-                    onSteer={handleSteer}
-                    onQueueSendNow={queueActions.handleSendNow}
-                    onQueueEdit={queueActions.handleEdit}
-                    onQueueRemove={queueActions.handleRemove}
-                    onQueueClear={queueActions.handleClear}
-                    onStop={handleStopTurn}
-                    interruptedLocally={interruptedLocally}
-                    onOpenTerminal={openInteractiveTerminal}
-                    editingResend={messageActions.editingResend}
-                    onCancelEdit={messageActions.cancelEdit}
-                    isFreshEmpty={isEmptyLaunch}
-                    showSubagents={!isEmptyLaunch && !startupState}
-                    showLiveStatus={
-                      (approval.isWorking ||
-                        Boolean(chatSnap.activeSubagents)) &&
-                      !isStartingLaunch &&
-                      !startupState
-                    }
-                    onRefreshTranscript={autoTranscript.refresh}
-                    onSelectTerminal={onSelectTerminal}
-                    onResumeTerminal={handleReconnected}
-                    onNewAgent={onNewAgent}
-                    onRemoved={onRemoved}
-                    onScheduleError={setNotice}
-                    composerTopSlot={composerTopSlot}
-                  />
-                  {isEmptyLaunch ? (
-                    <HerdrEmptyStarterPills
-                      disabled={pendingSendCount > 0}
-                      onPickStarter={handlePickStarter}
-                    />
-                  ) : null}
-                </div>
-              </div>
-            </>
-          ) : null}
-        </div>
-      </main>
+          ) : null
+        }
+        banners={resolvedBanner}
+        stream={
+          <HerdrChatStageBody
+            terminal={approval.terminal}
+            title={title}
+            detectedEngine={detectedEngine}
+            cwd={cwd}
+            branch={branch}
+            isLive={isLive}
+            isEmptyLaunch={isEmptyLaunch}
+            isStartingLaunch={isStartingLaunch}
+            tier1Content={tier1Content}
+            startupState={startupState}
+            activeStartup={activeStartup}
+            effectiveTranscript={effectiveTranscript}
+            livePreview={autoTranscript.livePreview}
+            loading={autoTranscript.loading}
+            revalidating={autoTranscript.revalidating}
+            silentSyncSeq={autoTranscript.silentSyncSeq}
+            optimisticMessages={optimistic.messages}
+            optimisticAttachments={optimistic.attachmentsById}
+            loadingEarlier={autoTranscript.loadingEarlier}
+            loadEarlierError={autoTranscript.loadEarlierError}
+            foldLeadingForwardedPrompt={foldLeadingForwardedPrompt}
+            footerSlots={renderedStreamFooter}
+            awaitingTranscript={awaitingTranscript}
+            showColdLoading={showColdLoading}
+            onLoadEarlier={autoTranscript.loadEarlier}
+            onSelectTerminal={onSelectTerminal}
+            onOpenTerminal={openInteractiveTerminal}
+            onOpenWorkspaceFile={inspectorStatus.onOpenWorkspaceFile}
+            messageActionCallbacks={messageActions.callbacks}
+            conversationRef={conversationRef}
+          />
+        }
+        approval={approval.node}
+        approvalClassName={styles.approvalSlot}
+        composerDock={
+          <HerdrChatComposerDock
+            terminal={approval.terminal}
+            snapshot={snapshot}
+            title={title}
+            isLive={isLive}
+            isGuiChat={isGuiChat}
+            isWorking={approval.isWorking}
+            isMac={isMac}
+            supportsSideChat={supportsSideChat}
+            queue={terminalQueue}
+            queueBusy={queueActions.busy}
+            scheduledSend={snapshot?.scheduledSends?.[terminal.address]}
+            snooze={snapshot?.snoozed?.[terminal.address]}
+            notice={notice}
+            boundTranscript={boundTranscript}
+            detectedEngine={detectedEngine}
+            engineLabel={engineLabel}
+            composerFocusSignal={composerFocusSignal}
+            slashCommands={commands.items}
+            engineSkills={commands.skills}
+            supportsCompact={commands.supportsCompact}
+            stageContainerRef={mainRef}
+            modelControlRef={modelControlRef}
+            modelErrorSlot={modelErrorSlot}
+            onSetModelErrorSlot={setModelErrorSlot}
+            onAddSideQuote={handleAddSideQuote}
+            onFocusComposer={focusComposer}
+            onConfirmSend={handleConfirmSend}
+            onSend={handleSend}
+            onSteer={handleSteer}
+            onQueueSendNow={queueActions.handleSendNow}
+            onQueueEdit={queueActions.handleEdit}
+            onQueueRemove={queueActions.handleRemove}
+            onQueueClear={queueActions.handleClear}
+            onStop={handleStopTurn}
+            interruptedLocally={interruptedLocally}
+            onOpenTerminal={openInteractiveTerminal}
+            editingResend={messageActions.editingResend}
+            onCancelEdit={messageActions.cancelEdit}
+            isFreshEmpty={isEmptyLaunch}
+            showSubagents={!isEmptyLaunch && !startupState}
+            showLiveStatus={
+              (approval.isWorking || Boolean(chatSnap.activeSubagents)) &&
+              !isStartingLaunch &&
+              !startupState
+            }
+            onRefreshTranscript={autoTranscript.refresh}
+            onSelectTerminal={onSelectTerminal}
+            onResumeTerminal={handleReconnected}
+            onNewAgent={onNewAgent}
+            onRemoved={onRemoved}
+            onScheduleError={setNotice}
+            composerTopSlot={composerTopSlot}
+          />
+        }
+        afterComposer={
+          isEmptyLaunch ? (
+            <HerdrEmptyStarterPills
+              disabled={pendingSendCount > 0}
+              onPickStarter={handlePickStarter}
+            />
+          ) : null
+        }
+      />
       {!sessionArtifacts.suppressInternalDrawer ? (
         <HerdrChatDrawer
           key={terminal.address}

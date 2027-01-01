@@ -331,8 +331,9 @@ public struct ProjectThreadDetailView: View {
         turns: [CanonicalTurn],
         engine: String?
     ) -> some View {
-        VStack(spacing: 0) {
-            ScrollViewReader { proxy in
+        ConversationChromeShell(
+            stream: {
+                ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
                         if let terminal, hasEarlier {
@@ -441,10 +442,12 @@ public struct ProjectThreadDetailView: View {
                         proxy.scrollTo("thread-bottom", anchor: .bottom)
                     }
                 }
+                }
+            },
+            bottomDock: {
+                bottomDock()
             }
-
-            bottomDock(colors: colors)
-        }
+        )
     }
 
     @ViewBuilder
@@ -478,9 +481,9 @@ public struct ProjectThreadDetailView: View {
 
     // MARK: - Bottom Dock (Unified `Ask` Approval Card + `Steer this thread…` Composer)
 
-    private func bottomDock(colors: VelaMonoColors) -> some View {
-        VStack(spacing: 8) {
-            approvalBannerAndCard(colors: colors)
+    private func bottomDock() -> some View {
+        ConversationBottomDock {
+            approvalBannerAndCard(colors: VelaMonoColors.palette(for: colorScheme))
             ProjectThreadSteerComposerView(
                 draft: $steerDraft,
                 isSteering: isSteering,
@@ -488,10 +491,6 @@ public struct ProjectThreadDetailView: View {
                 onSend: { Task { await sendSteer() } }
             )
         }
-        .padding(.horizontal, 12)
-        .padding(.top, 6)
-        .padding(.bottom, 10)
-        .background(colors.canvas)
     }
 
     // MARK: - Actions & 409 Optimistic-Lock Conflict Handling

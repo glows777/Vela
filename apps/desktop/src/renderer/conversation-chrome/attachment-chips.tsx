@@ -6,17 +6,23 @@
 import { Check, Image, Paperclip } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { attachmentMimeType } from '../../shared/attachment-mime.ts'
-import { HERDR_MAX_PUT_BYTES } from '../../shared/herdr.ts'
+import type { ComposerAttachment } from '../../shared/bridge.ts'
+import {
+  HERDR_MAX_PUT_BYTES,
+  type HerdrQueueAttachmentInput,
+} from '../../shared/herdr.ts'
 import {
   type HerdrMessageAttachment,
   isImageAttachmentName,
   isPreviewableRasterImageName,
   parseHerdrMessageAttachments,
 } from '../../shared/herdr-attachments.ts'
+import { createTranslator, type TranslateFn } from '../../shared/i18n/index.ts'
 import { localFileDragProps } from '../components/file-drag.ts'
 import { ImagePreview } from '../components/image-preview.tsx'
-import { useI18n } from '../i18n.tsx'
+import { getLocaleState, useI18n } from '../i18n.tsx'
 import { vela } from '../vela.ts'
+import { sanitizePutFilename } from './helpers.ts'
 
 export {
   type HerdrMessageAttachment,
@@ -38,7 +44,7 @@ const PREVIEWABLE_RASTER_MIMES = new Set([
 ])
 
 /** Builds a safe data-URL thumbnail for raster image attachments during optimistic send. */
-export function resolveOptimisticHerdrPreview(
+function resolveOptimisticHerdrPreview(
   name: string,
   mimeType: string | undefined,
   dataBase64: string,
@@ -260,6 +266,62 @@ function isPreviewableAttachment(
   return Boolean(
     terminalAddress && item.path && isPreviewableRasterImageName(item.name),
   )
+}
+
+/** Validates composer attachments against size/data limits and prepares optimistic previews. */
+export function prepareHerdrSendAttachments(
+  attachments: ComposerAttachment[] | undefined,
+  t: TranslateFn = createTranslator(getLocaleState().locale),
+):
+  | { ok: true; items: HerdrMessageAttachment[] }
+  | { ok: false; error: string } {
+  const items: HerdrMessageAttachment[] = []
+  for (const attachment of attachments ?? []) {
+    if (attachment.size > HERDR_MAX_PUT_BYTES) {
+      return {
+        ok: false,
+        error: t('herdr.upload.exceedsLimit', { name: attachment.name }),
+      }
+    }
+    if (!attachment.dataBase64) {
+      return {
+        ok: false,
+        error: t('herdr.upload.couldNotRead', { name: attachment.name }),
+      }
+    }
+    const name = sanitizePutFilename(attachment.name)
+    const isImage = attachment.isImage || isImageAttachmentName(name)
+    const preview = resolveOptimisticHerdrPreview(
+      name,
+      attachment.mimeType,
+      attachment.dataBase64,
+      isImage,
+    )
+    items.push({
+      name,
+      isImage,
+      ...(preview ? { preview } : {}),
+    })
+  }
+  return { ok: true, items }
+}
+
+/** Converts ready composer attachments into Herdr/Projects follow-up queue attachment payloads. */
+export function toHerdrQueueAttachments(
+  rawAttachments: readonly ComposerAttachment[] | undefined,
+): HerdrQueueAttachmentInput[] | undefined {
+  if (!rawAttachments || rawAttachments.length === 0) return undefined
+  return rawAttachments.map((attachment) => {
+    const name = sanitizePutFilename(attachment.name)
+    const mimeType = attachmentMimeType(name, attachment.mimeType)
+    return {
+      name,
+      ...(mimeType ? { mimeType } : {}),
+      isImage: attachment.isImage || isImageAttachmentName(name),
+      size: attachment.size,
+      dataBase64: attachment.dataBase64!,
+    }
+  })
 }
 
 export function HerdrAttachmentChips({

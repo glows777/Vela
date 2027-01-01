@@ -29,7 +29,7 @@ import {
   type ProjectKey,
   parseBridgeTerminalAddress,
 } from '../../shared/remote-hosts.ts'
-import { getHerdrBridge } from '../herdr/herdr-store.ts'
+import { getHerdrBridge } from '../conversation-chrome/bridge.ts'
 import {
   applyProjectsBridgeEvent,
   getProjectsBridge,

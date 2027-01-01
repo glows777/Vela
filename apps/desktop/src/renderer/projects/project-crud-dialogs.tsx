@@ -20,8 +20,8 @@ import {
   parseBridgeTerminalAddress,
 } from '../../shared/remote-hosts.ts'
 import { Field, Input } from '../components/field.tsx'
+import { formatHerdrCwd } from '../conversation-chrome/helpers.ts'
 import { errorMessage } from '../errors.ts'
-import { formatHerdrCwd } from '../herdr/view-helpers.ts'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { Dialog, DialogClose, DialogContent } from '../ui/dialog.tsx'
