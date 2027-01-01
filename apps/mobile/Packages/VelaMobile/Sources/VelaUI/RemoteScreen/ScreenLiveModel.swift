@@ -42,6 +42,7 @@ public final class ScreenLiveModel {
     @ObservationIgnored var clipboardNoticeTask: Task<Void, Never>?
     @ObservationIgnored var rtcRetryTask: Task<Void, Never>?
     @ObservationIgnored var rtcRetryAttempts = 0
+    @ObservationIgnored var rtcRecoveryPendingAfterUnlock = false
     @ObservationIgnored var pendingSendTask: Task<Void, Never>?
     @ObservationIgnored var motionFlushTask: Task<Void, Never>?
     @ObservationIgnored var pendingMotionMessage: ScreenViewerMessage?

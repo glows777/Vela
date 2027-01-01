@@ -261,7 +261,11 @@ extension ScreenLiveModel {
             let wasLocked = isLocked
             isLocked = payload.locked
             if payload.locked {
-                cancelRTCRetry(resetAttempts: false)
+                if rtcRetryTask != nil {
+                    rtcRetryAttempts = max(0, rtcRetryAttempts - 1)
+                    cancelRTCRetry(resetAttempts: false)
+                    rtcRecoveryPendingAfterUnlock = true
+                }
                 awaitingPostUnlockVideoFrame = true
                 if !wasLocked {
                     isUnlockPromptPresented = true
@@ -272,6 +276,9 @@ extension ScreenLiveModel {
                 isUnlockPromptPresented = false
                 cancelUnlockTimeout()
                 unlockState = .idle
+                if wasLocked {
+                    resumeDeferredRTCRecoveryAfterUnlock()
+                }
             }
             if fitToPhoneEnabled && payload.phoneDisplay.supported {
                 schedulePhoneFitEvaluation(immediate: false)
@@ -318,9 +325,13 @@ extension ScreenLiveModel {
             cancelUnlockTimeout()
             switch status {
             case .unlocked, .notLocked:
+                let wasLocked = isLocked
                 isLocked = false
                 unlockState = .idle
                 isUnlockPromptPresented = false
+                if wasLocked {
+                    resumeDeferredRTCRecoveryAfterUnlock()
+                }
             case .stillLocked:
                 unlockState = .failed(message ?? "Incorrect password.")
             case .error:
@@ -351,6 +362,7 @@ extension ScreenLiveModel {
     }
 
     func handleRTCOffer(sdp: String, motionChannelId: UInt16?) {
+        rtcRecoveryPendingAfterUnlock = false
         cancelRTCRetry(resetAttempts: false)
         #if os(iOS)
         closeRTC()
@@ -377,7 +389,15 @@ extension ScreenLiveModel {
             rtcState = .fallbackJpeg
             if transportStatus.isConnected {
                 sendMessage(.rtcStop(reason: "rtc_failed"), surfaceErrors: false)
-                scheduleRTCRetryIfEligible()
+                if isLocked {
+                    if !didAutoDisconnectInBackground,
+                       rtcRetryAttempts < rtcRetryDelaysSeconds.count
+                    {
+                        rtcRecoveryPendingAfterUnlock = true
+                    }
+                } else {
+                    scheduleRTCRetryIfEligible()
+                }
             }
         case .closed:
             isVideoReady = false
@@ -420,11 +440,18 @@ extension ScreenLiveModel {
         }
     }
 
+    func resumeDeferredRTCRecoveryAfterUnlock() {
+        guard rtcRecoveryPendingAfterUnlock else { return }
+        rtcRecoveryPendingAfterUnlock = false
+        scheduleRTCRetryIfEligible()
+    }
+
     func cancelRTCRetry(resetAttempts: Bool) {
         rtcRetryTask?.cancel()
         rtcRetryTask = nil
         if resetAttempts {
             rtcRetryAttempts = 0
+            rtcRecoveryPendingAfterUnlock = false
         }
     }
 

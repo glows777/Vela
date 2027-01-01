@@ -457,7 +457,7 @@ struct ScreenLiveResilienceTests {
             await transport.sentMessages.contains(where: { if case .rtcStart = $0 { return true }; return false })
         })
 
-        // 4. Locking the remote Mac suppresses automatic RTC retries while still tearing down with `rtc_stop`.
+        // 4. Locking the remote Mac suppresses RTC retries while locked and resumes deferred recovery on unlock.
         model.handleRTCConnectionStateChange(.connected)
         await transport.emit(.hostMessage(.status(ScreenTestFixtures.makeStatus(locked: true))))
         #expect(await screenTestWaitUntil { model.isLocked })
@@ -470,11 +470,72 @@ struct ScreenLiveResilienceTests {
         let lockedMsgs = await transport.sentMessages
         #expect(!lockedMsgs.contains(where: { if case .rtcStart = $0 { return true }; return false }))
 
-        // Unlock cleanly, then verify disconnecting cancels an in-flight retry timer before `rtc_start` fires.
+        // Unlocking via clean status resumes the deferred RTC recovery automatically.
         await transport.emit(.hostMessage(.status(ScreenTestFixtures.makeStatus(locked: false))))
         #expect(await screenTestWaitUntil { !model.isLocked })
-        model.handleRTCConnectionStateChange(.connected)
+        #expect(await screenTestWaitUntil(timeoutSeconds: 1.5) {
+            await transport.sentMessages.contains(where: { if case .rtcStart = $0 { return true }; return false })
+        })
 
+        // 5. Locking mid-backoff cancels the pending timer and unlockResult(.unlocked) resumes recovery
+        //    without burning extra attempts or bypassing the retry cap.
+        model.handleRTCConnectionStateChange(.connected)
+        let lockMidBackoffTransport = StubScreenTransport()
+        let lockMidBackoffModel = ScreenLiveModel(
+            transport: lockMidBackoffTransport,
+            defaults: defaults,
+            fitDebounceEnabled: false,
+            rtcRetryDelaysSeconds: [0.06, 0.06]
+        )
+        lockMidBackoffModel.open(credentials: Self.testCredentials)
+        #expect(await screenTestWaitUntil {
+            await lockMidBackoffTransport.sentMessages.contains(where: {
+                if case .rtcStart = $0 { return true }; return false
+            })
+        })
+        await lockMidBackoffTransport.clearSent()
+        lockMidBackoffModel.handleRTCConnectionStateChange(.failed)
+        // Lock before the 60ms retry timer fires -> timer canceled, zero rtc_start while locked.
+        await lockMidBackoffTransport.emit(.hostMessage(.status(ScreenTestFixtures.makeStatus(locked: true))))
+        #expect(await screenTestWaitUntil { lockMidBackoffModel.isLocked })
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(await !lockMidBackoffTransport.sentMessages.contains(where: {
+            if case .rtcStart = $0 { return true }; return false
+        }))
+
+        // Unlock via unlockResult(.unlocked) -> resumes retry #1 cleanly.
+        await lockMidBackoffTransport.emit(.hostMessage(.unlockResult(status: .unlocked, message: nil)))
+        #expect(await screenTestWaitUntil { !lockMidBackoffModel.isLocked })
+        #expect(await screenTestWaitUntil(timeoutSeconds: 1.5) {
+            await lockMidBackoffTransport.sentMessages.contains(where: {
+                if case .rtcStart = $0 { return true }; return false
+            })
+        })
+
+        // Retry #2 runs, then retry #3 is still capped at 2 attempts even across another lock/unlock cycle.
+        await lockMidBackoffTransport.clearSent()
+        lockMidBackoffModel.handleRTCConnectionStateChange(.failed)
+        #expect(await screenTestWaitUntil(timeoutSeconds: 1.5) {
+            await lockMidBackoffTransport.sentMessages.contains(where: {
+                if case .rtcStart = $0 { return true }; return false
+            })
+        })
+        await lockMidBackoffTransport.clearSent()
+        lockMidBackoffModel.handleRTCConnectionStateChange(.failed)
+        #expect(await screenTestWaitUntil {
+            await lockMidBackoffTransport.sentMessages.contains(.rtcStop(reason: "rtc_failed"))
+        })
+        await lockMidBackoffTransport.emit(.hostMessage(.status(ScreenTestFixtures.makeStatus(locked: true))))
+        #expect(await screenTestWaitUntil { lockMidBackoffModel.isLocked })
+        await lockMidBackoffTransport.emit(.hostMessage(.status(ScreenTestFixtures.makeStatus(locked: false))))
+        #expect(await screenTestWaitUntil { !lockMidBackoffModel.isLocked })
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(await !lockMidBackoffTransport.sentMessages.contains(where: {
+            if case .rtcStart = $0 { return true }; return false
+        }))
+        lockMidBackoffModel.disconnectAndDismiss()
+
+        // 6. Disconnecting cancels an in-flight retry timer before `rtc_start` fires.
         let slowTransport = StubScreenTransport()
         let cancelModel = ScreenLiveModel(
             transport: slowTransport,
