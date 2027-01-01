@@ -486,7 +486,7 @@ export class HerdrLiveInteractionService {
           slot.approvalError = null
           if (!wasBlocked) slot.approvalSnapshot = null
           clearSlotPollTimer(slot)
-          if (!this.paused) void this.runBlockedPoll(slot, !wasBlocked, false)
+          if (!this.paused) void this.runBlockedPoll(slot, !wasBlocked, true)
         }
       } else if (
         !this.paused &&
@@ -499,6 +499,9 @@ export class HerdrLiveInteractionService {
       return
     }
 
+    if (slot.blockedWatermark !== null) {
+      slot.pollGen += 1
+    }
     slot.blockedWatermark = null
     slot.approvalChecked = false
     slot.approvalLoading = false
@@ -522,7 +525,7 @@ export class HerdrLiveInteractionService {
       slot.unreportedWatermark = nextUnreportedWm
       clearSlotPollTimer(slot)
       if (!this.paused && !slot.followUpActive) {
-        void this.runUnreportedPoll(slot, false)
+        void this.runUnreportedPoll(slot, true)
       }
     } else if (
       !this.paused &&

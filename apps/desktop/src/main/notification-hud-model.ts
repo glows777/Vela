@@ -76,6 +76,31 @@ export function filterMainWindows<T extends { isDestroyed?: () => boolean }>(
   )
 }
 
+/**
+ * Delivers an IPC payload to every non-destroyed main window regardless of visibility
+ * (so hidden Desktop windows stay synchronized when Mobile Bridge keeps the Host active).
+ */
+export function sendToLiveMainWindows(
+  windows: ReadonlyArray<{
+    isDestroyed?: () => boolean
+    webContents: {
+      isDestroyed?: () => boolean
+      send: (channel: string, ...args: unknown[]) => void
+    }
+  }>,
+  channel: string,
+  ...args: unknown[]
+): number {
+  let delivered = 0
+  for (const win of filterMainWindows(windows)) {
+    if (!win.webContents.isDestroyed?.()) {
+      win.webContents.send(channel, ...args)
+      delivered += 1
+    }
+  }
+  return delivered
+}
+
 export const MAX_HUD_CARDS = 3
 export const HUD_DURATION_DONE_MS = 8_000
 export const HUD_DURATION_ATTENTION_MS = 15_000

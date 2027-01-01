@@ -23,6 +23,7 @@ import {
 import { createSnapshotDeltaSender } from '../../shared/herdr-snapshot-delta.ts'
 import type { SupportedLocale } from '../../shared/i18n/index.ts'
 import {
+  broadcastToMainWindows,
   isAuthorizedMainFrameSender,
   registerContractIpcHandler,
   sendToWindowOrMainWindows,
@@ -210,6 +211,10 @@ export function setupHerdrIpc(
       if (window.isVisible()) window.webContents.send(channel, payload)
     }
   }
+  const broadcastInteraction = (payload: unknown) => {
+    if (disposed) return
+    broadcastToMainWindows(HERDR_INTERACTION_STATE, payload)
+  }
   const bindSource = (
     src: Pick<
       HerdrRuntime,
@@ -224,7 +229,7 @@ export function setupHerdrIpc(
     src.subscribeLivePreview(broadcastVisible(HERDR_LIVE_PREVIEW)),
     src.subscribeReplySuggestions(broadcastVisible(HERDR_REPLY_SUGGESTIONS)),
     src.subscribeStepSummary(broadcastVisible(HERDR_STEP_SUMMARY)),
-    src.subscribeInteraction(broadcastVisible(HERDR_INTERACTION_STATE)),
+    src.subscribeInteraction(broadcastInteraction),
   ]
   const unsubscribers: Array<() => void> = [
     runtime.subscribeSnapshot(broadcast),

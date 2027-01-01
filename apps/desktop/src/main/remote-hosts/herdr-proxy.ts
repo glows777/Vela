@@ -16,7 +16,9 @@ import type {
   HerdrReplySuggestionsState,
   HerdrSnapshot,
   HerdrStepSummaryUpdate,
+  HerdrSubagentDetailState,
   HerdrTranscriptState,
+  HerdrWatchSubagentInput,
 } from '../../shared/herdr.ts'
 import { PROJECT_LABEL_KEY } from '../../shared/projects.ts'
 import { herdrRpcContract } from '../../shared/protocol/herdr-contract.ts'
@@ -78,6 +80,7 @@ export type RemoteHerdrProxy = Pick<
 type PendingHostReplay = {
   watched: Set<string>
   interactions: Map<string, boolean>
+  subagents: Map<string, HerdrWatchSubagentInput>
   drafts: boolean
   active: boolean
   inFlight: boolean
@@ -219,6 +222,7 @@ export function createRemoteHerdrProxy(
     clearHostReplayTimer(replay)
     replay.watched.clear()
     replay.interactions.clear()
+    replay.subagents.clear()
     replay.drafts = false
     replay.active = false
     replay.attempts = 0
@@ -227,6 +231,7 @@ export function createRemoteHerdrProxy(
   const hasPendingReplay = (replay: PendingHostReplay): boolean =>
     replay.watched.size > 0 ||
     replay.interactions.size > 0 ||
+    replay.subagents.size > 0 ||
     replay.drafts ||
     replay.active
 
@@ -269,8 +274,59 @@ export function createRemoteHerdrProxy(
       for (const addr of [...replay.watched]) {
         if (!currentWatched.has(addr)) replay.watched.delete(addr)
       }
+      const currentInteractions = new Map(
+        senderState
+          .getInteractionWatchedForHost(hostId)
+          .map((item) => [item.remoteAddress, item.probeUnreported]),
+      )
+      for (const addr of [...replay.interactions.keys()]) {
+        if (!currentInteractions.has(addr)) replay.interactions.delete(addr)
+        else replay.interactions.set(addr, currentInteractions.get(addr)!)
+      }
+      const currentSubagents = new Map(
+        senderState
+          .getSubagentWatchedForHost(hostId)
+          .map((item) => [`${item.terminal}\0${item.subagentId}`, item]),
+      )
+      for (const key of [...replay.subagents.keys()]) {
+        const latest = currentSubagents.get(key)
+        if (!latest) replay.subagents.delete(key)
+        else replay.subagents.set(key, latest)
+      }
+
+      // Replay watched subagents first so subsequent watchInteraction replies
+      // carry complete subagentDetails without racing against approvals.
+      const replayedDetailsByTerminal = new Map<
+        string,
+        Record<string, HerdrSubagentDetailState<Message>>
+      >()
+      const subagentTasks: Promise<void>[] = []
+      for (const [key, subInput] of [...replay.subagents]) {
+        subagentTasks.push(
+          client
+            .request<HerdrSubagentDetailState<Message>>('herdr', {
+              method: 'watchSubagent',
+              input: subInput,
+            })
+            .then((detail) => {
+              if (disposed || hostEntries.get(hostId) !== entry) return
+              replay.subagents.delete(key)
+              if (detail && typeof detail === 'object') {
+                const map =
+                  replayedDetailsByTerminal.get(subInput.terminal) ?? {}
+                map[detail.subagentId] = detail
+                replayedDetailsByTerminal.set(subInput.terminal, map)
+              }
+            })
+            .catch((error) => {
+              emitError(`herdr-proxy:rewatch-subagent:${hostId}`, error)
+            }),
+        )
+      }
+      if (subagentTasks.length > 0) await Promise.all(subagentTasks)
 
       const tasks: Promise<void>[] = []
+      const replayedInteractions = new Set<string>()
 
       for (const remoteAddr of [...replay.watched]) {
         tasks.push(
@@ -304,6 +360,7 @@ export function createRemoteHerdrProxy(
             .then((state) => {
               if (disposed || hostEntries.get(hostId) !== entry) return
               replay.interactions.delete(remoteAddr)
+              replayedInteractions.add(remoteAddr)
               if (state && typeof state === 'object') {
                 emitPrefixedInteraction(hostId, state)
               }
@@ -357,6 +414,31 @@ export function createRemoteHerdrProxy(
       }
 
       await Promise.all(tasks)
+
+      for (const [remoteAddr, details] of replayedDetailsByTerminal) {
+        if (
+          disposed ||
+          hostEntries.get(hostId) !== entry ||
+          replayedInteractions.has(remoteAddr)
+        ) {
+          continue
+        }
+        let maxUpdatedAtMs = 0
+        for (const d of Object.values(details)) {
+          if (d.updatedAtMs > maxUpdatedAtMs) maxUpdatedAtMs = d.updatedAtMs
+        }
+        emitPrefixedInteraction(hostId, {
+          terminal: remoteAddr,
+          arbitratedState: null,
+          approvalChecked: false,
+          approvalSnapshot: null,
+          approvalLoading: false,
+          approvalError: null,
+          unreportedSnapshot: null,
+          subagentDetails: details,
+          updatedAtMs: maxUpdatedAtMs || Date.now(),
+        })
+      }
     } finally {
       replay.inFlight = false
     }
@@ -394,6 +476,9 @@ export function createRemoteHerdrProxy(
     for (const item of senderState.getInteractionWatchedForHost(hostId)) {
       replay.interactions.set(item.remoteAddress, item.probeUnreported)
     }
+    for (const item of senderState.getSubagentWatchedForHost(hostId)) {
+      replay.subagents.set(`${item.terminal}\0${item.subagentId}`, item)
+    }
     replay.drafts = senderState.getDraftsForHost(hostId).length > 0
     replay.active = senderState.getLatestActiveForHost(hostId) !== null
     void flushHostReplay(hostId)
@@ -409,6 +494,7 @@ export function createRemoteHerdrProxy(
         replay: {
           watched: new Set(),
           interactions: new Map(),
+          subagents: new Map(),
           drafts: false,
           active: false,
           inFlight: false,
@@ -528,6 +614,18 @@ export function createRemoteHerdrProxy(
     dropReplayInteraction: (hostId, remoteAddr) => {
       hostEntries.get(hostId)?.replay.interactions.delete(remoteAddr)
     },
+    dropReplaySubagent: (hostId, remoteAddr, subagentId) => {
+      const subs = hostEntries.get(hostId)?.replay.subagents
+      if (!subs) return
+      if (subagentId !== undefined) {
+        subs.delete(`${remoteAddr}\0${subagentId}`)
+        return
+      }
+      const prefix = `${remoteAddr}\0`
+      for (const k of [...subs.keys()]) {
+        if (k.startsWith(prefix)) subs.delete(k)
+      }
+    },
   })
 
   const closeSender = (senderId: number): void => {
@@ -535,17 +633,20 @@ export function createRemoteHerdrProxy(
     const {
       unwatchTargets,
       unwatchInteractionTargets,
+      updateInteractionTargets,
       unwatchSubagentTargets,
       affectedActiveHost,
       affectedDraftHosts,
     } = senderState.closeSender(senderId)
     for (const { hostId, remoteAddress } of unwatchTargets) {
+      hostEntries.get(hostId)?.replay.watched.delete(remoteAddress)
       void sendBestEffort(hostId, {
         method: 'unwatchTranscript',
         terminal: remoteAddress,
       })
     }
     for (const { hostId, remoteAddress } of unwatchInteractionTargets) {
+      hostEntries.get(hostId)?.replay.interactions.delete(remoteAddress)
       void sendBestEffort(hostId, {
         method: 'unwatchInteraction',
         terminal: remoteAddress,
@@ -554,8 +655,26 @@ export function createRemoteHerdrProxy(
     for (const {
       hostId,
       remoteAddress,
+      probeUnreported,
+    } of updateInteractionTargets) {
+      const replay = hostEntries.get(hostId)?.replay
+      if (replay?.interactions.has(remoteAddress)) {
+        replay.interactions.set(remoteAddress, probeUnreported)
+      }
+      void sendBestEffort(hostId, {
+        method: 'watchInteraction',
+        terminal: remoteAddress,
+        probeUnreported,
+      })
+    }
+    for (const {
+      hostId,
+      remoteAddress,
       subagentId,
     } of unwatchSubagentTargets) {
+      hostEntries
+        .get(hostId)
+        ?.replay.subagents.delete(`${remoteAddress}\0${subagentId}`)
       void sendBestEffort(hostId, {
         method: 'unwatchSubagent',
         terminal: remoteAddress,

@@ -41,6 +41,11 @@ export type RemoteHerdrCustomHandlerDeps = {
   syncHostActive: (hostId: RemoteHostId) => void
   dropReplayWatch: (hostId: RemoteHostId, remoteAddr: string) => void
   dropReplayInteraction: (hostId: RemoteHostId, remoteAddr: string) => void
+  dropReplaySubagent: (
+    hostId: RemoteHostId,
+    remoteAddr: string,
+    subagentId?: string,
+  ) => void
 }
 
 export function createRemoteHerdrCustomHandlers(
@@ -58,6 +63,7 @@ export function createRemoteHerdrCustomHandlers(
     syncHostActive,
     dropReplayWatch,
     dropReplayInteraction,
+    dropReplaySubagent,
   } = deps
 
   const forwardTrackedSideChat = async (
@@ -179,20 +185,36 @@ export function createRemoteHerdrCustomHandlers(
       const resolved = resolveConnectedTarget(req.terminal)
       if (!resolved) return await local(req)
       const { hostId, remoteAddress, client } = resolved
-      senderState.trackInteractionWatch(
+      const prevSenderProbe = senderState.getSenderInteractionProbe(
         sender.id,
         hostId,
         remoteAddress,
-        req.probeUnreported === true,
       )
+      const { probeUnreported: mergedProbe } =
+        senderState.trackInteractionWatch(
+          sender.id,
+          hostId,
+          remoteAddress,
+          req.probeUnreported === true,
+        )
       try {
         const res = await client.request('herdr', {
           ...req,
           terminal: remoteAddress,
+          probeUnreported: mergedProbe,
         })
         return applyHerdrResponseRewrite('interaction-state', res, hostId)
       } catch (error) {
-        senderState.untrackInteractionWatch(sender.id, hostId, remoteAddress)
+        if (prevSenderProbe === undefined) {
+          senderState.untrackInteractionWatch(sender.id, hostId, remoteAddress)
+        } else {
+          senderState.trackInteractionWatch(
+            sender.id,
+            hostId,
+            remoteAddress,
+            prevSenderProbe,
+          )
+        }
         throw error
       }
     },
@@ -209,6 +231,12 @@ export function createRemoteHerdrCustomHandlers(
       if (!remaining.stillWatched) {
         dropReplayInteraction(hostId, remoteAddress)
         await sendBestEffort(hostId, { ...req, terminal: remoteAddress })
+      } else if (remaining.probeChanged) {
+        await sendBestEffort(hostId, {
+          method: 'watchInteraction',
+          terminal: remoteAddress,
+          probeUnreported: remaining.probeUnreported,
+        })
       }
       return undefined
     },
@@ -267,6 +295,7 @@ export function createRemoteHerdrCustomHandlers(
         subagentId,
       )
       for (const item of toUnwatch) {
+        dropReplaySubagent(hostId, item.remoteAddress, item.subagentId)
         await sendBestEffort(hostId, {
           method: 'unwatchSubagent',
           terminal: item.remoteAddress,

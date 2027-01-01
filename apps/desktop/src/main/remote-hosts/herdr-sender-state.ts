@@ -110,12 +110,39 @@ export class RemoteHerdrSenderState {
     return collectHostAddresses(this.watchedBySender, hostId)
   }
 
+  getSenderInteractionProbe(
+    senderId: number,
+    hostId: RemoteHostId,
+    remoteAddr: string,
+  ): boolean | undefined {
+    return this.interactionWatchedBySender
+      .get(senderId)
+      ?.get(hostId)
+      ?.get(remoteAddr)
+  }
+
+  private getInteractionWatchSummary(
+    hostId: RemoteHostId,
+    remoteAddr: string,
+  ): { stillWatched: boolean; probeUnreported: boolean } {
+    let stillWatched = false
+    let probeUnreported = false
+    for (const h of this.interactionWatchedBySender.values()) {
+      const m = h.get(hostId)
+      if (m?.has(remoteAddr)) {
+        stillWatched = true
+        if (m.get(remoteAddr)) probeUnreported = true
+      }
+    }
+    return { stillWatched, probeUnreported }
+  }
+
   trackInteractionWatch(
     senderId: number,
     hostId: RemoteHostId,
     remoteAddr: string,
     probeUnreported: boolean,
-  ): void {
+  ): { probeUnreported: boolean } {
     let byHost = this.interactionWatchedBySender.get(senderId)
     if (!byHost) {
       byHost = new Map()
@@ -127,13 +154,22 @@ export class RemoteHerdrSenderState {
       byHost.set(hostId, map)
     }
     map.set(remoteAddr, probeUnreported)
+    return {
+      probeUnreported: this.getInteractionWatchSummary(hostId, remoteAddr)
+        .probeUnreported,
+    }
   }
 
   untrackInteractionWatch(
     senderId: number,
     hostId: RemoteHostId,
     remoteAddr: string,
-  ): { stillWatched: boolean; probeUnreported: boolean } {
+  ): {
+    stillWatched: boolean
+    probeUnreported: boolean
+    probeChanged: boolean
+  } {
+    const prev = this.getInteractionWatchSummary(hostId, remoteAddr)
     const byHost = this.interactionWatchedBySender.get(senderId)
     const map = byHost?.get(hostId)
     if (map) {
@@ -143,16 +179,12 @@ export class RemoteHerdrSenderState {
         this.interactionWatchedBySender.delete(senderId)
       }
     }
-    let stillWatched = false
-    let probeUnreported = false
-    for (const h of this.interactionWatchedBySender.values()) {
-      const m = h.get(hostId)
-      if (m?.has(remoteAddr)) {
-        stillWatched = true
-        if (m.get(remoteAddr)) probeUnreported = true
-      }
+    const next = this.getInteractionWatchSummary(hostId, remoteAddr)
+    return {
+      ...next,
+      probeChanged:
+        next.stillWatched && prev.probeUnreported !== next.probeUnreported,
     }
-    return { stillWatched, probeUnreported }
   }
 
   getInteractionWatchedForHost(
@@ -232,6 +264,26 @@ export class RemoteHerdrSenderState {
       if (byHost.get(hostId)?.has(key)) return true
     }
     return false
+  }
+
+  getSubagentWatchedForHost(hostId: RemoteHostId): HerdrWatchSubagentInput[] {
+    const merged = new Map<string, HerdrWatchSubagentInput>()
+    for (const byHost of this.subagentWatchedBySender.values()) {
+      const map = byHost.get(hostId)
+      if (!map) continue
+      for (const [key, item] of map) {
+        const existing = merged.get(key)
+        if (!existing) {
+          merged.set(key, item)
+        } else if (
+          item.limit !== undefined &&
+          (existing.limit === undefined || item.limit > existing.limit)
+        ) {
+          merged.set(key, { ...existing, limit: item.limit })
+        }
+      }
+    }
+    return [...merged.values()]
   }
 
   getDraftsForHost(hostId: RemoteHostId): string[] {
@@ -324,6 +376,11 @@ export class RemoteHerdrSenderState {
       hostId: RemoteHostId
       remoteAddress: string
     }>
+    updateInteractionTargets: Array<{
+      hostId: RemoteHostId
+      remoteAddress: string
+      probeUnreported: boolean
+    }>
     unwatchSubagentTargets: Array<{
       hostId: RemoteHostId
       remoteAddress: string
@@ -351,17 +408,33 @@ export class RemoteHerdrSenderState {
       hostId: RemoteHostId
       remoteAddress: string
     }> = []
+    const updateInteractionTargets: Array<{
+      hostId: RemoteHostId
+      remoteAddress: string
+      probeUnreported: boolean
+    }> = []
     const intWatched = this.interactionWatchedBySender.get(senderId)
     if (intWatched) {
-      this.interactionWatchedBySender.delete(senderId)
+      const entries: Array<{ hostId: RemoteHostId; remoteAddress: string }> = []
       for (const [hostId, map] of intWatched) {
         for (const remoteAddress of map.keys()) {
-          if (
-            !this.untrackInteractionWatch(senderId, hostId, remoteAddress)
-              .stillWatched
-          ) {
-            unwatchInteractionTargets.push({ hostId, remoteAddress })
-          }
+          entries.push({ hostId, remoteAddress })
+        }
+      }
+      for (const { hostId, remoteAddress } of entries) {
+        const res = this.untrackInteractionWatch(
+          senderId,
+          hostId,
+          remoteAddress,
+        )
+        if (!res.stillWatched) {
+          unwatchInteractionTargets.push({ hostId, remoteAddress })
+        } else if (res.probeChanged) {
+          updateInteractionTargets.push({
+            hostId,
+            remoteAddress,
+            probeUnreported: res.probeUnreported,
+          })
         }
       }
     }
@@ -398,6 +471,7 @@ export class RemoteHerdrSenderState {
     return {
       unwatchTargets,
       unwatchInteractionTargets,
+      updateInteractionTargets,
       unwatchSubagentTargets,
       affectedActiveHost,
       affectedDraftHosts,

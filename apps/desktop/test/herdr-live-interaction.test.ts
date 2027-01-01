@@ -11,6 +11,10 @@ import {
   type HerdrLiveInteractionTranscriptService,
 } from '../src/main/herdr/live-interaction.ts'
 import { createManagedTerminalLifecycle } from '../src/main/herdr/terminal-lifecycle/index.ts'
+import {
+  registerNotificationHudWindow,
+  sendToLiveMainWindows,
+} from '../src/main/notification-hud-model.ts'
 import type { RemoteHostBridgeClient } from '../src/main/remote-hosts/bridge-client.ts'
 import {
   createRemoteHerdrProxy,
@@ -175,6 +179,99 @@ function makeFakeHarness(initialTerminals: HerdrTerminal[]) {
     },
     getScreenReads: () => screenReads,
     getRefreshTranscriptCount: () => refreshTranscriptCount,
+  }
+}
+
+function makeFakeRemoteProxyHarness() {
+  const calls: Array<{ scope: string; payload: Record<string, unknown> }> = []
+  let interactionListener: ((state: HerdrInteractionState) => void) | null =
+    null
+  let statusListener: ((s: { state: string }) => void) | null = null
+  let connected = true
+  const summary: RemoteHostSummary = {
+    id: 'macb',
+    name: 'Mac Studio B',
+    baseUrl: 'http://127.0.0.1:4747',
+    serverId: 'srv-macb',
+    source: 'pair_uri',
+    addedAt: 1,
+    updatedAt: 1,
+    hasToken: true,
+    tokenStorage: 'private_file',
+    status: { state: 'connected', latencyMs: 1, lastConnectedAt: 1 },
+  }
+  const remoteClient = {
+    isConnected: () => connected,
+    getSnapshot: () => null,
+    on: (event: string, fn: (payload: unknown) => void) => {
+      if (event === 'interaction') {
+        interactionListener = fn as (state: HerdrInteractionState) => void
+      } else if (event === 'status') {
+        statusListener = fn as (s: { state: string }) => void
+      }
+      return () => {}
+    },
+    request: async (scope: string, payload: Record<string, unknown>) => {
+      calls.push({ scope, payload })
+      if (payload.method === 'watchInteraction') {
+        const terminal = String(payload.terminal ?? 't1')
+        return {
+          terminal,
+          arbitratedState: 'blocked',
+          approvalChecked: true,
+          approvalSnapshot: makeApprovalSnap(terminal, 'Remote approve?', [
+            { number: '1', label: 'Yes', keys: ['1', 'enter'] },
+          ]),
+          approvalLoading: false,
+          approvalError: null,
+          unreportedSnapshot: null,
+          updatedAtMs: 100,
+        }
+      }
+      if (payload.method === 'watchSubagent') {
+        const inp = payload.input as {
+          terminal: string
+          subagentId: string
+          childTerminal?: string
+        }
+        return {
+          terminal: inp.terminal,
+          subagentId: inp.subagentId,
+          childTerminal: inp.childTerminal,
+          loading: false,
+          childScreenText: 'remote tail',
+          updatedAtMs: 101,
+        }
+      }
+      return undefined
+    },
+  } as unknown as RemoteHostBridgeClient
+
+  const registry = {
+    hasHost: (id: string) => id === 'macb',
+    getSummary: (id: string) => (id === 'macb' ? summary : undefined),
+    listSummaries: () => [summary],
+    getClient: (id: string) => (id === 'macb' ? remoteClient : undefined),
+    subscribe: () => () => {},
+  } as unknown as RemoteHostRegistry
+
+  const proxy = createRemoteHerdrProxy({ registry })
+  activeProxies.push(proxy)
+  const mkSender = (id: number): HerdrIpcSender => ({
+    id,
+    isDestroyed: () => false,
+    sendEvent: () => {},
+  })
+  return {
+    proxy,
+    calls,
+    mkSender,
+    localDispatch: async () => ({ local: true }),
+    emitInteraction: (s: HerdrInteractionState) => interactionListener?.(s),
+    setConnected: (next: boolean) => {
+      connected = next
+      statusListener?.({ state: next ? 'connected' : 'disconnected' })
+    },
   }
 }
 
@@ -613,19 +710,13 @@ describe('HerdrLiveInteractionService (Host Live Interaction Push)', () => {
       'unreported dialog pushed',
     )
 
-    // Watching sidechain subagent from 2 clients deduplicates reads, refreshes parent transcript, and stops when finished!
-    const d1 = await svc.watchSubagent(1, {
+    const subReq = {
       terminal: 't-claude',
       subagentId: 'tool:tu-1',
       toolUseId: 'tu-1',
-    })
-    expect(d1.transcript?.totalLines).toBe(1)
-    const d2 = await svc.watchSubagent(2, {
-      terminal: 't-claude',
-      subagentId: 'tool:tu-1',
-      toolUseId: 'tu-1',
-    })
-    expect(d2.transcript?.totalLines).toBe(1)
+    }
+    expect((await svc.watchSubagent(1, subReq)).transcript?.totalLines).toBe(1)
+    expect((await svc.watchSubagent(2, subReq)).transcript?.totalLines).toBe(1)
     expect(subagentReads).toBe(1)
 
     await waitFor(
@@ -815,83 +906,9 @@ describe('HerdrLiveInteractionService (Host Live Interaction Push)', () => {
   }, 15_000)
 
   test('RemoteHerdrProxy rewrites interaction & subagent watch/push addresses and unwatches on closeSender', async () => {
-    const calls: Array<{ scope: string; payload: Record<string, unknown> }> = []
-    let interactionListener: ((state: HerdrInteractionState) => void) | null =
-      null
-
-    const summary: RemoteHostSummary = {
-      id: 'macb',
-      name: 'Mac Studio B',
-      baseUrl: 'http://127.0.0.1:4747',
-      serverId: 'srv-macb',
-      source: 'pair_uri',
-      addedAt: 1,
-      updatedAt: 1,
-      hasToken: true,
-      tokenStorage: 'private_file',
-      status: { state: 'connected', latencyMs: 1, lastConnectedAt: 1 },
-    }
-
-    const remoteClient = {
-      isConnected: () => true,
-      getSnapshot: () => null,
-      on: (event: string, fn: (payload: unknown) => void) => {
-        if (event === 'interaction') {
-          interactionListener = fn as (state: HerdrInteractionState) => void
-        }
-        return () => {}
-      },
-      request: async (scope: string, payload: Record<string, unknown>) => {
-        calls.push({ scope, payload })
-        if (payload.method === 'watchInteraction') {
-          return {
-            terminal: 't1',
-            arbitratedState: 'blocked',
-            approvalChecked: true,
-            approvalSnapshot: makeApprovalSnap('t1', 'Remote approve?', [
-              { number: '1', label: 'Yes', keys: ['1', 'enter'] },
-            ]),
-            approvalLoading: false,
-            approvalError: null,
-            unreportedSnapshot: null,
-            updatedAtMs: 100,
-          }
-        }
-        if (payload.method === 'watchSubagent') {
-          const inp = payload.input as {
-            terminal: string
-            subagentId: string
-            childTerminal?: string
-          }
-          return {
-            terminal: inp.terminal,
-            subagentId: inp.subagentId,
-            childTerminal: inp.childTerminal,
-            loading: false,
-            childScreenText: 'remote tail',
-            updatedAtMs: 101,
-          }
-        }
-        return undefined
-      },
-    } as unknown as RemoteHostBridgeClient
-
-    const registry = {
-      hasHost: (id: string) => id === 'macb',
-      getSummary: (id: string) => (id === 'macb' ? summary : undefined),
-      listSummaries: () => [summary],
-      getClient: (id: string) => (id === 'macb' ? remoteClient : undefined),
-      subscribe: () => () => {},
-    } as unknown as RemoteHostRegistry
-
-    const proxy = createRemoteHerdrProxy({ registry })
-    activeProxies.push(proxy)
-    const sender: HerdrIpcSender = {
-      id: 9,
-      isDestroyed: () => false,
-      sendEvent: () => {},
-    }
-    const localDispatch = async () => ({ local: true })
+    const { proxy, calls, mkSender, localDispatch, emitInteraction } =
+      makeFakeRemoteProxyHarness()
+    const sender = mkSender(9)
 
     const watched = (await proxy.interceptHerdrRequest(
       sender,
@@ -935,7 +952,7 @@ describe('HerdrLiveInteractionService (Host Live Interaction Push)', () => {
 
     const receivedPush: HerdrInteractionState[] = []
     proxy.subscribeInteraction((state) => receivedPush.push(state))
-    interactionListener!({
+    emitInteraction({
       terminal: 't1',
       arbitratedState: 'done',
       approvalChecked: true,
@@ -969,5 +986,197 @@ describe('HerdrLiveInteractionService (Host Live Interaction Push)', () => {
       1_500,
       'closeSender unwatched remote interaction & subagent',
     )
+  })
+
+  test('watermark change mid-flight never stalls blocked/unreported polls or sticks approvalLoading', async () => {
+    const mkRace = (turn: number, state: 'blocked' | 'done', ms: number) =>
+      makeTerminal('t-race', {
+        engine: 'claude',
+        turn,
+        status:
+          state === 'blocked'
+            ? { state, app: 'claude-code', kind: 'permission' }
+            : { state, app: 'claude-code' },
+        status_ms: ms,
+      })
+    const opts1 = [{ number: '1', label: 'Yes', keys: ['1', 'enter'] }]
+    const snap1 = makeApprovalSnap('t-race', 'Old Q1?', opts1)
+    const snap2 = makeApprovalSnap('t-race', 'Fresh Q2?', opts1)
+    const unreported2 = makeApprovalSnap('t-race', 'Fresh unreported?', opts1, {
+      unreported: true,
+    })
+    const harness = makeFakeHarness([mkRace(1, 'blocked', 1_000)])
+    let resolveDeferredBlocked1!: (v: HerdrApprovalSnapshot | null) => void
+    let resolveDeferredUnreported1!: (v: HerdrApprovalSnapshot | null) => void
+    let blockedCalls = 0
+    let unreportedCalls = 0
+
+    const svc = new HerdrLiveInteractionService({
+      client: harness.client,
+      lifecycle: harness.lifecycle,
+      transcriptService: harness.transcriptService,
+      readApproval: async (_addr, opts) => {
+        if (opts?.probeUnreported) {
+          unreportedCalls += 1
+          return unreportedCalls === 1
+            ? await new Promise<HerdrApprovalSnapshot | null>((r) => {
+                resolveDeferredUnreported1 = r
+              })
+            : unreported2
+        }
+        blockedCalls += 1
+        return blockedCalls === 1
+          ? await new Promise<HerdrApprovalSnapshot | null>((r) => {
+              resolveDeferredBlocked1 = r
+            })
+          : snap2
+      },
+      pollIntervalMs: 5_000,
+    })
+    activeServices.push(svc)
+
+    const pushed: HerdrInteractionState<Message>[] = []
+    svc.subscribe((s) => pushed.push(s))
+
+    const watchPromise = svc.watchInteraction(1, 't-race', {
+      probeUnreported: true,
+    })
+    await waitFor(() => blockedCalls === 1, 1_500, 'work1 started')
+
+    harness.updateSnapshot(makeSnapshot([mkRace(2, 'blocked', 2_000)]))
+    await waitFor(
+      () =>
+        pushed.some(
+          (s) =>
+            s.approvalSnapshot?.parsed.title === 'Fresh Q2?' &&
+            !s.approvalLoading,
+        ),
+      1_500,
+      'work2 resolved turn=2 without waiting for stale work1',
+    )
+    expect(blockedCalls).toBe(2)
+    expect(svc.getActiveTimerCount()).toBeGreaterThanOrEqual(1)
+
+    resolveDeferredBlocked1(snap1)
+    await watchPromise
+    expect(pushed.at(-1)?.approvalSnapshot?.parsed.title).toBe('Fresh Q2?')
+
+    harness.updateSnapshot(makeSnapshot([mkRace(2, 'done', 3_000)]))
+    await waitFor(() => unreportedCalls === 1, 1_500, 'unreported1 started')
+    harness.updateSnapshot(makeSnapshot([mkRace(3, 'done', 4_000)]))
+    await waitFor(
+      () =>
+        pushed.some(
+          (s) => s.unreportedSnapshot?.parsed.title === 'Fresh unreported?',
+        ),
+      1_500,
+      'unreported2 resolved without stalling on stale unreported1',
+    )
+    resolveDeferredUnreported1(null)
+    await Promise.resolve()
+    expect(pushed.at(-1)?.unreportedSnapshot?.parsed.title).toBe(
+      'Fresh unreported?',
+    )
+  })
+
+  test('RemoteHerdrProxy merges probeUnreported across senders, replays subagents on reconnect, and ipc broadcasts to hidden live windows', async () => {
+    const { proxy, calls, mkSender, localDispatch, setConnected } =
+      makeFakeRemoteProxyHarness()
+
+    // Sender 1 watches with true, Sender 2 with false -> combined OR stays true; unwatching Sender 1 downgrades to false.
+    const wReq = (probeUnreported: boolean) => ({
+      method: 'watchInteraction',
+      terminal: 'bridge:macb:t1',
+      probeUnreported,
+    })
+    await proxy.interceptHerdrRequest(mkSender(1), wReq(true), localDispatch)
+    await proxy.interceptHerdrRequest(mkSender(2), wReq(false), localDispatch)
+    expect(calls[1]?.payload).toEqual({
+      method: 'watchInteraction',
+      terminal: 't1',
+      probeUnreported: true,
+    })
+
+    await proxy.interceptHerdrRequest(
+      mkSender(1),
+      { method: 'unwatchInteraction', terminal: 'bridge:macb:t1' },
+      localDispatch,
+    )
+    expect(calls[2]?.payload).toEqual({
+      method: 'watchInteraction',
+      terminal: 't1',
+      probeUnreported: false,
+    })
+
+    await proxy.interceptHerdrRequest(mkSender(3), wReq(true), localDispatch)
+    proxy.closeSender(3)
+    await waitFor(
+      () =>
+        calls.length >= 5 &&
+        calls.at(-1)?.payload.method === 'watchInteraction' &&
+        calls.at(-1)?.payload.probeUnreported === false,
+      1_500,
+      'closeSender downgraded combined probeUnreported',
+    )
+
+    // Subagent watch on a second terminal (subagent-only) + reconnect replays watchSubagent and emits prefixed detail!
+    await proxy.interceptHerdrRequest(
+      mkSender(2),
+      {
+        method: 'watchSubagent',
+        input: {
+          terminal: 'bridge:macb:t2',
+          subagentId: 'term:t-child',
+          childTerminal: 'bridge:macb:t-child',
+        },
+      },
+      localDispatch,
+    )
+    const pushed: HerdrInteractionState[] = []
+    proxy.subscribeInteraction((s) => pushed.push(s))
+    calls.length = 0
+
+    setConnected(false)
+    setConnected(true)
+
+    await waitFor(
+      () =>
+        calls.some(
+          (c) =>
+            c.payload.method === 'watchSubagent' &&
+            (c.payload.input as { terminal?: string })?.terminal === 't2',
+        ) &&
+        pushed.some(
+          (s) =>
+            s.terminal === 'bridge:macb:t2' &&
+            s.subagentDetails?.['term:t-child']?.childScreenText ===
+              'remote tail',
+        ),
+      1_500,
+      'reconnect replayed watchSubagent and emitted prefixed detail',
+    )
+
+    // Finding #5: sendToLiveMainWindows (used by ipc.ts for HERDR_INTERACTION_STATE) delivers to hidden non-destroyed main windows while skipping destroyed and HUD windows.
+    const sent: Array<{ win: string; channel: string }> = []
+    const mkWin = (name: string, destroyed: boolean) => ({
+      isVisible: () => false,
+      isDestroyed: () => destroyed,
+      webContents: {
+        isDestroyed: () => destroyed,
+        send: (channel: string) => sent.push({ win: name, channel }),
+      },
+    })
+    const hudWin = mkWin('hud', false)
+    registerNotificationHudWindow(hudWin)
+    expect(
+      sendToLiveMainWindows(
+        [mkWin('hidden', false), mkWin('dead', true), hudWin],
+        'vela:herdr-interaction-state',
+        { terminal: 't1' },
+      ),
+    ).toBe(1)
+    expect(sent).toEqual([
+      { win: 'hidden', channel: 'vela:herdr-interaction-state' },
+    ])
   })
 })

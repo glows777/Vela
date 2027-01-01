@@ -109,6 +109,7 @@ export async function runUnreportedApprovalPoll(
     await slot.inFlightUnreported
     return
   }
+  const expectedUnreportedWm = slot.unreportedWatermark
   const gen = ++slot.pollGen
   const work = (async () => {
     try {
@@ -119,6 +120,7 @@ export async function runUnreportedApprovalPoll(
         input.isDisposed() ||
         slot.pollGen !== gen ||
         slot.blockedWatermark !== null ||
+        slot.unreportedWatermark !== expectedUnreportedWm ||
         slot.watchers.size === 0
       ) {
         return
@@ -134,6 +136,7 @@ export async function runUnreportedApprovalPoll(
         !input.isDisposed() &&
         slot.pollGen === gen &&
         slot.blockedWatermark === null &&
+        slot.unreportedWatermark === expectedUnreportedWm &&
         !input.isPaused() &&
         !slot.followUpActive &&
         slot.watchers.size > 0

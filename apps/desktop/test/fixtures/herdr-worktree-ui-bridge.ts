@@ -635,16 +635,8 @@ export const installWorktreeUiBridge = ({
       updatedAtMs: Date.now(),
     }),
     unwatchInteraction: noop,
-    refreshInteraction: async (terminal: string) => ({
-      terminal,
-      arbitratedState: null,
-      approvalChecked: false,
-      approvalSnapshot: null,
-      approvalLoading: false,
-      approvalError: null,
-      unreportedSnapshot: null,
-      updatedAtMs: Date.now(),
-    }),
+    refreshInteraction: async (terminal: string) =>
+      herdrBridge.watchInteraction(terminal),
     watchSubagent: async (input: { terminal: string; subagentId: string }) => ({
       terminal: input.terminal,
       subagentId: input.subagentId,
