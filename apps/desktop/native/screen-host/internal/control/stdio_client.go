@@ -47,6 +47,9 @@ type bridgeRequest struct {
 	Fresh     bool     `json:"fresh,omitempty"`
 	DisplayID uint32   `json:"displayId,omitempty"`
 	WindowID  uint32   `json:"windowId,omitempty"`
+	PID       int32    `json:"pid,omitempty"`
+	Width     *float64 `json:"width,omitempty"`
+	Height    *float64 `json:"height,omitempty"`
 	Key       string   `json:"key,omitempty"`
 	Modifiers []string `json:"modifiers,omitempty"`
 	Text      *string  `json:"text,omitempty"`
@@ -475,6 +478,20 @@ func (c *StdioClient) FocusWindow(ctx context.Context, windowID uint32) (*ipc.Wi
 
 func (c *StdioClient) CloseWindow(ctx context.Context, windowID uint32) error {
 	_, err := c.call(ctx, bridgeRequest{Op: "close_window", WindowID: windowID}, "")
+	return err
+}
+
+func (c *StdioClient) MoveWindow(ctx context.Context, pid int32, windowID uint32, bounds ipc.Rect) error {
+	x, y, w, h := bounds.X, bounds.Y, bounds.Width, bounds.Height
+	_, err := c.call(ctx, bridgeRequest{
+		Op:       "move_window",
+		PID:      pid,
+		WindowID: windowID,
+		X:        &x,
+		Y:        &y,
+		Width:    &w,
+		Height:   &h,
+	}, "")
 	return err
 }
 

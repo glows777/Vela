@@ -88,6 +88,7 @@ type Controller interface {
 	WindowsList(ctx context.Context) ([]ipc.WindowSummary, error)
 	FocusWindow(ctx context.Context, windowID uint32) (*ipc.WindowSummary, error)
 	CloseWindow(ctx context.Context, windowID uint32) error
+	MoveWindow(ctx context.Context, pid int32, windowID uint32, bounds ipc.Rect) error
 	FocusPrevious(ctx context.Context) (*ipc.WindowSummary, error)
 	ClipboardGet(ctx context.Context) (ClipboardSnapshot, error)
 	ClipboardSet(ctx context.Context, text string) (int, error)

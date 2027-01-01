@@ -375,12 +375,23 @@ func (h *Host) handleCloseWindow(ctx context.Context, windowID uint32) {
 	if wasSelected {
 		h.windowID = 0
 		h.selectedWindow = nil
-		if !h.locked {
-			h.mode = "display"
-		}
-		h.displayID = h.backend.MainDisplayID()
-		if h.displayID == 0 && len(h.displays) > 0 {
-			h.displayID = h.displays[0].DisplayID
+		if h.phoneInfo != nil {
+			if !h.locked {
+				h.mode = "phone"
+			} else {
+				h.prevModeBeforeLock = "phone"
+			}
+			h.displayID = h.phoneInfo.DisplayID
+		} else {
+			if !h.locked {
+				h.mode = "display"
+			} else {
+				h.prevModeBeforeLock = "display"
+			}
+			h.displayID = h.backend.MainDisplayID()
+			if h.displayID == 0 && len(h.displays) > 0 {
+				h.displayID = h.displays[0].DisplayID
+			}
 		}
 	}
 	isLocked := h.locked
@@ -573,6 +584,9 @@ func (h *Host) enterLockedStateLocked(parentCtx context.Context) {
 	if oldStream != nil {
 		oldStream.Stop()
 	}
+	if h.privMgr != nil {
+		_, _ = h.privMgr.OnHostLocked()
+	}
 
 	_ = h.sendStatus("")
 	h.startLockCaptureLoopLocked(parentCtx)
@@ -728,6 +742,16 @@ func (h *Host) handleUnlock(ctx context.Context, viewerID string, raw json.RawMe
 func (h *Host) handleLockNow(ctx context.Context) {
 	if h.ctrl == nil {
 		return
+	}
+	// Restore windows and tear down any active virtual display BEFORE locking
+	// the screen, because macOS Accessibility rejects AX window moves once locked.
+	h.mu.Lock()
+	hasPhone := h.phoneInfo != nil
+	h.mu.Unlock()
+	if hasPhone {
+		h.vdOpMu.Lock()
+		h.disablePhoneDisplayLocked(ctx, false)
+		h.vdOpMu.Unlock()
 	}
 	_ = h.ctrl.LockNow(ctx)
 	h.syncLockState(ctx)

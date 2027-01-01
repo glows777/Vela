@@ -12,6 +12,7 @@ private final class MockControlBackend: ControlBackend {
     var textCalls: [(String, UInt32?)] = []
     var focusedWindowIds: [UInt32] = []
     var closedWindowIds: [UInt32] = []
+    var movedWindows: [(Int32?, UInt32, RectDTO)] = []
     var lockNowCount = 0
     var clipboardSnap = ClipboardSnapshot(changeCount: 7, transient: false, text: "hello-mac")
     var nextClipboardChangeCount = 8
@@ -77,6 +78,10 @@ private final class MockControlBackend: ControlBackend {
 
     func closeWindow(_ windowId: UInt32) throws {
         closedWindowIds.append(windowId)
+    }
+
+    func moveWindow(pid: Int32?, windowId: UInt32, bounds: RectDTO) throws {
+        movedWindows.append((pid, windowId, bounds))
     }
 
     func focusPrevious() -> WindowSummaryDTO? {
@@ -319,6 +324,17 @@ final class ScreenControlTests: XCTestCase {
         XCTAssertEqual(backend.focusedWindowIds, [202])
         _ = try send(#"{"id":7,"op":"close_window","windowId":202}"#)
         XCTAssertEqual(backend.closedWindowIds, [202])
+
+        let moveOk = try send(#"{"id":71,"op":"move_window","pid":500,"windowId":101,"x":40,"y":60,"width":900,"height":600}"#)
+        XCTAssertEqual(moveOk["ok"] as? Bool, true)
+        XCTAssertEqual(backend.movedWindows.count, 1)
+        XCTAssertEqual(backend.movedWindows[0].0, 500)
+        XCTAssertEqual(backend.movedWindows[0].1, 101)
+        XCTAssertEqual(backend.movedWindows[0].2, RectDTO(x: 40, y: 60, width: 900, height: 600))
+
+        let moveBad = try send(#"{"id":72,"op":"move_window","windowId":101,"x":0,"y":0,"width":0,"height":500}"#)
+        XCTAssertEqual(moveBad["ok"] as? Bool, false)
+        XCTAssertEqual(moveBad["error"] as? String, "invalid_move_window_args")
 
         // Clipboard normal vs transient suppression
         let clipNormal = try send(#"{"id":8,"op":"clipboard_get"}"#)

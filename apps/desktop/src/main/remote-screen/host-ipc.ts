@@ -58,6 +58,7 @@ export type ScreenHostCommandMeta = {
   limits?: ScreenVideoLimits
   codecPlan?: ScreenCodecNegotiationPlan
   channel?: 'motion' | 'input'
+  privacyHeartbeat?: boolean
 }
 
 export type ScreenHostAdapterCallbacks = {

@@ -16,6 +16,9 @@ public struct BridgeRequest: Decodable, Sendable {
     public let fresh: Bool?
     public let displayId: UInt32?
     public let windowId: UInt32?
+    public let pid: Int32?
+    public let width: Double?
+    public let height: Double?
     public let key: String?
     public let modifiers: [String]?
     public let text: String?
@@ -96,6 +99,7 @@ public protocol ControlBackend {
     func windowsList() -> [WindowSummaryDTO]
     func focusWindow(_ windowId: UInt32) throws -> WindowSummaryDTO
     func closeWindow(_ windowId: UInt32) throws
+    func moveWindow(pid: Int32?, windowId: UInt32, bounds: RectDTO) throws
     func focusPrevious() -> WindowSummaryDTO?
     func clipboardGet() -> ClipboardSnapshot
     func clipboardSet(_ text: String) throws -> Int
@@ -138,6 +142,10 @@ public struct LiveControlBackend: ControlBackend {
 
     public func closeWindow(_ windowId: UInt32) throws {
         try WindowManager.closeWindow(windowId)
+    }
+
+    public func moveWindow(pid: Int32?, windowId: UInt32, bounds: RectDTO) throws {
+        try WindowManager.moveWindow(pid: pid, windowId: windowId, bounds: bounds)
     }
 
     public func focusPrevious() -> WindowSummaryDTO? {
@@ -296,6 +304,22 @@ public final class BridgeRouter {
                     return .failure(id: req.id, error: "invalid_window_id")
                 }
                 try backend.closeWindow(wid)
+                return .success(id: req.id)
+
+            case "move_window":
+                guard let wid = req.windowId, wid != 0,
+                      let x = req.x, x.isFinite,
+                      let y = req.y, y.isFinite,
+                      let w = req.width, w.isFinite, w > 0,
+                      let h = req.height, h.isFinite, h > 0
+                else {
+                    return .failure(id: req.id, error: "invalid_move_window_args")
+                }
+                try backend.moveWindow(
+                    pid: req.pid,
+                    windowId: wid,
+                    bounds: RectDTO(x: x, y: y, width: w, height: h)
+                )
                 return .success(id: req.id)
 
             case "focus_previous":

@@ -132,4 +132,34 @@ public enum ProcessFocus {
             throw ScreenControlError.internalError("ax_close_button_failed_\(err.rawValue)")
         }
     }
+
+    /// Moves and resizes `windowId` via Accessibility (`AXSize` -> `AXPosition` -> `AXSize`
+    /// so macOS does not clamp or shrink a window crossing displays of different dimensions).
+    public static func setWindowBounds(pid: pid_t, windowId: CGWindowID, bounds: CGRect) throws {
+        guard AXIsProcessTrusted() else {
+            throw ScreenControlError.permissionDenied("accessibility_permission_required")
+        }
+        guard bounds.width.isFinite, bounds.height.isFinite, bounds.origin.x.isFinite, bounds.origin.y.isFinite,
+              bounds.width > 0, bounds.height > 0
+        else {
+            throw ScreenControlError.invalidArgument("invalid_window_bounds")
+        }
+        guard let win = axWindowElement(pid: pid, windowId: windowId, timeout: 0.5) else {
+            throw ScreenControlError.notFound("window_not_accessible")
+        }
+        var sz = CGSize(width: bounds.width, height: bounds.height)
+        var pt = CGPoint(x: bounds.origin.x, y: bounds.origin.y)
+        if let sizeVal = AXValueCreate(.cgSize, &sz) {
+            _ = AXUIElementSetAttributeValue(win, kAXSizeAttribute as CFString, sizeVal)
+        }
+        if let posVal = AXValueCreate(.cgPoint, &pt) {
+            let posErr = AXUIElementSetAttributeValue(win, kAXPositionAttribute as CFString, posVal)
+            if posErr != .success {
+                throw ScreenControlError.internalError("ax_set_position_failed_\(posErr.rawValue)")
+            }
+        }
+        if let sizeVal = AXValueCreate(.cgSize, &sz) {
+            _ = AXUIElementSetAttributeValue(win, kAXSizeAttribute as CFString, sizeVal)
+        }
+    }
 }

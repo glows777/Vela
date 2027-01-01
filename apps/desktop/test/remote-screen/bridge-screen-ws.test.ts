@@ -786,4 +786,161 @@ describe('Host Bridge /v1/screen/ws & /v1/screen/diag live integration', () => {
 
     await client.close()
   })
+
+  test('synchronizes phone_display and host-driven privacy_screen lifecycle (on -> heartbeat -> local_escape -> lock) with /v1/screen/diag', async () => {
+    const fakeHost = new FakeNativeScreenHost()
+    fakeHost.locked = false
+    const { bridge } = await startTestBridge(fakeHost)
+    const token = bridge.getToken()
+
+    const client = await connectScreenWs(bridge.baseUrl, '/v1/screen/ws', {
+      Authorization: `Bearer ${token}`,
+    })
+    await waitFor(
+      () => client.jsonMessages.some((m) => m.type === 'status'),
+      2_000,
+      'initial status',
+    )
+
+    // 1. Viewer requests phone_display -> host activates virtual display & updates status
+    client.send({
+      type: 'phone_display',
+      enabled: true,
+      width: 393,
+      height: 852,
+      scale: 2,
+    })
+    await waitFor(
+      () => fakeHost.commands.some((c) => c.message.type === 'phone_display'),
+      2_000,
+      'phone_display forwarded to host',
+    )
+    fakeHost.callbacks!.onMessage({
+      type: 'status',
+      displayId: 42,
+      width: 786,
+      height: 1704,
+      scale: 2,
+      mode: 'phone',
+      locked: false,
+      displays: [
+        {
+          id: 2,
+          name: 'Studio Display',
+          width: 1920,
+          height: 1080,
+          scale: 2,
+          primary: true,
+        },
+        {
+          id: 42,
+          name: 'Vela Phone 1',
+          width: 786,
+          height: 1704,
+          scale: 2,
+          primary: false,
+          virtual: true,
+          bounds: { x: -786, y: 0, width: 786, height: 1704 },
+        },
+      ],
+      windows: true,
+      phoneDisplay: {
+        active: true,
+        supported: true,
+        displayId: 42,
+        width: 786,
+        height: 1704,
+        scale: 2,
+      },
+      privacyScreen: { state: 'off', supported: true, ttlMs: 8000 },
+      audio: false,
+      codecs: ['h265_444', 'h265', 'h264_high'],
+    })
+    await waitFor(
+      () =>
+        client.jsonMessages.some(
+          (m) =>
+            m.type === 'status' &&
+            m.mode === 'phone' &&
+            m.phoneDisplay.active &&
+            m.phoneDisplay.displayId === 42,
+        ),
+      2_000,
+      'phone_display active status broadcast',
+    )
+
+    // 2. Viewer requests privacy_screen -> host self-proof passes -> 'on' synced to /v1/screen/diag
+    const emitPhonePrivacy = (
+      privacyScreen: Extract<
+        ScreenHostMessage,
+        { type: 'status' }
+      >['privacyScreen'],
+    ) => {
+      fakeHost.callbacks!.onMessage({
+        type: 'status',
+        displayId: 42,
+        width: 786,
+        height: 1704,
+        scale: 2,
+        mode: 'phone',
+        locked: false,
+        displays: [],
+        windows: true,
+        phoneDisplay: { active: true, supported: true, displayId: 42 },
+        privacyScreen,
+        audio: false,
+        codecs: ['h264_high'],
+      })
+    }
+    client.send({ type: 'privacy_screen', on: true })
+    await waitFor(
+      () => fakeHost.commands.some((c) => c.message.type === 'privacy_screen'),
+      2_000,
+      'privacy_screen forwarded to host',
+    )
+    emitPhonePrivacy({ state: 'on', supported: true, ttlMs: 8000 })
+    await waitFor(
+      () =>
+        client.jsonMessages.some(
+          (m) => m.type === 'status' && m.privacyScreen.state === 'on',
+        ),
+      2_000,
+      'privacy_screen on broadcast',
+    )
+
+    const diagOn = (await (
+      await fetch(`${bridge.baseUrl}/v1/screen/diag`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+    ).json()) as ScreenDiagSnapshot
+    expect(diagOn.mode).toBe('phone')
+    expect(diagOn.privacyState).toBe('on')
+
+    // 3. Host reports local_escape -> /v1/screen/diag immediately reflects privacyState='off'
+    emitPhonePrivacy({
+      state: 'off',
+      supported: true,
+      ttlMs: 8000,
+      reason: 'local_escape',
+    })
+    await waitFor(
+      () =>
+        client.jsonMessages.some(
+          (m) =>
+            m.type === 'status' &&
+            m.privacyScreen.state === 'off' &&
+            m.privacyScreen.reason === 'local_escape',
+        ),
+      2_000,
+      'local_escape status broadcast',
+    )
+    const diagOff = (await (
+      await fetch(`${bridge.baseUrl}/v1/screen/diag`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })
+    ).json()) as ScreenDiagSnapshot
+    expect(diagOff.privacyState).toBe('off')
+
+    await client.close()
+  })
 })

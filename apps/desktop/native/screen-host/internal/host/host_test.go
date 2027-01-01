@@ -18,7 +18,9 @@ import (
 	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/encoder"
 	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/ipc"
 	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/permissions"
+	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/privacy"
 	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/rtc"
+	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/vdisplay"
 )
 
 var minimalJPEG = []byte{0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9}
@@ -255,8 +257,14 @@ func TestHostHandshakeStatusFallbackJPEGUnlockAndWindowFallback(t *testing.T) {
 	if err := json.Unmarshal(fStatus.Payload, &env); err != nil {
 		t.Fatalf("unmarshal status: %v", err)
 	}
-	if env.Message.Type != "status" || env.Message.PhoneDisplay.Supported || env.Message.PrivacyScreen.Supported ||
-		env.Message.PrivacyScreen.State != "unsupported" || env.Message.PrivacyScreen.Reason != "not_implemented_yet" {
+	wantPrivState := "unsupported"
+	if privacy.Available() {
+		wantPrivState = "off"
+	}
+	if env.Message.Type != "status" || env.Message.PhoneDisplay.Active ||
+		env.Message.PhoneDisplay.Supported != vdisplay.Available() ||
+		env.Message.PrivacyScreen.Supported != privacy.Available() ||
+		env.Message.PrivacyScreen.State != wantPrivState {
 		t.Fatalf("unexpected initial status: %+v", env.Message)
 	}
 

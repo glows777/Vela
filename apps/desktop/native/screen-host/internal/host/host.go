@@ -21,7 +21,9 @@ import (
 	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/encoder"
 	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/ipc"
 	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/permissions"
+	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/privacy"
 	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/rtc"
+	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/vdisplay"
 )
 
 // Version is the semantic version reported by --version and hello.
@@ -70,6 +72,10 @@ type Config struct {
 	Version               string
 	Backend               Backend
 	Controller            control.Controller
+	VirtualDisplay        VirtualDisplayController
+	VirtualDisplaySupport *bool
+	PrivacyCurtain        PrivacyCurtainController
+	PrivacyTTL            time.Duration
 	NewSender             func(rtc.Options, rtc.Handlers) (*rtc.Sender, error)
 	PulseInterval         time.Duration
 	StatsInterval         time.Duration
@@ -182,6 +188,17 @@ type Host struct {
 	lockCaptureCancel context.CancelFunc
 	lockCaptureWG     *sync.WaitGroup
 
+	vdOpMu            sync.Mutex
+	vdMgr             VirtualDisplayController
+	vdSupported       bool
+	phoneInfo         *vdisplay.Info
+	phoneError        string
+	prePhoneDisplayID uint32
+	vdPreSnapshot     []vdisplay.WindowBounds
+
+	privOpMu sync.Mutex
+	privMgr  PrivacyCurtainController
+
 	cmdWG       sync.WaitGroup
 	jpegSeq     atomic.Uint32
 	pulseSeq    atomic.Uint32
@@ -242,6 +259,29 @@ func New(rw io.ReadWriter, cfg Config) *Host {
 		sessions:           map[string]*viewerSession{},
 		motionNotify:       make(chan struct{}, 1),
 		inputCh:            make(chan queuedInput, maxInputQueueDepth),
+	}
+	if cfg.VirtualDisplay != nil {
+		h.vdMgr = cfg.VirtualDisplay
+		h.vdSupported = true
+		if cfg.VirtualDisplaySupport != nil {
+			h.vdSupported = *cfg.VirtualDisplaySupport
+		}
+	} else {
+		h.vdSupported = vdisplay.Available()
+		if cfg.VirtualDisplaySupport != nil {
+			h.vdSupported = *cfg.VirtualDisplaySupport
+		}
+		h.vdMgr = vdisplay.NewManager(vdisplay.ManagerOptions{
+			OnExited: h.onVirtualDisplayExited,
+		})
+	}
+	if cfg.PrivacyCurtain != nil {
+		h.privMgr = cfg.PrivacyCurtain
+	} else {
+		h.privMgr = privacy.NewManager(privacy.ManagerOptions{
+			TTL:           cfg.PrivacyTTL,
+			OnStateChange: h.onPrivacyStateChanged,
+		})
 	}
 	h.watchdog = capture.NewWatchdog(cfg.WatchdogCheck, cfg.StallAfter, cfg.WatchdogCoolOff, func(_ time.Duration) {
 		h.triggerRebuild("watchdog_stall")
@@ -400,6 +440,8 @@ func (h *Host) readLoop(ctx context.Context) error {
 		switch env.Type {
 		case "shutdown":
 			return nil
+		case "privacy_heartbeat":
+			h.handlePrivacyHeartbeat()
 		case "cmd":
 			h.handleCommand(ctx, env.ViewerID, env.Message, env.Meta)
 		}
@@ -472,9 +514,28 @@ func (h *Host) handleCommand(ctx context.Context, viewerID string, raw json.RawM
 		// Synchronous so an immediately following `shutdown` (auto-relock on last viewer leave)
 		// never races ahead of SACLockScreenImmediate.
 		h.handleLockNow(ctx)
-	case "privacy_screen", "phone_display":
-		// Slice 4 implements Privacy Curtain and Virtual Display; report honest status.
-		_ = h.sendStatus(viewerID)
+	case "phone_display":
+		var cmd ipc.PhoneDisplayCommand
+		if json.Unmarshal(raw, &cmd) == nil {
+			h.cmdWG.Add(1)
+			go func() {
+				defer h.cmdWG.Done()
+				h.handlePhoneDisplay(ctx, viewerID, cmd)
+			}()
+		}
+	case "privacy_screen":
+		var cmd ipc.PrivacyScreenCommand
+		if json.Unmarshal(raw, &cmd) == nil {
+			if meta != nil && meta.PrivacyHeartbeat {
+				h.handlePrivacyHeartbeat()
+			} else {
+				h.cmdWG.Add(1)
+				go func() {
+					defer h.cmdWG.Done()
+					h.handlePrivacyScreen(ctx, viewerID, cmd, meta)
+				}()
+			}
+		}
 	}
 }
 
@@ -486,10 +547,14 @@ func (h *Host) handleSelectDisplay(displayID uint32) {
 	h.displayID = displayID
 	h.windowID = 0
 	h.selectedWindow = nil
+	nextMode := "display"
+	if h.phoneInfo != nil && h.phoneInfo.DisplayID == displayID {
+		nextMode = "phone"
+	}
 	if h.locked {
-		h.prevModeBeforeLock = "display"
+		h.prevModeBeforeLock = nextMode
 	} else {
-		h.mode = "display"
+		h.mode = nextMode
 	}
 	h.lastError = ""
 	hasPerm := h.hasScreenPerm
@@ -1043,13 +1108,18 @@ func (h *Host) onCaptureStop(_ error) {
 	}
 	wasWindow := h.windowID != 0
 	if wasWindow {
-		// Window closed -> automatically fall back to main display.
+		// Window closed -> automatically fall back to active phone display or main display.
 		h.windowID = 0
 		h.selectedWindow = nil
-		h.mode = "display"
-		h.displayID = h.backend.MainDisplayID()
-		if h.displayID == 0 && len(h.displays) > 0 {
-			h.displayID = h.displays[0].DisplayID
+		if h.phoneInfo != nil {
+			h.mode = "phone"
+			h.displayID = h.phoneInfo.DisplayID
+		} else {
+			h.mode = "display"
+			h.displayID = h.backend.MainDisplayID()
+			if h.displayID == 0 && len(h.displays) > 0 {
+				h.displayID = h.displays[0].DisplayID
+			}
 		}
 	}
 	h.mu.Unlock()
@@ -1336,6 +1406,10 @@ func (h *Host) sendStatus(targetViewerID string) error {
 	displays := make([]ipc.DisplayInfo, 0, len(h.displays))
 	width, height := 0, 0
 	scale := 1.0
+	var phoneDispID uint32
+	if h.phoneInfo != nil {
+		phoneDispID = h.phoneInfo.DisplayID
+	}
 	for _, d := range h.displays {
 		displays = append(displays, ipc.DisplayInfo{
 			ID:      d.DisplayID,
@@ -1344,6 +1418,7 @@ func (h *Host) sendStatus(targetViewerID string) error {
 			Height:  d.Height,
 			Scale:   d.Scale,
 			Primary: d.Primary,
+			Virtual: phoneDispID != 0 && d.DisplayID == phoneDispID,
 			Bounds:  &ipc.Rect{X: d.Frame.X, Y: d.Frame.Y, Width: d.Frame.W, Height: d.Frame.H},
 		})
 		if d.DisplayID == h.displayID || (width == 0 && d.Primary) {
@@ -1362,31 +1437,48 @@ func (h *Host) sendStatus(targetViewerID string) error {
 		cp := *h.selectedWindow
 		selWin = &cp
 	}
+	phoneState := ipc.PhoneDisplayState{
+		Active:    false,
+		Supported: h.vdSupported,
+		Error:     h.phoneError,
+	}
+	if h.phoneInfo != nil {
+		phoneState = ipc.PhoneDisplayState{
+			Active:    true,
+			Supported: true,
+			DisplayID: h.phoneInfo.DisplayID,
+			Width:     int(math.Round(h.phoneInfo.Width)),
+			Height:    int(math.Round(h.phoneInfo.Height)),
+			Scale:     h.phoneInfo.Scale,
+		}
+	}
+	privMgr := h.privMgr
 	msg := ipc.StatusMessage{
-		Type:      "status",
-		DisplayID: h.displayID,
-		Width:     width,
-		Height:    height,
-		Scale:     scale,
-		Mode:      h.mode,
-		Locked:    h.locked,
-		Displays:  displays,
-		Windows:   h.ctrl != nil || h.hasScreenPerm,
-		Window:    selWin,
-		PhoneDisplay: ipc.PhoneDisplayState{
-			Active:    false,
-			Supported: false,
-		},
-		PrivacyScreen: ipc.PrivacyStatus{
-			State:     "unsupported",
-			Supported: false,
-			Reason:    "not_implemented_yet",
-		},
-		Audio:  h.streamAudio,
-		Codecs: SupportedCodecs(),
-		Error:  h.lastError,
+		Type:         "status",
+		DisplayID:    h.displayID,
+		Width:        width,
+		Height:       height,
+		Scale:        scale,
+		Mode:         h.mode,
+		Locked:       h.locked,
+		Displays:     displays,
+		Windows:      h.ctrl != nil || h.hasScreenPerm,
+		Window:       selWin,
+		PhoneDisplay: phoneState,
+		Audio:        h.streamAudio,
+		Codecs:       SupportedCodecs(),
+		Error:        h.lastError,
 	}
 	h.mu.Unlock()
+	if privMgr != nil {
+		msg.PrivacyScreen = privMgr.Status()
+	} else {
+		msg.PrivacyScreen = ipc.PrivacyStatus{
+			State:     "unsupported",
+			Supported: false,
+			Reason:    "not_configured",
+		}
+	}
 	return h.sendHostMessage(targetViewerID, msg)
 }
 
@@ -1420,6 +1512,18 @@ func (h *Host) Close() {
 	}
 	if op != nil {
 		op.Close()
+	}
+	// Guarantee zero residual privacy panels or virtual display subprocesses on exit,
+	// restoring snapshotted windows before closing the control helper.
+	if h.privMgr != nil {
+		h.privOpMu.Lock()
+		_ = h.privMgr.Disable("host_closed")
+		h.privOpMu.Unlock()
+	}
+	if h.vdMgr != nil {
+		h.vdOpMu.Lock()
+		h.disablePhoneDisplayLocked(context.Background(), false)
+		h.vdOpMu.Unlock()
 	}
 	if ctrl != nil {
 		_ = ctrl.Close()

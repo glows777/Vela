@@ -17,9 +17,20 @@ import (
 	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/control"
 	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/host"
 	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/permissions"
+	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/privacy"
+	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/vdisplay"
 )
 
 const ipcTokenEnvVar = "VELA_SCREEN_IPC_TOKEN"
+
+func init() {
+	// Pin the initial OS main thread (M0) before Go's runtime.main unlocks it prior
+	// to calling main.main(). Required for AppKit NSPanel and CFRunLoopGetMain()
+	// CGEventTap inside `--privacy-curtain-helper`.
+	if len(os.Args) > 1 && os.Args[1] == privacy.HelperArg {
+		runtime.LockOSThread()
+	}
+}
 
 type versionOutput struct {
 	Version  string   `json:"version"`
@@ -44,10 +55,22 @@ func validateLoopbackAddr(addr string) error {
 }
 
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case vdisplay.HelperArg:
+			os.Exit(vdisplay.RunHelperMain(os.Args[2:], os.Stdin, os.Stdout))
+		case vdisplay.ProbeArg:
+			os.Exit(vdisplay.RunProbeMain(os.Stdout))
+		case privacy.HelperArg:
+			os.Exit(privacy.RunHelperMain(os.Args[2:], os.Stdin, os.Stdout))
+		}
+	}
+
 	showVersion := flag.Bool("version", false, "Print version metadata JSON and exit")
 	probePerms := flag.Bool("probe-permissions", false, "Probe macOS TCC permissions non-blockingly and exit")
 	socketPath := flag.String("socket", "", "Unix domain socket path for supervisor IPC")
 	tcpAddr := flag.String("addr", "", "Loopback TCP address (host:port) for supervisor IPC")
+	privacyTTLMs := flag.Int("privacy-ttl-ms", 0, "Override privacy curtain heartbeat TTL in ms (default 8000)")
 	flag.Parse()
 
 	if *showVersion {
@@ -116,10 +139,16 @@ func main() {
 		ctrl = control.NewStdioClient(ctrlBin)
 	}
 
+	var privacyTTL time.Duration
+	if *privacyTTLMs > 0 {
+		privacyTTL = time.Duration(*privacyTTLMs) * time.Millisecond
+	}
+
 	h := host.New(conn, host.Config{
 		Token:      token,
 		Version:    host.Version,
 		Controller: ctrl,
+		PrivacyTTL: privacyTTL,
 	})
 	if err := h.Run(ctx); err != nil && !errors.Is(err, net.ErrClosed) {
 		fmt.Fprintf(os.Stderr, "vela-screen-host: session error: %v\n", err)

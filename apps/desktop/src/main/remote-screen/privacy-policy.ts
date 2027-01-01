@@ -16,7 +16,7 @@ import type {
   ScreenPrivacyStatus,
 } from '../../shared/screen-protocol.ts'
 
-export const PRIVACY_HEARTBEAT_INTERVAL_MS = 2_000
+const PRIVACY_HEARTBEAT_INTERVAL_MS = 2_000
 export const PRIVACY_TTL_MS = 8_000
 const PRIVACY_CHECKERBOARD_MIN_CELLS = 16
 
@@ -49,8 +49,10 @@ export type ScreenPrivacyPolicy = {
   onHostLocked(): void
   onHostUnlocked(): void
   onLocalEscapeOverride(): void
+  syncHostStatus(hostStatus: ScreenPrivacyStatus): ScreenPrivacyStatus
   markUnsupported(reason?: string): void
   requestDisable(reason?: ScreenPrivacyLowerReason): void
+  reset(): void
   getStatus(): ScreenPrivacyStatus
   dispose(): void
 }
@@ -62,11 +64,15 @@ export function createScreenPrivacyPolicy(
   } = {},
 ): ScreenPrivacyPolicy {
   const ttlMs = Math.max(100, Math.round(options.ttlMs ?? PRIVACY_TTL_MS))
+  let hostTtlMs: number | undefined
   let state: ScreenPrivacyState = 'off'
   let locked = false
   let reason: string | undefined
   let ttlTimer: ReturnType<typeof setTimeout> | null = null
   let disposed = false
+
+  const effectiveTtlMs = (): number =>
+    hostTtlMs !== undefined ? Math.min(ttlMs, hostTtlMs) : ttlMs
 
   const clearTtlTimer = (): void => {
     if (ttlTimer !== null) {
@@ -84,7 +90,7 @@ export function createScreenPrivacyPolicy(
       state = 'off'
       reason = 'ttl_expired'
       options.onAutoLower?.('ttl_expired')
-    }, ttlMs)
+    }, effectiveTtlMs())
     ttlTimer.unref?.()
   }
 
@@ -184,6 +190,80 @@ export function createScreenPrivacyPolicy(
       lowerIfActive('local_escape')
     },
 
+    syncHostStatus(hostStatus: ScreenPrivacyStatus): ScreenPrivacyStatus {
+      if (disposed) {
+        return {
+          state,
+          supported: state !== 'unsupported',
+          ttlMs: effectiveTtlMs(),
+        }
+      }
+      if (
+        typeof hostStatus.ttlMs === 'number' &&
+        Number.isFinite(hostStatus.ttlMs) &&
+        hostStatus.ttlMs >= 100
+      ) {
+        hostTtlMs = Math.round(hostStatus.ttlMs)
+      }
+      const activeTtlMs = effectiveTtlMs()
+      if (!hostStatus.supported || hostStatus.state === 'unsupported') {
+        clearTtlTimer()
+        state = 'unsupported'
+        reason = hostStatus.reason ?? 'host_unsupported'
+        return { state, supported: false, ttlMs: activeTtlMs, reason }
+      }
+      // Recover out of `unsupported` whenever a (restarted or live) host explicitly
+      // reports `supported: true` with a non-unsupported state.
+      if (state === 'unsupported') {
+        clearTtlTimer()
+        state = 'off'
+        reason = undefined
+      }
+      if (hostStatus.state === 'on') {
+        if (!locked) {
+          state = 'on'
+          reason = undefined
+          armTtlTimer()
+        }
+        return {
+          state,
+          supported: true,
+          ttlMs: activeTtlMs,
+          ...(reason ? { reason } : {}),
+        }
+      }
+      if (hostStatus.state === 'proving') {
+        if (!locked) {
+          clearTtlTimer()
+          state = 'proving'
+          reason = hostStatus.reason
+        }
+        return {
+          state,
+          supported: true,
+          ttlMs: activeTtlMs,
+          ...(reason ? { reason } : {}),
+        }
+      }
+      // Host reported `off`: always lower from `on`, or lower from `proving` when host
+      // gives an explicit reason (e.g. local_escape / ttl_expired / screen_locked / viewer_requested).
+      if (
+        state === 'on' ||
+        (state === 'proving' && Boolean(hostStatus.reason)) ||
+        (state === 'off' && hostStatus.reason !== undefined)
+      ) {
+        clearTtlTimer()
+        state = 'off'
+        reason = hostStatus.reason
+      }
+      return {
+        state,
+        supported: true,
+        ttlMs: activeTtlMs,
+        ...(reason ? { reason } : {}),
+      }
+    },
+
     markUnsupported(unsupportedReason?: string): void {
       clearTtlTimer()
       state = 'unsupported'
@@ -194,11 +274,20 @@ export function createScreenPrivacyPolicy(
       lowerIfActive(lowerReason)
     },
 
+    reset(): void {
+      clearTtlTimer()
+      if (disposed) return
+      state = 'off'
+      locked = false
+      reason = undefined
+      hostTtlMs = undefined
+    },
+
     getStatus(): ScreenPrivacyStatus {
       return {
         state,
         supported: state !== 'unsupported',
-        ttlMs,
+        ttlMs: effectiveTtlMs(),
         ...(reason ? { reason } : {}),
       }
     },
@@ -210,5 +299,48 @@ export function createScreenPrivacyPolicy(
         state = 'off'
       }
     },
+  }
+}
+
+export type PrivacyHeartbeatLoop = {
+  sync(active: boolean, ttlMs: number | undefined): void
+  stop(): void
+}
+
+/**
+ * Manages the renew-only privacy curtain heartbeat timer, adapting dynamically
+ * to `min(supervisorTtlMs, hostTtlMs)`.
+ */
+export function createPrivacyHeartbeatLoop(options: {
+  onBeat: () => void
+}): PrivacyHeartbeatLoop {
+  let timer: ReturnType<typeof setInterval> | null = null
+  let currentIntervalMs = 0
+
+  const stop = (): void => {
+    if (timer !== null) {
+      clearInterval(timer)
+      timer = null
+    }
+    currentIntervalMs = 0
+  }
+
+  return {
+    sync(active: boolean, ttlMs: number | undefined): void {
+      if (!active) {
+        stop()
+        return
+      }
+      const nextMs = Math.min(
+        PRIVACY_HEARTBEAT_INTERVAL_MS,
+        Math.max(50, Math.floor((ttlMs ?? PRIVACY_TTL_MS) / 4)),
+      )
+      if (timer !== null && currentIntervalMs === nextMs) return
+      stop()
+      currentIntervalMs = nextMs
+      timer = setInterval(() => options.onBeat(), nextMs)
+      timer.unref?.()
+    },
+    stop,
   }
 }
