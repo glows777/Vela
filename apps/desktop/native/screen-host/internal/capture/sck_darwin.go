@@ -730,8 +730,10 @@ func Start(opts Options) (Stream, error) {
 	defer pool(func() { content.Send(sckLib.sRelease) })
 
 	var excludeIDs []uint32
-	if !opts.IgnoreGlobalExclusions && opts.WindowID == 0 {
-		excludeIDs = GetExcludedWindows()
+	var excludeVer uint64
+	trackExclusions := !opts.IgnoreGlobalExclusions && opts.WindowID == 0
+	if trackExclusions {
+		excludeIDs, excludeVer = getExcludedWindowsWithVersion()
 	}
 
 	c := &sckStream{opts: opts}
@@ -782,7 +784,6 @@ func Start(opts Options) (Stream, error) {
 		defer cfg.Send(sckLib.sRelease)
 
 		c.output = objc.ID(sckLib.outClass).Send(sckLib.sNew)
-		sckLib.live.Store(c.output, c)
 		c.stream = objc.ID(objc.GetClass("SCStream")).Send(sckLib.sAlloc).Send(sel("initWithFilter:configuration:delegate:"), filter, cfg, c.output)
 		if c.stream == 0 {
 			startErr = errors.New("SCStream init failed")
@@ -804,6 +805,31 @@ func Start(opts Options) (Stream, error) {
 			}
 		}
 	})
+	if startErr == nil {
+		// Atomically register stream in sckLib.live with exclusion state so a
+		// concurrent SetExcludedWindows can never miss this stream.
+		var needReconcile bool
+		var reconcileIDs []uint32
+		if trackExclusions {
+			exclState.mu.Lock()
+			sckLib.live.Store(c.output, c)
+			if exclState.version != excludeVer {
+				needReconcile = true
+				reconcileIDs = append([]uint32(nil), exclState.ids...)
+			}
+			exclState.mu.Unlock()
+		} else {
+			sckLib.live.Store(c.output, c)
+		}
+		if needReconcile {
+			if freshContent, err := shareableContent(true); err == nil {
+				startErr = c.updateFilter(freshContent, reconcileIDs)
+				pool(func() { freshContent.Send(sckLib.sRelease) })
+			} else if len(reconcileIDs) > 0 {
+				startErr = err
+			}
+		}
+	}
 	if startErr == nil {
 		startErr = streamCall(c.stream, "startCaptureWithCompletionHandler:")
 	}

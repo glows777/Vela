@@ -138,6 +138,12 @@ func TestHelperProcessPrivacyCurtain(t *testing.T) {
 					_ = enc.Encode(HelperEvent{Event: "lowered", Reason: "ttl_expired"})
 					os.Exit(0)
 				}()
+			} else if mode == "displays_changed" {
+				go func() {
+					time.Sleep(60 * time.Millisecond)
+					_ = enc.Encode(HelperEvent{Event: "lowered", Reason: "displays_changed"})
+					os.Exit(0)
+				}()
 			}
 		case "lower":
 			_ = enc.Encode(HelperEvent{Event: "lowered", Reason: cmd.Reason})
@@ -240,8 +246,8 @@ func TestManagerSelfProofPassFailLocalEscapeTTLAndLock(t *testing.T) {
 		t.Fatalf("expected unsupported + cleared exclusions on leaked probe, got %+v cleared=%v", failSt, failExclCleared.Load())
 	}
 
-	// 3. Asynchronous local_escape and ttl_expired notifications from helper clear exclusions & notify callback.
-	for _, escapeMode := range []string{"local_escape", "ttl_expired"} {
+	// 3. Asynchronous local_escape, ttl_expired, and displays_changed notifications clear exclusions & notify callback.
+	for _, escapeMode := range []string{"local_escape", "ttl_expired", "displays_changed"} {
 		changeCh := make(chan ipc.PrivacyStatus, 1)
 		var cleared atomic.Bool
 		escMgr := NewManager(ManagerOptions{
@@ -274,5 +280,31 @@ func TestManagerSelfProofPassFailLocalEscapeTTLAndLock(t *testing.T) {
 		case <-time.After(3 * time.Second):
 			t.Fatalf("%s: timed out waiting for async lower callback", escapeMode)
 		}
+	}
+}
+
+func TestSameScreenLayoutDetectsHotPlugRemoveAndResize(t *testing.T) {
+	a := []ScreenLayoutEntry{
+		{DisplayID: 1, X: 0, Y: 0, W: 1800, H: 1169},
+		{DisplayID: 2, X: -153, Y: -1080, W: 1920, H: 1080},
+	}
+	// Order-independent equality.
+	reordered := []ScreenLayoutEntry{a[1], a[0]}
+	if !SameScreenLayout(a, reordered) {
+		t.Fatalf("expected reordered identical layout to match")
+	}
+	// Added physical display.
+	added := append(append([]ScreenLayoutEntry(nil), a...), ScreenLayoutEntry{DisplayID: 3, X: 1800, Y: 0, W: 1920, H: 1080})
+	if SameScreenLayout(a, added) {
+		t.Fatalf("expected newly connected monitor to be detected as layout change")
+	}
+	// Removed physical display.
+	if SameScreenLayout(a, a[:1]) {
+		t.Fatalf("expected disconnected monitor to be detected as layout change")
+	}
+	// Resized display.
+	resized := []ScreenLayoutEntry{a[0], {DisplayID: 2, X: -153, Y: -1080, W: 2560, H: 1440}}
+	if SameScreenLayout(a, resized) {
+		t.Fatalf("expected resized monitor to be detected as layout change")
 	}
 }

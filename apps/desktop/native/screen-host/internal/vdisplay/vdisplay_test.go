@@ -1,11 +1,13 @@
 package vdisplay
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"testing"
 	"time"
 )
@@ -259,5 +261,21 @@ func TestManagerEnableReplaceDisableAndExternalExit(t *testing.T) {
 	}
 	if _, ok := mgr.Active(); ok {
 		t.Fatalf("expected no active virtual display after Disable")
+	}
+}
+
+func TestRunHelperMainExitsImmediatelyOnClosedStdinBeforeDisplayCreate(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("darwin-only startup EOF cancellation test")
+	}
+	var out bytes.Buffer
+	t0 := time.Now()
+	code := RunHelperMain([]string{"--w", "393", "--h", "852", "--scale", "2", "--slot", "0"}, bytes.NewReader(nil), &out)
+	elapsed := time.Since(t0)
+	if code != 0 {
+		t.Fatalf("expected immediate exit code 0 on pre-closed stdin EOF, got %d (out=%q)", code, out.String())
+	}
+	if elapsed > 1*time.Second {
+		t.Fatalf("helper took too long (%v) to abort on pre-closed stdin EOF", elapsed)
 	}
 }

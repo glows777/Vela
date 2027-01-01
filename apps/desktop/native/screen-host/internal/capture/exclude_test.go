@@ -33,7 +33,15 @@ func TestExcludedWindowsRegistryRoundTripAndCopyIsolation(t *testing.T) {
 	if err := SetExcludedWindows(nil); err != nil {
 		t.Fatalf("SetExcludedWindows(nil) failed: %v", err)
 	}
-	if got := GetExcludedWindows(); len(got) != 0 {
+	got, verAfterClear := getExcludedWindowsWithVersion()
+	if len(got) != 0 {
 		t.Fatalf("expected empty exclusions after clear, got %v", got)
+	}
+	if err := SetExcludedWindows(nil); err != nil {
+		t.Fatalf("second SetExcludedWindows(nil) failed: %v", err)
+	}
+	_, verNext := getExcludedWindowsWithVersion()
+	if verNext <= verAfterClear {
+		t.Fatalf("expected exclusion version to advance monotonically (%d -> %d)", verAfterClear, verNext)
 	}
 }

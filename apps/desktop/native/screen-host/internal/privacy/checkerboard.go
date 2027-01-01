@@ -1,6 +1,7 @@
 package privacy
 
 import (
+	"slices"
 	"time"
 )
 
@@ -141,4 +142,34 @@ func RenderSyntheticCheckerboardBGRA() []byte {
 		}
 	}
 	return buf
+}
+
+// ScreenLayoutEntry captures the identity and geometry of one physical display
+// covered by the privacy curtain.
+type ScreenLayoutEntry struct {
+	DisplayID uint32
+	X, Y      float64
+	W, H      float64
+}
+
+// SameScreenLayout reports whether two physical screen layouts cover the exact
+// same set of displays with identical bounds (order-independent).
+func SameScreenLayout(a, b []ScreenLayoutEntry) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	sa := append([]ScreenLayoutEntry(nil), a...)
+	sb := append([]ScreenLayoutEntry(nil), b...)
+	cmp := func(x, y ScreenLayoutEntry) int {
+		if x.DisplayID < y.DisplayID {
+			return -1
+		}
+		if x.DisplayID > y.DisplayID {
+			return 1
+		}
+		return 0
+	}
+	slices.SortFunc(sa, cmp)
+	slices.SortFunc(sb, cmp)
+	return slices.Equal(sa, sb)
 }

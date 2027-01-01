@@ -552,11 +552,26 @@ func RunHelperMain(args []string, in io.Reader, out io.Writer) int {
 
 	go func() {
 		var panels []curtainPanel
+		var initialLayout []ScreenLayoutEntry
 		var tap eventTap
 		var probeDisplayID uint32
 		var probeRect capture.CGRect
 		var stoleFocus bool
 		var createErr error
+
+		toLayout := func(screens []screenEntry) []ScreenLayoutEntry {
+			out := make([]ScreenLayoutEntry, 0, len(screens))
+			for _, s := range screens {
+				out = append(out, ScreenLayoutEntry{
+					DisplayID: s.displayID,
+					X:         s.frame.X,
+					Y:         s.frame.Y,
+					W:         s.frame.W,
+					H:         s.frame.H,
+				})
+			}
+			return out
+		}
 
 		runOnMain(func() {
 			screens := enumeratePhysicalScreens()
@@ -564,6 +579,7 @@ func RunHelperMain(args []string, in io.Reader, out io.Writer) int {
 				createErr = errors.New("no_physical_screen")
 				return
 			}
+			initialLayout = toLayout(screens)
 			// Pick primary physical screen for the 4x4 checkerboard self-proof.
 			probeIdx := 0
 			for i, s := range screens {
@@ -648,11 +664,14 @@ func RunHelperMain(args []string, in io.Reader, out io.Writer) int {
 			StoleFocus:     stoleFocus,
 		})
 
-		// Independent safety watchdog: TTL + Lock screen + Physical Esc 1.5s hold.
+		// Independent safety watchdog: TTL + Lock screen + Physical Esc 1.5s hold +
+		// physical display configuration reconciliation (fail closed on display hot-plug/resize).
 		go func() {
 			tick := time.NewTicker(watchdogTick)
 			defer tick.Stop()
+			tickCount := 0
 			for range tick.C {
+				tickCount++
 				now := time.Now()
 				if IsScreenLocked() {
 					shutdown("screen_locked", true)
@@ -674,6 +693,16 @@ func RunHelperMain(args []string, in io.Reader, out io.Writer) int {
 					shutdown("local_escape", true)
 					return
 				}
+				if tickCount%5 == 0 {
+					var curLayout []ScreenLayoutEntry
+					runOnMain(func() {
+						curLayout = toLayout(enumeratePhysicalScreens())
+					})
+					if !SameScreenLayout(initialLayout, curLayout) {
+						shutdown("displays_changed", true)
+						return
+					}
+				}
 			}
 		}()
 
@@ -689,11 +718,20 @@ func RunHelperMain(args []string, in io.Reader, out io.Writer) int {
 				lastBeat.Store(time.Now().UnixNano())
 			case "raise":
 				lastBeat.Store(time.Now().UnixNano())
+				layoutChanged := false
 				runOnMain(func() {
+					if !SameScreenLayout(initialLayout, toLayout(enumeratePhysicalScreens())) {
+						layoutChanged = true
+						return
+					}
 					for _, p := range panels {
 						p.raiseBlack(0.0)
 					}
 				})
+				if layoutChanged {
+					shutdown("displays_changed", true)
+					return
+				}
 				// Smooth ~160ms ease-out fade to solid black.
 				steps := max(1, int(fadeInDuration/fadeStepInterval))
 				for step := 1; step <= steps; step++ {

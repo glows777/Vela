@@ -4,6 +4,7 @@ package vdisplay
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -272,17 +273,13 @@ func RunProbeMain(out io.Writer) int {
 	return 0
 }
 
-func freshProbe(exePath string) (ProbeSnapshot, bool) {
-	if exePath == "" {
+func freshProbe(ctx context.Context, exePath string) (ProbeSnapshot, bool) {
+	if exePath == "" || ctx.Err() != nil {
 		return ProbeSnapshot{}, false
 	}
-	cmd := exec.Command(exePath, ProbeArg)
-	timer := time.AfterFunc(3*time.Second, func() {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-	})
-	defer timer.Stop()
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, exePath, ProbeArg)
 	out, err := cmd.Output()
 	if err != nil {
 		return ProbeSnapshot{}, false
@@ -508,7 +505,7 @@ func (d *helperDisplay) placedIn(snap ProbeSnapshot) bool {
 		int(math.Round(me.Rect.X)) == d.wantX && int(math.Round(me.Rect.Y)) == d.wantY
 }
 
-func (d *helperDisplay) settle(hold time.Duration) error {
+func (d *helperDisplay) settle(ctx context.Context, hold time.Duration) error {
 	if d.alone {
 		return nil
 	}
@@ -519,15 +516,25 @@ func (d *helperDisplay) settle(hold time.Duration) error {
 	since := time.Now()
 	deadline := time.Now().Add(max(hold+6*time.Second, 8*time.Second))
 	for time.Now().Before(deadline) {
-		snap, ok := freshProbe(d.exePath)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		snap, ok := freshProbe(ctx, d.exePath)
 		if !ok {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
 			return nil
 		}
 		if d.placedIn(snap) {
 			if time.Since(since) >= hold {
 				return nil
 			}
-			time.Sleep(200 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(200 * time.Millisecond):
+			}
 			continue
 		}
 		fixes++
@@ -536,22 +543,26 @@ func (d *helperDisplay) settle(hold time.Duration) error {
 		}
 		d.placeOnlyOurs(snap)
 		since = time.Now()
-		time.Sleep(250 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
 	}
 	return ErrMainDisplayStolen
 }
 
-func (d *helperDisplay) keepPlaced(stop <-chan struct{}) {
+func (d *helperDisplay) keepPlaced(ctx context.Context) {
 	if d.alone {
 		return
 	}
 	for fixes := 0; fixes < maxPlaceFixes; {
 		select {
-		case <-stop:
+		case <-ctx.Done():
 			return
 		case <-time.After(3 * time.Second):
 		}
-		snap, ok := freshProbe(d.exePath)
+		snap, ok := freshProbe(ctx, d.exePath)
 		if !ok || d.placedIn(snap) {
 			continue
 		}
@@ -618,8 +629,46 @@ func RunHelperMain(args []string, in io.Reader, out io.Writer) int {
 	if *slotFlag < 0 || *slotFlag >= Slots {
 		return fail(fmt.Errorf("invalid slot %d (expected 0..%d)", *slotFlag, Slots-1))
 	}
+
+	// Monitor parent stdin EOF and SIGTERM/SIGINT BEFORE creating CGVirtualDisplay
+	// so parent death during startup tears down immediately without orphaning a display.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+	defer signal.Stop(sigCh)
+	go func() {
+		select {
+		case <-sigCh:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
+
+	lineCh := make(chan []byte, 8)
+	go func() {
+		defer close(lineCh)
+		defer cancel()
+		sc := bufio.NewScanner(in)
+		for sc.Scan() {
+			cp := append([]byte(nil), sc.Bytes()...)
+			select {
+			case lineCh <- cp:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
+	if ctx.Err() != nil {
+		return 0
+	}
 	if err := loadCG(); err != nil {
 		return fail(err)
+	}
+	if ctx.Err() != nil {
+		return 0
 	}
 
 	w, h, scale := ComputeSize(*pw, *ph, *scaleFlag)
@@ -678,6 +727,9 @@ func RunHelperMain(args []string, in io.Reader, out io.Writer) int {
 		return fail(createErr)
 	}
 	defer d.release()
+	if ctx.Err() != nil {
+		return 0
+	}
 
 	applyModes := func(list [][2]int) bool {
 		var ok bool
@@ -711,7 +763,10 @@ func RunHelperMain(args []string, in io.Reader, out io.Writer) int {
 
 	// Wait for the desired HiDPI mode to become active (asking at most once per second).
 	var lastAsk time.Time
-	for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); time.Sleep(35 * time.Millisecond) {
+	for deadline := time.Now().Add(4 * time.Second); time.Now().Before(deadline); {
+		if ctx.Err() != nil {
+			return 0
+		}
 		b := cg.bounds(d.id)
 		if int(math.Round(b.W)) == w && int(math.Round(b.H)) == h && d.modeMatches() {
 			break
@@ -721,42 +776,56 @@ func RunHelperMain(args []string, in io.Reader, out io.Writer) int {
 				lastAsk = time.Now()
 			}
 		}
+		select {
+		case <-ctx.Done():
+			return 0
+		case <-time.After(35 * time.Millisecond):
+		}
+	}
+	if ctx.Err() != nil {
+		return 0
 	}
 
-	if snap, ok := freshProbe(exePath); ok {
+	if snap, ok := freshProbe(ctx, exePath); ok {
 		d.placeOnlyOurs(snap)
+	} else if ctx.Err() != nil {
+		return 0
 	} else {
 		d.placeOnlyOurs(currentSnapshot())
 	}
 
-	// 2s main-display steal stability verification (gives up cleanly if macOS steals Main > 3x).
-	if err := d.settle(time.Duration(*settleMs) * time.Millisecond); err != nil {
+	// 2s main-display steal stability verification (gives up cleanly if macOS steals Main > 3x
+	// or exits immediately if parent dies during settle).
+	if err := d.settle(ctx, time.Duration(*settleMs)*time.Millisecond); err != nil {
+		if ctx.Err() != nil {
+			return 0
+		}
 		return fail(err)
+	}
+	if ctx.Err() != nil {
+		return 0
 	}
 
 	if err := enc.Encode(d.info()); err != nil {
 		return 1
 	}
 
-	stopKeep := make(chan struct{})
-	go d.keepPlaced(stopKeep)
-	defer close(stopKeep)
+	go d.keepPlaced(ctx)
 
-	sigCh := make(chan os.Signal, 2)
-	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
-	defer signal.Stop(sigCh)
-
-	eofCh := make(chan struct{})
-	go func() {
-		defer close(eofCh)
-		sc := bufio.NewScanner(in)
-		for sc.Scan() {
+	for {
+		select {
+		case <-ctx.Done():
+			return 0
+		case raw, ok := <-lineCh:
+			if !ok {
+				return 0
+			}
 			var req struct {
 				W     float64 `json:"w"`
 				H     float64 `json:"h"`
 				Scale float64 `json:"scale"`
 			}
-			if json.Unmarshal(sc.Bytes(), &req) != nil {
+			if json.Unmarshal(raw, &req) != nil {
 				continue
 			}
 			nw, nh, ns := ComputeSize(req.W, req.H, req.Scale)
@@ -770,11 +839,5 @@ func RunHelperMain(args []string, in io.Reader, out io.Writer) int {
 				_ = enc.Encode(Info{Error: ErrShapeChanged.Error()})
 			}
 		}
-	}()
-
-	select {
-	case <-eofCh:
-	case <-sigCh:
 	}
-	return 0
 }
