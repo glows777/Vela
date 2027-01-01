@@ -5,7 +5,8 @@
     "where.exe",
     "osascript",
     "lsappinfo",
-    "go"
+    "go",
+    "swift"
   ],
   "workspaces": {
     ".": {

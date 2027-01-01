@@ -536,7 +536,7 @@ async function packaged(appPath: string) {
     )
     const screenHost = await verifyPackagedScreenHost(resources)
     checks.push(
-      `Packaged vela-screen-host verified (${screenHost.version} ${screenHost.platform}/${screenHost.arch}, ${screenHost.codecs.length} codecs).`,
+      `Packaged vela-screen-host (${screenHost.version} ${screenHost.platform}/${screenHost.arch}, ${screenHost.codecs.length} codecs) & vela-screen-control (${screenHost.control.version}, ${screenHost.control.capabilities.length} capabilities) verified.`,
     )
   }
 

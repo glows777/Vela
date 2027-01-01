@@ -17,6 +17,7 @@ import (
 
 	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/audio"
 	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/capture"
+	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/control"
 	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/encoder"
 	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/ipc"
 	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/permissions"
@@ -65,16 +66,20 @@ func (nativeBackend) NewOpus(bitrate int) (audio.Encoder, error) {
 
 // Config configures a Host session.
 type Config struct {
-	Token           string
-	Version         string
-	Backend         Backend
-	NewSender       func(rtc.Options, rtc.Handlers) (*rtc.Sender, error)
-	PulseInterval   time.Duration
-	StatsInterval   time.Duration
-	JPEGInterval    time.Duration
-	StallAfter      time.Duration
-	WatchdogCheck   time.Duration
-	WatchdogCoolOff time.Duration
+	Token                 string
+	Version               string
+	Backend               Backend
+	Controller            control.Controller
+	NewSender             func(rtc.Options, rtc.Handlers) (*rtc.Sender, error)
+	PulseInterval         time.Duration
+	StatsInterval         time.Duration
+	JPEGInterval          time.Duration
+	ClipboardPollInterval time.Duration
+	LockPollInterval      time.Duration
+	LockFrameInterval     time.Duration
+	StallAfter            time.Duration
+	WatchdogCheck         time.Duration
+	WatchdogCoolOff       time.Duration
 }
 
 // viewerSession tracks one viewer's isolated WebRTC sender and encoder state.
@@ -130,33 +135,54 @@ func (vs *viewerSession) currentEncoder() encoder.VideoEncoder {
 }
 
 // Host coordinates IPC messaging, ScreenCaptureKit, VideoToolbox, Opus audio,
-// per-viewer pion/webrtc/v4 streaming, JPEG fallback frames, and the capture watchdog.
+// per-viewer pion/webrtc/v4 streaming, JPEG fallback frames, HID/window/clipboard/
+// lock-screen control via vela-screen-control, and the capture watchdog.
 type Host struct {
 	cfg       Config
 	backend   Backend
+	ctrl      control.Controller
 	newSender func(rtc.Options, rtc.Handlers) (*rtc.Sender, error)
 	wr        *ipc.Writer
 	rd        *ipc.Reader
 
-	mu               sync.Mutex
-	closed           bool
-	displays         []capture.DisplayInfo
-	displayID        uint32
-	windowID         uint32
-	mode             string
-	stream           capture.Stream
-	streamPixFmt     uint32
-	streamAudio      bool
-	targetW          int
-	targetH          int
-	targetFPS        int
-	opus             audio.Encoder
-	sessions         map[string]*viewerSession
-	lastError        string
-	lastJPEGSent     time.Time
-	hasScreenPerm    bool
-	rebuildScheduled atomic.Bool
+	mu                 sync.Mutex
+	closed             bool
+	displays           []capture.DisplayInfo
+	displayID          uint32
+	windowID           uint32
+	selectedWindow     *ipc.WindowSummary
+	mode               string
+	prevModeBeforeLock string
+	locked             bool
+	stream             capture.Stream
+	streamPixFmt       uint32
+	streamAudio        bool
+	targetW            int
+	targetH            int
+	targetFPS          int
+	opus               audio.Encoder
+	sessions           map[string]*viewerSession
+	lastError          string
+	lastJPEGSent       time.Time
+	hasScreenPerm      bool
+	rebuildScheduled   atomic.Bool
 
+	motionMu      sync.Mutex
+	pendingMotion *control.PointerRequest
+	motionNotify  chan struct{}
+	inputCh       chan queuedInput
+
+	clipMu                 sync.Mutex
+	clipInitialized        bool
+	clipLastChangeCount    int
+	clipLastRemoteSetCount int
+	clipLastText           string
+
+	lockStateMu       sync.Mutex
+	lockCaptureCancel context.CancelFunc
+	lockCaptureWG     *sync.WaitGroup
+
+	cmdWG       sync.WaitGroup
 	jpegSeq     atomic.Uint32
 	pulseSeq    atomic.Uint32
 	totalFrames atomic.Uint32
@@ -183,6 +209,15 @@ func New(rw io.ReadWriter, cfg Config) *Host {
 	if cfg.JPEGInterval <= 0 {
 		cfg.JPEGInterval = 250 * time.Millisecond
 	}
+	if cfg.ClipboardPollInterval <= 0 {
+		cfg.ClipboardPollInterval = 750 * time.Millisecond
+	}
+	if cfg.LockPollInterval <= 0 {
+		cfg.LockPollInterval = 500 * time.Millisecond
+	}
+	if cfg.LockFrameInterval <= 0 {
+		cfg.LockFrameInterval = 400 * time.Millisecond
+	}
 	if cfg.StallAfter <= 0 {
 		cfg.StallAfter = 4 * time.Second
 	}
@@ -194,15 +229,19 @@ func New(rw io.ReadWriter, cfg Config) *Host {
 	}
 
 	h := &Host{
-		cfg:          cfg,
-		backend:      cfg.Backend,
-		newSender:    cfg.NewSender,
-		wr:           ipc.NewWriter(rw),
-		rd:           ipc.NewReader(rw),
-		mode:         "display",
-		targetFPS:    30,
-		streamPixFmt: capture.Pix420v,
-		sessions:     map[string]*viewerSession{},
+		cfg:                cfg,
+		backend:            cfg.Backend,
+		ctrl:               cfg.Controller,
+		newSender:          cfg.NewSender,
+		wr:                 ipc.NewWriter(rw),
+		rd:                 ipc.NewReader(rw),
+		mode:               "display",
+		prevModeBeforeLock: "display",
+		targetFPS:          30,
+		streamPixFmt:       capture.Pix420v,
+		sessions:           map[string]*viewerSession{},
+		motionNotify:       make(chan struct{}, 1),
+		inputCh:            make(chan queuedInput, maxInputQueueDepth),
 	}
 	h.watchdog = capture.NewWatchdog(cfg.WatchdogCheck, cfg.StallAfter, cfg.WatchdogCoolOff, func(_ time.Duration) {
 		h.triggerRebuild("watchdog_stall")
@@ -224,10 +263,25 @@ func (h *Host) Run(ctx context.Context) error {
 		return fmt.Errorf("send hello: %w", err)
 	}
 
-	// Probe fast CoreGraphics displays & TCC status and immediately emit initial
-	// status BEFORE starting SCStream so slow SCShareableContent/startCapture
-	// never triggers the adapter's 5s handshake timeout or JPEG-before-status races.
+	// Probe fast CoreGraphics displays & TCC status (and initial lock state when
+	// vela-screen-control is available) and immediately emit initial status
+	// BEFORE starting SCStream so slow SCShareableContent/startCapture never
+	// triggers the adapter's 5s handshake timeout or JPEG-before-status races.
 	canCapture := h.initDisplays()
+	initiallyLocked := false
+	if h.ctrl != nil {
+		probeCtx, probeCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+		locked, err := h.ctrl.LockStatus(probeCtx)
+		probeCancel()
+		if err == nil && locked {
+			h.mu.Lock()
+			h.locked = true
+			h.prevModeBeforeLock = h.mode
+			h.mode = "locked"
+			h.mu.Unlock()
+			initiallyLocked = true
+		}
+	}
 	if err := h.sendStatus(""); err != nil {
 		return fmt.Errorf("send initial status: %w", err)
 	}
@@ -237,7 +291,11 @@ func (h *Host) Run(ctx context.Context) error {
 	defer cancel()
 
 	var wg sync.WaitGroup
-	if canCapture {
+	if initiallyLocked {
+		h.lockStateMu.Lock()
+		h.startLockCaptureLoopLocked(runCtx)
+		h.lockStateMu.Unlock()
+	} else if canCapture {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -245,6 +303,26 @@ func (h *Host) Run(ctx context.Context) error {
 				return
 			}
 			_ = h.restartCaptureLocked(false)
+		}()
+	}
+
+	if h.ctrl != nil {
+		wg.Add(4)
+		go func() {
+			defer wg.Done()
+			h.inputLoop(runCtx)
+		}()
+		go func() {
+			defer wg.Done()
+			h.clipboardLoop(runCtx)
+		}()
+		go func() {
+			defer wg.Done()
+			h.lockLoop(runCtx)
+		}()
+		go func() {
+			defer wg.Done()
+			h.refreshAndBroadcastWindows(runCtx)
 		}()
 	}
 
@@ -273,7 +351,11 @@ func (h *Host) Run(ctx context.Context) error {
 		}
 	}
 	cancel()
+	h.lockStateMu.Lock()
+	h.stopLockCaptureLoopLocked()
+	h.lockStateMu.Unlock()
 	h.Close()
+	h.cmdWG.Wait()
 	wg.Wait()
 	return runErr
 }
@@ -319,7 +401,7 @@ func (h *Host) readLoop(ctx context.Context) error {
 		case "shutdown":
 			return nil
 		case "cmd":
-			h.handleCommand(env.ViewerID, env.Message, env.Meta)
+			h.handleCommand(ctx, env.ViewerID, env.Message, env.Meta)
 		}
 	}
 }
@@ -331,7 +413,7 @@ func normalizeViewerID(viewerID string) string {
 	return viewerID
 }
 
-func (h *Host) handleCommand(viewerID string, raw json.RawMessage, meta *ipc.CommandMeta) {
+func (h *Host) handleCommand(ctx context.Context, viewerID string, raw json.RawMessage, meta *ipc.CommandMeta) {
 	var probe ipc.ViewerTypeProbe
 	if err := json.Unmarshal(raw, &probe); err != nil {
 		return
@@ -345,8 +427,18 @@ func (h *Host) handleCommand(viewerID string, raw json.RawMessage, meta *ipc.Com
 	case "select_window":
 		var cmd ipc.SelectWindowCommand
 		if json.Unmarshal(raw, &cmd) == nil {
-			h.handleSelectWindow(cmd.WindowID)
+			h.handleSelectWindow(ctx, cmd.WindowID)
 		}
+	case "focus_window", "close_window", "focus_previous":
+		h.enqueueInput(viewerID, raw)
+	case "pointer":
+		if meta != nil && meta.Channel == "motion" {
+			h.enqueueMotion(raw)
+		} else {
+			h.enqueueInput(viewerID, raw)
+		}
+	case "scroll", "scroll_to", "text", "key", "clipboard":
+		h.enqueueInput(viewerID, raw)
 	case "rtc_start":
 		var cmd ipc.RtcStartCommand
 		if json.Unmarshal(raw, &cmd) == nil {
@@ -370,17 +462,19 @@ func (h *Host) handleCommand(viewerID string, raw json.RawMessage, meta *ipc.Com
 	case "rtc_stop":
 		h.handleRTCStop(viewerID)
 	case "unlock":
-		// Slice 3 implements LockScreen unlock; NEVER log or echo the password.
-		_ = h.sendHostMessage(viewerID, ipc.UnlockResultMessage{
-			Type:    "unlock_result",
-			Status:  "error",
-			Message: "unlock_not_implemented_yet",
-		})
+		rawCopy := append(json.RawMessage(nil), raw...)
+		h.cmdWG.Add(1)
+		go func() {
+			defer h.cmdWG.Done()
+			h.handleUnlock(ctx, viewerID, rawCopy)
+		}()
+	case "lock":
+		// Synchronous so an immediately following `shutdown` (auto-relock on last viewer leave)
+		// never races ahead of SACLockScreenImmediate.
+		h.handleLockNow(ctx)
 	case "privacy_screen", "phone_display":
 		// Slice 4 implements Privacy Curtain and Virtual Display; report honest status.
 		_ = h.sendStatus(viewerID)
-	default:
-		// Slice 3 implements HID injection / window actions / clipboard / lock.
 	}
 }
 
@@ -391,30 +485,43 @@ func (h *Host) handleSelectDisplay(displayID uint32) {
 	}
 	h.displayID = displayID
 	h.windowID = 0
-	h.mode = "display"
+	h.selectedWindow = nil
+	if h.locked {
+		h.prevModeBeforeLock = "display"
+	} else {
+		h.mode = "display"
+	}
 	h.lastError = ""
 	hasPerm := h.hasScreenPerm
+	locked := h.locked
 	h.mu.Unlock()
 
-	if hasPerm {
+	if hasPerm && !locked {
 		_ = h.restartCaptureLocked(false)
 	}
 	_ = h.sendStatus("")
 }
 
-func (h *Host) handleSelectWindow(windowID *uint32) {
+func (h *Host) handleSelectWindow(ctx context.Context, windowID *uint32) {
 	if windowID == nil || *windowID == 0 {
 		h.handleSelectDisplay(h.backend.MainDisplayID())
+		h.refreshAndBroadcastWindows(ctx)
 		return
 	}
 	h.mu.Lock()
 	h.windowID = *windowID
-	h.mode = "window"
+	if h.locked {
+		h.prevModeBeforeLock = "window"
+	} else {
+		h.mode = "window"
+	}
 	h.lastError = ""
 	hasPerm := h.hasScreenPerm
+	locked := h.locked
 	h.mu.Unlock()
 
-	if !hasPerm {
+	if !hasPerm || locked {
+		h.refreshAndBroadcastWindows(ctx)
 		_ = h.sendStatus("")
 		return
 	}
@@ -422,6 +529,7 @@ func (h *Host) handleSelectWindow(windowID *uint32) {
 		// Window missing/closed -> automatically fall back to main display.
 		h.mu.Lock()
 		h.windowID = 0
+		h.selectedWindow = nil
 		h.mode = "display"
 		h.displayID = h.backend.MainDisplayID()
 		if h.displayID == 0 && len(h.displays) > 0 {
@@ -431,6 +539,7 @@ func (h *Host) handleSelectWindow(windowID *uint32) {
 		h.mu.Unlock()
 		_ = h.restartCaptureLocked(false)
 	}
+	h.refreshAndBroadcastWindows(ctx)
 	_ = h.sendStatus("")
 }
 
@@ -587,6 +696,7 @@ func (h *Host) handleRTCStart(viewerID string, cmd ipc.RtcStartCommand, meta *ip
 	h.sessions[key] = sess
 	needRestart, rw, rh, rfps, staleOpus := h.syncCaptureRequirementsLocked(targetW, targetH, fps)
 	hasPerm := h.hasScreenPerm
+	locked := h.locked
 	st := h.stream
 	h.mu.Unlock()
 
@@ -597,7 +707,7 @@ func (h *Host) handleRTCStart(viewerID string, cmd ipc.RtcStartCommand, meta *ip
 		staleOpus.Close()
 	}
 
-	if hasPerm {
+	if hasPerm && !locked {
 		if needRestart {
 			_ = h.restartCaptureLocked(false)
 		} else if st != nil && rw > 0 && rh > 0 {
@@ -670,6 +780,12 @@ func (h *Host) handleRTCStart(viewerID string, cmd ipc.RtcStartCommand, meta *ip
 		},
 		OnPLI: func() {
 			sess.forceKey.Store(true)
+		},
+		OnMotion: func(raw []byte) {
+			h.onMotionDataChannel(raw)
+		},
+		OnInput: func(raw []byte) {
+			h.onInputDataChannel(viewerID, raw)
 		},
 	})
 	if err != nil {
@@ -820,6 +936,7 @@ func (h *Host) handleRTCStop(viewerID string) {
 	}
 	needRestart, _, _, _, staleOpus := h.syncCaptureRequirementsLocked(0, 0, 0)
 	hasPerm := h.hasScreenPerm
+	locked := h.locked
 	h.mu.Unlock()
 
 	if sess != nil {
@@ -828,16 +945,16 @@ func (h *Host) handleRTCStop(viewerID string) {
 	if staleOpus != nil {
 		staleOpus.Close()
 	}
-	if hasPerm && needRestart {
+	if hasPerm && !locked && needRestart {
 		_ = h.restartCaptureLocked(false)
 	}
 }
 
 func (h *Host) restartCaptureLocked(forceKey bool) error {
 	h.mu.Lock()
-	if h.closed {
+	if h.closed || h.locked {
 		h.mu.Unlock()
-		return errors.New("host closed")
+		return errors.New("host closed or locked")
 	}
 	oldStream := h.stream
 	h.stream = nil
@@ -877,24 +994,24 @@ func (h *Host) restartCaptureLocked(forceKey bool) error {
 	st, err := h.backend.StartCapture(opts)
 	if err != nil {
 		h.mu.Lock()
-		closed := h.closed
-		canRetry := !closed && h.hasScreenPerm
-		h.lastError = err.Error()
+		canRetry := !h.closed && !h.locked && h.hasScreenPerm
+		if canRetry {
+			h.lastError = err.Error()
+			// Re-arm watchdog under lock so concurrent lock entry cannot be overridden.
+			h.watchdog.SetActive(true)
+		}
 		h.mu.Unlock()
 		if canRetry {
-			// Re-arm watchdog so transient StartCapture errors (sleep/display switch)
-			// automatically retry after cooldown instead of stranding h.stream == nil.
-			h.watchdog.SetActive(true)
 			_ = h.sendStatus("")
 		}
 		return err
 	}
 
 	h.mu.Lock()
-	if h.closed {
+	if h.closed || h.locked {
 		h.mu.Unlock()
 		st.Stop()
-		return errors.New("host closed")
+		return errors.New("host closed or locked")
 	}
 	h.stream = st
 	h.lastError = ""
@@ -903,9 +1020,9 @@ func (h *Host) restartCaptureLocked(forceKey bool) error {
 			sess.forceKey.Store(true)
 		}
 	}
+	h.watchdog.SetActive(true)
 	h.mu.Unlock()
 
-	h.watchdog.SetActive(true)
 	if hadErr {
 		_ = h.sendStatus("")
 	}
@@ -920,7 +1037,7 @@ func (h *Host) onCaptureAlive() {
 
 func (h *Host) onCaptureStop(_ error) {
 	h.mu.Lock()
-	if h.closed {
+	if h.closed || h.locked {
 		h.mu.Unlock()
 		return
 	}
@@ -928,6 +1045,7 @@ func (h *Host) onCaptureStop(_ error) {
 	if wasWindow {
 		// Window closed -> automatically fall back to main display.
 		h.windowID = 0
+		h.selectedWindow = nil
 		h.mode = "display"
 		h.displayID = h.backend.MainDisplayID()
 		if h.displayID == 0 && len(h.displays) > 0 {
@@ -952,9 +1070,10 @@ func (h *Host) triggerRebuild(_ string) {
 		defer h.rebuildScheduled.Store(false)
 		h.mu.Lock()
 		closed := h.closed
+		locked := h.locked
 		hasPerm := h.hasScreenPerm
 		h.mu.Unlock()
-		if closed || !hasPerm {
+		if closed || locked || !hasPerm {
 			return
 		}
 		_ = h.restartCaptureLocked(true)
@@ -962,14 +1081,13 @@ func (h *Host) triggerRebuild(_ string) {
 }
 
 func (h *Host) onCaptureFrame(f capture.Frame) {
-	h.watchdog.MarkFrame()
-	h.totalFrames.Add(1)
-
 	h.mu.Lock()
-	if h.closed {
+	if h.closed || h.locked {
 		h.mu.Unlock()
 		return
 	}
+	h.watchdog.MarkFrame()
+	h.totalFrames.Add(1)
 	activeSessions := make([]*viewerSession, 0, len(h.sessions))
 	anyConnected := false
 	for _, sess := range h.sessions {
@@ -1239,6 +1357,11 @@ func (h *Host) sendStatus(targetViewerID string) error {
 		height = h.displays[0].Height
 		scale = h.displays[0].Scale
 	}
+	var selWin *ipc.WindowSummary
+	if h.selectedWindow != nil {
+		cp := *h.selectedWindow
+		selWin = &cp
+	}
 	msg := ipc.StatusMessage{
 		Type:      "status",
 		DisplayID: h.displayID,
@@ -1246,9 +1369,10 @@ func (h *Host) sendStatus(targetViewerID string) error {
 		Height:    height,
 		Scale:     scale,
 		Mode:      h.mode,
-		Locked:    false,
+		Locked:    h.locked,
 		Displays:  displays,
-		Windows:   h.hasScreenPerm,
+		Windows:   h.ctrl != nil || h.hasScreenPerm,
+		Window:    selWin,
 		PhoneDisplay: ipc.PhoneDisplayState{
 			Active:    false,
 			Supported: false,
@@ -1266,7 +1390,7 @@ func (h *Host) sendStatus(targetViewerID string) error {
 	return h.sendHostMessage(targetViewerID, msg)
 }
 
-// Close releases all capture, encoding, audio, WebRTC, and watchdog resources cleanly.
+// Close releases all capture, encoding, audio, WebRTC, control helper, and watchdog resources cleanly.
 func (h *Host) Close() {
 	h.mu.Lock()
 	if h.closed {
@@ -1283,6 +1407,7 @@ func (h *Host) Close() {
 	h.stream = nil
 	op := h.opus
 	h.opus = nil
+	ctrl := h.ctrl
 	h.mu.Unlock()
 
 	h.watchdog.SetActive(false)
@@ -1295,5 +1420,8 @@ func (h *Host) Close() {
 	}
 	if op != nil {
 		op.Close()
+	}
+	if ctrl != nil {
+		_ = ctrl.Close()
 	}
 }

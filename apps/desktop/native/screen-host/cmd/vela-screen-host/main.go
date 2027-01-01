@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/control"
 	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/host"
 	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/permissions"
 )
@@ -110,9 +111,15 @@ func main() {
 		_ = conn.Close()
 	}()
 
+	var ctrl control.Controller
+	if ctrlBin := control.ResolveBinaryPath(); ctrlBin != "" {
+		ctrl = control.NewStdioClient(ctrlBin)
+	}
+
 	h := host.New(conn, host.Config{
-		Token:   token,
-		Version: host.Version,
+		Token:      token,
+		Version:    host.Version,
+		Controller: ctrl,
 	})
 	if err := h.Run(ctx); err != nil && !errors.Is(err, net.ErrClosed) {
 		fmt.Fprintf(os.Stderr, "vela-screen-host: session error: %v\n", err)
