@@ -1,7 +1,7 @@
 /**
- * Local IPC endpoint allocation (`0700` Unix Domain Socket or loopback + ephemeral
- * 256-bit token), transient secret scrubbing, and pluggable `ScreenHostAdapter`
- * contract for `ScreenHostSupervisor`.
+ * Local IPC endpoint allocation (`0700` Unix Domain Socket <= 103-byte `sun_path`
+ * or loopback + ephemeral 256-bit token), reference-counted transient secret
+ * scrubbing, session telemetry state, and pluggable `ScreenHostAdapter` contract.
  */
 
 import { randomBytes } from 'node:crypto'
@@ -9,10 +9,16 @@ import { chmodSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  decodeScreenBinaryFrame,
+  encodeScreenBinaryFrame,
   redactScreenSecrets,
+  type ScreenCodecId,
   type ScreenDiagSnapshot,
   type ScreenHostMessage,
+  type ScreenHostState,
+  type ScreenMode,
   type ScreenPermissionsStatus,
+  type ScreenPrivacyState,
   type ScreenQualityPreset,
   type ScreenViewerMessage,
   type ScreenViewSize,
@@ -27,7 +33,9 @@ import {
   buildRegisteredVideoCodecProfiles,
   type CodecFallbackTracker,
   computeScreenVideoLimits,
+  createCodecFallbackTracker,
   HEVC_444_FALLBACK_TIMEOUT_MS,
+  negotiateVideoCodecPlan,
   type ScreenCodecNegotiationPlan,
   type ScreenCodecProfile,
   type ScreenVideoLimits,
@@ -35,6 +43,8 @@ import {
 
 const EPHEMERAL_TOKEN_BYTES = 32
 const SECRET_SCRUB_TTL_MS = 10_000
+/** macOS `sockaddr_un.sun_path` is 104 bytes including NUL terminator. */
+const MAX_UNIX_SOCKET_PATH_BYTES = 103
 
 export type ScreenHostIpcConfig = {
   transport: 'unix' | 'loopback'
@@ -156,6 +166,58 @@ export function createViewerRecord(
   }
 }
 
+export function prepareViewerRtcStart(params: {
+  record: ViewerRecord
+  message: Extract<ScreenViewerMessage, { type: 'rtc_start' }>
+  metrics: ScreenSessionMetrics
+  hostSupportsHevc: boolean
+  hostSupportsHevc444: boolean
+  nowFn: () => number
+}): ScreenHostCommandMeta {
+  const { record, message, metrics } = params
+  if (message.view) record.view = message.view
+  if (message.quality) record.quality = message.quality
+  const limits = computeScreenVideoLimits(
+    metrics.srcWidth,
+    metrics.srcHeight,
+    record.view,
+    record.quality,
+    record.background,
+  )
+  const codecPlan = negotiateVideoCodecPlan({
+    hostSupportsHevc: params.hostSupportsHevc,
+    hostSupportsHevc444: params.hostSupportsHevc444,
+    viewerCodecs: message.codecs,
+    viewerHevc444: message.hevc444,
+  })
+  record.codecTracker = createCodecFallbackTracker(codecPlan, params.nowFn)
+  metrics.activeCodec = codecPlan.selected.codec
+  return { limits, codecPlan }
+}
+
+export function prepareViewerRtcQuality(params: {
+  record: ViewerRecord
+  message: Extract<ScreenViewerMessage, { type: 'rtc_quality' }>
+  metrics: ScreenSessionMetrics
+}): ScreenHostCommandMeta {
+  const { record, message, metrics } = params
+  if (message.view) record.view = message.view
+  if (message.quality) record.quality = message.quality
+  if (message.background !== undefined) record.background = message.background
+  if (message.framesDecoded !== undefined) {
+    record.codecTracker?.recordDecodedFrames(message.framesDecoded)
+  }
+  return {
+    limits: computeScreenVideoLimits(
+      metrics.srcWidth,
+      metrics.srcHeight,
+      record.view,
+      record.quality,
+      record.background,
+    ),
+  }
+}
+
 export function buildCodecFallbackDispatch(params: {
   record: ViewerRecord
   nextProfile: ScreenCodecProfile
@@ -195,44 +257,240 @@ export function buildCodecFallbackDispatch(params: {
   }
 }
 
-export type TransientSecretScrubber = {
+type TransientSecretScrubber = {
   track(secret: string): () => void
   scrub(text: string, extra?: string): string
   dispose(): void
 }
 
+/** Reference-counted transient secret scrubber so concurrent identical secrets stay protected. */
 export function createTransientSecretScrubber(): TransientSecretScrubber {
-  const active = new Set<string>()
+  const counts = new Map<string, number>()
   const timers = new Set<ReturnType<typeof setTimeout>>()
 
   return {
     track(secret: string): () => void {
       if (!secret) return () => {}
-      active.add(secret)
-      const timer = setTimeout(() => {
-        timers.delete(timer)
-        active.delete(secret)
-      }, SECRET_SCRUB_TTL_MS)
+      counts.set(secret, (counts.get(secret) ?? 0) + 1)
+      let released = false
+      const release = () => {
+        if (released) return
+        released = true
+        if (timers.delete(timer)) clearTimeout(timer)
+        const next = (counts.get(secret) ?? 1) - 1
+        if (next <= 0) counts.delete(secret)
+        else counts.set(secret, next)
+      }
+      const timer = setTimeout(release, SECRET_SCRUB_TTL_MS)
       timer.unref?.()
       timers.add(timer)
-      return () => {
-        if (timers.delete(timer)) clearTimeout(timer)
-        active.delete(secret)
-      }
+      return release
     },
     scrub(text: string, extra?: string): string {
-      if (active.size === 0 && !extra) return text
-      const list = extra ? [...active, extra] : active
+      if (counts.size === 0 && !extra) return text
+      const list = extra ? [...counts.keys(), extra] : counts.keys()
       return redactScreenSecrets(text, list)
     },
     dispose(): void {
       for (const timer of timers) clearTimeout(timer)
       timers.clear()
-      active.clear()
+      counts.clear()
     },
   }
 }
 
+export type ScreenSessionMetrics = {
+  mode: ScreenMode
+  locked: boolean
+  srcWidth: number
+  srcHeight: number
+  activeCodec: ScreenCodecId | null
+  fps: number
+  bitrateKbps: number
+  rttMs: number | null
+  lastFrameAtMs: number | null
+  sessionStartedAtMs: number | null
+  totalFramesReceived: number
+  cumulativeDroppedFrames: number
+  pulseSeq: number
+  stalled: boolean
+  lastError: string | undefined
+  lastStatus: Extract<ScreenHostMessage, { type: 'status' }> | null
+  permissions: ScreenPermissionsStatus
+  resetOnHostStop(): void
+  toDiagSnapshot(params: {
+    hostState: ScreenHostState
+    activeViewers: number
+    privacyState: ScreenPrivacyState
+    relockArmed: boolean
+    nowMs: number
+    scrub: (text: string) => string
+  }): ScreenDiagSnapshot
+}
+
+export function fanoutBinaryFrame(params: {
+  wireFrame: Uint8Array
+  viewers: ReadonlyMap<string, ViewerRecord>
+  metrics: ScreenSessionMetrics
+  nowMs: number
+  onDecodeError: (error: unknown) => void
+  onSendError: (error: unknown) => void
+}): void {
+  let decoded: ReturnType<typeof decodeScreenBinaryFrame>
+  try {
+    decoded = decodeScreenBinaryFrame(params.wireFrame)
+  } catch (error) {
+    params.onDecodeError(error)
+    return
+  }
+  params.metrics.lastFrameAtMs = params.nowMs
+  params.metrics.totalFramesReceived =
+    (params.metrics.totalFramesReceived + 1) >>> 0
+  params.metrics.stalled = false
+  if (!params.metrics.activeCodec) params.metrics.activeCodec = 'jpeg'
+
+  for (const record of params.viewers.values()) {
+    if (!record.transport.connectParams.binary) continue
+    const before = record.backpressure.getStats().droppedFrames
+    const toSend = record.backpressure.enqueue(decoded)
+    const after = record.backpressure.getStats().droppedFrames
+    if (after > before) {
+      params.metrics.cumulativeDroppedFrames += after - before
+    }
+    if (toSend) {
+      try {
+        record.transport.sendBinary(encodeScreenBinaryFrame(toSend))
+      } catch (error) {
+        params.onSendError(error)
+      }
+    }
+  }
+}
+
+export function applyHostRtcStats(params: {
+  message: Extract<ScreenHostMessage, { type: 'rtc_stats' }>
+  metrics: ScreenSessionMetrics
+  viewers: ReadonlyMap<string, ViewerRecord>
+  targetViewerId?: string
+  nowMs: number
+  stallTimeoutMs: number
+}): void {
+  const { message, metrics } = params
+  metrics.activeCodec = message.codec
+  metrics.fps = message.fps
+  metrics.bitrateKbps = message.kbps
+  metrics.rttMs = message.rttMs ?? metrics.rttMs
+  const hasLiveFrames =
+    message.fps > 0 ||
+    (message.framesDecoded !== undefined && message.framesDecoded > 0)
+  if (hasLiveFrames) {
+    const age = Math.max(0, message.captureAgeMs)
+    metrics.lastFrameAtMs = Math.max(0, params.nowMs - age)
+    if (age < params.stallTimeoutMs) metrics.stalled = false
+  }
+  if (message.framesDecoded !== undefined && message.framesDecoded > 0) {
+    const targets = params.targetViewerId
+      ? [params.viewers.get(params.targetViewerId)].filter(Boolean)
+      : [...params.viewers.values()]
+    for (const viewer of targets) {
+      viewer?.codecTracker?.recordDecodedFrames(message.framesDecoded)
+    }
+  }
+}
+
+export function applyHostPulse(params: {
+  message: Extract<ScreenHostMessage, { type: 'pulse' }>
+  metrics: ScreenSessionMetrics
+  nowMs: number
+  stallTimeoutMs: number
+}): void {
+  const { message, metrics } = params
+  metrics.pulseSeq = Math.max(metrics.pulseSeq, message.seq)
+  metrics.totalFramesReceived = Math.max(
+    metrics.totalFramesReceived,
+    message.frames,
+  )
+  const age = Math.max(0, message.captureAgeMs)
+  if (message.frames > 0 && age < params.stallTimeoutMs) {
+    metrics.lastFrameAtMs = Math.max(0, params.nowMs - age)
+    metrics.stalled = false
+  }
+}
+
+export function createScreenSessionMetrics(): ScreenSessionMetrics {
+  const state: ScreenSessionMetrics = {
+    mode: 'display',
+    locked: false,
+    srcWidth: 1920,
+    srcHeight: 1080,
+    activeCodec: null,
+    fps: 0,
+    bitrateKbps: 0,
+    rttMs: null,
+    lastFrameAtMs: null,
+    sessionStartedAtMs: null,
+    totalFramesReceived: 0,
+    cumulativeDroppedFrames: 0,
+    pulseSeq: 0,
+    stalled: false,
+    lastError: undefined,
+    lastStatus: null,
+    permissions: { screenRecording: 'unknown', accessibility: 'unknown' },
+    resetOnHostStop(): void {
+      state.activeCodec = null
+      state.fps = 0
+      state.bitrateKbps = 0
+      state.rttMs = null
+      state.stalled = false
+      state.lastFrameAtMs = null
+      state.sessionStartedAtMs = null
+      state.lastStatus = null
+    },
+    toDiagSnapshot(params): ScreenDiagSnapshot {
+      const captureAgeMs =
+        state.lastFrameAtMs !== null
+          ? Math.max(0, params.nowMs - state.lastFrameAtMs)
+          : null
+      return {
+        ok: true,
+        hostState: params.hostState,
+        activeViewers: params.activeViewers,
+        mode: state.mode,
+        locked: state.locked,
+        codec: state.activeCodec,
+        fps: state.fps,
+        bitrateKbps: state.bitrateKbps,
+        rttMs: state.rttMs,
+        captureAgeMs,
+        privacyState: params.privacyState,
+        relockArmed: params.relockArmed,
+        permissions: { ...state.permissions },
+        droppedFrames: state.cumulativeDroppedFrames,
+        pulseSeq: state.pulseSeq,
+        stalled: state.stalled,
+        ...(state.lastError
+          ? { lastError: params.scrub(state.lastError) }
+          : {}),
+      }
+    },
+  }
+  return state
+}
+
+function buildShortUnixPaths(baseDir: string): {
+  socketDir: string
+  socketPath: string
+} {
+  const dirName = `vs-${process.pid.toString(36)}-${randomBytes(4).toString('hex')}`
+  const socketDir = join(baseDir, dirName)
+  return { socketDir, socketPath: join(socketDir, 'h.sock') }
+}
+
+/**
+ * Allocates a `0700` Unix Domain Socket path guaranteed to satisfy macOS's
+ * 103-byte `sockaddr_un.sun_path` ceiling (falling back to `/tmp` when the
+ * requested `runtimeDir` / `tmpdir()` exceeds the limit).
+ */
 export function allocateScreenHostIpcConfig(
   transport: 'unix' | 'loopback',
   runtimeDir?: string,
@@ -241,15 +499,25 @@ export function allocateScreenHostIpcConfig(
   if (transport === 'loopback') {
     return { transport: 'loopback', host: '127.0.0.1', ephemeralToken }
   }
-  const baseDir = runtimeDir ?? tmpdir()
-  const suffix = randomBytes(6).toString('hex')
-  const socketDir = join(baseDir, `vela-screen-${process.pid}-${suffix}`)
-  mkdirSync(socketDir, { recursive: true, mode: 0o700 })
-  chmodSync(socketDir, 0o700)
+  const preferredBase = runtimeDir ?? tmpdir()
+  let candidate = buildShortUnixPaths(preferredBase)
+  if (
+    Buffer.byteLength(candidate.socketPath, 'utf8') > MAX_UNIX_SOCKET_PATH_BYTES
+  ) {
+    candidate = buildShortUnixPaths('/tmp')
+  }
+  const pathBytes = Buffer.byteLength(candidate.socketPath, 'utf8')
+  if (pathBytes > MAX_UNIX_SOCKET_PATH_BYTES) {
+    throw new RangeError(
+      `Unix domain socket path is ${pathBytes} bytes, exceeding ${MAX_UNIX_SOCKET_PATH_BYTES}-byte sockaddr_un limit`,
+    )
+  }
+  mkdirSync(candidate.socketDir, { recursive: true, mode: 0o700 })
+  chmodSync(candidate.socketDir, 0o700)
   return {
     transport: 'unix',
-    socketDir,
-    socketPath: join(socketDir, 'host.sock'),
+    socketDir: candidate.socketDir,
+    socketPath: candidate.socketPath,
     ephemeralToken,
   }
 }

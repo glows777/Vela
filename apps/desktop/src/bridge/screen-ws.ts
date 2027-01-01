@@ -26,7 +26,6 @@ import {
   parseScreenWsConnectParams,
   redactScreenSecrets,
   SCREEN_MAX_CLIENT_JSON_BYTES,
-  SCREEN_MAX_WS_PAYLOAD_BYTES,
   type ScreenHostMessage,
 } from '../shared/screen-protocol.ts'
 import { verifyBearerHeader } from './auth.ts'
@@ -104,9 +103,10 @@ export function createBridgeScreenMount(options: {
       },
     })
 
+  // `ws` maxPayload caps inbound client -> server frames only; outbound binary JPEG frames are unaffected.
   const screenWss = new WebSocketServer({
     noServer: true,
-    maxPayload: SCREEN_MAX_WS_PAYLOAD_BYTES,
+    maxPayload: SCREEN_MAX_CLIENT_JSON_BYTES,
   })
   screenWss.on('error', (error) => {
     options.onError?.('screen:ws:server', error)

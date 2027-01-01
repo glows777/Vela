@@ -9,28 +9,31 @@
  */
 
 import {
-  decodeScreenBinaryFrame,
   encodeScreenBinaryFrame,
   isMotionInputMessage,
   parseScreenHostMessage,
   SCREEN_MOTION_CHANNEL_ID,
   SCREEN_PULSE_INTERVAL_MS,
   SCREEN_STALL_TIMEOUT_MS,
-  type ScreenCodecId,
   type ScreenDiagSnapshot,
   type ScreenHostMessage,
   type ScreenHostState,
-  type ScreenMode,
   type ScreenPermissionsStatus,
   type ScreenViewerMessage,
 } from '../../shared/screen-protocol.ts'
 import {
   allocateScreenHostIpcConfig,
+  applyHostPulse,
+  applyHostRtcStats,
   buildCodecFallbackDispatch,
   cleanupScreenHostIpcConfig,
+  createScreenSessionMetrics,
   createTransientSecretScrubber,
   createUnavailableScreenHostAdapter,
   createViewerRecord,
+  fanoutBinaryFrame,
+  prepareViewerRtcQuality,
+  prepareViewerRtcStart,
   type ScreenHostIpcConfig,
   type ScreenHostSupervisor,
   type ScreenHostSupervisorOptions,
@@ -47,11 +50,6 @@ import {
   createScreenRelockPolicy,
   relockWhenViewerLeaves,
 } from './relock-policy.ts'
-import {
-  computeScreenVideoLimits,
-  createCodecFallbackTracker,
-  negotiateVideoCodecPlan,
-} from './video-limits.ts'
 
 export type {
   ScreenHostSupervisor,
@@ -77,6 +75,7 @@ export function createScreenHostSupervisor(
   const nowFn = options.nowFn ?? Date.now
   const viewers = new Map<string, ViewerRecord>()
   const scrubber = createTransientSecretScrubber()
+  const metrics = createScreenSessionMetrics()
 
   let hostState: ScreenHostState = 'idle'
   let activeIpc: ScreenHostIpcConfig | null = null
@@ -90,35 +89,18 @@ export function createScreenHostSupervisor(
   let privacyHeartbeatTimer: ReturnType<typeof setInterval> | null = null
   let disposed = false
 
-  let mode: ScreenMode = 'display'
-  let locked = false
-  let srcWidth = 1920
-  let srcHeight = 1080
-  let activeCodec: ScreenCodecId | null = null
-  let fps = 0
-  let bitrateKbps = 0
-  let rttMs: number | null = null
-  let lastFrameAtMs: number | null = null
-  let sessionStartedAtMs: number | null = null
-  let totalFramesReceived = 0
-  let cumulativeDroppedFrames = 0
-  let pulseSeq = 0
-  let stalled = false
-  let lastError: string | undefined
-  let lastStatus: Extract<ScreenHostMessage, { type: 'status' }> | null = null
-  let permissions: ScreenPermissionsStatus = {
-    screenRecording: 'unknown',
-    accessibility: 'unknown',
-  }
+  const scrubText = (input: string, extraSecret?: string): string =>
+    scrubber.scrub(input, extraSecret ?? activeIpc?.ephemeralToken)
 
-  const scrubText = (input: string): string =>
-    scrubber.scrub(input, activeIpc?.ephemeralToken)
-
-  const reportSafeError = (context: string, rawError: unknown): void => {
+  const reportSafeError = (
+    context: string,
+    rawError: unknown,
+    extraSecret?: string,
+  ): void => {
     const rawMsg =
       rawError instanceof Error ? rawError.message : String(rawError)
-    const safeMsg = scrubText(rawMsg)
-    lastError = safeMsg
+    const safeMsg = scrubText(rawMsg, extraSecret)
+    metrics.lastError = safeMsg
     options.onError?.(context, new Error(safeMsg))
   }
 
@@ -136,6 +118,17 @@ export function createScreenHostSupervisor(
 
   const broadcastJson = (message: ScreenHostMessage): void => {
     for (const record of viewers.values()) deliverJsonToViewer(record, message)
+  }
+
+  const syncAndBroadcastPrivacyStatus = (): void => {
+    if (!metrics.lastStatus) return
+    metrics.lastStatus = {
+      ...metrics.lastStatus,
+      privacyScreen: privacyPolicy.getStatus(),
+    }
+    if (!disposed && viewers.size > 0) {
+      broadcastJson(metrics.lastStatus)
+    }
   }
 
   const stopPrivacyHeartbeatLoop = (): void => {
@@ -161,7 +154,7 @@ export function createScreenHostSupervisor(
 
   const privacyPolicy = createScreenPrivacyPolicy({
     ttlMs: options.privacyTtlMs ?? PRIVACY_TTL_MS,
-    onAutoLower: () => {
+    onAutoLower: (reason) => {
       stopPrivacyHeartbeatLoop()
       if (hostState === 'running' || hostState === 'degraded') {
         void Promise.resolve(
@@ -170,6 +163,13 @@ export function createScreenHostSupervisor(
             on: false,
           }),
         ).catch((error) => reportSafeError('privacy:lower', error))
+      }
+      if (
+        reason !== 'all_viewers_left' &&
+        reason !== 'disposed' &&
+        reason !== 'screen_locked'
+      ) {
+        syncAndBroadcastPrivacyStatus()
       }
     },
   })
@@ -185,12 +185,13 @@ export function createScreenHostSupervisor(
     if (stopPromise) return stopPromise
     if (startPromise) {
       await startPromise.catch(() => {})
+      if (stopPromise) return stopPromise
       if (viewers.size > 0 && !disposed) return
     }
     if (hostState === 'idle' || hostState === 'stopped') {
       cleanupScreenHostIpcConfig(activeIpc)
       activeIpc = null
-      lastStatus = null
+      metrics.resetOnHostStop()
       return
     }
     const seq = ++stopSeq
@@ -205,18 +206,29 @@ export function createScreenHostSupervisor(
       try {
         await adapter.stop()
       } catch (error) {
-        reportSafeError('host:stop', error)
+        reportSafeError('host:stop', error, ipcToClean?.ephemeralToken)
       } finally {
         cleanupScreenHostIpcConfig(ipcToClean)
         hostState = disposed ? 'stopped' : 'idle'
-        stalled = false
-        lastFrameAtMs = null
-        sessionStartedAtMs = null
-        lastStatus = null
+        metrics.resetOnHostStop()
         if (stopSeq === seq) stopPromise = null
       }
     })()
     return stopPromise
+  }
+
+  const stopIfIdleAfterRelockCancel = (): void => {
+    if (
+      !disposed &&
+      viewers.size === 0 &&
+      !relockPolicy.getSnapshot().pendingRelock &&
+      pendingRelockPromise === null &&
+      (hostState === 'running' ||
+        hostState === 'degraded' ||
+        hostState === 'starting')
+    ) {
+      void stopHostInternal()
+    }
   }
 
   const relockPolicy = createScreenRelockPolicy({
@@ -247,12 +259,12 @@ export function createScreenHostSupervisor(
     for (const record of viewers.values()) {
       const nextProfile = record.codecTracker?.evaluate(nowMs)
       if (!nextProfile) continue
-      activeCodec = nextProfile.codec
+      metrics.activeCodec = nextProfile.codec
       const { message, meta } = buildCodecFallbackDispatch({
         record,
         nextProfile,
-        srcWidth,
-        srcHeight,
+        srcWidth: metrics.srcWidth,
+        srcHeight: metrics.srcHeight,
         hostSupportsHevc,
         hostSupportsHevc444,
       })
@@ -270,7 +282,7 @@ export function createScreenHostSupervisor(
 
   const startPulseWatchdog = (): void => {
     stopPulseWatchdog()
-    sessionStartedAtMs = nowFn()
+    metrics.sessionStartedAtMs = nowFn()
     pulseTimer = setInterval(() => {
       if (disposed || viewers.size === 0) {
         stopPulseWatchdog()
@@ -279,26 +291,26 @@ export function createScreenHostSupervisor(
       const nowMs = nowFn()
       const captureAgeMs = Math.max(
         0,
-        nowMs - (lastFrameAtMs ?? sessionStartedAtMs ?? nowMs),
+        nowMs - (metrics.lastFrameAtMs ?? metrics.sessionStartedAtMs ?? nowMs),
       )
-      pulseSeq = (pulseSeq + 1) >>> 0
+      metrics.pulseSeq = (metrics.pulseSeq + 1) >>> 0
       broadcastJson({
         type: 'pulse',
-        seq: pulseSeq,
-        frames: totalFramesReceived,
+        seq: metrics.pulseSeq,
+        frames: metrics.totalFramesReceived,
         captureAgeMs,
         timestampMs: nowMs,
       })
       if (
         hostState === 'running' &&
         captureAgeMs >= stallTimeoutMs &&
-        !stalled
+        !metrics.stalled
       ) {
-        stalled = true
+        metrics.stalled = true
         broadcastJson({
           type: 'rtc',
           state: 'stalled',
-          codec: activeCodec ?? undefined,
+          codec: metrics.activeCodec ?? undefined,
           reason: 'capture_stalled',
         })
       }
@@ -308,73 +320,91 @@ export function createScreenHostSupervisor(
   }
 
   const handleAdapterMessage = (
+    generationSeq: number,
+    ipcToken: string,
     rawMessage: ScreenHostMessage | unknown,
     targetViewerId?: string,
   ): void => {
-    if (disposed) return
+    if (disposed || generationSeq !== startSeq) return
     let message: ScreenHostMessage
     try {
       message = parseScreenHostMessage(rawMessage)
     } catch (error) {
-      reportSafeError('host:parseMessage', error)
+      reportSafeError('host:parseMessage', error, ipcToken)
       return
     }
 
     switch (message.type) {
       case 'status': {
-        mode = message.mode
+        metrics.mode = message.mode
         if (message.width > 0 && message.height > 0) {
-          srcWidth = message.width
-          srcHeight = message.height
+          metrics.srcWidth = message.width
+          metrics.srcHeight = message.height
         }
-        const wasLocked = locked
-        locked = message.locked
-        if (locked && !wasLocked) {
+        const wasLocked = metrics.locked
+        metrics.locked = message.locked
+        if (
+          !message.privacyScreen.supported ||
+          message.privacyScreen.state === 'unsupported'
+        ) {
+          privacyPolicy.markUnsupported(message.privacyScreen.reason)
+        }
+        if (metrics.locked && !wasLocked) {
           privacyPolicy.onHostLocked()
           relockPolicy.onHostLocked()
-        } else if (!locked && wasLocked) {
+          stopIfIdleAfterRelockCancel()
+        } else if (!metrics.locked && wasLocked) {
           privacyPolicy.onHostUnlocked()
         }
         if (message.error) {
-          message = { ...message, error: scrubText(message.error) }
-          lastError = message.error
+          message = { ...message, error: scrubText(message.error, ipcToken) }
+          metrics.lastError = message.error
           if (hostState === 'running') hostState = 'degraded'
         }
-        lastStatus = message
+        message = {
+          ...message,
+          privacyScreen: privacyPolicy.getStatus(),
+        }
+        metrics.lastStatus = message
         break
       }
       case 'rtc_offer':
-        if (message.codec) activeCodec = message.codec
+        if (message.codec) metrics.activeCodec = message.codec
         if (message.motionChannelId === undefined) {
           message = { ...message, motionChannelId: SCREEN_MOTION_CHANNEL_ID }
         }
         break
       case 'rtc':
-        if (message.codec) activeCodec = message.codec
+        if (message.codec) metrics.activeCodec = message.codec
         if (message.reason) {
-          message = { ...message, reason: scrubText(message.reason) }
+          message = { ...message, reason: scrubText(message.reason, ipcToken) }
         }
         break
       case 'rtc_stats':
-        activeCodec = message.codec
-        fps = message.fps
-        bitrateKbps = message.kbps
-        rttMs = message.rttMs ?? rttMs
-        if (message.framesDecoded !== undefined && message.framesDecoded > 0) {
-          lastFrameAtMs = nowFn()
-          stalled = false
-          const targets = targetViewerId
-            ? [viewers.get(targetViewerId)].filter(Boolean)
-            : [...viewers.values()]
-          for (const viewer of targets) {
-            viewer?.codecTracker?.recordDecodedFrames(message.framesDecoded)
-          }
-        }
+        applyHostRtcStats({
+          message,
+          metrics,
+          viewers,
+          targetViewerId,
+          nowMs: nowFn(),
+          stallTimeoutMs,
+        })
+        break
+      case 'pulse':
+        applyHostPulse({
+          message,
+          metrics,
+          nowMs: nowFn(),
+          stallTimeoutMs,
+        })
         break
       case 'unlock_result': {
         if (message.status === 'unlocked') relockPolicy.onRemoteUnlocked()
         if (message.message !== undefined) {
-          message = { ...message, message: scrubText(message.message) }
+          message = {
+            ...message,
+            message: scrubText(message.message, ipcToken),
+          }
         }
         const targets = targetViewerId
           ? [viewers.get(targetViewerId)].filter(Boolean)
@@ -398,34 +428,22 @@ export function createScreenHostSupervisor(
     broadcastJson(message)
   }
 
-  const handleAdapterBinaryFrame = (wireFrame: Uint8Array): void => {
-    if (disposed || viewers.size === 0) return
-    let decoded: ReturnType<typeof decodeScreenBinaryFrame>
-    try {
-      decoded = decodeScreenBinaryFrame(wireFrame)
-    } catch (error) {
-      reportSafeError('host:decodeBinaryFrame', error)
-      return
-    }
-    lastFrameAtMs = nowFn()
-    totalFramesReceived = (totalFramesReceived + 1) >>> 0
-    stalled = false
-    if (!activeCodec) activeCodec = 'jpeg'
-
-    for (const record of viewers.values()) {
-      if (!record.transport.connectParams.binary) continue
-      const before = record.backpressure.getStats().droppedFrames
-      const toSend = record.backpressure.enqueue(decoded)
-      const after = record.backpressure.getStats().droppedFrames
-      if (after > before) cumulativeDroppedFrames += after - before
-      if (toSend) {
-        try {
-          record.transport.sendBinary(encodeScreenBinaryFrame(toSend))
-        } catch (error) {
-          reportSafeError('viewer:sendBinary', error)
-        }
-      }
-    }
+  const handleAdapterBinaryFrame = (
+    generationSeq: number,
+    ipcToken: string,
+    wireFrame: Uint8Array,
+  ): void => {
+    if (disposed || generationSeq !== startSeq || viewers.size === 0) return
+    fanoutBinaryFrame({
+      wireFrame,
+      viewers,
+      metrics,
+      nowMs: nowFn(),
+      onDecodeError: (error) =>
+        reportSafeError('host:decodeBinaryFrame', error, ipcToken),
+      onSendError: (error) =>
+        reportSafeError('viewer:sendBinary', error, ipcToken),
+    })
   }
 
   const ensureHostStarted = async (): Promise<void> => {
@@ -445,44 +463,60 @@ export function createScreenHostSupervisor(
     }
 
     hostState = 'starting'
-    activeIpc = allocateScreenHostIpcConfig(ipcTransport, options.runtimeDir)
+    const ipc = allocateScreenHostIpcConfig(ipcTransport, options.runtimeDir)
+    activeIpc = ipc
     const seq = ++startSeq
     startPromise = (async () => {
       try {
-        await adapter.start(activeIpc!, {
-          onMessage: handleAdapterMessage,
-          onBinaryFrame: handleAdapterBinaryFrame,
+        await adapter.start(ipc, {
+          onMessage: (msg, targetViewerId) =>
+            handleAdapterMessage(seq, ipc.ephemeralToken, msg, targetViewerId),
+          onBinaryFrame: (frame) =>
+            handleAdapterBinaryFrame(seq, ipc.ephemeralToken, frame),
           onError: (error) => {
+            if (disposed || seq !== startSeq) return
             hostState = 'degraded'
-            reportSafeError('host:error', error)
+            reportSafeError('host:error', error, ipc.ephemeralToken)
           },
           onExit: (code, signal) => {
-            if (disposed) return
+            if (
+              disposed ||
+              seq !== startSeq ||
+              stopPromise !== null ||
+              hostState === 'stopped'
+            ) {
+              return
+            }
             stopPulseWatchdog()
             stopPrivacyHeartbeatLoop()
             privacyPolicy.requestDisable('all_viewers_left')
             cleanupScreenHostIpcConfig(activeIpc)
             activeIpc = null
-            lastStatus = null
-            if (startSeq === seq) startPromise = null
-            hostState = code === 0 ? 'stopped' : 'error'
-            if (code !== 0) {
-              lastError = `vela-screen-host exited unexpectedly (code=${String(code)}, signal=${String(signal)})`
+            metrics.resetOnHostStop()
+            startPromise = null
+            const cleanExit = code === 0 || signal === 'SIGTERM'
+            hostState = cleanExit ? 'stopped' : 'error'
+            if (!cleanExit) {
+              metrics.lastError = `vela-screen-host exited unexpectedly (code=${String(code)}, signal=${String(signal)})`
             }
           },
         })
         if (
           !disposed &&
+          seq === startSeq &&
           (hostState === 'starting' || hostState === 'degraded')
         ) {
           if (hostState === 'starting') hostState = 'running'
           startPulseWatchdog()
         }
       } catch (error) {
-        hostState = 'error'
-        cleanupScreenHostIpcConfig(activeIpc)
-        activeIpc = null
-        reportSafeError('host:start', error)
+        if (seq === startSeq) {
+          hostState = 'error'
+          cleanupScreenHostIpcConfig(ipc)
+          activeIpc = null
+          metrics.resetOnHostStop()
+        }
+        reportSafeError('host:start', error, ipc.ephemeralToken)
         throw error
       } finally {
         if (startSeq === seq) startPromise = null
@@ -518,9 +552,9 @@ export function createScreenHostSupervisor(
         record.resolveReady(false)
         return
       }
-      if (!record.sentStatus && lastStatus !== null) {
+      if (!record.sentStatus && metrics.lastStatus !== null) {
         deliverJsonToViewer(record, {
-          ...lastStatus,
+          ...metrics.lastStatus,
           privacyScreen: privacyPolicy.getStatus(),
         })
       }
@@ -591,46 +625,27 @@ export function createScreenHostSupervisor(
           }
           return
         }
-        case 'rtc_start': {
-          if (message.view) record.view = message.view
-          if (message.quality) record.quality = message.quality
-          const limits = computeScreenVideoLimits(
-            srcWidth,
-            srcHeight,
-            record.view,
-            record.quality,
-            record.background,
+        case 'rtc_start':
+          await adapter.sendCommand(
+            viewerId,
+            message,
+            prepareViewerRtcStart({
+              record,
+              message,
+              metrics,
+              hostSupportsHevc,
+              hostSupportsHevc444,
+              nowFn,
+            }),
           )
-          const codecPlan = negotiateVideoCodecPlan({
-            hostSupportsHevc,
-            hostSupportsHevc444,
-            viewerCodecs: message.codecs,
-            viewerHevc444: message.hevc444,
-          })
-          record.codecTracker = createCodecFallbackTracker(codecPlan, nowFn)
-          activeCodec = codecPlan.selected.codec
-          await adapter.sendCommand(viewerId, message, { limits, codecPlan })
           return
-        }
-        case 'rtc_quality': {
-          if (message.view) record.view = message.view
-          if (message.quality) record.quality = message.quality
-          if (message.background !== undefined) {
-            record.background = message.background
-          }
-          if (message.framesDecoded !== undefined) {
-            record.codecTracker?.recordDecodedFrames(message.framesDecoded)
-          }
-          const limits = computeScreenVideoLimits(
-            srcWidth,
-            srcHeight,
-            record.view,
-            record.quality,
-            record.background,
+        case 'rtc_quality':
+          await adapter.sendCommand(
+            viewerId,
+            message,
+            prepareViewerRtcQuality({ record, message, metrics }),
           )
-          await adapter.sendCommand(viewerId, message, { limits })
           return
-        }
         case 'rtc_stop':
           record.codecTracker = null
           await adapter.sendCommand(viewerId, message)
@@ -639,9 +654,9 @@ export function createScreenHostSupervisor(
           if (message.on) {
             const decision = privacyPolicy.requestEnable()
             if (!decision.allowed) {
-              if (lastStatus) {
+              if (metrics.lastStatus) {
                 deliverJsonToViewer(record, {
-                  ...lastStatus,
+                  ...metrics.lastStatus,
                   privacyScreen: privacyPolicy.getStatus(),
                 })
               }
@@ -687,12 +702,20 @@ export function createScreenHostSupervisor(
       const outcome = privacyPolicy.completeSelfProof(proof)
       if (outcome.passed && viewers.size > 0) startPrivacyHeartbeatLoop()
       else stopPrivacyHeartbeatLoop()
+      syncAndBroadcastPrivacyStatus()
       return { passed: outcome.passed, reason: outcome.reason }
     },
 
     recordPrivacyHeartbeat: () => privacyPolicy.recordHeartbeat(),
-    handleLocalPrivacyEscape: () => privacyPolicy.onLocalEscapeOverride(),
-    setRelockEnabled: (enabled: boolean) => relockPolicy.setEnabled(enabled),
+
+    handleLocalPrivacyEscape(): void {
+      privacyPolicy.onLocalEscapeOverride()
+    },
+
+    setRelockEnabled(enabled: boolean): void {
+      relockPolicy.setEnabled(enabled)
+      stopIfIdleAfterRelockCancel()
+    },
 
     async probePermissions(): Promise<ScreenPermissionsStatus> {
       const probeFn =
@@ -700,40 +723,27 @@ export function createScreenHostSupervisor(
         (adapter.probePermissions
           ? () => adapter.probePermissions!()
           : undefined)
-      if (!probeFn) return { ...permissions }
+      if (!probeFn) return { ...metrics.permissions }
       try {
-        permissions = await probeFn()
+        metrics.permissions = await probeFn()
       } catch (error) {
         reportSafeError('permissions:probe', error)
       }
-      return { ...permissions }
+      return { ...metrics.permissions }
     },
 
     getActiveViewerCount: () => viewers.size,
     getActiveIpcConfig: () => (activeIpc ? { ...activeIpc } : null),
 
     getDiagSnapshot(): ScreenDiagSnapshot {
-      const captureAgeMs =
-        lastFrameAtMs !== null ? Math.max(0, nowFn() - lastFrameAtMs) : null
-      return {
-        ok: true,
+      return metrics.toDiagSnapshot({
         hostState,
         activeViewers: viewers.size,
-        mode,
-        locked,
-        codec: activeCodec,
-        fps,
-        bitrateKbps,
-        rttMs,
-        captureAgeMs,
         privacyState: privacyPolicy.getStatus().state,
         relockArmed: relockPolicy.getSnapshot().armed,
-        permissions: { ...permissions },
-        droppedFrames: cumulativeDroppedFrames,
-        pulseSeq,
-        stalled,
-        ...(lastError ? { lastError: scrubText(lastError) } : {}),
-      }
+        nowMs: nowFn(),
+        scrub: scrubText,
+      })
     },
 
     async dispose(): Promise<void> {

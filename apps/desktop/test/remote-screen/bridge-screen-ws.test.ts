@@ -519,6 +519,48 @@ describe('Host Bridge /v1/screen/ws & /v1/screen/diag live integration', () => {
     await client.close()
   })
 
+  test('enforces 128 KiB inbound maxPayload (WS 1009) while allowing >128 KiB outbound JPEG binary frames', async () => {
+    const fakeHost = new FakeNativeScreenHost()
+    fakeHost.locked = false
+    const { bridge } = await startTestBridge(fakeHost)
+    const token = bridge.getToken()
+
+    const client = await connectScreenWs(bridge.baseUrl, '/v1/screen/ws', {
+      Authorization: `Bearer ${token}`,
+    })
+    await waitFor(
+      () => client.jsonMessages.some((m) => m.type === 'status'),
+      2_000,
+      'status before oversized check',
+    )
+
+    // Outbound >128 KiB JPEG frame streams cleanly
+    const bigJpeg = new Uint8Array(200 * 1024)
+    bigJpeg[0] = 0xff
+    bigJpeg[1] = 0xd8
+    bigJpeg[bigJpeg.length - 2] = 0xff
+    bigJpeg[bigJpeg.length - 1] = 0xd9
+    fakeHost.callbacks!.onBinaryFrame(
+      encodeScreenBinaryFrame({
+        seq: 99,
+        width: 2560,
+        height: 1440,
+        jpeg: bigJpeg,
+      }),
+    )
+    await waitFor(
+      () => client.binaryFrames.length === 1,
+      2_000,
+      '200 KiB outbound JPEG received',
+    )
+    expect(client.binaryFrames[0]!.jpeg.byteLength).toBe(200 * 1024)
+
+    // Inbound >128 KiB text payload is rejected at WS framing layer with 1009
+    client.ws.send(JSON.stringify({ type: 'text', text: 'x'.repeat(140_000) }))
+    const closeInfo = await client.closed
+    expect(closeInfo.code).toBe(1009)
+  })
+
   test('redacts unlock canary password across stdout, stderr, onError, WS payloads, and /v1/screen/diag', async () => {
     const canary = 'VelaCanary!Unlock#2027$Secret'
     const fakeHost = new FakeNativeScreenHost()

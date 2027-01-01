@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, statSync } from 'node:fs'
+import { createServer } from 'node:net'
+import { join } from 'node:path'
 import { createFrameBackpressureQueue } from '../../src/main/remote-screen/frame-backpressure.ts'
 import type {
   ScreenHostAdapter,
@@ -47,6 +49,27 @@ import {
 const SAMPLE_JPEG = new Uint8Array([
   0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0xff, 0xd9,
 ])
+
+function makeBasicStatus(
+  overrides: Partial<Extract<ScreenHostMessage, { type: 'status' }>> = {},
+): Extract<ScreenHostMessage, { type: 'status' }> {
+  return {
+    type: 'status',
+    displayId: 1,
+    width: 1920,
+    height: 1080,
+    scale: 2,
+    mode: 'display',
+    locked: false,
+    displays: [],
+    windows: false,
+    phoneDisplay: { active: false, supported: false },
+    privacyScreen: { state: 'off', supported: true },
+    audio: false,
+    codecs: ['h264_high'],
+    ...overrides,
+  }
+}
 
 const activeSupervisors: ScreenHostSupervisor[] = []
 const tempDirs: string[] = []
@@ -710,21 +733,7 @@ describe('ScreenHostSupervisor IPC hygiene, permissions, stall watchdog, and HEV
             releaseStart = r
           })
         }
-        callbacks.onMessage({
-          type: 'status',
-          displayId: 1,
-          width: 1920,
-          height: 1080,
-          scale: 2,
-          mode: 'display',
-          locked: false,
-          displays: [],
-          windows: false,
-          phoneDisplay: { active: false, supported: false },
-          privacyScreen: { state: 'off', supported: true },
-          audio: false,
-          codecs: ['h264_high'],
-        })
+        callbacks.onMessage(makeBasicStatus())
         events.push(`start:${id}:end:${ipc.transport}`)
       },
       sendCommand(viewerId, message) {
@@ -818,5 +827,308 @@ describe('ScreenHostSupervisor IPC hygiene, permissions, stall watchdog, and HEV
     expect(events.indexOf('cmd:supervisor:lock')).toBeLessThan(
       events.indexOf('stop:2:begin'),
     )
+  })
+
+  test('enforces <=103B macOS sun_path with real net.listen, redacts start/stop tokens & ref-counts concurrent secrets', async () => {
+    // 1. Long runtimeDir (>85B) falls back to short <=103B sun_path bindable by real OS net.Server
+    const baseTmp = makeTrackedTempDir(tempDirs, 'vela-long-sunpath-')
+    const longDir = join(
+      baseTmp,
+      'nested-user-data-directory-exceeding-macos-sun-path-ceiling-104-bytes',
+    )
+    mkdirSync(longDir, { recursive: true })
+    let boundIpc: ScreenHostIpcConfig | null = null
+    const bindSup = createScreenHostSupervisor({
+      runtimeDir: longDir,
+      adapter: {
+        async start(ipc) {
+          boundIpc = ipc
+        },
+        sendCommand() {},
+        async stop() {},
+      },
+    })
+    activeSupervisors.push(bindSup)
+    const noopViewer = (id: string): ScreenViewerTransport => ({
+      id,
+      connectParams: { binary: true, ack: true },
+      sendJson: () => {},
+      sendBinary: () => {},
+      close: () => {},
+    })
+    await bindSup.attachViewer(noopViewer('v-bind'))
+    expect(boundIpc).not.toBeNull()
+    expect(
+      Buffer.byteLength(boundIpc!.socketPath!, 'utf8'),
+    ).toBeLessThanOrEqual(103)
+    expect(statSync(boundIpc!.socketDir!).mode & 0o777).toBe(0o700)
+    const unixServer = createServer()
+    await new Promise<void>((resolve, reject) => {
+      unixServer.once('error', reject)
+      unixServer.listen(boundIpc!.socketPath!, () => resolve())
+    })
+    await new Promise<void>((resolve) => unixServer.close(() => resolve()))
+    await bindSup.detachViewer('v-bind')
+    expect(existsSync(boundIpc!.socketDir!)).toBe(false)
+
+    // 2. start() and stop() failures scrub ephemeralToken from onError and diag
+    const errs: string[] = []
+    let startToken = ''
+    const failStartSup = createScreenHostSupervisor({
+      onError: (ctx, err) => errs.push(`${ctx}:${err.message}`),
+      adapter: {
+        async start(ipc) {
+          startToken = ipc.ephemeralToken
+          throw new Error(`start failed with token=${ipc.ephemeralToken}`)
+        },
+        sendCommand() {},
+        async stop() {},
+      },
+    })
+    activeSupervisors.push(failStartSup)
+    await failStartSup.attachViewer(noopViewer('v-fail-start'))
+    expect(startToken.length).toBe(64)
+    expect(errs.join('\n')).not.toContain(startToken)
+    expect(failStartSup.getDiagSnapshot().lastError).not.toContain(startToken)
+    expect(failStartSup.getDiagSnapshot().lastError).toContain('[REDACTED]')
+
+    let stopToken = ''
+    const stopErrs: string[] = []
+    const failStopSup = createScreenHostSupervisor({
+      onError: (ctx, err) => stopErrs.push(`${ctx}:${err.message}`),
+      adapter: {
+        async start(ipc) {
+          stopToken = ipc.ephemeralToken
+        },
+        sendCommand() {},
+        async stop() {
+          throw new Error(`stop failed with token=${stopToken}`)
+        },
+      },
+    })
+    activeSupervisors.push(failStopSup)
+    await failStopSup.attachViewer(noopViewer('v-fail-stop'))
+    await failStopSup.detachViewer('v-fail-stop')
+    expect(stopErrs.join('\n')).not.toContain(stopToken)
+    expect(failStopSup.getDiagSnapshot().lastError).not.toContain(stopToken)
+    expect(failStopSup.getDiagSnapshot().lastError).toContain('[REDACTED]')
+
+    // 3. Concurrent identical unlock passwords stay scrubbed until both release
+    const sharedSecret = 'SharedCanary!Pass#99'
+    const concurrentErrs: string[] = []
+    let cbs: ScreenHostAdapterCallbacks | null = null
+    const unlockSup = createScreenHostSupervisor({
+      onError: (ctx, err) => concurrentErrs.push(`${ctx}:${err.message}`),
+      adapter: {
+        async start(_ipc, callbacks) {
+          cbs = callbacks
+        },
+        sendCommand() {},
+        async stop() {
+          cbs = null
+        },
+      },
+    })
+    activeSupervisors.push(unlockSup)
+    await unlockSup.attachViewer(noopViewer('u1'))
+    await unlockSup.attachViewer(noopViewer('u2'))
+    await unlockSup.handleViewerMessage('u1', {
+      type: 'unlock',
+      password: sharedSecret,
+    })
+    await unlockSup.handleViewerMessage('u2', {
+      type: 'unlock',
+      password: sharedSecret,
+    })
+    // u1 completes and releases its reference; u2 is still in flight
+    cbs!.onMessage({ type: 'unlock_result', status: 'still_locked' }, 'u1')
+    cbs!.onError(new Error(`u2 failure secret=${sharedSecret}`))
+    expect(concurrentErrs.join('\n')).not.toContain(sharedSecret)
+    expect(unlockSup.getDiagSnapshot().lastError).not.toContain(sharedSecret)
+    expect(unlockSup.getDiagSnapshot().lastError).toContain('[REDACTED]')
+  })
+
+  test('keeps healthy WebRTC streams unstalled via rtc_stats/pulse, isolates stale onExit/onError & SIGTERM, stops on relock cancel, and preserves privacy unsupported + resets diag', async () => {
+    const runtimeDir = makeTrackedTempDir(tempDirs, 'vela-screen-hardening-')
+    let fakeNow = 50_000
+    const instances: Array<{
+      ipc: ScreenHostIpcConfig
+      cbs: ScreenHostAdapterCallbacks
+    }> = []
+    let stopCount = 0
+    let deferStop = false
+    let releaseStop!: () => void
+    let deferStart = false
+    let releaseStart!: () => void
+
+    const sup = createScreenHostSupervisor({
+      runtimeDir,
+      pulseIntervalMs: 25,
+      stallTimeoutMs: 6_000,
+      relockGraceMs: 5_000,
+      nowFn: () => fakeNow,
+      adapter: {
+        async start(ipc, callbacks) {
+          if (deferStart) {
+            await new Promise<void>((r) => {
+              releaseStart = r
+            })
+          }
+          instances.push({ ipc, cbs: callbacks })
+          callbacks.onMessage(makeBasicStatus())
+        },
+        sendCommand(viewerId, msg) {
+          const cur = instances.at(-1)
+          if (msg.type === 'unlock') {
+            cur?.cbs.onMessage(
+              { type: 'unlock_result', status: 'unlocked' },
+              viewerId,
+            )
+          }
+        },
+        async stop() {
+          stopCount += 1
+          if (deferStop) {
+            await new Promise<void>((r) => {
+              releaseStop = r
+            })
+          }
+        },
+      },
+    })
+    activeSupervisors.push(sup)
+
+    const received: ScreenHostMessage[] = []
+    const viewer = (id: string): ScreenViewerTransport => ({
+      id,
+      connectParams: { binary: true, ack: true },
+      sendJson: (m) => received.push(m),
+      sendBinary: () => {},
+      close: () => {},
+    })
+
+    // 1. Healthy WebRTC rtc_stats (fps>0, no framesDecoded) prevents false 6s stall
+    await sup.attachViewer(viewer('v1'))
+    const inst1 = instances[0]!
+    fakeNow += 3_000
+    inst1.cbs.onMessage({
+      type: 'rtc_stats',
+      width: 1920,
+      height: 1080,
+      fps: 60,
+      kbps: 8500,
+      rttMs: 22,
+      codec: 'h264_high',
+      captureAgeMs: 12,
+    })
+    fakeNow += 4_000
+    inst1.cbs.onMessage({
+      type: 'rtc_stats',
+      width: 1920,
+      height: 1080,
+      fps: 59,
+      kbps: 8800,
+      rttMs: 21,
+      codec: 'h264_high',
+      captureAgeMs: 14,
+    })
+    expect(sup.getDiagSnapshot().stalled).toBe(false)
+    expect(sup.getDiagSnapshot().captureAgeMs).toBe(14)
+    expect(
+      received.some((m) => m.type === 'rtc' && m.state === 'stalled'),
+    ).toBe(false)
+
+    // Privacy self-proof & local escape update lastStatus and broadcast status
+    await sup.handleViewerMessage('v1', { type: 'privacy_screen', on: true })
+    expect(
+      sup.completePrivacySelfProof({
+        controlDetectedCells: 16,
+        excludedDetectedCells: 0,
+      }).passed,
+    ).toBe(true)
+    expect(
+      received.some(
+        (m) => m.type === 'status' && m.privacyScreen.state === 'on',
+      ),
+    ).toBe(true)
+    sup.handleLocalPrivacyEscape()
+    expect(
+      received.at(-1)?.type === 'status' &&
+        (received.at(-1) as Extract<ScreenHostMessage, { type: 'status' }>)
+          .privacyScreen.state === 'off',
+    ).toBe(true)
+
+    // 2. Relock grace cancel via setRelockEnabled(false) stops idle host & resets diag metrics
+    await sup.handleViewerMessage('v1', { type: 'unlock', password: 'pw' })
+    await sup.detachViewer('v1')
+    expect(stopCount).toBe(0) // Waiting in 5s relock grace
+    sup.setRelockEnabled(false)
+    await new Promise<void>((r) => setTimeout(r, 20))
+    expect(stopCount).toBe(1)
+    expect(sup.getDiagSnapshot().hostState).toBe('idle')
+    expect(sup.getDiagSnapshot().fps).toBe(0)
+    expect(sup.getDiagSnapshot().bitrateKbps).toBe(0)
+    expect(sup.getDiagSnapshot().rttMs).toBeNull()
+    expect(sup.getDiagSnapshot().codec).toBeNull()
+
+    // 3. Relock grace cancel via host status { locked: true } also stops idle host
+    sup.setRelockEnabled(true)
+    await sup.attachViewer(viewer('v2'))
+    const inst2 = instances[1]!
+    // Stale inst1 onError & onExit must NOT affect inst2
+    inst1.cbs.onError(new Error('stale instance 1 error'))
+    inst1.cbs.onExit(1, 'SIGKILL')
+    expect(sup.getDiagSnapshot().hostState).toBe('running')
+    expect(existsSync(inst2.ipc.socketDir!)).toBe(true)
+
+    await sup.handleViewerMessage('v2', { type: 'unlock', password: 'pw' })
+    await sup.detachViewer('v2')
+    expect(stopCount).toBe(1)
+    inst2.cbs.onMessage(makeBasicStatus({ mode: 'locked', locked: true }))
+    await new Promise<void>((r) => setTimeout(r, 20))
+    expect(stopCount).toBe(2)
+    expect(sup.getDiagSnapshot().hostState).toBe('idle')
+
+    // 4. Clean SIGTERM does not mark hostState='error'; concurrent stopHostInternal awaits stopPromise
+    await sup.attachViewer(viewer('v3'))
+    const inst3 = instances[2]!
+    inst3.cbs.onExit(null, 'SIGTERM')
+    expect(sup.getDiagSnapshot().hostState).toBe('stopped')
+    await sup.detachViewer('v3')
+
+    deferStart = true
+    deferStop = true
+    const attach4 = sup.attachViewer(viewer('v4'))
+    const detach4 = sup.detachViewer('v4')
+    const disposeDone = { settled: false }
+    const disposeP = sup.dispose().then(() => {
+      disposeDone.settled = true
+    })
+    releaseStart()
+    await attach4
+    await new Promise<void>((r) => setTimeout(r, 15))
+    expect(disposeDone.settled).toBe(false)
+    releaseStop()
+    await Promise.all([detach4, disposeP])
+    expect(disposeDone.settled).toBe(true)
+
+    // 5. Default unavailable adapter preserves privacyScreen unsupported on diag & late viewers
+    const unavailSup = createScreenHostSupervisor({ runtimeDir })
+    activeSupervisors.push(unavailSup)
+    const lateMsgs: ScreenHostMessage[] = []
+    await unavailSup.attachViewer(viewer('u-first'))
+    await unavailSup.attachViewer({
+      id: 'u-second',
+      connectParams: { binary: true, ack: true },
+      sendJson: (m) => lateMsgs.push(m),
+      sendBinary: () => {},
+      close: () => {},
+    })
+    expect(unavailSup.getDiagSnapshot().privacyState).toBe('unsupported')
+    const lateStatus = lateMsgs.find((m) => m.type === 'status') as
+      | Extract<ScreenHostMessage, { type: 'status' }>
+      | undefined
+    expect(lateStatus?.privacyScreen.state).toBe('unsupported')
+    expect(lateStatus?.privacyScreen.supported).toBe(false)
   })
 })

@@ -49,6 +49,7 @@ export type ScreenPrivacyPolicy = {
   onHostLocked(): void
   onHostUnlocked(): void
   onLocalEscapeOverride(): void
+  markUnsupported(reason?: string): void
   requestDisable(reason?: ScreenPrivacyLowerReason): void
   getStatus(): ScreenPrivacyStatus
   dispose(): void
@@ -181,6 +182,12 @@ export function createScreenPrivacyPolicy(
 
     onLocalEscapeOverride(): void {
       lowerIfActive('local_escape')
+    },
+
+    markUnsupported(unsupportedReason?: string): void {
+      clearTtlTimer()
+      state = 'unsupported'
+      reason = unsupportedReason ?? 'host_unsupported'
     },
 
     requestDisable(lowerReason = 'viewer_requested'): void {
