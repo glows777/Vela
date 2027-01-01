@@ -4,6 +4,7 @@
  */
 
 import { z } from 'zod'
+import { timestampMs } from './common.ts'
 import { HerdrWorktreeInspectionSchema } from './herdr-worktree-schemas.ts'
 import { ProjectThreadRefSchema } from './projects-wire-schemas.ts'
 
@@ -24,8 +25,8 @@ const ProjectMemoryEntrySchema = z
     type: ProjectMemoryTypeSchema,
     content: z.string(),
     filePath: z.string(),
-    lastWriteAt: z.number().int().optional(),
-    lastReadAt: z.number().int().optional(),
+    lastWriteAt: timestampMs().optional(),
+    lastReadAt: timestampMs().optional(),
     sourceThreadId: z.string().optional(),
     sources: z.array(z.string()).optional(),
   })
@@ -45,7 +46,7 @@ export const ProjectMemoryFileSummarySchema = z
     type: ProjectMemoryTypeSchema.optional(),
     entryCount: z.number().int().optional(),
     sizeBytes: z.number().int(),
-    updatedAt: z.number().int(),
+    updatedAt: timestampMs(),
     sourceThreadId: z.string().optional(),
   })
   .meta({ id: 'ProjectMemoryFileSummary' })
@@ -60,7 +61,7 @@ const ProjectMemoryFileDetailSchema = z
     entry: ProjectMemoryEntrySchema.nullable(),
     parseError: z.string().optional(),
     sizeBytes: z.number().int(),
-    updatedAt: z.number().int(),
+    updatedAt: timestampMs(),
   })
   .meta({ id: 'ProjectMemoryFileDetail' })
 
@@ -69,7 +70,7 @@ const ProjectMemorySearchHitSchema = z
     entry: ProjectMemoryEntrySchema,
     score: z.number(),
   })
-  .meta({ id: 'ProjectMemorySearchHit' })
+  .meta({ id: 'ProjectMemorySearchHit', 'x-swift-exclude': true })
 
 const ProjectMemoryLintIssueKindSchema = z
   .enum([
@@ -81,7 +82,7 @@ const ProjectMemoryLintIssueKindSchema = z
     'oversized_note',
     'malformed_frontmatter',
   ])
-  .meta({ id: 'ProjectMemoryLintIssueKind' })
+  .meta({ id: 'ProjectMemoryLintIssueKind', 'x-swift-exclude': true })
 
 const ProjectMemoryLintIssueSchema = z
   .object({
@@ -89,7 +90,7 @@ const ProjectMemoryLintIssueSchema = z
     message: z.string(),
     filename: z.string().optional(),
   })
-  .meta({ id: 'ProjectMemoryLintIssue' })
+  .meta({ id: 'ProjectMemoryLintIssue', 'x-swift-exclude': true })
 
 const ProjectMemoryLintReportSchema = z
   .object({
@@ -98,11 +99,11 @@ const ProjectMemoryLintReportSchema = z
     name: z.string(),
     issues: z.array(ProjectMemoryLintIssueSchema),
   })
-  .meta({ id: 'ProjectMemoryLintReport' })
+  .meta({ id: 'ProjectMemoryLintReport', 'x-swift-exclude': true })
 
 const ProjectMemoryDreamMergeReasonSchema = z
   .enum(['duplicate_name', 'duplicate_content'])
-  .meta({ id: 'ProjectMemoryDreamMergeReason' })
+  .meta({ id: 'ProjectMemoryDreamMergeReason', 'x-swift-exclude': true })
 
 const ProjectMemoryDreamMergeGroupSchema = z
   .object({
@@ -111,7 +112,7 @@ const ProjectMemoryDreamMergeGroupSchema = z
     removedFilenames: z.array(z.string()),
     mergedName: z.string(),
   })
-  .meta({ id: 'ProjectMemoryDreamMergeGroup' })
+  .meta({ id: 'ProjectMemoryDreamMergeGroup', 'x-swift-exclude': true })
 
 const ProjectMemoryDreamReportSchema = z
   .object({
@@ -128,7 +129,7 @@ const ProjectMemoryDreamReportSchema = z
     remainingLint: z.array(ProjectMemoryLintReportSchema),
     durationMs: z.number().int(),
   })
-  .meta({ id: 'ProjectMemoryDreamReport' })
+  .meta({ id: 'ProjectMemoryDreamReport', 'x-swift-exclude': true })
 
 const ProjectLibraryNodeKindSchema = z
   .enum(['directory', 'file', 'linked_folder'])
@@ -155,7 +156,7 @@ const ProjectLibraryNodeFields = {
   name: z.string(),
   kind: ProjectLibraryNodeKindSchema,
   sizeBytes: z.number().int(),
-  updatedAt: z.number().int(),
+  updatedAt: timestampMs(),
   mimeType: z.string().optional(),
   fileCategory: ProjectLibraryFileCategorySchema.optional(),
   linkedHostPath: z.string().optional(),
@@ -166,7 +167,7 @@ const ProjectLibraryNodeFields = {
   sourceThreadId: z.string().optional(),
   sourceThreadTitle: z.string().optional(),
   description: z.string().optional(),
-  createdAt: z.number().int().optional(),
+  createdAt: timestampMs().optional(),
 }
 
 const ProjectLibraryNodeLeafSchema = z.object(ProjectLibraryNodeFields)
@@ -219,11 +220,11 @@ const ProjectLibraryReadFileResultSchema = z
     nextOffset: z.number().int(),
     hasMore: z.boolean(),
     truncated: z.boolean(),
-    updatedAt: z.number().int(),
+    updatedAt: timestampMs(),
     sourceThreadId: z.string().optional(),
     sourceThreadTitle: z.string().optional(),
     description: z.string().optional(),
-    createdAt: z.number().int().optional(),
+    createdAt: timestampMs().optional(),
   })
   .meta({ id: 'ProjectLibraryReadFileResult' })
 
@@ -281,7 +282,10 @@ const ProjectCleanupWorktreeResultSchema = z
       error: z.string().optional(),
     }),
   ])
-  .meta({ id: 'ProjectCleanupWorktreeResult' })
+  .meta({
+    id: 'ProjectCleanupWorktreeResult',
+    'x-swift-cases': { true: 'cleaned', false: 'skipped' },
+  })
 
 export const PROJECTS_RESOURCE_MODELS = {
   ProjectMemoryLayer: ProjectMemoryLayerSchema,

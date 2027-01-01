@@ -1,28 +1,19 @@
 /**
- * Static host protocol channel names, method lists, exposure policy helpers,
- * and shared RPC error types. Kept strictly free of runtime `zod` imports so
- * `preload` and `renderer` can import these constants and types safely without
+ * Static host protocol channel names, exposure policy helpers, and shared RPC
+ * error types. Method name arrays (`*_METHODS`) are re-exported from the
+ * contract-generated `methods.generated.ts` artifact. Kept strictly free of
+ * runtime `zod` imports so `preload` and `renderer` can import safely without
  * bundling `zod`.
  */
 
-export const WORKSPACE_INSPECTOR_REQUEST = 'vela:workspace-inspector:request'
+export {
+  HERDR_METHODS,
+  PROJECTS_METHODS,
+  USAGE_METHODS,
+  WORKSPACE_INSPECTOR_METHODS,
+} from './methods.generated.ts'
 
-export const WORKSPACE_INSPECTOR_METHODS = [
-  'gitStatus',
-  'gitDiff',
-  'gitBranchDiff',
-  'stage',
-  'unstage',
-  'discard',
-  'commit',
-  'push',
-  'gitLog',
-  'gitCommitDetail',
-  'gitCommitDiff',
-  'listDir',
-  'searchFiles',
-  'readFile',
-] as const
+export const WORKSPACE_INSPECTOR_REQUEST = 'vela:workspace-inspector:request'
 
 export const MODELS_CONFIG_REQUEST = 'vela:models-config:request'
 
@@ -59,14 +50,6 @@ export const INTEGRATIONS_REQUEST = 'vela:integrations:request'
 
 export const USAGE_REQUEST = 'vela:usage:request'
 
-export const USAGE_METHODS = [
-  'getStats',
-  'getQuotas',
-  'refresh',
-  'getPreferences',
-  'setIncludedEngines',
-] as const
-
 export const PROJECTS_REQUEST = 'vela:projects:request'
 
 export const PROJECT_GOAL_MAX_CHARS = 8_000
@@ -75,48 +58,6 @@ export const PROJECT_MEMORY_MAX_NOTE_CHARS = 16_000
 export const LIBRARY_MIN_READ_CHUNK_BYTES = 4
 export const LIBRARY_MAX_READ_CHUNK_BYTES = 4 * 1024 * 1024
 export const P2P_MAX_BODY_CHARS = 32_000
-
-export const PROJECTS_METHODS = [
-  'info',
-  'listProjects',
-  'createProject',
-  'updateProject',
-  'archiveProject',
-  'unarchiveProject',
-  'deleteProject',
-  'launchMain',
-  'threads',
-  'startProposedThread',
-  'dismissProposedThread',
-  'startAllProposedThreads',
-  'spawn',
-  'read',
-  'steer',
-  'resolve',
-  'reopen',
-  'cleanupWorktree',
-  'getApproval',
-  'resolveApproval',
-  'adoptTerminal',
-  'sleepThread',
-  'wakeThread',
-  'memory',
-  'library',
-  'message',
-  'routines',
-  'handoff',
-  'instructions',
-  'listMessages',
-  'sendMessage',
-  'stopTurn',
-  'promoteQueuedMessage',
-  'cancelQueuedMessage',
-  'listRewindPoints',
-  'previewRewind',
-  'rewindMessage',
-  'listSubscriptions',
-  'setPresenceView',
-] as const
 
 export const HERDR_REQUEST = 'vela:herdr-request'
 export const HERDR_SNAPSHOT = 'vela:herdr-snapshot'
@@ -133,101 +74,6 @@ export const HERDR_NAVIGATE_TERMINAL = 'vela:herdr-navigate-terminal'
 export const HERDR_MAX_PUT_BYTES = 8 * 1024 * 1024
 export const HERDR_MAX_QUEUE_ITEMS = 20
 export const HERDR_MAX_QUEUE_ATTACHMENTS = 16
-
-export const HERDR_METHODS = [
-  // Core terminal lifecycle, IO, machines, spaces, attach, settings
-  'getSnapshot',
-  'reconnect',
-  'run',
-  'launchAgent',
-  'get',
-  'kill',
-  'rm',
-  'restartTerminal',
-  'label',
-  'rename',
-  'markSeen',
-  'markUnread',
-  'setPinned',
-  'send',
-  'keys',
-  'interrupt',
-  'put',
-  'readAttachmentImage',
-  'readAssistantImage',
-  'readScreen',
-  'openInHerdr',
-  'renameSpace',
-  'machineConnect',
-  'machineAdd',
-  'machineRename',
-  'machineRm',
-  'attach',
-  'detach',
-  'setActiveTerminal',
-  'setDraftTerminals',
-  'getSettings',
-  'saveSettings',
-  // Transcript, approvals, side-chat, slash commands
-  'getTranscript',
-  'unwatchTranscript',
-  'loadEarlierTranscript',
-  'listTranscriptCandidates',
-  'bindTranscript',
-  'getApproval',
-  'resolveApproval',
-  'askSideChat',
-  'cancelSideChat',
-  'closeSideChat',
-  'listCommands',
-  'getReplySuggestions',
-  'getStepSummaries',
-  // Model / effort / mode control
-  'getModelControl',
-  'applyModelChange',
-  // Operations (resume/sleep/wake/reconnect), follow-up queue, rewind/branch, scheduled send, archive
-  'resumeTerminal',
-  'sleepTerminal',
-  'wakeTerminal',
-  'reconnectDisconnected',
-  'enqueueMessage',
-  'steerMessage',
-  'sendQueuedNow',
-  'takeQueuedMessage',
-  'removeQueuedMessage',
-  'clearQueue',
-  'listRewindPoints',
-  'previewRewind',
-  'executeRewind',
-  'rewindForResend',
-  'branchSession',
-  'setScheduledSend',
-  'cancelScheduledSend',
-  'sendScheduledNow',
-  'archiveTerminal',
-  'listArchivedChats',
-  'getArchivedTranscript',
-  'loadEarlierArchivedTranscript',
-  'reopenArchivedChat',
-  'forgetArchivedChat',
-  // Cross-host transcript search & live permission tier
-  'searchTranscripts',
-  'getPermissionState',
-  'setPermissionMode',
-  // Rate-limit snoozed auto-resume
-  'snoozeTerminal',
-  'resumeSnoozedNow',
-  'cancelSnooze',
-  // Sidechain subagent JSONL drill-down
-  'getSubagentTranscript',
-  // Unified local + remote Git worktrees
-  'listWorktreeBranches',
-  'inspectWorktree',
-  'removeWorktree',
-  'getWorktreePrStatus',
-  'lookupWorktreePr',
-  'checkoutPrWorktree',
-] as const
 
 export const HERDR_CONNECTION_STATES = [
   'connected',

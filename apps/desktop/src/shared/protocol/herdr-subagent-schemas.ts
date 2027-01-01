@@ -5,6 +5,7 @@
 
 import { z } from 'zod'
 import { CanonicalTurnSchema, ChatMessageSchema } from './canonical-models.ts'
+import { timestampMs } from './common.ts'
 import type { RoutedRpcMethodMap } from './contract.ts'
 import { identifierString, terminalSchema } from './herdr-input-schemas.ts'
 import { type HerdrRoutingPolicy, routeByTerminal } from './routing.ts'
@@ -21,7 +22,7 @@ const HerdrActiveSubagentEntrySchema = z
     agentId: z.string().optional(),
     name: z.string().optional(),
     description: z.string().optional(),
-    launchedAtMs: z.number().int(),
+    launchedAtMs: timestampMs(),
   })
   .meta({ id: 'HerdrActiveSubagentEntry' })
 
@@ -29,7 +30,7 @@ export const HerdrActiveSubagentsStateSchema = z
   .object({
     count: z.number().int(),
     entries: z.array(HerdrActiveSubagentEntrySchema),
-    checkedAtMs: z.number().int(),
+    checkedAtMs: timestampMs(),
   })
   .meta({ id: 'HerdrActiveSubagentsState' })
 
@@ -47,7 +48,7 @@ export const HerdrSubagentItemSchema = z
     background: z.boolean().optional(),
     prompt: z.string(),
     output: z.string(),
-    startedAtMs: z.number().int().optional(),
+    startedAtMs: timestampMs().optional(),
     durationMs: z.number().optional(),
     childTerminalAddress: z.string().optional(),
   })
@@ -106,6 +107,7 @@ export const HERDR_SUBAGENT_METHODS = {
   getSubagentTranscript: {
     exposure: 'bridge' as const,
     routing: routeByTerminal('input.terminal'),
+    swift: { unwrapInput: true },
     params: z.object({
       method: z.literal('getSubagentTranscript'),
       input: HerdrSubagentTranscriptInputSchema,

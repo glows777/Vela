@@ -20,6 +20,7 @@ import {
   SUPPORTED_LOCALES,
   type SupportedLocale,
 } from '../apps/desktop/src/shared/i18n/locales.ts'
+import { checkSharedIosCatalog, syncSharedIosCatalog } from './i18n-ios-sync.ts'
 import {
   type DesktopLocaleCatalogReport,
   type DomainCatalogCoverage,
@@ -409,6 +410,8 @@ export async function analyzeI18n(
         'apps/desktop/src/shared/i18n/coverage.generated.ts is out of date. Run `bun run i18n:generate`.',
       )
     }
+    const sharedIosCheck = checkSharedIosCatalog(repoRoot)
+    errors.push(...sharedIosCheck.errors)
   }
 
   // 4. Dual-metric scanners (Desktop AST + iOS .xcstrings / Swift literals).
@@ -531,6 +534,12 @@ export function writeGeneratedFiles(
   }
   writeFileSync(typesPath, analysis.desktop.generatedTypes, 'utf8')
   writeFileSync(coveragePath, analysis.desktop.generatedCoverage, 'utf8')
+  const iosSync = syncSharedIosCatalog(repoRoot)
+  if (iosSync.errors.length > 0) {
+    throw new Error(
+      `Failed to sync shared iOS i18n catalog:\n${iosSync.errors.join('\n')}`,
+    )
+  }
 }
 
 export function writeRatchetFile(

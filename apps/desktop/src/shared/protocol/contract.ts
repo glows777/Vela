@@ -13,6 +13,49 @@ import {
 } from './methods.ts'
 import type { RpcRoutingPolicy } from './routing.ts'
 
+export type PreloadMethodMeta =
+  | 'custom'
+  | 'forward-object'
+  | {
+      readonly args?: readonly string[]
+      readonly pickFromLast?: readonly string[]
+    }
+
+export type SwiftClientBindingMeta = {
+  /** Override Swift function name on `BridgeRPCClientHost` (defaults to scope naming convention). */
+  readonly name?: string
+  /** Override Swift return type when different from contract `result` (e.g. generic or `Void`). */
+  readonly returnType?: string
+  /** Emit `@discardableResult` on the generated Swift client method. */
+  readonly discardableResult?: boolean
+  /** Fixed request timeout in seconds (e.g. `30`, `45`, `60`). */
+  readonly timeoutSeconds?: number
+  /** Expose a `timeoutSeconds: Double = <n>` parameter on the generated Swift client method. */
+  readonly timeoutParamDefault?: number
+  /** Wait briefly during transient `reconnecting` windows before failing. */
+  readonly waitForReconnect?: boolean
+  /** Pass the first parameter unlabeled (`_ <name>`) in Swift. */
+  readonly unlabeledFirstParam?: boolean
+  /** Map wire field names to Swift parameter names (e.g. `{ terminal: 'address' }`). */
+  readonly paramRenames?: Readonly<Record<string, string>>
+  /** Override Swift parameter default expressions (`null` forces no default). */
+  readonly paramDefaults?: Readonly<Record<string, string | null>>
+  /** Override Swift parameter types (e.g. `{ thumbnail: 'Bool' }`). */
+  readonly paramTypes?: Readonly<Record<string, string>>
+  /** Transform expressions when forwarding parameters to the request case. */
+  readonly paramForwards?: Readonly<Record<string, string>>
+  /** Fixed field arguments injected into the `*ScopeRequest` case (omitted from function params). */
+  readonly fixedArgs?: Readonly<Record<string, string>>
+  /** Unwrap a single `input` struct parameter into flat Swift parameters. */
+  readonly unwrapInput?: boolean
+  /** Keep `projectSlug` optional (`String? = nil`) on Projects scope methods. */
+  readonly optionalSlug?: boolean
+  /** Omit specific request-case fields from the generated Swift convenience signature. */
+  readonly excludeParams?: readonly string[]
+}
+
+export type SwiftMethodMeta = false | 'scope-only' | SwiftClientBindingMeta
+
 type RpcMethodSpec<
   TParams = unknown,
   TResult = unknown,
@@ -22,6 +65,8 @@ type RpcMethodSpec<
   readonly routing?: TRouting
   readonly params: z.ZodType<TParams>
   readonly result: z.ZodType<TResult>
+  readonly preload?: PreloadMethodMeta
+  readonly swift?: SwiftMethodMeta
 }
 
 type RoutedRpcMethodSpec<
@@ -61,6 +106,7 @@ export type RpcContract<
   readonly scope: TScope
   readonly channel: TChannel
   readonly label: string
+  readonly preloadDefault?: 'forward-object'
   readonly methods: TMethods
   readonly events: TEvents
   readonly models: TModels
@@ -84,6 +130,7 @@ type RpcContractDef<
   scope: TScope
   channel: TChannel
   label: string
+  preloadDefault?: 'forward-object'
   methods: TMethods
   events?: TEvents
   models?: TModels
@@ -102,6 +149,7 @@ export function defineRpcContract<
     scope: def.scope,
     channel: def.channel,
     label: def.label,
+    ...(def.preloadDefault ? { preloadDefault: def.preloadDefault } : {}),
     methods: def.methods,
     events: (def.events ?? {}) as TEvents,
     models: (def.models ?? {}) as TModels,

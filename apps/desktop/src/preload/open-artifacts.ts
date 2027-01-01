@@ -7,6 +7,7 @@ import {
   type OpenArtifactsEvent,
   type OpenArtifactsRequest,
 } from '../shared/open-artifacts.ts'
+import { OPEN_ARTIFACTS_PRELOAD_METHOD_SPECS } from '../shared/protocol/preload-specs.ts'
 import {
   createContractMethodProxy,
   createIpcEventSubscriber,
@@ -22,18 +23,7 @@ export function createOpenArtifactsBridge(): OpenArtifactsBridge {
     ...createContractMethodProxy<
       OpenArtifactsClientBridge,
       OpenArtifactsRequest
-    >(ask, {
-      getStatus: [],
-      listArtifacts: ['filter'],
-      view: ['url'],
-      sendShellCommand: ['view', 'command'],
-      getContext: ['url', 'caller'],
-      reconnect: ['options'],
-      attachSession: ['caller', 'meta'],
-      detachSession: ['caller'],
-      setSessionStatus: ['caller', 'status'],
-      setTheme: ['theme'],
-    }),
+    >(ask, OPEN_ARTIFACTS_PRELOAD_METHOD_SPECS),
     onEvent: createIpcEventSubscriber<OpenArtifactsEvent>(
       ipcRenderer,
       OPEN_ARTIFACTS_EVENT,

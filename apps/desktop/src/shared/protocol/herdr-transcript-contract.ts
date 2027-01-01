@@ -41,16 +41,22 @@ export const HERDR_TRANSCRIPT_METHODS = {
       'tracks per-sender transcript watch subscription',
       'terminal-field',
     ),
+    swift: 'scope-only' as const,
     params: z.object({
       method: z.literal('getTranscript'),
       terminal: terminalSchema,
-      watch: z.boolean({ error: 'watch must be a boolean' }).optional(),
+      watch: z.boolean({ error: 'watch must be a boolean' }).optional().meta({
+        'x-swift-type': 'Bool',
+        'x-swift-optional': false,
+        'x-swift-default': 'true',
+      }),
     }),
     result: HerdrTranscriptStateSchema,
   },
   unwatchTranscript: {
     exposure: 'bridge' as const,
     routing: routeCustom('tracks per-sender transcript watch refcount'),
+    swift: 'scope-only' as const,
     params: z.object({
       method: z.literal('unwatchTranscript'),
       terminal: terminalSchema,
@@ -60,6 +66,7 @@ export const HERDR_TRANSCRIPT_METHODS = {
   loadEarlierTranscript: {
     exposure: 'bridge' as const,
     routing: routeByTerminal('terminal', 'terminal-field'),
+    swift: { returnType: 'HerdrTranscriptState<ChatMessage>' },
     params: z.object({
       method: z.literal('loadEarlierTranscript'),
       terminal: terminalSchema,
@@ -78,6 +85,7 @@ export const HERDR_TRANSCRIPT_METHODS = {
   bindTranscript: {
     exposure: 'bridge' as const,
     routing: routeByTerminal('terminal', 'terminal-field'),
+    swift: { returnType: 'HerdrTranscriptState<ChatMessage>' },
     params: z.object({
       method: z.literal('bindTranscript'),
       terminal: terminalSchema,
@@ -89,6 +97,7 @@ export const HERDR_TRANSCRIPT_METHODS = {
   getApproval: {
     exposure: 'bridge' as const,
     routing: routeByTerminal('terminal', 'address-field'),
+    preload: { pickFromLast: ['probeUnreported'] },
     params: z.object({
       method: z.literal('getApproval'),
       terminal: terminalSchema,
@@ -101,6 +110,7 @@ export const HERDR_TRANSCRIPT_METHODS = {
   resolveApproval: {
     exposure: 'bridge' as const,
     routing: routeByTerminal('input.terminal'),
+    swift: { unlabeledFirstParam: true },
     params: z.object({
       method: z.literal('resolveApproval'),
       input: HerdrResolveApprovalInputSchema,
@@ -110,6 +120,7 @@ export const HERDR_TRANSCRIPT_METHODS = {
   askSideChat: {
     exposure: 'bridge' as const,
     routing: routeCustom('tracks side-chat requestId and thread host affinity'),
+    swift: { timeoutParamDefault: 160, unlabeledFirstParam: true },
     params: z.object({
       method: z.literal('askSideChat'),
       input: HerdrSideChatAskInputSchema,
@@ -119,6 +130,7 @@ export const HERDR_TRANSCRIPT_METHODS = {
   cancelSideChat: {
     exposure: 'bridge' as const,
     routing: routeCustom('routes by tracked side-chat requestId host affinity'),
+    swift: 'scope-only' as const,
     params: z.object({
       method: z.literal('cancelSideChat'),
       input: HerdrSideChatCancelInputSchema,
@@ -128,6 +140,7 @@ export const HERDR_TRANSCRIPT_METHODS = {
   closeSideChat: {
     exposure: 'bridge' as const,
     routing: routeCustom('routes by tracked side-chat thread host affinity'),
+    swift: 'scope-only' as const,
     params: z.object({
       method: z.literal('closeSideChat'),
       input: HerdrSideChatCloseInputSchema,

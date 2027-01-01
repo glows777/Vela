@@ -4,6 +4,7 @@
  */
 
 import { z } from 'zod'
+import { timestampMs } from './common.ts'
 import {
   boundedString,
   identifierString,
@@ -48,7 +49,7 @@ export const HerdrQueuedItemSummarySchema = z
   .object({
     id: z.string(),
     text: z.string(),
-    createdAt: z.number().int(),
+    createdAt: timestampMs(),
     attachments: z.array(HerdrQueueAttachmentMetaSchema),
     native: z.boolean().optional(),
     editable: z.boolean().optional(),
@@ -60,7 +61,7 @@ export const HerdrTakenQueuedItemSchema = z
   .object({
     id: z.string(),
     text: z.string(),
-    createdAt: z.number().int(),
+    createdAt: timestampMs(),
     attachments: z.array(HerdrQueueAttachmentInputSchema),
     warning: z.string().optional(),
   })

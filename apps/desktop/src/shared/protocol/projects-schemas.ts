@@ -7,6 +7,7 @@
 
 import { z } from 'zod'
 import { PROTOCOL_CONTROL_CHARS_RE } from './common.ts'
+import type { SwiftClientBindingMeta } from './contract.ts'
 import {
   LIBRARY_MAX_READ_CHUNK_BYTES,
   LIBRARY_MIN_READ_CHUNK_BYTES,
@@ -30,6 +31,13 @@ import {
 } from './projects-wire-schemas.ts'
 
 const SAFE_TEXT_NO_NUL_RE = /^[^\0]*$/
+const SWIFT_EXCLUDE = { 'x-swift-exclude': true } as const
+const SWIFT_SCOPE_ONLY = { 'x-swift-binding': false } as const
+const swiftBind = (
+  name: string,
+  returnType: string,
+  extra?: Omit<SwiftClientBindingMeta, 'name' | 'returnType'>,
+) => ({ 'x-swift-binding': { name, returnType, ...extra } })
 
 export const ProjectSlugSchema = z
   .string()
@@ -62,11 +70,13 @@ export const NonEmptyTextSchema = (label: string, maxChars: number) =>
 
 export const ProjectEngineIdSchema = ProjectEngineIdWireSchema
 
-const ProjectEngineTargetSchema = z.object({
-  engine: ProjectEngineIdSchema,
-  model: NonEmptyIdentifierSchema.optional(),
-  effort: NonEmptyIdentifierSchema.optional(),
-})
+const ProjectEngineTargetSchema = z
+  .object({
+    engine: ProjectEngineIdSchema,
+    model: NonEmptyIdentifierSchema.optional(),
+    effort: NonEmptyIdentifierSchema.optional(),
+  })
+  .meta({ 'x-swift-type': 'ProjectEngineTarget' })
 
 export const ProjectEngineTargetPatchSchema = z
   .object({
@@ -83,13 +93,15 @@ export const ProjectEngineDefaultsPatchSchema = z
   })
   .meta({ id: 'ProjectEngineDefaultsPatch' })
 
-const ProjectRepoSchema = z.object({
-  id: NonEmptyIdentifierSchema,
-  path: NonEmptyTextSchema('repo path', 4_096),
-  machine: NonEmptyIdentifierSchema.nullable().optional().default(null),
-  defaultBranch: NonEmptyIdentifierSchema,
-  label: NonEmptyIdentifierSchema.optional(),
-})
+const ProjectRepoSchema = z
+  .object({
+    id: NonEmptyIdentifierSchema,
+    path: NonEmptyTextSchema('repo path', 4_096),
+    machine: NonEmptyIdentifierSchema.nullable().optional().default(null),
+    defaultBranch: NonEmptyIdentifierSchema,
+    label: NonEmptyIdentifierSchema.optional(),
+  })
+  .meta({ 'x-swift-type': 'ProjectRepo' })
 
 export const StartProposedOverridesSchema = z
   .object({
@@ -102,261 +114,347 @@ export const StartProposedOverridesSchema = z
   })
   .meta({ id: 'ProjectStartProposedOverrides' })
 
-export const ThreadApprovalActionSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('select'), optionIndex: z.number().int().min(0) }),
-  z.object({ kind: z.literal('toggle'), optionIndex: z.number().int().min(0) }),
-  z.object({
-    kind: z.literal('inline-text'),
-    optionIndex: z.number().int().min(0),
-    text: SafeTextSchema('inline text', 8_000),
-  }),
-  z.object({
-    kind: z.literal('cycle'),
-    optionIndex: z.number().int().min(0),
-    direction: z.enum(['left', 'right']),
-  }),
-  z.object({
-    kind: z.literal('scroll'),
-    delta: z.number().int().min(-500).max(500),
-    expectedMoreAbove: z.number().int().min(0).max(500).optional(),
-  }),
-  z.object({
-    kind: z.literal('text'),
-    text: SafeTextSchema('approval text', 8_000),
-  }),
-  z.object({
-    kind: z.literal('keys'),
-    keys: z.array(NonEmptyIdentifierSchema).min(1).max(32),
-  }),
-  z.object({ kind: z.literal('submit') }),
-  z.object({ kind: z.literal('cancel') }),
-])
+export const ThreadApprovalActionSchema = z
+  .discriminatedUnion('kind', [
+    z.object({
+      kind: z.literal('select'),
+      optionIndex: z.number().int().min(0),
+    }),
+    z.object({
+      kind: z.literal('toggle'),
+      optionIndex: z.number().int().min(0),
+    }),
+    z.object({
+      kind: z.literal('inline-text'),
+      optionIndex: z.number().int().min(0),
+      text: SafeTextSchema('inline text', 8_000),
+    }),
+    z.object({
+      kind: z.literal('cycle'),
+      optionIndex: z.number().int().min(0),
+      direction: z.enum(['left', 'right']),
+    }),
+    z.object({
+      kind: z.literal('scroll'),
+      delta: z.number().int().min(-500).max(500),
+      expectedMoreAbove: z.number().int().min(0).max(500).optional(),
+    }),
+    z.object({
+      kind: z.literal('text'),
+      text: SafeTextSchema('approval text', 8_000),
+    }),
+    z.object({
+      kind: z.literal('keys'),
+      keys: z.array(NonEmptyIdentifierSchema).min(1).max(32),
+    }),
+    z.object({ kind: z.literal('submit') }),
+    z.object({ kind: z.literal('cancel') }),
+  ])
+  .meta({ 'x-swift-type': 'HerdrApprovalAction', 'x-swift-optional': false })
+
+const OPT_SLUG = { projectSlug: ProjectSlugSchema.optional() }
+const OPT_MEM = { ...OPT_SLUG, layer: ProjectMemoryLayerSchema.optional() }
+
+function subAction<M extends string, A extends string, T extends z.ZodRawShape>(
+  method: M,
+  action: A,
+  shape: T,
+  meta: Record<string, unknown>,
+) {
+  return z
+    .object({ method: z.literal(method), action: z.literal(action), ...shape })
+    .meta(meta)
+}
 
 export const ProjectMemoryParamsSchema = z.discriminatedUnion('action', [
-  z.object({
-    method: z.literal('memory'),
-    action: z.literal('list'),
-    projectSlug: ProjectSlugSchema.optional(),
-    layer: ProjectMemoryLayerSchema.optional(),
-    includeAccount: z.boolean().optional(),
-  }),
-  z.object({
-    method: z.literal('memory'),
-    action: z.literal('read'),
-    projectSlug: ProjectSlugSchema.optional(),
-    layer: ProjectMemoryLayerSchema.optional(),
-    filename: NonEmptyIdentifierSchema,
-    touchReadAt: z.boolean().optional(),
-  }),
-  z.object({
-    method: z.literal('memory'),
-    action: z.literal('search'),
-    projectSlug: ProjectSlugSchema.optional(),
-    layer: ProjectMemoryLayerSchema.optional(),
-    query: NonEmptyTextSchema('memory query', 2_000),
-    topK: z.number().int().min(1).max(50).optional(),
-    includeAccount: z.boolean().optional(),
-  }),
-  z.object({
-    method: z.literal('memory'),
-    action: z.literal('save'),
-    projectSlug: ProjectSlugSchema.optional(),
-    layer: ProjectMemoryLayerSchema.optional(),
-    name: NonEmptyTextSchema('memory name', 256),
-    description: SafeTextSchema('memory description', 1_000).optional(),
-    type: ProjectMemoryTypeSchema,
-    content: NonEmptyTextSchema(
-      'memory content',
-      PROJECT_MEMORY_MAX_NOTE_CHARS,
-    ),
-    filename: NonEmptyIdentifierSchema.optional(),
-    sourceThreadId: NonEmptyIdentifierSchema.optional(),
-    sources: z.array(NonEmptyIdentifierSchema).max(32).optional(),
-  }),
-  z.object({
-    method: z.literal('memory'),
-    action: z.literal('quickAdd'),
-    projectSlug: ProjectSlugSchema.optional(),
-    layer: ProjectMemoryLayerSchema.optional(),
-    text: NonEmptyTextSchema('memory note', PROJECT_MEMORY_MAX_NOTE_CHARS),
-    name: NonEmptyTextSchema('memory name', 256).optional(),
-    description: SafeTextSchema('memory description', 1_000).optional(),
-    type: ProjectMemoryTypeSchema.optional(),
-    sourceThreadId: NonEmptyIdentifierSchema.optional(),
-  }),
-  z.object({
-    method: z.literal('memory'),
-    action: z.literal('delete'),
-    projectSlug: ProjectSlugSchema.optional(),
-    layer: ProjectMemoryLayerSchema.optional(),
-    filename: NonEmptyIdentifierSchema,
-  }),
-  z.object({
-    method: z.literal('memory'),
-    action: z.literal('lint'),
-    projectSlug: ProjectSlugSchema.optional(),
-    layer: ProjectMemoryLayerSchema.optional(),
-    includeAccount: z.boolean().optional(),
-  }),
-  z.object({
-    method: z.literal('memory'),
-    action: z.literal('dream'),
-    projectSlug: ProjectSlugSchema.optional(),
-    layer: ProjectMemoryLayerSchema.optional(),
-    dryRun: z.boolean().optional(),
-  }),
+  subAction(
+    'memory',
+    'list',
+    { ...OPT_MEM, includeAccount: z.boolean().optional() },
+    swiftBind('listProjectMemory', '[ProjectMemoryFileSummary]'),
+  ),
+  subAction(
+    'memory',
+    'read',
+    {
+      ...OPT_MEM,
+      filename: NonEmptyIdentifierSchema,
+      touchReadAt: z.boolean().optional(),
+    },
+    SWIFT_SCOPE_ONLY,
+  ),
+  subAction(
+    'memory',
+    'search',
+    {
+      ...OPT_MEM,
+      query: NonEmptyTextSchema('memory query', 2_000),
+      topK: z.number().int().min(1).max(50).optional(),
+      includeAccount: z.boolean().optional(),
+    },
+    SWIFT_EXCLUDE,
+  ),
+  subAction(
+    'memory',
+    'save',
+    {
+      ...OPT_MEM,
+      name: NonEmptyTextSchema('memory name', 256),
+      description: SafeTextSchema('memory description', 1_000).optional(),
+      type: ProjectMemoryTypeSchema,
+      content: NonEmptyTextSchema(
+        'memory content',
+        PROJECT_MEMORY_MAX_NOTE_CHARS,
+      ),
+      filename: NonEmptyIdentifierSchema.optional(),
+      sourceThreadId: NonEmptyIdentifierSchema.optional(),
+      sources: z.array(NonEmptyIdentifierSchema).max(32).optional(),
+    },
+    SWIFT_EXCLUDE,
+  ),
+  subAction(
+    'memory',
+    'quickAdd',
+    {
+      ...OPT_MEM,
+      text: NonEmptyTextSchema('memory note', PROJECT_MEMORY_MAX_NOTE_CHARS),
+      name: NonEmptyTextSchema('memory name', 256).optional(),
+      description: SafeTextSchema('memory description', 1_000).optional(),
+      type: ProjectMemoryTypeSchema.optional(),
+      sourceThreadId: NonEmptyIdentifierSchema.optional(),
+    },
+    SWIFT_SCOPE_ONLY,
+  ),
+  subAction(
+    'memory',
+    'delete',
+    { ...OPT_MEM, filename: NonEmptyIdentifierSchema },
+    SWIFT_SCOPE_ONLY,
+  ),
+  subAction(
+    'memory',
+    'lint',
+    { ...OPT_MEM, includeAccount: z.boolean().optional() },
+    SWIFT_EXCLUDE,
+  ),
+  subAction(
+    'memory',
+    'dream',
+    { ...OPT_MEM, dryRun: z.boolean().optional() },
+    SWIFT_EXCLUDE,
+  ),
 ])
 
 export const ProjectLibraryParamsSchema = z.discriminatedUnion('action', [
-  z.object({
-    method: z.literal('library'),
-    action: z.literal('listTree'),
-    projectSlug: ProjectSlugSchema.optional(),
-    type: ProjectLibraryFileTypeFilterSchema.optional(),
-    sortBy: ProjectLibrarySortFieldSchema.optional(),
-    sortDir: ProjectLibrarySortDirectionSchema.optional(),
-    includeLinkedContents: z.boolean().optional(),
-    maxDepth: z.number().int().min(1).max(32).optional(),
-  }),
-  z.object({
-    method: z.literal('library'),
-    action: z.literal('upload'),
-    projectSlug: ProjectSlugSchema.optional(),
-    relativePath: NonEmptyTextSchema('relativePath', 1_024).optional(),
-    targetDir: NonEmptyTextSchema('targetDir', 1_024).optional(),
-    sourcePath: NonEmptyTextSchema('sourcePath', 4_096).optional(),
-    content: SafeTextSchema('content', 8 * 1024 * 1024).optional(),
-    encoding: ProjectLibraryEncodingSchema.optional(),
-    overwrite: z.boolean().optional(),
-  }),
-  z.object({
-    method: z.literal('library'),
-    action: z.literal('createFolder'),
-    projectSlug: ProjectSlugSchema.optional(),
-    relativePath: NonEmptyTextSchema('relativePath', 1_024),
-  }),
-  z.object({
-    method: z.literal('library'),
-    action: z.literal('linkFolder'),
-    projectSlug: ProjectSlugSchema.optional(),
-    hostPath: NonEmptyTextSchema('hostPath', 4_096),
-    name: NonEmptyIdentifierSchema.optional(),
-  }),
-  z.object({
-    method: z.literal('library'),
-    action: z.literal('unlinkFolder'),
-    projectSlug: ProjectSlugSchema.optional(),
-    idOrTarget: NonEmptyTextSchema('idOrTarget', 4_096),
-  }),
-  z.object({
-    method: z.literal('library'),
-    action: z.literal('registerArtifact'),
-    projectSlug: ProjectSlugSchema.optional(),
-    relativePath: NonEmptyTextSchema('relativePath', 1_024),
-    content: SafeTextSchema('content', 8 * 1024 * 1024).optional(),
-    encoding: ProjectLibraryEncodingSchema.optional(),
-    sourcePath: NonEmptyTextSchema('sourcePath', 4_096).optional(),
-    sourceThreadId: NonEmptyIdentifierSchema.optional(),
-    sourceThreadTitle: NonEmptyTextSchema('sourceThreadTitle', 256).optional(),
-    description: NonEmptyTextSchema('description', 1_000).optional(),
-    overwrite: z.boolean().optional(),
-  }),
-  z.object({
-    method: z.literal('library'),
-    action: z.literal('readFile'),
-    projectSlug: ProjectSlugSchema.optional(),
-    targetPath: NonEmptyTextSchema('targetPath', 2_048),
-    offset: z.number().int().min(0).optional(),
-    maxBytes: z
-      .number()
-      .int()
-      .min(LIBRARY_MIN_READ_CHUNK_BYTES)
-      .max(LIBRARY_MAX_READ_CHUNK_BYTES)
-      .optional(),
-    linkedFolderId: NonEmptyIdentifierSchema.optional(),
-  }),
-  z.object({
-    method: z.literal('library'),
-    action: z.literal('removeEntry'),
-    projectSlug: ProjectSlugSchema.optional(),
-    targetPath: NonEmptyTextSchema('targetPath', 2_048),
-  }),
+  subAction(
+    'library',
+    'listTree',
+    {
+      ...OPT_SLUG,
+      type: ProjectLibraryFileTypeFilterSchema.optional(),
+      sortBy: ProjectLibrarySortFieldSchema.optional(),
+      sortDir: ProjectLibrarySortDirectionSchema.optional(),
+      includeLinkedContents: z.boolean().optional(),
+      maxDepth: z.number().int().min(1).max(32).optional(),
+    },
+    swiftBind('listProjectLibraryTree', 'ProjectLibraryTreeResult', {
+      paramDefaults: { includeLinkedContents: 'true', maxDepth: '6' },
+    }),
+  ),
+  subAction(
+    'library',
+    'upload',
+    {
+      ...OPT_SLUG,
+      relativePath: NonEmptyTextSchema('relativePath', 1_024).optional(),
+      targetDir: NonEmptyTextSchema('targetDir', 1_024)
+        .optional()
+        .meta(SWIFT_EXCLUDE),
+      sourcePath: NonEmptyTextSchema('sourcePath', 4_096)
+        .optional()
+        .meta(SWIFT_EXCLUDE),
+      content: SafeTextSchema('content', 8 * 1024 * 1024).optional(),
+      encoding: ProjectLibraryEncodingSchema.optional(),
+      overwrite: z.boolean().optional(),
+    },
+    SWIFT_SCOPE_ONLY,
+  ),
+  subAction(
+    'library',
+    'createFolder',
+    { ...OPT_SLUG, relativePath: NonEmptyTextSchema('relativePath', 1_024) },
+    swiftBind('createProjectLibraryFolder', 'ProjectLibraryNode'),
+  ),
+  subAction(
+    'library',
+    'linkFolder',
+    {
+      ...OPT_SLUG,
+      hostPath: NonEmptyTextSchema('hostPath', 4_096),
+      name: NonEmptyIdentifierSchema.optional(),
+    },
+    SWIFT_EXCLUDE,
+  ),
+  subAction(
+    'library',
+    'unlinkFolder',
+    { ...OPT_SLUG, idOrTarget: NonEmptyTextSchema('idOrTarget', 4_096) },
+    SWIFT_EXCLUDE,
+  ),
+  subAction(
+    'library',
+    'registerArtifact',
+    {
+      ...OPT_SLUG,
+      relativePath: NonEmptyTextSchema('relativePath', 1_024),
+      content: SafeTextSchema('content', 8 * 1024 * 1024).optional(),
+      encoding: ProjectLibraryEncodingSchema.optional(),
+      sourcePath: NonEmptyTextSchema('sourcePath', 4_096)
+        .optional()
+        .meta(SWIFT_EXCLUDE),
+      sourceThreadId: NonEmptyIdentifierSchema.optional(),
+      sourceThreadTitle: NonEmptyTextSchema(
+        'sourceThreadTitle',
+        256,
+      ).optional(),
+      description: NonEmptyTextSchema('description', 1_000).optional(),
+      overwrite: z.boolean().optional(),
+    },
+    SWIFT_SCOPE_ONLY,
+  ),
+  subAction(
+    'library',
+    'readFile',
+    {
+      ...OPT_SLUG,
+      targetPath: NonEmptyTextSchema('targetPath', 2_048),
+      offset: z.number().int().min(0).optional(),
+      maxBytes: z
+        .number()
+        .int()
+        .min(LIBRARY_MIN_READ_CHUNK_BYTES)
+        .max(LIBRARY_MAX_READ_CHUNK_BYTES)
+        .optional(),
+      linkedFolderId: NonEmptyIdentifierSchema.optional(),
+    },
+    swiftBind('readProjectLibraryFile', 'ProjectLibraryReadFileResult', {
+      paramDefaults: {
+        maxBytes: 'ProjectsHelpers.defaultLibraryReadChunkBytes',
+      },
+    }),
+  ),
+  subAction(
+    'library',
+    'removeEntry',
+    { ...OPT_SLUG, targetPath: NonEmptyTextSchema('targetPath', 2_048) },
+    swiftBind('removeProjectLibraryEntry', 'ProjectRemovedResult'),
+  ),
 ])
 
 export const ProjectMessageParamsSchema = z.discriminatedUnion('action', [
-  z.object({
-    method: z.literal('message'),
-    action: z.literal('notify'),
-    fromProjectSlug: ProjectSlugSchema.optional(),
-    toProjectSlug: ProjectSlugSchema,
-    body: NonEmptyTextSchema('message body', P2P_MAX_BODY_CHARS),
-    correlationId: NonEmptyIdentifierSchema.optional(),
-    hop: z.number().int().min(1).max(32).optional(),
-    fromThreadId: NonEmptyIdentifierSchema.optional(),
-  }),
-  z.object({
-    method: z.literal('message'),
-    action: z.literal('ask'),
-    fromProjectSlug: ProjectSlugSchema.optional(),
-    toProjectSlug: ProjectSlugSchema,
-    body: NonEmptyTextSchema('message body', P2P_MAX_BODY_CHARS),
-    correlationId: NonEmptyIdentifierSchema.optional(),
-    hop: z.number().int().min(1).max(32).optional(),
-    timeoutMs: z.number().int().min(50).max(600_000).optional(),
-    fromThreadId: NonEmptyIdentifierSchema.optional(),
-  }),
-  z.object({
-    method: z.literal('message'),
-    action: z.literal('reply'),
-    fromProjectSlug: ProjectSlugSchema.optional(),
-    correlationId: NonEmptyIdentifierSchema,
-    body: NonEmptyTextSchema('reply body', P2P_MAX_BODY_CHARS),
-    fromThreadId: NonEmptyIdentifierSchema.optional(),
-  }),
-  z.object({
-    method: z.literal('message'),
-    action: z.literal('listPendingApprovals'),
-    projectSlug: ProjectSlugSchema.optional(),
-  }),
-  z.object({
-    method: z.literal('message'),
-    action: z.literal('resolveApproval'),
-    approvalId: NonEmptyIdentifierSchema,
-    decision: ProjectP2PApprovalDecisionSchema,
-  }),
-  z.object({
-    method: z.literal('message'),
-    action: z.literal('listGrants'),
-    projectSlug: ProjectSlugSchema.optional(),
-  }),
-  z.object({
-    method: z.literal('message'),
-    action: z.literal('revokeGrant'),
-    projectSlugA: ProjectSlugSchema,
-    projectSlugB: ProjectSlugSchema,
-  }),
+  subAction(
+    'message',
+    'notify',
+    {
+      fromProjectSlug: ProjectSlugSchema.optional(),
+      toProjectSlug: ProjectSlugSchema,
+      body: NonEmptyTextSchema('message body', P2P_MAX_BODY_CHARS),
+      correlationId: NonEmptyIdentifierSchema.optional(),
+      hop: z.number().int().min(1).max(32).optional(),
+      fromThreadId: NonEmptyIdentifierSchema.optional(),
+    },
+    swiftBind('sendProjectP2PNotify', 'ProjectP2PDeliveryReceipt', {
+      timeoutSeconds: 45,
+      excludeParams: ['correlationId', 'hop', 'fromThreadId'],
+    }),
+  ),
+  subAction(
+    'message',
+    'ask',
+    {
+      fromProjectSlug: ProjectSlugSchema.optional(),
+      toProjectSlug: ProjectSlugSchema,
+      body: NonEmptyTextSchema('message body', P2P_MAX_BODY_CHARS),
+      correlationId: NonEmptyIdentifierSchema.optional(),
+      hop: z.number().int().min(1).max(32).optional(),
+      timeoutMs: z.number().int().min(50).max(600_000).optional(),
+      fromThreadId: NonEmptyIdentifierSchema.optional(),
+    },
+    swiftBind('sendProjectP2PAsk', 'ProjectP2PDeliveryReceipt', {
+      timeoutSeconds: 60,
+      excludeParams: ['correlationId', 'hop', 'fromThreadId'],
+    }),
+  ),
+  subAction(
+    'message',
+    'reply',
+    {
+      fromProjectSlug: ProjectSlugSchema.optional(),
+      correlationId: NonEmptyIdentifierSchema,
+      body: NonEmptyTextSchema('reply body', P2P_MAX_BODY_CHARS),
+      fromThreadId: NonEmptyIdentifierSchema.optional(),
+    },
+    SWIFT_EXCLUDE,
+  ),
+  subAction(
+    'message',
+    'listPendingApprovals',
+    { ...OPT_SLUG },
+    swiftBind('listPendingP2PApprovals', '[ProjectP2PApprovalRequest]', {
+      optionalSlug: true,
+    }),
+  ),
+  subAction(
+    'message',
+    'resolveApproval',
+    {
+      approvalId: NonEmptyIdentifierSchema,
+      decision: ProjectP2PApprovalDecisionSchema,
+    },
+    swiftBind('resolveP2PApproval', 'ProjectP2PResolveApprovalResult', {
+      timeoutSeconds: 45,
+    }),
+  ),
+  subAction(
+    'message',
+    'listGrants',
+    { ...OPT_SLUG },
+    swiftBind('listP2PGrants', '[ProjectP2PGrant]', { optionalSlug: true }),
+  ),
+  subAction(
+    'message',
+    'revokeGrant',
+    { projectSlugA: ProjectSlugSchema, projectSlugB: ProjectSlugSchema },
+    swiftBind('revokeP2PGrant', 'ProjectRevokedResult'),
+  ),
 ])
 
-const ProjectRoutineTriggerSchema = z.discriminatedUnion('kind', [
-  z.object({
-    kind: z.literal('cron'),
-    expression: NonEmptyTextSchema('cron expression', 128),
-    timezone: NonEmptyIdentifierSchema.optional(),
-  }),
-  z.object({
-    kind: z.literal('webhook'),
-    event: NonEmptyIdentifierSchema,
-    repo: NonEmptyIdentifierSchema.optional(),
-    filter: SafeTextSchema('webhook filter', 1_024).optional(),
-  }),
-])
+const ProjectRoutineTriggerSchema = z
+  .discriminatedUnion('kind', [
+    z.object({
+      kind: z.literal('cron'),
+      expression: NonEmptyTextSchema('cron expression', 128),
+      timezone: NonEmptyIdentifierSchema.optional(),
+    }),
+    z.object({
+      kind: z.literal('webhook'),
+      event: NonEmptyIdentifierSchema,
+      repo: NonEmptyIdentifierSchema.optional(),
+      filter: SafeTextSchema('webhook filter', 1_024).optional(),
+    }),
+  ])
+  .meta({ 'x-swift-type': 'ProjectRoutineTrigger', 'x-swift-optional': false })
 
 export const ProjectRoutineUpsertInputSchema = z
   .object({
     id: NonEmptyIdentifierSchema.optional(),
     name: NonEmptyTextSchema('routine name', 256),
     prompt: NonEmptyTextSchema('routine prompt', 32_000),
-    enabled: z.boolean().optional().default(true),
+    enabled: z
+      .boolean()
+      .optional()
+      .default(true)
+      .meta({ 'x-swift-type': 'Bool', 'x-swift-optional': false }),
     trigger: ProjectRoutineTriggerSchema,
     engine: ProjectEngineTargetSchema.optional(),
     target: ProjectRoutineTargetSchema.optional(),
@@ -364,52 +462,65 @@ export const ProjectRoutineUpsertInputSchema = z
   .meta({ id: 'ProjectRoutineUpsertInput' })
 
 export const ProjectRoutinesParamsSchema = z.discriminatedUnion('action', [
-  z.object({
-    method: z.literal('routines'),
-    action: z.literal('list'),
-    projectSlug: ProjectSlugSchema.optional(),
-    includeRecentRuns: z.boolean().optional(),
-  }),
-  z.object({
-    method: z.literal('routines'),
-    action: z.literal('upsert'),
-    projectSlug: ProjectSlugSchema.optional(),
-    routine: ProjectRoutineUpsertInputSchema,
-  }),
-  z.object({
-    method: z.literal('routines'),
-    action: z.literal('delete'),
-    projectSlug: ProjectSlugSchema.optional(),
-    routineId: NonEmptyIdentifierSchema,
-  }),
-  z.object({
-    method: z.literal('routines'),
-    action: z.literal('runNow'),
-    projectSlug: ProjectSlugSchema.optional(),
-    routineId: NonEmptyIdentifierSchema,
-  }),
+  subAction(
+    'routines',
+    'list',
+    { ...OPT_SLUG, includeRecentRuns: z.boolean().optional() },
+    swiftBind('listProjectRoutines', 'ProjectRoutinesListResult', {
+      fixedArgs: { includeRecentRuns: 'true' },
+    }),
+  ),
+  subAction(
+    'routines',
+    'upsert',
+    { ...OPT_SLUG, routine: ProjectRoutineUpsertInputSchema },
+    swiftBind('upsertProjectRoutine', 'ProjectRoutine'),
+  ),
+  subAction(
+    'routines',
+    'delete',
+    { ...OPT_SLUG, routineId: NonEmptyIdentifierSchema },
+    swiftBind('deleteProjectRoutine', 'ProjectDeletedResult'),
+  ),
+  subAction(
+    'routines',
+    'runNow',
+    { ...OPT_SLUG, routineId: NonEmptyIdentifierSchema },
+    swiftBind('runProjectRoutineNow', 'ProjectRoutineRunRecord', {
+      timeoutSeconds: 60,
+    }),
+  ),
 ])
 
 export const ProjectInstructionsParamsSchema = z.discriminatedUnion('action', [
-  z.object({
-    method: z.literal('instructions'),
-    action: z.literal('read'),
-    projectSlug: ProjectSlugSchema.optional(),
-  }),
-  z.object({
-    method: z.literal('instructions'),
-    action: z.literal('write'),
-    projectSlug: ProjectSlugSchema.optional(),
-    content: SafeTextSchema('instructions', PROJECT_INSTRUCTIONS_MAX_CHARS),
-  }),
+  subAction(
+    'instructions',
+    'read',
+    { ...OPT_SLUG },
+    swiftBind('readProjectInstructions', 'ProjectInstructionsReadResult'),
+  ),
+  subAction(
+    'instructions',
+    'write',
+    {
+      ...OPT_SLUG,
+      content: SafeTextSchema('instructions', PROJECT_INSTRUCTIONS_MAX_CHARS),
+    },
+    swiftBind('writeProjectInstructions', 'ProjectInstructionsWriteResult'),
+  ),
 ])
 
-export const ProjectAttachedOutputParamSchema = z.object({
-  kind: z.enum(['artifact', 'file', 'url']),
-  label: NonEmptyTextSchema('attached output label', 256),
-  pathOrUrl: NonEmptyTextSchema('attached output pathOrUrl', 4_096),
-  description: SafeTextSchema('attached output description', 1_000).optional(),
-})
+export const ProjectAttachedOutputParamSchema = z
+  .object({
+    kind: z.enum(['artifact', 'file', 'url']),
+    label: NonEmptyTextSchema('attached output label', 256),
+    pathOrUrl: NonEmptyTextSchema('attached output pathOrUrl', 4_096),
+    description: SafeTextSchema(
+      'attached output description',
+      1_000,
+    ).optional(),
+  })
+  .meta({ 'x-swift-type': 'ProjectAttachedOutput' })
 
 export const ProjectPresenceViewSchema = z
   .enum(['channel', 'thread', 'none'])

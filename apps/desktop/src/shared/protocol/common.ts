@@ -157,3 +157,31 @@ export function isValidGitRef(raw: string): boolean {
 export const HerdrConnectionStateSchema = z
   .enum(HERDR_CONNECTION_STATES)
   .meta({ id: 'HerdrConnectionState' })
+
+/**
+ * Branded integer millisecond timestamp schema. Emits JSON Schema `format: "int64"`
+ * so Swift protocol codegen emits `Int64` automatically without a manual field table.
+ */
+export function timestampMs(options?: {
+  error?: string
+  min?: number
+  minError?: string
+}) {
+  const base = options?.error
+    ? z.number({ error: options.error }).int({ error: options.error })
+    : z.number().int()
+  const bounded =
+    options?.min !== undefined
+      ? base.min(
+          options.min,
+          options.minError ? { error: options.minError } : undefined,
+        )
+      : base
+  return bounded.meta({ format: 'int64' })
+}
+
+/** Shared Swift case names for boolean `ok` discriminated-union results. */
+export const OK_ERROR_SWIFT_CASES = {
+  true: 'ok',
+  false: 'error',
+} as const

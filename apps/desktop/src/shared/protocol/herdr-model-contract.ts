@@ -29,13 +29,22 @@ export const HERDR_MODEL_METHODS = {
         MAX_TERMINAL_LENGTH,
         PROTOCOL_C0_C1_CONTROL_CHARS_RE,
       ),
-      refresh: z.boolean({ error: 'refresh must be a boolean' }).optional(),
+      refresh: z
+        .boolean({ error: 'refresh must be a boolean' })
+        .optional()
+        .meta({
+          'x-swift-type': 'Bool',
+          'x-swift-optional': false,
+          'x-swift-default': 'false',
+          'x-swift-omit-when': 'false',
+        }),
     }),
     result: HerdrModelStateSchema.nullable(),
   },
   applyModelChange: {
     exposure: 'bridge' as const,
     routing: routeByTerminal('input.terminal', 'state-terminal-field'),
+    swift: { unlabeledFirstParam: true },
     params: z.object({
       method: z.literal('applyModelChange'),
       input: HerdrModelChangeInputSchema,

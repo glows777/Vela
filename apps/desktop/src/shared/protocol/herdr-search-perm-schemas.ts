@@ -6,6 +6,7 @@
  */
 
 import { z } from 'zod'
+import { OK_ERROR_SWIFT_CASES, timestampMs } from './common.ts'
 import type { RoutedRpcMethodMap } from './contract.ts'
 import { boundedString, terminalSchema } from './herdr-input-schemas.ts'
 import { HerdrTerminalSchema } from './herdr-wire-schemas.ts'
@@ -60,7 +61,7 @@ const HerdrTranscriptSearchHitSchema = z
     snippet: z.string(),
     role: HerdrTranscriptSearchRoleSchema,
     live: z.boolean(),
-    updatedAt: z.number().int(),
+    updatedAt: timestampMs(),
     anchor: HerdrTranscriptSearchAnchorSchema.optional(),
   })
   .meta({ id: 'HerdrTranscriptSearchHit' })
@@ -132,12 +133,19 @@ const HerdrSetPermissionModeResultSchema = z
       message: z.string(),
     }),
   ])
-  .meta({ id: 'HerdrSetPermissionModeResult' })
+  .meta({
+    id: 'HerdrSetPermissionModeResult',
+    'x-swift-cases': OK_ERROR_SWIFT_CASES,
+  })
 
 export const HERDR_SEARCH_PERM_METHODS = {
   searchTranscripts: {
     exposure: 'bridge' as const,
     routing: routeLocalOnly(),
+    swift: {
+      unwrapInput: true,
+      paramDefaults: { limit: '25', includeFinished: 'true' },
+    },
     params: z.object({
       method: z.literal('searchTranscripts'),
       input: HerdrTranscriptSearchInputSchema,
@@ -147,6 +155,7 @@ export const HERDR_SEARCH_PERM_METHODS = {
   getPermissionState: {
     exposure: 'bridge' as const,
     routing: routeByTerminal('terminal', 'terminal-field'),
+    swift: false as const,
     params: z.object({
       method: z.literal('getPermissionState'),
       terminal: terminalSchema,
@@ -156,6 +165,7 @@ export const HERDR_SEARCH_PERM_METHODS = {
   setPermissionMode: {
     exposure: 'bridge' as const,
     routing: routeByTerminal('input.terminal', 'nested-terminal'),
+    swift: false as const,
     params: z.object({
       method: z.literal('setPermissionMode'),
       input: HerdrSetPermissionModeInputSchema,

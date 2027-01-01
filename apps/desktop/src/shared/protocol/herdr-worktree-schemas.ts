@@ -5,7 +5,7 @@
  */
 
 import { z } from 'zod'
-import { PROTOCOL_CONTROL_CHARS_RE } from './common.ts'
+import { PROTOCOL_CONTROL_CHARS_RE, timestampMs } from './common.ts'
 import type { RoutedRpcMethodMap } from './contract.ts'
 import {
   boundedString,
@@ -206,7 +206,7 @@ const HerdrWorktreePrStatusSchema = z
     error: z.string().optional(),
     branch: z.string().nullable(),
     pr: HerdrWorktreePrInfoSchema.nullable(),
-    checkedAtMs: z.number().int(),
+    checkedAtMs: timestampMs(),
     cached: z.boolean(),
   })
   .meta({ id: 'HerdrWorktreePrStatus' })
@@ -339,6 +339,10 @@ export const HERDR_WORKTREE_METHODS = {
   getWorktreePrStatus: {
     exposure: 'bridge' as const,
     routing: routeLocalOnly(),
+    swift: {
+      unwrapInput: true,
+      paramDefaults: { machine: null, branch: null },
+    },
     params: z.object({
       method: z.literal('getWorktreePrStatus'),
       input: HerdrGetWorktreePrStatusInputSchema,

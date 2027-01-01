@@ -7,6 +7,7 @@
 
 import { z } from 'zod'
 import { CanonicalDisplaySegmentSchema } from './canonical-models.ts'
+import { timestampMs } from './common.ts'
 
 export const ProjectRoleSchema = z
   .enum(['main', 'thread'])
@@ -48,8 +49,8 @@ export const ProjectMainSessionRecordSchema = z
     engine: ProjectEngineIdWireSchema,
     model: z.string().optional(),
     effort: z.string().optional(),
-    startedAt: z.number().int(),
-    handedOffAt: z.number().int(),
+    startedAt: timestampMs(),
+    handedOffAt: timestampMs(),
     reason: z.string().optional(),
     readOnly: z.boolean(),
   })
@@ -72,8 +73,8 @@ export const ProjectRecordSchema = z
     archived: z.boolean(),
     mainTerminalAddress: z.string().nullable(),
     previousMainSessions: z.array(ProjectMainSessionRecordSchema).optional(),
-    createdAt: z.number().int(),
-    updatedAt: z.number().int(),
+    createdAt: timestampMs(),
+    updatedAt: timestampMs(),
   })
   .meta({ id: 'ProjectRecord' })
 
@@ -124,10 +125,10 @@ export const ProjectThreadRefSchema = z
     proposalId: z.string().optional(),
     status: ProjectThreadStatusSchema,
     pinned: z.boolean(),
-    createdAt: z.number().int(),
-    updatedAt: z.number().int(),
-    archivedAt: z.number().int().optional(),
-    worktreeCleanedAt: z.number().int().optional(),
+    createdAt: timestampMs(),
+    updatedAt: timestampMs(),
+    archivedAt: timestampMs().optional(),
+    worktreeCleanedAt: timestampMs().optional(),
   })
   .meta({ id: 'ProjectThreadRef' })
 
@@ -206,8 +207,8 @@ export const ProjectTurnStatusSchema = z
     wakeId: z.string().optional(),
     reason: z.string().optional(),
     nudgeCount: z.number().int().optional(),
-    startedAt: z.number().int().optional(),
-    updatedAt: z.number().int(),
+    startedAt: timestampMs().optional(),
+    updatedAt: timestampMs(),
     durationMs: z.number().int().optional(),
     error: z.string().optional(),
   })
@@ -235,7 +236,7 @@ export const ProjectSubscriptionSummarySchema = z
       prNumber: z.number().int(),
       events: z.array(PrActivityEventKindWireSchema),
       intervalSec: z.number().int(),
-      createdAt: z.number().int(),
+      createdAt: timestampMs(),
       lastPolledAt: z.number().int().nullable(),
       state: z.string(),
       merged: z.boolean(),
@@ -251,7 +252,7 @@ export const ProjectSubscriptionSummarySchema = z
       url: z.string(),
       intervalSec: z.number().int(),
       matchHint: z.string().optional(),
-      createdAt: z.number().int(),
+      createdAt: timestampMs(),
       lastPolledAt: z.number().int().nullable(),
       lastStatus: z.number().int(),
       lastHash: z.string(),
@@ -279,8 +280,8 @@ export const ProjectThreadProposalItemSchema = z
     status: ProjectThreadProposalItemStatusSchema,
     threadId: z.string().optional(),
     error: z.string().optional(),
-    startedAt: z.number().int().optional(),
-    dismissedAt: z.number().int().optional(),
+    startedAt: timestampMs().optional(),
+    dismissedAt: timestampMs().optional(),
   })
   .meta({ id: 'ProjectThreadProposalItem' })
 
@@ -297,8 +298,8 @@ export const ProjectThreadProposalSchema = z
     quoteMessageId: z.string().optional(),
     status: ProjectThreadProposalStatusSchema,
     items: z.array(ProjectThreadProposalItemSchema),
-    createdAt: z.number().int(),
-    updatedAt: z.number().int(),
+    createdAt: timestampMs(),
+    updatedAt: timestampMs(),
   })
   .meta({ id: 'ProjectThreadProposal' })
 
@@ -339,11 +340,11 @@ const ProjectRoutineSchema = z
     trigger: ProjectRoutineTriggerWireSchema,
     engine: ProjectEngineTargetWireSchema.optional(),
     target: ProjectRoutineTargetSchema.optional(),
-    lastRunAt: z.number().int().optional(),
+    lastRunAt: timestampMs().optional(),
     lastRunStatus: ProjectRoutineRunStatusSchema.optional(),
     lastRunSummary: z.string().optional(),
-    createdAt: z.number().int(),
-    updatedAt: z.number().int(),
+    createdAt: timestampMs(),
+    updatedAt: timestampMs(),
   })
   .meta({ id: 'ProjectRoutine' })
 
@@ -354,8 +355,8 @@ export const ProjectRoutineRunRecordSchema = z
     routineId: z.string(),
     routineName: z.string(),
     triggerKind: ProjectRoutineTriggerKindSchema,
-    startedAt: z.number().int(),
-    finishedAt: z.number().int(),
+    startedAt: timestampMs(),
+    finishedAt: timestampMs(),
     status: ProjectRoutineRunStatusSchema,
     silent: z.boolean(),
     output: z.string().optional(),
@@ -386,7 +387,7 @@ const ProjectNotificationItemSchema = z
     engine: ProjectEngineIdWireSchema.optional(),
     kind: ProjectNotificationKindSchema,
     summary: z.string(),
-    observedAt: z.number().int(),
+    observedAt: timestampMs(),
   })
   .meta({ id: 'ProjectNotificationItem' })
 
@@ -404,7 +405,7 @@ export const ProjectNotificationEventSchema = z
     completedCount: z.number().int(),
     failedCount: z.number().int(),
     items: z.array(ProjectNotificationItemSchema),
-    createdAt: z.number().int(),
+    createdAt: timestampMs(),
   })
   .meta({ id: 'ProjectNotificationEvent' })
 
@@ -412,7 +413,7 @@ export const ProjectP2PGrantSchema = z
   .object({
     key: z.string(),
     projects: z.array(z.string()),
-    grantedAt: z.number().int(),
+    grantedAt: timestampMs(),
     grantedBy: z.string(),
   })
   .meta({ id: 'ProjectP2PGrant' })
@@ -446,8 +447,8 @@ export const ProjectP2PApprovalRequestSchema = z
     body: z.string(),
     correlationId: z.string(),
     hop: z.number().int(),
-    createdAt: z.number().int(),
-    resolvedAt: z.number().int().optional(),
+    createdAt: timestampMs(),
+    resolvedAt: timestampMs().optional(),
     decision: ProjectP2PApprovalDecisionSchema.optional(),
     status: ProjectP2PApprovalStatusSchema,
   })
@@ -465,13 +466,13 @@ export const ProjectP2PDeliveryReceiptSchema = z
     toProjectSlug: z.string(),
     correlationId: z.string(),
     hop: z.number().int(),
-    deliveredAt: z.number().int().optional(),
+    deliveredAt: timestampMs().optional(),
     targetMainTerminalAddress: z.string().optional(),
     wokeTargetMain: z.boolean().optional(),
     launchedTargetMain: z.boolean().optional(),
     approvalRequest: ProjectP2PApprovalRequestSchema.optional(),
     reply: z.string().optional(),
-    repliedAt: z.number().int().optional(),
+    repliedAt: timestampMs().optional(),
     repliedByThreadId: z.string().optional(),
   })
   .meta({ id: 'ProjectP2PDeliveryReceipt' })
@@ -481,10 +482,10 @@ const ProjectP2PReplyResultSchema = z
     correlationId: z.string(),
     fromProjectSlug: z.string(),
     toProjectSlug: z.string(),
-    repliedAt: z.number().int(),
+    repliedAt: timestampMs(),
     matchedPendingAsk: z.boolean(),
   })
-  .meta({ id: 'ProjectP2PReplyResult' })
+  .meta({ id: 'ProjectP2PReplyResult', 'x-swift-exclude': true })
 
 const ProjectP2PResolveApprovalResultSchema = z
   .object({

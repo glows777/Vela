@@ -38,23 +38,47 @@ export const uiRpcContract = defineRpcContract({
   methods: {
     compile: {
       exposure: 'bridge' as const,
+      preload: 'custom' as const,
       params: z.object({
         method: z.literal('compile'),
         source: z.string({ error: 'ui.compile source must be a string' }),
         streaming: z
           .boolean({ error: 'ui.compile streaming must be a boolean' })
-          .optional(),
+          .optional()
+          .meta({
+            'x-swift-type': 'Bool',
+            'x-swift-optional': false,
+            'x-swift-default': 'false',
+          }),
         includeRuntime: z
           .boolean({ error: 'ui.compile includeRuntime must be a boolean' })
-          .optional(),
+          .optional()
+          .meta({
+            'x-swift-type': 'Bool',
+            'x-swift-optional': false,
+            'x-swift-default': 'false',
+            'x-swift-omit-when': 'false',
+          }),
         mode: z
           .enum(['fenced', 'mdx'], {
             error: "ui.compile mode must be 'fenced' or 'mdx'",
           })
-          .optional(),
+          .optional()
+          .meta({
+            'x-swift-type': 'VelaProtocol.VelaUiCompileMode',
+            'x-swift-optional': false,
+            'x-swift-default': '.fenced',
+            'x-swift-omit-when': '.fenced',
+          }),
         ptySoftWrap: z
           .boolean({ error: 'ui.compile ptySoftWrap must be a boolean' })
-          .optional(),
+          .optional()
+          .meta({
+            'x-swift-type': 'Bool',
+            'x-swift-optional': false,
+            'x-swift-default': 'false',
+            'x-swift-omit-when': 'false',
+          }),
       }),
       result: z.unknown(),
     },

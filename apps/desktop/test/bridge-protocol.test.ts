@@ -3,6 +3,8 @@ import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import ts from 'typescript'
 import { z } from 'zod'
+import { resolveSwiftType } from '../../../scripts/host-protocol-swift-models.ts'
+import { generateTsProtocolFiles } from '../../../scripts/host-protocol-ts-codegen.ts'
 import { buildBridgeLaunchdPlist } from '../scripts/bridge-launchd.ts'
 import { checkVelaInternalResolution } from '../scripts/check.ts'
 import {
@@ -43,6 +45,7 @@ import {
   BRIDGE_MAX_JSON_BYTES,
   parseBridgeClientFrameFromRaw,
 } from '../src/shared/protocol/bridge-contract.ts'
+import { timestampMs } from '../src/shared/protocol/common.ts'
 import { parseContractRequest } from '../src/shared/protocol/contract.ts'
 import { validateAttachControlPayload } from '../src/shared/protocol/herdr-contract.ts'
 import { MAX_PUT_BASE64_LENGTH } from '../src/shared/protocol/herdr-input-schemas.ts'
@@ -827,4 +830,62 @@ describe('Host Bridge isolation, auth, binary PTY, pairing QR, and LaunchAgent',
     expect(badErrors).toContain('bunfig.toml')
     expect(badErrors).toContain('src/bridge/cli.ts --help failed')
   }, 20_000)
+
+  test('self-describing timestampMs() emits int64 JSON Schema for Swift Int64 and TS codegen stays zero-Zod', () => {
+    const sample = z.object({
+      createdAt: timestampMs(),
+      clearedAt: timestampMs().nullable(),
+      expiresAt: timestampMs({
+        error: 'expiresAt must be an int',
+        min: 0,
+        minError: 'expiresAt must be >= 0',
+      }).optional(),
+      regularCount: z.number().int(),
+    })
+
+    expect(() =>
+      sample.parse({ createdAt: 1.5, clearedAt: null, regularCount: 1 }),
+    ).toThrow()
+    expect(() =>
+      sample.parse({
+        createdAt: 1,
+        clearedAt: null,
+        expiresAt: -1,
+        regularCount: 1,
+      }),
+    ).toThrow('expiresAt must be >= 0')
+
+    const jsonSchema = z.toJSONSchema(sample, {
+      io: 'input',
+      unrepresentable: 'any',
+    }) as {
+      properties: Record<string, Record<string, unknown>>
+    }
+    expect(resolveSwiftType(jsonSchema.properties.createdAt!)).toEqual({
+      swiftType: 'Int64',
+      isNullable: false,
+    })
+    expect(resolveSwiftType(jsonSchema.properties.clearedAt!)).toEqual({
+      swiftType: 'Int64?',
+      isNullable: true,
+    })
+    expect(resolveSwiftType(jsonSchema.properties.expiresAt!)).toEqual({
+      swiftType: 'Int64',
+      isNullable: false,
+    })
+    expect(resolveSwiftType(jsonSchema.properties.regularCount!)).toEqual({
+      swiftType: 'Int',
+      isNullable: false,
+    })
+
+    const generated = generateTsProtocolFiles()
+    expect(generated.map((f) => f.path.split('/').pop())).toEqual([
+      'methods.generated.ts',
+      'preload-specs.generated.ts',
+    ])
+    for (const file of generated) {
+      const { importedFiles } = ts.preProcessFile(file.content, true, true)
+      expect(importedFiles).toEqual([])
+    }
+  })
 })

@@ -4,12 +4,13 @@
  */
 
 import { z } from 'zod'
+import { timestampMs } from './common.ts'
 
 export const HerdrSleepStateSchema = z
   .object({
     agent: z.string(),
     sessionId: z.string(),
-    sleptAtMs: z.number().int(),
+    sleptAtMs: timestampMs(),
     resting: z.boolean(),
     cwd: z.string().nullable().optional(),
     title: z.string().nullable().optional(),
@@ -30,7 +31,7 @@ export const HerdrTransportRetryStateSchema = z
   .object({
     attempt: z.number().int(),
     maxAttempts: z.number().int(),
-    nextRetryAtMs: z.number().int().nullable(),
+    nextRetryAtMs: timestampMs().nullable(),
     error: z.string(),
     exhausted: z.boolean(),
   })

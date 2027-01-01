@@ -1,0 +1,517 @@
+{
+  "target": "apps/mobile/Packages/VelaMobile/Sources/VelaUI/Resources/Localizable.xcstrings",
+  "entries": [
+    "common.action.cancel",
+    "common.action.close",
+    "common.action.copied",
+    "common.action.copy",
+    "common.action.delete",
+    "common.action.dismiss",
+    "common.action.open",
+    "common.action.refresh",
+    "common.action.remove",
+    "common.action.retry",
+    "common.action.save",
+    "common.action.send",
+    "common.status.default",
+    "common.status.finished",
+    "common.status.idle",
+    "common.status.unread",
+    "common.status.working",
+    "common.thinking.high",
+    "common.thinking.low",
+    "common.thinking.max",
+    "common.thinking.medium",
+    "common.thinking.minimal",
+    "common.thinking.off",
+    "common.thinking.xhigh",
+    "herdr.approval.commandHeading",
+    "herdr.approval.copiedCommandAria",
+    "herdr.approval.copyCommandAria",
+    "herdr.approval.showLess",
+    "herdr.approval.submit",
+    "herdr.archive.hide",
+    "herdr.archive.pastBadge",
+    "herdr.archive.reopen",
+    "herdr.archive.shelfTitle",
+    "herdr.compacted.label",
+    "herdr.connection.connected",
+    "herdr.connection.disconnected",
+    "herdr.disconnected.noSession",
+    "herdr.disconnected.openTerminal",
+    "herdr.disconnected.reconnect",
+    "herdr.disconnected.reconnectFailed",
+    "herdr.disconnected.reconnectTimeout",
+    "herdr.disconnected.reconnecting",
+    {
+      "desktopKey": "herdr.disconnected.title",
+      "placeholders": {
+        "agent": "%@"
+      }
+    },
+    "herdr.drawer.title.change",
+    "herdr.drawer.title.commit",
+    "herdr.drawer.title.files",
+    "herdr.fileCards.kind.archive",
+    "herdr.fileCards.kind.document",
+    "herdr.fileCards.kind.presentation",
+    {
+      "desktopKey": "herdr.hcReport.from",
+      "placeholders": {
+        "from": "%@"
+      }
+    },
+    "herdr.message.you",
+    "herdr.model.filterPlaceholder",
+    "herdr.model.heading",
+    "herdr.model.mode",
+    "herdr.newAgent.bypassPermissions",
+    "herdr.newAgent.machineLabel",
+    "herdr.newAgent.nameLabel",
+    "herdr.newAgent.spaceLabel",
+    "herdr.newAgent.thisComputer",
+    "herdr.newAgent.title",
+    {
+      "desktopKey": "herdr.ongoing.elapsedDaysHours",
+      "placeholders": {
+        "days": "%lld",
+        "hours": "%lld"
+      }
+    },
+    {
+      "desktopKey": "herdr.ongoing.elapsedHoursMinutes",
+      "placeholders": {
+        "hours": "%lld",
+        "minutes": "%lld"
+      }
+    },
+    {
+      "desktopKey": "herdr.ongoing.elapsedMinutes",
+      "placeholders": {
+        "minutes": "%lld"
+      }
+    },
+    "herdr.ongoing.elapsedUnderMinute",
+    {
+      "desktopKey": "herdr.ongoing.everyMinutes",
+      "placeholders": {
+        "count": "%lld"
+      }
+    },
+    {
+      "desktopKey": "herdr.ongoing.everySeconds",
+      "placeholders": {
+        "count": "%lld"
+      }
+    },
+    {
+      "desktopKey": "herdr.ongoing.goalChipActive",
+      "placeholders": {
+        "elapsed": "%@"
+      }
+    },
+    "herdr.ongoing.goalHeader",
+    {
+      "desktopKey": "herdr.ongoing.loopChipEvery",
+      "placeholders": {
+        "interval": "%@"
+      }
+    },
+    "herdr.ongoing.loopHeader",
+    "herdr.ongoing.status.budget_limited",
+    "herdr.ongoing.status.complete",
+    "herdr.ongoing.status.failed",
+    "herdr.ongoing.status.met",
+    "herdr.ongoing.status.paused",
+    "herdr.ongoing.status.usage_limited",
+    "herdr.past.allEngines",
+    "herdr.permission.askLabel",
+    "herdr.prCheckout.repoLabel",
+    {
+      "desktopKey": "herdr.queue.files",
+      "placeholders": {
+        "count": "%lld"
+      }
+    },
+    {
+      "desktopKey": "herdr.queue.headerQueued",
+      "placeholders": {
+        "count": "%lld"
+      }
+    },
+    {
+      "desktopKey": "herdr.queue.images",
+      "placeholders": {
+        "count": "%lld"
+      }
+    },
+    "herdr.queue.sendNow",
+    "herdr.rewind.agyNativeCodeNotice",
+    "herdr.rewind.badgeChatOnly",
+    "herdr.rewind.badgeCodeAndChat",
+    "herdr.rewind.badgeCodeOnly",
+    "herdr.rewind.loading",
+    "herdr.scheduledSend.buttonAria",
+    "herdr.scheduledSend.cancelAria",
+    "herdr.scheduledSend.defaultPrompt",
+    {
+      "desktopKey": "herdr.scheduledSend.offsetHours",
+      "placeholders": {
+        "count": "%lld"
+      }
+    },
+    {
+      "desktopKey": "herdr.scheduledSend.offsetMin",
+      "placeholders": {
+        "count": "%lld"
+      }
+    },
+    "herdr.sideChat.cancelled",
+    "herdr.sideChat.closeAria",
+    "herdr.sideChat.failedFallback",
+    "herdr.sideChat.foldAria",
+    "herdr.sideChat.followUpPlaceholder",
+    "herdr.sideChat.showMore",
+    "herdr.sideChat.slash.sideDesc",
+    "herdr.sideChat.thinking",
+    "herdr.sideChat.title",
+    "herdr.sideChat.viaSummary",
+    "herdr.sidebar.agents",
+    "herdr.sidebar.disconnected",
+    "herdr.sidebar.menu.pin",
+    "herdr.sidebar.menu.rename",
+    "herdr.sidebar.menu.unpin",
+    {
+      "desktopKey": "herdr.sidebar.newAgentInSpace",
+      "placeholders": {
+        "space": "%@"
+      }
+    },
+    "herdr.sidebar.other",
+    "herdr.sidebar.pinned",
+    "herdr.sidebar.statusSr.thinking",
+    "herdr.sidebar.terminals",
+    "herdr.slashEcho.emptyOutput",
+    "herdr.slashEcho.terminalOutput",
+    "herdr.sleeping.wake",
+    "herdr.sleeping.waking",
+    "herdr.snooze.autoResumeFailed",
+    "herdr.snooze.bannerAutoResumeFailed",
+    {
+      "desktopKey": "herdr.snooze.bannerResumesIn",
+      "placeholders": {
+        "countdown": "%@"
+      }
+    },
+    "herdr.snooze.bannerResumingSoon",
+    "herdr.snooze.cancelAria",
+    {
+      "desktopKey": "herdr.snooze.countdown.hours",
+      "placeholders": {
+        "hours": "%lld"
+      }
+    },
+    {
+      "desktopKey": "herdr.snooze.countdown.seconds",
+      "placeholders": {
+        "seconds": "%lld"
+      }
+    },
+    "herdr.snooze.countdown.soon",
+    "herdr.snooze.resumeNow",
+    {
+      "desktopKey": "herdr.snooze.resumesIn",
+      "placeholders": {
+        "countdown": "%@"
+      }
+    },
+    "herdr.snooze.resumingSoon",
+    "herdr.snooze.shelfTitle",
+    "herdr.sort.bucket.earlier",
+    "herdr.sort.bucket.today",
+    "herdr.sort.bucket.yesterday",
+    "herdr.sort.option.name",
+    "herdr.sort.option.space",
+    "herdr.sort.option.status",
+    "herdr.sort.option.time",
+    "herdr.sort.short.status",
+    "herdr.sort.status.waiting",
+    "herdr.sort.time.now",
+    "herdr.spaceMenu.renamePlaceholder",
+    "herdr.subagent.backgroundKind",
+    "herdr.subagent.copyLog",
+    {
+      "desktopKey": "herdr.subagent.earlierTruncated",
+      "placeholders": {
+        "count": "%lld"
+      }
+    },
+    "herdr.subagent.expandPrompt",
+    "herdr.subagent.listAria",
+    "herdr.subagent.loadFailed",
+    "herdr.subagent.loadingTranscript",
+    "herdr.subagent.missingTranscript",
+    "herdr.subagent.openTerminal",
+    {
+      "desktopKey": "herdr.subagent.pillRecent",
+      "placeholders": {
+        "count": "%lld"
+      }
+    },
+    {
+      "desktopKey": "herdr.subagent.pillRunning",
+      "placeholders": {
+        "count": "%lld"
+      }
+    },
+    "herdr.subagent.readOnly",
+    "herdr.subagent.teammateKind",
+    {
+      "desktopKey": "herdr.subagent.toolCalls",
+      "placeholders": {
+        "count": "%lld"
+      }
+    },
+    "herdr.subagent.waitingOutput",
+    {
+      "desktopKey": "herdr.terminalTabs.closeAria",
+      "placeholders": {
+        "title": "%@"
+      }
+    },
+    {
+      "desktopKey": "herdr.terminalTabs.newTitle",
+      "placeholders": {
+        "space": "%@"
+      }
+    },
+    "herdr.topbar.modeChat",
+    "projects.forwarded.coordinatorRelay",
+    {
+      "desktopKey": "projects.forwarded.crossProject",
+      "placeholders": {
+        "project": "%@"
+      }
+    },
+    {
+      "desktopKey": "projects.forwarded.mainHandoff",
+      "placeholders": {
+        "project": "%@"
+      }
+    },
+    "projects.forwarded.projectWakeRoutine",
+    {
+      "desktopKey": "projects.forwarded.routineTrigger",
+      "placeholders": {
+        "name": "%@"
+      }
+    },
+    {
+      "desktopKey": "projects.forwarded.threadUpdate",
+      "placeholders": {
+        "target": "%@"
+      }
+    },
+    {
+      "desktopKey": "projects.forwarded.threadUpdatesCoalesced",
+      "placeholders": {
+        "count": "%lld"
+      }
+    },
+    "projects.library.addButton",
+    "projects.library.colModified",
+    "projects.library.colSize",
+    "projects.library.filterAll",
+    "projects.library.filterButton",
+    "projects.library.filterCode",
+    "projects.library.filterFolders",
+    "projects.library.filterImages",
+    {
+      "desktopKey": "projects.library.loadMore",
+      "placeholders": {
+        "loaded": "%@",
+        "total": "%@"
+      }
+    },
+    "projects.library.newFolder",
+    "projects.library.preview",
+    "projects.loading.messages",
+    "projects.memory.category.project",
+    "projects.memory.lintShowFewer",
+    "projects.newThread.engineLabel",
+    "projects.overview.tabLibrary",
+    "projects.overview.tabRoutines",
+    "projects.overview.tabThreads",
+    "projects.p2p.alwaysAllow",
+    "projects.p2p.deny",
+    "projects.p2pDialog.sendButton",
+    "projects.proposal.collapse",
+    "projects.proposal.collapseSummary",
+    "projects.proposal.details",
+    "projects.proposal.dismissAll",
+    "projects.proposal.expandSummary",
+    "projects.proposal.start",
+    "projects.proposal.workerPrompt",
+    "projects.remote.openSettings",
+    "projects.rename.fieldLabel",
+    "projects.routines.addButton",
+    "projects.routines.editTitle",
+    "projects.routines.newTitle",
+    "projects.routines.runNow",
+    "projects.routines.targetLabel",
+    "projects.routines.targetThreadRequiresRepo",
+    "projects.settings.archiveTitle",
+    "projects.settings.autoMemoryTitle",
+    "projects.settings.modelsTitle",
+    "projects.settings.nav.memory",
+    "projects.settings.navGeneral",
+    "projects.settings.navLabel",
+    "projects.settings.navRepositories",
+    "projects.settings.p2pTitle",
+    "projects.settings.p2pToggleTitle",
+    "projects.settings.repoAddBranchLabel",
+    "projects.settings.repoAddButton",
+    "projects.settings.repoAddPathLabel",
+    "projects.settings.repoHostLocal",
+    "projects.settings.worktreeRuntimeTitle",
+    {
+      "desktopKey": "projects.sidebar.statusSr.waitingCount",
+      "placeholders": {
+        "count": "%lld"
+      }
+    },
+    "projects.thread.forwardedPrompt",
+    "projects.threads.groupReady",
+    "projects.threads.stepDone",
+    "projects.topbar.handoffMain",
+    "projects.topbar.overview",
+    "projects.topbar.settingsAria",
+    "projects.v3.messages.silentBadge",
+    "projects.v3.mode.messages",
+    "projects.v3.mode.session",
+    "projects.v3.rewind.threadsUntouchedNotice",
+    "projects.v3.status.errorFallback",
+    "projects.v3.status.errorTitle",
+    "projects.v3.status.holding",
+    "projects.v3.status.nudging",
+    "projects.v3.status.silent",
+    "projects.v3.status.wakingCoordinator",
+    "projects.v3.status.wakingThread",
+    "projects.v3.status.working",
+    "projects.workspace.loading",
+    "inspector.change.commitButton",
+    "inspector.change.commitMessagePlaceholder",
+    "inspector.change.stage",
+    {
+      "desktopKey": "inspector.change.stageFileAria",
+      "placeholders": {
+        "path": "%@"
+      }
+    },
+    "inspector.change.unstage",
+    {
+      "desktopKey": "inspector.change.unstageFileAria",
+      "placeholders": {
+        "path": "%@"
+      }
+    },
+    "inspector.commit.copySha",
+    "inspector.commit.push",
+    "inspector.diff.loading",
+    "inspector.files.filterPlaceholder",
+    "inspector.files.loadingFile",
+    "inspector.files.mention",
+    "inspector.files.truncated",
+    "artifacts.error.fixInChat",
+    "artifacts.iui.choice.defaultLabel",
+    "artifacts.iui.diff.modeDiff",
+    "artifacts.iui.diff.modeOriginal",
+    "artifacts.iui.diff.modeRevised",
+    "artifacts.iui.preparing",
+    {
+      "desktopKey": "artifacts.iui.steps.stepLabel",
+      "placeholders": {
+        "number": "%@"
+      }
+    },
+    "artifacts.iui.table.filterPlaceholder",
+    "artifacts.iui.viewUi",
+    "artifacts.kind.image",
+    "chat.askCard.answered",
+    "chat.askCard.customBadge",
+    "chat.askCard.multiSelect",
+    "chat.askCard.recommended",
+    "chat.askCard.unanswered",
+    "chat.askCard.waiting",
+    {
+      "desktopKey": "chat.composer.removeAttachment",
+      "placeholders": {
+        "name": "%@"
+      }
+    },
+    "chat.conversation.loadingEarlier",
+    "chat.slash.category.prompt",
+    "chat.slash.category.session",
+    "chat.slash.category.terminal",
+    "nav.home.herdrWorktree.workspaceLabel",
+    {
+      "desktopKey": "nav.home.summaryProjects",
+      "placeholders": {
+        "count": "%lld"
+      }
+    },
+    "nav.palette.cmd.newProject",
+    "nav.palette.group.agentChats",
+    "nav.palette.group.projects",
+    "nav.theme.livePreview.modeLight",
+    "nav.usage.apiEst",
+    "nav.usage.byEngine",
+    "nav.usage.byScope",
+    "nav.usage.clearDay",
+    "nav.usage.colCost",
+    "nav.usage.colTurns",
+    "nav.usage.included",
+    {
+      "desktopKey": "nav.usage.inspectingDay",
+      "placeholders": {
+        "date": "%@"
+      }
+    },
+    "nav.usage.kpiCache",
+    "nav.usage.kpiTokens",
+    {
+      "desktopKey": "nav.usage.kpiTokensFoot",
+      "placeholders": {
+        "input": "%@",
+        "output": "%@"
+      }
+    },
+    "nav.usage.kpiTurns",
+    "nav.usage.liveQuotas",
+    "nav.usage.metricCost",
+    "nav.usage.metricTokens",
+    "nav.usage.periodMonth",
+    "nav.usage.periodWeek",
+    "nav.usage.periodYear",
+    "nav.usage.planPricing",
+    "nav.usage.planTitle",
+    "nav.usage.quotaSourceTranscript",
+    "nav.usage.resetFilters",
+    "nav.usage.tabMachines",
+    "nav.usage.title",
+    "settings.general.appearance.chatSize.large",
+    "settings.general.appearance.chatSize.small",
+    "settings.general.appearance.chatSize.xl",
+    "settings.general.appearance.themeOption.system",
+    "settings.general.language.group",
+    "settings.herdr.machines.errorEnterName",
+    {
+      "desktopKey": "settings.herdr.machines.renameAria",
+      "placeholders": {
+        "name": "%@"
+      }
+    },
+    "settings.herdr.machines.renameFieldLabel",
+    "main.hud.state.error"
+  ]
+}

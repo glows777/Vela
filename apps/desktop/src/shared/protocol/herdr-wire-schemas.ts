@@ -11,7 +11,11 @@ import {
   CanonicalTurnSchema,
   ChatMessageSchema,
 } from './canonical-models.ts'
-import { HerdrConnectionStateSchema } from './common.ts'
+import {
+  HerdrConnectionStateSchema,
+  OK_ERROR_SWIFT_CASES,
+  timestampMs,
+} from './common.ts'
 import {
   HerdrDisconnectedInfoSchema,
   HerdrReconnectDisconnectedModeSchema,
@@ -85,8 +89,8 @@ export const HerdrTerminalSchema = z
     argv: z.array(z.string()),
     cwd: z.string(),
     state: z.string(),
-    created_ms: z.number().int(),
-    finished_ms: z.number().int().nullable(),
+    created_ms: timestampMs(),
+    finished_ms: timestampMs().nullable(),
     pid: z.number().int().nullable(),
     parent: z.string().nullable(),
     cols: z.number().int(),
@@ -98,7 +102,7 @@ export const HerdrTerminalSchema = z
     turn: z.number().int(),
     reported: z.boolean(),
     status: HerdrStatusSchema.nullable(),
-    status_ms: z.number().int().nullable(),
+    status_ms: timestampMs().nullable(),
     records: z.record(z.string(), HerdrStatusSchema),
     foreground: HerdrForegroundSchema.nullable(),
     first_message: HerdrFirstMessageSchema.nullable(),
@@ -118,7 +122,7 @@ export const HerdrMachineSchema = z
     session: z.string().nullable(),
     temporary: z.boolean(),
     via: z.boolean(),
-    since_ms: z.number().int().nullable(),
+    since_ms: timestampMs().nullable(),
     why: z.string().nullable(),
     keeps_running_after_logout: z.boolean().nullable().optional(),
     logout_linger_user: z.string().nullable().optional(),
@@ -191,7 +195,7 @@ const HerdrSidebarTreeItemSchema = z
     depth: z.number().int(),
     tabKey: z.string().optional(),
     paneDepth: z.number().int(),
-    activityMs: z.number().int(),
+    activityMs: timestampMs(),
     attentionRank: z.number().int(),
   })
   .meta({ id: 'HerdrSidebarTreeItem' })
@@ -459,7 +463,7 @@ export const HerdrLivePreviewSchema = z
     baseTotalLines: z.number().int(),
     baseLastMessageId: z.string().nullable(),
     turn: z.number().int(),
-    updatedAt: z.number().int(),
+    updatedAt: timestampMs(),
     displaySegments: z.array(CanonicalDisplaySegmentSchema).optional(),
     plainPreview: z.string().optional(),
   })
@@ -492,7 +496,7 @@ export const HerdrTranscriptStateSchema = z
     hasEarlier: z.boolean(),
     totalLines: z.number().int(),
     backgroundRefresh: z.boolean().optional(),
-    chatBusyUntilMs: z.number().int().optional(),
+    chatBusyUntilMs: timestampMs().optional(),
     subagents: z.array(HerdrSubagentItemSchema).optional(),
     error: z.string().optional(),
   })
@@ -573,7 +577,7 @@ export const HerdrApprovalSnapshotSchema = z
     turn: z.number().int(),
     statusKind: HerdrApprovalKindSchema.nullable(),
     parsed: HerdrParsedApprovalSchema,
-    observedAtMs: z.number().int(),
+    observedAtMs: timestampMs(),
     unreported: z.boolean().optional(),
     promptKey: z.string().optional(),
     askIdentityKey: z.string().optional(),
@@ -592,7 +596,10 @@ export const HerdrResolveApprovalResultSchema = z
       reason: z.string(),
     }),
   ])
-  .meta({ id: 'HerdrResolveApprovalResult' })
+  .meta({
+    id: 'HerdrResolveApprovalResult',
+    'x-swift-cases': { true: 'ok', false: 'rejected' },
+  })
 
 const HerdrSideChatViaSchema = z
   .enum(['fork', 'native', 'summary'])
@@ -625,7 +632,7 @@ export const HerdrSideChatAskResultSchema = z
       message: z.string(),
     }),
   ])
-  .meta({ id: 'HerdrSideChatAskResult' })
+  .meta({ id: 'HerdrSideChatAskResult', 'x-swift-cases': OK_ERROR_SWIFT_CASES })
 
 const HerdrModelViaSchema = z
   .enum(['claude', 'agy', 'pi', 'codex', 'vela'])
@@ -706,4 +713,4 @@ export const HerdrModelChangeResultSchema = z
       state: HerdrModelStateSchema.optional(),
     }),
   ])
-  .meta({ id: 'HerdrModelChangeResult' })
+  .meta({ id: 'HerdrModelChangeResult', 'x-swift-cases': OK_ERROR_SWIFT_CASES })
