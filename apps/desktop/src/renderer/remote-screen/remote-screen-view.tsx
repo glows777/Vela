@@ -20,7 +20,6 @@ import {
   useMemo,
   useRef,
   useState,
-  type WheelEvent,
 } from 'react'
 import type { RemoteHostId } from '../../shared/remote-hosts.ts'
 import type { RemoteScreenErrorCode } from '../../shared/remote-screen-bridge.ts'
@@ -43,6 +42,7 @@ import {
 import { RemoteScreenToolbar } from './remote-screen-toolbar.tsx'
 import { RemoteScreenUnlockDialog } from './remote-screen-unlock-dialog.tsx'
 import { useRemoteScreenSession } from './use-remote-screen-session.ts'
+import { resolveStageMediaDimensions } from './video-visibility.ts'
 
 const FULLSCREEN_TOP_TRIGGER_PX = 6
 const FULLSCREEN_HIDE_DELAY_MS = 260
@@ -75,6 +75,8 @@ export function RemoteScreenView({
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [hoverBarOpen, setHoverBarOpen] = useState(false)
   const [toolbarPopoverOpen, setToolbarPopoverOpen] = useState(false)
+  const toolbarPopoverOpenRef = useRef(false)
+  toolbarPopoverOpenRef.current = toolbarPopoverOpen
   const [statsOpen, setStatsOpen] = useState(false)
   const [unlockOpen, setUnlockOpen] = useState(false)
 
@@ -86,9 +88,14 @@ export function RemoteScreenView({
     inputTrackerRef.current = new RemoteInputStateTracker()
   }
 
+  const focusStage = useCallback(() => {
+    stageRef.current?.focus({ preventScroll: true })
+  }, [])
+
   const handleFullscreenEvent = useCallback((fullscreen: boolean) => {
     setIsFullscreen(fullscreen)
     setHoverBarOpen(false)
+    setToolbarPopoverOpen(false)
     if (fullscreen) {
       fullscreenEnteredAtRef.current = Date.now()
     } else {
@@ -162,11 +169,29 @@ export function RemoteScreenView({
       const next = !prev
       enteredWindowFullscreenRef.current = next
       setHoverBarOpen(false)
+      setToolbarPopoverOpen(false)
       if (next) fullscreenEnteredAtRef.current = Date.now()
       void vela?.remoteScreen?.setWindowFullscreen?.(next).catch(() => {})
       return next
     })
   }, [])
+
+  // Keep keyboard focus anchored on the stage after connect, fullscreen
+  // transitions, hover-bar auto-hide, or closing the unlock dialog so Esc and
+  // Cmd shortcuts route to the remote Mac rather than dropping to document.body.
+  useEffect(() => {
+    if (session.connectionState !== 'connected' || unlockOpen) return
+    if (isFullscreen && (hoverBarOpen || toolbarPopoverOpen)) return
+    const raf = window.requestAnimationFrame(() => focusStage())
+    return () => window.cancelAnimationFrame(raf)
+  }, [
+    focusStage,
+    hoverBarOpen,
+    isFullscreen,
+    session.connectionState,
+    toolbarPopoverOpen,
+    unlockOpen,
+  ])
 
   // Global Ctrl+Cmd+F fallback when native menu does not intercept.
   useEffect(() => {
@@ -180,24 +205,17 @@ export function RemoteScreenView({
     return () => window.removeEventListener('keydown', onWindowKeyDown, true)
   }, [toggleFullscreen])
 
-  const resolveMediaDimensions = useCallback(() => {
-    const video = videoRef.current
-    if (session.showsLiveVideo && video && video.videoWidth > 0) {
-      return { w: video.videoWidth, h: video.videoHeight }
-    }
-    const canvas = canvasRef.current
-    if (canvas && canvas.width > 0 && canvas.height > 0) {
-      return { w: canvas.width, h: canvas.height }
-    }
-    if (
-      session.status &&
-      session.status.width > 0 &&
-      session.status.height > 0
-    ) {
-      return { w: session.status.width, h: session.status.height }
-    }
-    return { w: 1920, h: 1080 }
-  }, [session.showsLiveVideo, session.status])
+  const resolveMediaDimensions = useCallback(
+    () =>
+      resolveStageMediaDimensions({
+        showsLiveVideo: session.showsLiveVideo,
+        video: videoRef.current,
+        hasJpegFrame: session.hasJpegFrame,
+        canvas: canvasRef.current,
+        status: session.status,
+      }),
+    [session.hasJpegFrame, session.showsLiveVideo, session.status],
+  )
 
   const pointFromClientCoords = useCallback(
     (clientX: number, clientY: number) => {
@@ -254,9 +272,9 @@ export function RemoteScreenView({
   const scheduleHideHoverBar = useCallback(() => {
     if (hoverHideTimerRef.current) clearTimeout(hoverHideTimerRef.current)
     hoverHideTimerRef.current = setTimeout(() => {
-      if (!toolbarPopoverOpen) setHoverBarOpen(false)
+      if (!toolbarPopoverOpenRef.current) setHoverBarOpen(false)
     }, FULLSCREEN_HIDE_DELAY_MS)
-  }, [toolbarPopoverOpen])
+  }, [])
 
   const revealHoverBar = useCallback(() => {
     if (hoverHideTimerRef.current) {
@@ -319,19 +337,27 @@ export function RemoteScreenView({
     session.sendInput({ type: 'pointer', action: 'up', x: pt.x, y: pt.y })
   }
 
-  const handleStageWheel = (event: WheelEvent<HTMLDivElement>) => {
-    if (!interactive) return
-    event.preventDefault()
-    const pt = pointFromMouse(event)
-    const { dx, dy } = normalizeWheelDelta(event)
-    if (dx === 0 && dy === 0) return
-    session.sendInput({
-      type: 'scroll',
-      dx,
-      dy,
-      ...(pt ? { x: pt.x, y: pt.y } : {}),
-    })
-  }
+  // Attach a non-passive native wheel listener so Chromium never logs passive
+  // preventDefault warnings and trackpad pinch/overscroll stays suppressed.
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    const onWheel = (event: globalThis.WheelEvent) => {
+      if (!interactiveRef.current) return
+      event.preventDefault()
+      const pt = pointFromClientCoords(event.clientX, event.clientY)
+      const { dx, dy } = normalizeWheelDelta(event)
+      if (dx === 0 && dy === 0) return
+      session.sendInput({
+        type: 'scroll',
+        dx,
+        dy,
+        ...(pt ? { x: pt.x, y: pt.y } : {}),
+      })
+    }
+    stage.addEventListener('wheel', onWheel, { passive: false })
+    return () => stage.removeEventListener('wheel', onWheel)
+  }, [pointFromClientCoords, session.sendInput])
 
   const handleStageKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (isFullscreenToggleShortcut(event)) {
@@ -399,11 +425,17 @@ export function RemoteScreenView({
 
   const handleStagePaste = (event: ClipboardEvent<HTMLDivElement>) => {
     if (!interactive) return
+    event.preventDefault()
     const text = event.clipboardData?.getData('text/plain')
     if (text) {
-      event.preventDefault()
-      session.sendInput({ type: 'clipboard', text })
+      session.pushClipboardText(text)
     }
+    session.sendInput({
+      type: 'key',
+      action: 'press',
+      key: 'v',
+      modifiers: ['cmd'],
+    })
   }
 
   const friendlyError = useMemo(() => {
@@ -430,6 +462,19 @@ export function RemoteScreenView({
     }
     return session.errorMessageText
   }, [displayHostName, session.errorCode, session.errorMessageText, t])
+
+  const handlePopoverOpenChange = useCallback(
+    (open: boolean) => {
+      toolbarPopoverOpenRef.current = open
+      setToolbarPopoverOpen(open)
+      if (open) {
+        revealHoverBar()
+      } else if (isFullscreen) {
+        scheduleHideHoverBar()
+      }
+    },
+    [isFullscreen, revealHoverBar, scheduleHideHoverBar],
+  )
 
   const hasVisualFrame = session.showsLiveVideo || session.hasJpegFrame
   const privacyState = session.status?.privacyScreen.state ?? 'off'
@@ -474,10 +519,7 @@ export function RemoteScreenView({
       onToggleStats={() => setStatsOpen((open) => !open)}
       onReconnect={session.reconnect}
       onToggleFullscreen={toggleFullscreen}
-      onPopoverOpenChange={(open) => {
-        setToolbarPopoverOpen(open)
-        if (open) revealHoverBar()
-      }}
+      onPopoverOpenChange={handlePopoverOpenChange}
     />
   )
 
@@ -536,7 +578,6 @@ export function RemoteScreenView({
         onMouseDown={handleStageMouseDown}
         onMouseUp={handleStageMouseUp}
         onContextMenu={(event) => event.preventDefault()}
-        onWheel={handleStageWheel}
         onKeyDown={handleStageKeyDown}
         onKeyUp={handleStageKeyUp}
         onPaste={handleStagePaste}

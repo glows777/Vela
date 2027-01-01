@@ -32,12 +32,14 @@ import {
   SCREEN_QUALITY_PRESETS,
 } from './codec-capabilities.ts'
 import {
+  createGenerationJpegDecoder,
   createInitialVideoLayerState,
   isPulseStalled,
   reduceVideoLayerOnRenegotiate,
   reduceVideoLayerOnRtcState,
   reduceVideoLayerOnStatus,
   reduceVideoLayerOnVideoFrame,
+  shouldArmVideoFrameNotification,
   shouldShowLiveVideo,
   type VideoLayerState,
 } from './video-visibility.ts'
@@ -67,6 +69,7 @@ const WS_MOTION_INTERVAL_MS = 24
 const DC_MOTION_INTERVAL_MS = 6
 const RTC_STATS_POLL_MS = 1_000
 const PULSE_WATCHDOG_INTERVAL_MS = 1_000
+const VIEW_RESIZE_DEBOUNCE_MS = 200
 
 type VideoFrameCallbackElement = HTMLVideoElement & {
   requestVideoFrameCallback?: (cb: () => void) => number
@@ -101,6 +104,7 @@ export function useRemoteScreenSession({
     createInitialVideoLayerState,
   )
   const [hasJpegFrame, setHasJpegFrame] = useState(false)
+  const [videoTrackRev, setVideoTrackRev] = useState(0)
   const [unlockFeedback, setUnlockFeedback] =
     useState<RemoteScreenUnlockFeedback | null>(null)
   const [reconnectToken, setReconnectToken] = useState(0)
@@ -111,23 +115,16 @@ export function useRemoteScreenSession({
   const motionDcRef = useRef<RTCDataChannel | null>(null)
   const pendingRemoteIceRef = useRef<RTCIceCandidateInit[]>([])
   const remoteDescSetRef = useRef(false)
+  const firstFrameReportedForPcRef = useRef(false)
   const lastActivityAtRef = useRef<number | null>(null)
-  const lastDecodedFramesRef = useRef(0)
   const lastRemoteClipboardRef = useRef<string | null>(null)
+  const lastSentViewSizeRef = useRef<{ w: number; h: number } | null>(null)
   const qualityPresetRef = useRef<DesktopQualityPresetId>(qualityPreset)
   qualityPresetRef.current = qualityPreset
   const audioMutedRef = useRef(audioMuted)
   audioMutedRef.current = audioMuted
   const onFullscreenEventRef = useRef(onFullscreenEvent)
   onFullscreenEventRef.current = onFullscreenEvent
-  const vfcHandleRef = useRef<number | null>(null)
-  const jpegDecodeBusyRef = useRef(false)
-  const pendingJpegRef = useRef<{
-    seq: number
-    width: number
-    height: number
-    bytes: Uint8Array
-  } | null>(null)
 
   const sendOverWs = useCallback((message: ScreenViewerMessage) => {
     const sid = sessionIdRef.current
@@ -198,24 +195,12 @@ export function useRemoteScreenSession({
   }, [canvasRef])
 
   const closePeerConnection = useCallback(() => {
-    const videoEl = videoRef.current as VideoFrameCallbackElement | null
-    if (
-      videoEl &&
-      vfcHandleRef.current !== null &&
-      typeof videoEl.cancelVideoFrameCallback === 'function'
-    ) {
-      try {
-        videoEl.cancelVideoFrameCallback(vfcHandleRef.current)
-      } catch {
-        // Ignore cancellation errors on detached elements.
-      }
-    }
-    vfcHandleRef.current = null
+    const videoEl = videoRef.current
     inputDcRef.current = null
     motionDcRef.current = null
     pendingRemoteIceRef.current = []
     remoteDescSetRef.current = false
-    lastDecodedFramesRef.current = 0
+    firstFrameReportedForPcRef.current = false
     const pc = pcRef.current
     pcRef.current = null
     if (pc) {
@@ -234,68 +219,62 @@ export function useRemoteScreenSession({
     setVideoLayer((prev) => reduceVideoLayerOnRtcState(prev, false))
   }, [audioRef, videoRef])
 
-  const armVideoFrameNotification = useCallback(() => {
+  const sendOverWsRef = useRef(sendOverWs)
+  sendOverWsRef.current = sendOverWs
+
+  const jpegDecoderRef = useRef<ReturnType<
+    typeof createGenerationJpegDecoder
+  > | null>(null)
+  if (!jpegDecoderRef.current) {
+    jpegDecoderRef.current = createGenerationJpegDecoder<ImageBitmap>({
+      getCanvas: () => canvasRef.current,
+      onDrawn: () => setHasJpegFrame(true),
+      onAck: (seq) => sendOverWsRef.current({ type: 'frame_ack', seq }),
+    })
+  }
+
+  // Arm a single frame notification whenever live video is connected, unlocked,
+  // and waiting to reveal its next decoded frame (initial connect, unlock,
+  // display switch, or recovery after a host `stalled` / `reconnecting` pause).
+  const needsVideoFrame = shouldArmVideoFrameNotification(videoLayer)
+  useEffect(() => {
+    void videoTrackRev
+    if (!needsVideoFrame) return
     const videoEl = videoRef.current as VideoFrameCallbackElement | null
     if (!videoEl) return
+    let active = true
+    let handle: number | null = null
+
     const onFrame = () => {
-      vfcHandleRef.current = null
+      if (!active) return
+      handle = null
       lastActivityAtRef.current = Date.now()
+      if (!firstFrameReportedForPcRef.current && pcRef.current) {
+        firstFrameReportedForPcRef.current = true
+        sendOverWs({ type: 'rtc_quality', framesDecoded: 1 })
+      }
       setVideoLayer((prev) => reduceVideoLayerOnVideoFrame(prev))
     }
-    if (typeof videoEl.requestVideoFrameCallback === 'function') {
-      if (vfcHandleRef.current !== null && videoEl.cancelVideoFrameCallback) {
-        try {
-          videoEl.cancelVideoFrameCallback(vfcHandleRef.current)
-        } catch {
-          // Ignore.
-        }
-      }
-      vfcHandleRef.current = videoEl.requestVideoFrameCallback(onFrame)
-    } else {
-      const handlePlaying = () => {
-        videoEl.removeEventListener('playing', handlePlaying)
-        onFrame()
-      }
-      videoEl.addEventListener('playing', handlePlaying, { once: true })
-    }
-  }, [videoRef])
 
-  const flushJpegQueue = useCallback(async () => {
-    if (jpegDecodeBusyRef.current) return
-    const next = pendingJpegRef.current
-    if (!next) return
-    pendingJpegRef.current = null
-    jpegDecodeBusyRef.current = true
-    try {
-      const owned = next.bytes.slice()
-      const blob = new Blob([owned], { type: 'image/jpeg' })
-      if (typeof createImageBitmap === 'function') {
-        const bitmap = await createImageBitmap(blob)
-        try {
-          const canvas = canvasRef.current
-          if (canvas) {
-            if (canvas.width !== next.width || canvas.height !== next.height) {
-              canvas.width = next.width
-              canvas.height = next.height
-            }
-            const ctx = canvas.getContext('2d')
-            ctx?.drawImage(bitmap, 0, 0, next.width, next.height)
-            setHasJpegFrame(true)
+    if (typeof videoEl.requestVideoFrameCallback === 'function') {
+      handle = videoEl.requestVideoFrameCallback(onFrame)
+      return () => {
+        active = false
+        if (handle !== null && videoEl.cancelVideoFrameCallback) {
+          try {
+            videoEl.cancelVideoFrameCallback(handle)
+          } catch {
+            // Ignore cancellation errors on detached elements.
           }
-        } finally {
-          bitmap.close()
         }
       }
-    } catch {
-      // Ignore transient decode failure on partial/corrupted JPEG frame.
-    } finally {
-      sendOverWs({ type: 'frame_ack', seq: next.seq })
-      jpegDecodeBusyRef.current = false
-      if (pendingJpegRef.current) {
-        void flushJpegQueue()
-      }
     }
-  }, [canvasRef, sendOverWs])
+    videoEl.addEventListener('playing', onFrame, { once: true })
+    return () => {
+      active = false
+      videoEl.removeEventListener('playing', onFrame)
+    }
+  }, [needsVideoFrame, sendOverWs, videoRef, videoTrackRev])
 
   const handleRtcOffer = useCallback(
     async (
@@ -338,7 +317,7 @@ export function useRemoteScreenSession({
           if (videoEl) {
             videoEl.srcObject = stream
             videoEl.muted = true
-            armVideoFrameNotification()
+            setVideoTrackRev((n) => n + 1)
             void videoEl.play().catch(() => {})
           }
         } else if (event.track.kind === 'audio') {
@@ -370,7 +349,6 @@ export function useRemoteScreenSession({
         setVideoLayer((prev) => reduceVideoLayerOnRtcState(prev, connected))
         if (connected) {
           lastActivityAtRef.current = Date.now()
-          armVideoFrameNotification()
         }
       }
 
@@ -394,13 +372,7 @@ export function useRemoteScreenSession({
         closePeerConnection()
       }
     },
-    [
-      armVideoFrameNotification,
-      audioRef,
-      closePeerConnection,
-      sendOverWs,
-      videoRef,
-    ],
+    [audioRef, closePeerConnection, sendOverWs, videoRef],
   )
 
   const handleHostMessage = useCallback(
@@ -408,17 +380,7 @@ export function useRemoteScreenSession({
       switch (message.type) {
         case 'status':
           setStatus(message)
-          setVideoLayer((prev) => {
-            const next = reduceVideoLayerOnStatus(prev, message)
-            if (
-              next.rtcConnected &&
-              !next.hasRenderedVideoFrame &&
-              !next.locked
-            ) {
-              armVideoFrameNotification()
-            }
-            return next
-          })
+          setVideoLayer((prev) => reduceVideoLayerOnStatus(prev, message))
           break
         case 'rtc_offer':
           void handleRtcOffer(message, activeSessionId)
@@ -483,7 +445,7 @@ export function useRemoteScreenSession({
           break
       }
     },
-    [armVideoFrameNotification, handleRtcOffer],
+    [handleRtcOffer],
   )
 
   // Connect & subscribe to Main-Process Remote Screen session events.
@@ -498,6 +460,8 @@ export function useRemoteScreenSession({
     }
     let cancelled = false
     let activeSid: string | null = null
+    const currentGen = jpegDecoderRef.current?.bumpGeneration() ?? 0
+    lastSentViewSizeRef.current = null
 
     setConnectionState('connecting')
     setErrorCode(null)
@@ -513,11 +477,13 @@ export function useRemoteScreenSession({
       const detected = await detectDesktopScreenCodecs()
       if (cancelled || sessionIdRef.current !== sid) return
       const preset = SCREEN_QUALITY_PRESETS[qualityPresetRef.current]
+      const view = currentViewSize()
+      lastSentViewSizeRef.current = view
       void bridge
         .send(sid, {
           type: 'rtc_start',
           audio: true,
-          view: currentViewSize(),
+          view,
           quality: preset,
           codecs: detected.codecs,
           hevc444: detected.hevc444,
@@ -557,13 +523,12 @@ export function useRemoteScreenSession({
 
       if (event.type === 'frame') {
         lastActivityAtRef.current = Date.now()
-        pendingJpegRef.current = {
+        void jpegDecoderRef.current?.enqueue(currentGen, {
           seq: event.seq,
           width: event.width,
           height: event.height,
           bytes: event.bytes,
-        }
-        void flushJpegQueue()
+        })
       }
     })
 
@@ -597,11 +562,11 @@ export function useRemoteScreenSession({
 
     return () => {
       cancelled = true
+      jpegDecoderRef.current?.bumpGeneration()
       unsubscribe()
       closePeerConnection()
       const sid = activeSid ?? sessionIdRef.current
       sessionIdRef.current = null
-      pendingJpegRef.current = null
       if (sid) {
         void bridge.disconnect(sid).catch(() => {})
       }
@@ -609,21 +574,30 @@ export function useRemoteScreenSession({
   }, [
     closePeerConnection,
     currentViewSize,
-    flushJpegQueue,
     handleHostMessage,
     hostId,
     reconnectToken,
   ])
 
-  // Report WebRTC decoded frames to host (for 1.5s HEVC 4:4:4 fallback check).
+  // Fallback one-shot decoded-frame confirmation for hosts/environments where
+  // requestVideoFrameCallback does not fire before the 1.5s HEVC fallback timer;
+  // stops polling once confirmed so we never hammer enc.SetBitrate every second.
   useEffect(() => {
     const timer = window.setInterval(() => {
       const pc = pcRef.current
       const sid = sessionIdRef.current
-      if (!pc || !sid || pc.connectionState !== 'connected') return
+      if (
+        !pc ||
+        !sid ||
+        firstFrameReportedForPcRef.current ||
+        pc.connectionState !== 'connected'
+      ) {
+        return
+      }
       void pc
         .getStats()
         .then((report) => {
+          if (pcRef.current !== pc || firstFrameReportedForPcRef.current) return
           let framesDecoded = 0
           report.forEach((stat) => {
             if (
@@ -636,8 +610,8 @@ export function useRemoteScreenSession({
               }
             }
           })
-          if (framesDecoded > lastDecodedFramesRef.current) {
-            lastDecodedFramesRef.current = framesDecoded
+          if (framesDecoded > 0) {
+            firstFrameReportedForPcRef.current = true
             lastActivityAtRef.current = Date.now()
             sendOverWs({ type: 'rtc_quality', framesDecoded })
           }
@@ -646,6 +620,43 @@ export function useRemoteScreenSession({
     }, RTC_STATS_POLL_MS)
     return () => window.clearInterval(timer)
   }, [sendOverWs])
+
+  // Sync stage viewport dimensions on window resize / fullscreen transitions so
+  // bitrate & resolution scale up instead of staying locked to initial bounds.
+  useEffect(() => {
+    if (
+      connectionState !== 'connected' ||
+      typeof ResizeObserver === 'undefined'
+    ) {
+      return
+    }
+    const container = canvasRef.current?.parentElement
+    if (!container) return
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const observer = new ResizeObserver(() => {
+      if (timer !== null) clearTimeout(timer)
+      timer = setTimeout(() => {
+        timer = null
+        if (!sessionIdRef.current || document.visibilityState === 'hidden') {
+          return
+        }
+        const next = currentViewSize()
+        const prev = lastSentViewSizeRef.current
+        if (prev && prev.w === next.w && prev.h === next.h) return
+        lastSentViewSizeRef.current = next
+        sendOverWs({
+          type: 'rtc_quality',
+          view: next,
+          quality: SCREEN_QUALITY_PRESETS[qualityPresetRef.current],
+        })
+      }, VIEW_RESIZE_DEBOUNCE_MS)
+    })
+    observer.observe(container)
+    return () => {
+      observer.disconnect()
+      if (timer !== null) clearTimeout(timer)
+    }
+  }, [canvasRef, connectionState, currentViewSize, sendOverWs])
 
   // 6s pulse stall watchdog -> triggers soft reconnect automatically.
   useEffect(() => {
@@ -707,20 +718,27 @@ export function useRemoteScreenSession({
     [currentViewSize, sendOverWs],
   )
 
+  const pushClipboardText = useCallback(
+    (text: string) => {
+      if (!text || text === lastRemoteClipboardRef.current) return
+      lastRemoteClipboardRef.current = text
+      sendInput({ type: 'clipboard', text })
+    },
+    [sendInput],
+  )
+
   const syncLocalClipboardToRemote = useCallback(async () => {
-    if (typeof navigator === 'undefined' || !navigator.clipboard?.readText) {
-      return
-    }
     try {
-      const text = await navigator.clipboard.readText()
-      if (text && text !== lastRemoteClipboardRef.current) {
-        lastRemoteClipboardRef.current = text
-        sendInput({ type: 'clipboard', text })
-      }
+      const text = vela?.remoteScreen?.readLocalClipboardText
+        ? await vela.remoteScreen.readLocalClipboardText()
+        : typeof navigator !== 'undefined' && navigator.clipboard?.readText
+          ? await navigator.clipboard.readText()
+          : ''
+      if (text) pushClipboardText(text)
     } catch {
-      // Clipboard read can be blocked when unfocused; ignore quietly.
+      // Clipboard read may be unavailable in non-Electron environments; ignore.
     }
-  }, [sendInput])
+  }, [pushClipboardText])
 
   const reconnect = useCallback(() => {
     setReconnectToken((n) => n + 1)
@@ -749,6 +767,7 @@ export function useRemoteScreenSession({
     sendInput,
     sendMotion,
     currentMotionIntervalMs,
+    pushClipboardText,
     syncLocalClipboardToRemote,
   }
 }

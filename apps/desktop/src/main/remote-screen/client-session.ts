@@ -210,9 +210,13 @@ export type RemoteScreenClientManager = {
     hostId: RemoteHostId,
     options?: RemoteScreenConnectOptions,
   ): Promise<RemoteScreenConnectResult>
-  disconnect(sessionId: string): Promise<void>
+  disconnect(sessionId: string, ownerId?: number): Promise<void>
   disconnectOwner(ownerId: number): void
-  send(sessionId: string, message: ScreenViewerMessage): Promise<void>
+  send(
+    sessionId: string,
+    message: ScreenViewerMessage,
+    ownerId?: number,
+  ): Promise<void>
   probeLocalPermissions(): Promise<ScreenPermissionsStatus>
   getActiveSessionCount(): number
   dispose(): void
@@ -562,7 +566,27 @@ export function createRemoteScreenClientManager(
         fatal: false,
       }
       sessions.set(sessionId, session)
-      openSessionSocket(session, false)
+      setImmediate(() => {
+        if (disposed || session.closed || sessions.get(sessionId) !== session) {
+          return
+        }
+        try {
+          openSessionSocket(session, false)
+        } catch (error) {
+          session.closed = true
+          session.fatal = true
+          sessions.delete(sessionId)
+          const safeMsg = redactScreenSecrets(
+            formatSanitizedBridgeError(error, [session.token]),
+            [session.token],
+          )
+          emitState(session, 'error', {
+            errorCode: 'connection_failed',
+            error: safeMsg,
+            fatal: true,
+          })
+        }
+      })
 
       return {
         sessionId,
@@ -571,10 +595,16 @@ export function createRemoteScreenClientManager(
       }
     },
 
-    async disconnect(sessionId: string): Promise<void> {
+    async disconnect(sessionId: string, ownerId?: number): Promise<void> {
       if (typeof sessionId !== 'string' || !sessionId.trim()) return
       const session = sessions.get(sessionId)
       if (!session) return
+      if (ownerId !== undefined && session.ownerId !== ownerId) {
+        throw new RemoteScreenClientError(
+          'forbidden',
+          'Remote screen session belongs to another window.',
+        )
+      }
       session.closed = true
       sessions.delete(sessionId)
       teardownSessionSocket(session, 1000, 'Client disconnected', false)
@@ -593,6 +623,7 @@ export function createRemoteScreenClientManager(
     async send(
       sessionId: string,
       rawMessage: ScreenViewerMessage,
+      ownerId?: number,
     ): Promise<void> {
       if (disposed) {
         throw new RemoteScreenClientError(
@@ -605,6 +636,12 @@ export function createRemoteScreenClientManager(
         throw new RemoteScreenClientError(
           'disconnected',
           'Remote screen session is not active.',
+        )
+      }
+      if (ownerId !== undefined && session.ownerId !== ownerId) {
+        throw new RemoteScreenClientError(
+          'forbidden',
+          'Remote screen session belongs to another window.',
         )
       }
 

@@ -10,7 +10,7 @@
  *   `Esc` stays free to forward to the remote Mac.
  */
 
-import { BrowserWindow, shell, type WebContents } from 'electron'
+import { BrowserWindow, clipboard, shell, type WebContents } from 'electron'
 import {
   REMOTE_SCREEN_EVENT,
   REMOTE_SCREEN_REQUEST,
@@ -123,6 +123,7 @@ export function setupRemoteScreenIpc(options: {
       if (isMainFrame && !isInPlace) manager.disconnectOwner(ownerId)
     }
     sender.once('destroyed', detach)
+    sender.on('render-process-gone', detach)
     sender.on('did-start-navigation', onNavigate)
     win?.on('enter-full-screen', onEnterFullscreen)
     win?.on('leave-full-screen', onLeaveFullscreen)
@@ -131,6 +132,7 @@ export function setupRemoteScreenIpc(options: {
       cleanup: () => {
         if (!sender.isDestroyed()) {
           sender.off('destroyed', detach)
+          sender.off('render-process-gone', detach)
           sender.off('did-start-navigation', onNavigate)
         }
         if (win && !win.isDestroyed()) {
@@ -166,7 +168,7 @@ export function setupRemoteScreenIpc(options: {
           if (typeof request.sessionId !== 'string') {
             throw new TypeError('disconnect requires a string sessionId.')
           }
-          await manager.disconnect(request.sessionId)
+          await manager.disconnect(request.sessionId, ownerId)
           return undefined
         }
         case 'send': {
@@ -176,6 +178,7 @@ export function setupRemoteScreenIpc(options: {
           await manager.send(
             request.sessionId,
             request.message as ScreenViewerMessage,
+            ownerId,
           )
           return undefined
         }
@@ -202,6 +205,8 @@ export function setupRemoteScreenIpc(options: {
           win.setFullScreen(request.fullscreen)
           return win.isFullScreen()
         }
+        case 'readLocalClipboardText':
+          return clipboard.readText()
         default:
           throw new Error(
             `Unsupported Remote Screen IPC method: ${request.method}`,

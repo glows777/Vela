@@ -260,6 +260,18 @@ describe('Remote Screen Main-Process WS proxy & Self-Mirror Guard', () => {
     teardownTasks.push(() => manager.dispose())
 
     const { sessionId } = await manager.connect(1, hostId)
+    // connect() defers socket open via setImmediate so the caller captures
+    // sessionId before the initial `connecting` state event arrives.
+    await waitFor(
+      () =>
+        events.some(
+          (e) =>
+            e.type === 'state' &&
+            e.sessionId === sessionId &&
+            e.state === 'connecting',
+        ),
+      1_000,
+    )
     await waitFor(
       () =>
         events.some(
@@ -294,8 +306,16 @@ describe('Remote Screen Main-Process WS proxy & Self-Mirror Guard', () => {
       Array.from(TEST_JPEG_FRAME),
     )
 
+    // Cross-window ownerId mismatch must fail loudly on both send and disconnect.
+    await expect(
+      manager.send(sessionId, { type: 'lock' }, 999),
+    ).rejects.toThrow(/another window/i)
+    await expect(manager.disconnect(sessionId, 999)).rejects.toThrow(
+      /another window/i,
+    )
+
     // Valid send() forwards command to host; oversized or malformed messages fail loudly without leaking unlock secrets.
-    await manager.send(sessionId, { type: 'lock' })
+    await manager.send(sessionId, { type: 'lock' }, 1)
     await waitFor(
       () => adapter.commands.some((c) => c.message.type === 'lock'),
       2_000,

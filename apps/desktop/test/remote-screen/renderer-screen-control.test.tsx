@@ -23,12 +23,16 @@ import {
   RemoteInputStateTracker,
 } from '../../src/renderer/remote-screen/input-mapper.ts'
 import {
+  createGenerationJpegDecoder,
   createInitialVideoLayerState,
+  type DecodedBitmapLike,
   isPulseStalled,
   reduceVideoLayerOnRenegotiate,
   reduceVideoLayerOnRtcState,
   reduceVideoLayerOnStatus,
   reduceVideoLayerOnVideoFrame,
+  resolveStageMediaDimensions,
+  shouldArmVideoFrameNotification,
   shouldShowLiveVideo,
 } from '../../src/renderer/remote-screen/video-visibility.ts'
 import { RemoteHostRow } from '../../src/renderer/settings/remote-hosts-rows.tsx'
@@ -146,9 +150,104 @@ describe('showsLiveVideo lock-screen occlusion guard & 6s pulse stall detection'
     state = reduceVideoLayerOnVideoFrame(state)
     expect(shouldShowLiveVideo(state)).toBe(true)
 
-    // Renegotiating or disconnecting immediately clears video visibility.
+    // Renegotiating or host stalled/reconnecting clears video visibility and
+    // immediately re-arms frame notification so recovery never stays black.
     state = reduceVideoLayerOnRenegotiate(state)
     expect(shouldShowLiveVideo(state)).toBe(false)
+    expect(shouldArmVideoFrameNotification(state)).toBe(true)
+    state = reduceVideoLayerOnVideoFrame(state)
+    expect(shouldShowLiveVideo(state)).toBe(true)
+    expect(shouldArmVideoFrameNotification(state)).toBe(false)
+  })
+
+  test('createGenerationJpegDecoder drops stale in-flight frames after reconnect while still closing bitmaps', async () => {
+    let drawnCount = 0
+    const ackedSeqs: number[] = []
+    let closedBitmaps = 0
+    let resolveFirst: ((bm: DecodedBitmapLike | null) => void) | null = null
+    const canvas = {
+      width: 300,
+      height: 150,
+      getContext: () => ({
+        drawImage: () => {
+          drawnCount += 1
+        },
+      }),
+    }
+
+    const decoder = createGenerationJpegDecoder({
+      getCanvas: () => canvas,
+      onDrawn: () => {},
+      onAck: (seq) => ackedSeqs.push(seq),
+      decode: () =>
+        new Promise((resolve) => {
+          if (!resolveFirst) {
+            resolveFirst = resolve
+          } else {
+            resolve({ close: () => (closedBitmaps += 1) })
+          }
+        }),
+    })
+
+    const gen1 = decoder.bumpGeneration()
+    const staleDecode = decoder.enqueue(gen1, {
+      seq: 11,
+      width: 1280,
+      height: 720,
+      bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+    })
+    // Reconnect bumps generation before gen1 bitmap finishes decoding.
+    const gen2 = decoder.bumpGeneration()
+    resolveFirst?.({ close: () => (closedBitmaps += 1) })
+    await staleDecode
+
+    expect(drawnCount).toBe(0)
+    expect(ackedSeqs).toEqual([])
+    expect(closedBitmaps).toBe(1)
+
+    // Current-generation frame draws, closes bitmap, and acks seq.
+    await decoder.enqueue(gen2, {
+      seq: 1,
+      width: 1920,
+      height: 1080,
+      bytes: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+    })
+    expect(drawnCount).toBe(1)
+    expect(canvas.width).toBe(1920)
+    expect(ackedSeqs).toEqual([1])
+    expect(closedBitmaps).toBe(2)
+  })
+
+  test('resolveStageMediaDimensions ignores unrendered 300x150 default canvas', () => {
+    expect(
+      resolveStageMediaDimensions({
+        showsLiveVideo: false,
+        video: { videoWidth: 0, videoHeight: 0 },
+        hasJpegFrame: false,
+        canvas: { width: 300, height: 150 },
+        status: { width: 2560, height: 1600 },
+      }),
+    ).toEqual({ w: 2560, h: 1600 })
+
+    expect(
+      resolveStageMediaDimensions({
+        showsLiveVideo: false,
+        video: { videoWidth: 0, videoHeight: 0 },
+        hasJpegFrame: true,
+        canvas: { width: 1280, height: 800 },
+        status: { width: 2560, height: 1600 },
+      }),
+    ).toEqual({ w: 1280, h: 800 })
+
+    expect(
+      resolveStageMediaDimensions({
+        showsLiveVideo: true,
+        video: { videoWidth: 1920, videoHeight: 1200 },
+        hasJpegFrame: true,
+        canvas: { width: 1280, height: 800 },
+        status: { width: 2560, height: 1600 },
+      }),
+    ).toEqual({ w: 1920, h: 1200 })
   })
 
   test('isPulseStalled triggers strictly after > 6000ms without pulse or frame', () => {

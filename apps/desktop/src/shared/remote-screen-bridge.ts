@@ -98,6 +98,7 @@ export type RemoteScreenRequest =
       pane: RemoteScreenSystemPermissionPane
     }
   | { method: 'setWindowFullscreen'; fullscreen: boolean }
+  | { method: 'readLocalClipboardText' }
 
 export interface RemoteScreenBridge {
   connect(
@@ -111,5 +112,6 @@ export interface RemoteScreenBridge {
     pane: RemoteScreenSystemPermissionPane,
   ): Promise<void>
   setWindowFullscreen(fullscreen: boolean): Promise<boolean>
+  readLocalClipboardText(): Promise<string>
   onEvent(listener: (event: RemoteScreenEvent) => void): () => void
 }

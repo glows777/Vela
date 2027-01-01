@@ -26,7 +26,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react'
-import { useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
 import type { RemoteScreenSessionState } from '../../shared/remote-screen-bridge.ts'
 import type { ScreenWindowSummary } from '../../shared/screen-protocol.ts'
 import { useI18n } from '../i18n.tsx'
@@ -124,8 +124,14 @@ export function RemoteScreenToolbar({
 
   const setWinPopoverOpen = (next: boolean) => {
     winPopover.setOpen(next)
-    onPopoverOpenChange?.(next)
   }
+
+  // Always propagate popover open/close transitions (including outside-click
+  // and Esc dismissals handled internally by useAnchoredPopover) so fullscreen
+  // hover chrome never remains pinned open after dismissal.
+  useEffect(() => {
+    onPopoverOpenChange?.(winPopover.open)
+  }, [winPopover.open, onPopoverOpenChange])
 
   const displayOptions = useMemo<SelectOption<string>[]>(() => {
     if (!status || status.displays.length === 0) return []

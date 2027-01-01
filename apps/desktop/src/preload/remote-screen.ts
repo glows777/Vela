@@ -32,6 +32,7 @@ export function createRemoteScreenBridge(): RemoteScreenBridge {
       probeLocalPermissions: [],
       openSystemPermissionSettings: ['pane'],
       setWindowFullscreen: ['fullscreen'],
+      readLocalClipboardText: [],
     }),
     onEvent: createIpcEventSubscriber<RemoteScreenEvent>(
       ipcRenderer,
