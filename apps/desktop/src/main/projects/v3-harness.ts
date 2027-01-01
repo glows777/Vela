@@ -100,6 +100,7 @@ import {
   observeV3LifecycleEvent,
   observeV3Snapshot,
   type PrevTerminalStateEntry,
+  syncV3FromLifecycle,
   type V3WakeDeliveryState,
 } from './v3-wake-delivery.ts'
 import {
@@ -153,9 +154,11 @@ export class ProjectV3Harness {
     string,
     PrevTerminalStateEntry
   >()
+  private readonly seenLifecycleAddresses = new Set<string>()
   private mcpServer: ProjectMcpServerHandle | null = null
   private mcpPorts: ProjectMcpRuntimePorts | null = null
   private unsubscribeLifecycle: (() => void) | null = null
+  private sawLifecycleReconcile = false
 
   constructor(deps: ProjectV3HarnessDeps) {
     const emit = wrapProjectMessageEmitter(deps.emit)
@@ -279,6 +282,7 @@ export class ProjectV3Harness {
       autoLaunchingMainSlugs: this.autoLaunchingMainSlugs,
       stalledThreads: this.stalledThreads,
       prevTermStateByAddr: this.prevTermStateByAddr,
+      seenLifecycleAddresses: this.seenLifecycleAddresses,
     }
     this.deliverP2PToMain = createSerializedP2PWakeDeliverer({
       store: deps.store,
@@ -383,16 +387,17 @@ export class ProjectV3Harness {
       typeof lifecycle.subscribe === 'function' &&
       !this.unsubscribeLifecycle
     ) {
-      this.unsubscribeLifecycle = lifecycle.subscribe(
-        (event) =>
-          observeV3LifecycleEvent(
-            this.context,
-            this.deliveryState,
-            event,
-            lifecycle,
-          ),
-        'broadcast',
-      )
+      this.unsubscribeLifecycle = lifecycle.subscribe((event) => {
+        if (event.type === 'snapshot_reconciled') {
+          this.sawLifecycleReconcile = true
+        }
+        observeV3LifecycleEvent(
+          this.context,
+          this.deliveryState,
+          event,
+          lifecycle,
+        )
+      }, 'broadcast')
     }
   }
 
@@ -413,12 +418,28 @@ export class ProjectV3Harness {
     )
   }
 
+  syncFromLifecycle(
+    lifecycle: NonNullable<ProjectRuntimeHerdrHost['terminalLifecycle']>,
+    snapshot: HerdrSnapshot,
+  ): void {
+    syncV3FromLifecycle(
+      this.context,
+      this.deliveryState,
+      lifecycle,
+      snapshot,
+      !this.sawLifecycleReconcile,
+    )
+    this.sawLifecycleReconcile = true
+  }
+
   handleRemoteReconcileWakes = (events: readonly ReconcileWakeEvent[]) =>
     forwardRemoteReconcileWakes(this.context, events)
 
   async dispose(): Promise<void> {
     this.unsubscribeLifecycle?.()
     this.unsubscribeLifecycle = null
+    this.sawLifecycleReconcile = false
+    this.seenLifecycleAddresses.clear()
     this.blockedWakeRecovery.dispose()
     this.routineCoordinator.dispose()
     this.wakeScheduler.dispose()

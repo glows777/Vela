@@ -335,10 +335,13 @@ export class TerminalLifecycleStore {
     const nowMs = this.now()
     markTerminalStartupBlocked(trimmed, false, nowMs)
     const slot = this.slots.get(trimmed)
-    if (!slot || slot.startup.blocked === null) return
-    slot.startup = { ...slot.startup, blocked: null }
-    this.recomputeAndEmit(slot, nowMs, 'startup_ready')
-    if (!hasAnyFacetOrState(slot)) this.slots.delete(trimmed)
+    if (!slot) return
+    const hadBlock = slot.startup.blocked !== null
+    const hadModalScreen = slot.screen?.state.kind === 'modal_blocking'
+    if (!hadBlock && !hadModalScreen) return
+    if (hadBlock) slot.startup = { ...slot.startup, blocked: null }
+    if (hadModalScreen) slot.screen = null
+    this.recomputeAndEmit(slot, nowMs, 'startup_ready', true)
   }
 
   recordScreenState(
@@ -374,8 +377,8 @@ export class TerminalLifecycleStore {
       slot,
       nowMs,
       replacing ? 'replace_started' : 'replace_finished',
+      !replacing,
     )
-    if (!hasAnyFacetOrState(slot)) this.slots.delete(address)
   }
 
   forgetTerminal(address: string, options?: TerminalForgetOptions): void {
@@ -545,6 +548,7 @@ export class TerminalLifecycleStore {
       | 'screen'
       | 'replace_started'
       | 'replace_finished',
+    pruneIfEmpty = false,
   ): void {
     const events: TerminalLifecycleEvent[] = []
     recomputeSlotTransition({
@@ -555,7 +559,10 @@ export class TerminalLifecycleStore {
       snapshot: null,
       events,
     })
-    for (const ev of events) this.bus.emit(ev)
+    if (pruneIfEmpty && !hasAnyFacetOrState(slot)) {
+      this.slots.delete(slot.address)
+    }
+    this.emitStaged(events)
   }
 
   private dropSlotAndMarkDirty(address: string): void {

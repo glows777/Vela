@@ -249,6 +249,7 @@ export class ProjectRuntime {
     this.lastConnection = snap.connection
     this.terminalLifecycle.observeSnapshot(snap)
     this.orchestrator.syncApprovalLocksFromLifecycle(this.terminalLifecycle)
+    this.v3.syncFromLifecycle(this.terminalLifecycle, snap)
     this.sleepPolicy.observeSnapshot(snap)
     this.sleepPolicy.start()
     this.worktreeGc.start()

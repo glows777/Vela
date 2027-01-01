@@ -176,8 +176,6 @@ export class HerdrQueueService {
   forgetTerminal(address: string): void {
     this.clearQueue(address)
     this.nativeQueue.forgetTerminal(address)
-    this.generations.delete(address)
-    this.interruptEpochs.delete(address)
   }
 
   enqueueMessage(input: HerdrEnqueueMessageInput): HerdrQueuedItemSummary {

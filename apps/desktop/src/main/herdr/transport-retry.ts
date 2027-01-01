@@ -189,7 +189,9 @@ export class HerdrTransportRetryService {
   forgetTerminal(address: string): void {
     this.prevStatus.delete(address)
     this.cancel(address)
-    this.cancelEpoch.delete(address)
+    if (!this.evaluating.has(address)) {
+      this.cancelEpoch.delete(address)
+    }
   }
 
   dispose(): void {
@@ -328,6 +330,9 @@ export class HerdrTransportRetryService {
       slot.timer.unref?.()
     } finally {
       this.evaluating.delete(address)
+      if (!this.slots.has(address) && !this.prevStatus.has(address)) {
+        this.cancelEpoch.delete(address)
+      }
     }
   }
 

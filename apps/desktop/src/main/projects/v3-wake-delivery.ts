@@ -45,6 +45,7 @@ export type V3WakeDeliveryState = {
     { terminalAddress: string; turn: number }
   >
   readonly prevTermStateByAddr: Map<string, PrevTerminalStateEntry>
+  readonly seenLifecycleAddresses?: Set<string>
 }
 
 export async function deliverProjectWakePacket(
@@ -371,6 +372,7 @@ export function observeV3LifecycleEvent(
   }
 
   if (event.type === 'terminal_removed') {
+    state.seenLifecycleAddresses?.delete(event.address)
     const info = wakeTargetFromRecord(event.previous)
     if (
       info &&
@@ -391,6 +393,7 @@ export function observeV3LifecycleEvent(
   }
 
   if (event.type === 'terminal_appeared') {
+    state.seenLifecycleAddresses?.add(event.address)
     dispatchV3TerminalPhaseState(ctx, state, event.record, {
       allowExit: true,
       drainIfIdle: true,
@@ -400,6 +403,7 @@ export function observeV3LifecycleEvent(
   }
 
   if (event.type === 'phase_changed') {
+    state.seenLifecycleAddresses?.add(event.address)
     dispatchV3TerminalPhaseState(ctx, state, event.current, {
       allowExit: event.previousPhase !== 'sleeping',
       drainIfIdle: false,
@@ -460,6 +464,35 @@ export function observeV3LifecycleEvent(
       }
     }
     state.blockedWakeRecovery.observeLifecycleEvent(event)
+  }
+}
+
+/**
+ * Seeds `ProjectV3Harness` from already-populated `ManagedTerminalLifecycle`
+ * records when `ProjectRuntime.start()` attaches after `HerdrRuntime` already
+ * observed the initial connected snapshot.
+ */
+export function syncV3FromLifecycle(
+  ctx: ProjectContext,
+  state: V3WakeDeliveryState,
+  lifecycle: ManagedTerminalLifecycle,
+  snapshot: HerdrSnapshot,
+  includeRecoverySnapshot = true,
+): void {
+  if (ctx.isDisposed()) return
+  if (snapshot.connection === 'connected') {
+    for (const rec of lifecycle.listTerminals()) {
+      if (state.seenLifecycleAddresses?.has(rec.address)) continue
+      state.seenLifecycleAddresses?.add(rec.address)
+      dispatchV3TerminalPhaseState(ctx, state, rec, {
+        allowExit: true,
+        drainIfIdle: true,
+        snapshot,
+      })
+    }
+  }
+  if (includeRecoverySnapshot) {
+    state.blockedWakeRecovery.observeSnapshot(snapshot)
   }
 }
 

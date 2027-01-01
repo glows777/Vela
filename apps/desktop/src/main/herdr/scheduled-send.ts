@@ -306,6 +306,25 @@ export class HerdrScheduledSendService {
     this.armTimer()
   }
 
+  migrateTerminal(oldAddress: string, newAddress: string): void {
+    if (
+      this.disposed ||
+      !oldAddress ||
+      !newAddress ||
+      oldAddress === newAddress
+    )
+      return
+    const entry = this.entries.get(oldAddress)
+    if (!entry) return
+    this.entries.delete(oldAddress)
+    if (!this.inFlight.has(oldAddress) && !this.entries.has(newAddress)) {
+      this.entries.set(newAddress, { ...entry, terminal: newAddress })
+    }
+    this.persist()
+    this.publish()
+    this.armTimer()
+  }
+
   dispose(): void {
     if (this.disposed) return
     this.disposed = true

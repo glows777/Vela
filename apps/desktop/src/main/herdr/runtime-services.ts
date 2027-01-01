@@ -22,7 +22,7 @@ import { createHerdrAttachmentImageReader } from './attachment-images.ts'
 import type { LocalVelaCandidatesLister } from './binding.ts'
 import type { LocalVelaSessionForker } from './branch.ts'
 import type { HerdrAgyStatusArbitrator } from './chat-busy.ts'
-import { HerdrCheckpointStore, isCheckpointTurnEdge } from './checkpoints.ts'
+import { HerdrCheckpointStore } from './checkpoints.ts'
 import type { HerdrClient, HerdrClientOptions } from './client.ts'
 import type { HerdrClientPresence } from './client-presence.ts'
 import type { HerdrDisconnectedService } from './disconnected-service.ts'
@@ -46,6 +46,7 @@ import type { HerdrProjectTerminalReplacer } from './project-relaunch.ts'
 import { runWithPtyReclamation } from './pty-headroom.ts'
 import { HerdrQueueService } from './queue-service.ts'
 import type { HerdrRewindService } from './rewind.ts'
+import { wireHerdrRuntimeLifecycle } from './runtime-lifecycle-wiring.ts'
 import { HerdrScheduledSendService } from './scheduled-send.ts'
 import {
   HerdrSessionTitleService,
@@ -461,146 +462,30 @@ export function createHerdrRuntimeServices(params: {
     agyStatusArbitrator,
   })
 
-  // Single authoritative atomic teardown across all Herdr sidecars.
-  terminalLifecycle.registerTeardownHandler((address, opts) => {
-    registry.evictParked(address)
-    seenTracker.forget(address)
-    transcriptMetaCache.delete(address)
-    transcriptService.markTerminalClosed(address)
-    queueService.forgetTerminal(address)
-    snoozeService.forgetTerminal(address)
-    ongoingService.forgetTerminal(address)
-    activeSubagentsService.forgetTerminal(address)
-    agyStatusArbitrator.forgetTerminal(address)
-    disconnectedService.forgetTerminal(address)
-    if (opts.cancelRetry) transportRetryService.forgetTerminal(address)
-    scheduledSendService.forgetTerminal(address)
-    sessionTitleService.forgetTerminal(address)
-    intelligenceService.forgetTerminal(address)
-    notificationController?.forgetTerminal(address)
-  })
-
-  // Single authoritative atomic migration on relaunch (oldAddress -> newAddress).
-  terminalLifecycle.registerMigrationHandler((oldAddress, newAddress) => {
-    sleepService.onTerminalMigrated(oldAddress, newAddress)
-    snoozeService.migrateTerminal(oldAddress, newAddress)
-    disconnectedService.onTerminalMigrated(oldAddress, newAddress)
-    queueService.forgetTerminal(oldAddress)
-    ongoingService.forgetTerminal(oldAddress)
-    activeSubagentsService.forgetTerminal(oldAddress)
-    agyStatusArbitrator.forgetTerminal(oldAddress)
-    transportRetryService.forgetTerminal(oldAddress)
-    sessionTitleService.forgetTerminal(oldAddress)
-    intelligenceService.forgetTerminal(oldAddress)
-    notificationController?.dismissTerminal(oldAddress)
-    transcriptMetaCache.delete(oldAddress)
-    seenTracker.forget(oldAddress)
-    registry.evictParked(oldAddress)
-    transcriptService.markTerminalClosed(oldAddress)
-  })
-
-  // Stage 1 ('state'): core runtime invariants + domain facet producers.
-  terminalLifecycle.subscribe((event) => {
-    if (event.type === 'connection_changed') {
-      if (event.connection !== 'connected') {
-        registry.clearParked()
-      } else if (event.previousConnection !== 'connected') {
-        void sideChatService.sweepStale('remote').catch(() => {})
-      }
-      return
-    }
-    if (event.type === 'phase_changed' && event.phase === 'exited') {
-      registry.evictParked(event.address)
-    }
-    if (event.type === 'terminal_removed') {
-      registry.evictParked(event.address)
-      seenTracker.forget(event.address)
-      transcriptMetaCache.delete(event.address)
-    }
-    if (
-      event.type === 'status_changed' &&
-      event.current.raw?.state === 'live' &&
-      event.snapshot !== null &&
-      isCheckpointTurnEdge(event.previousRawStatus ?? '', event.rawStatus ?? '')
-    ) {
-      const terminal = event.current.raw
-      const cwd = (terminal.foreground?.cwd || terminal.cwd).trim()
-      const eligible =
-        terminal.machine === null ||
-        event.snapshot.machines.some(
-          (m) => m.name === terminal.machine && m.state === 'connected',
-        )
-      if (cwd && eligible) {
-        void checkpointStore
-          .snapshot(cwd, { machine: terminal.machine })
-          .catch(() => {})
-      }
-    }
-    intelligenceService.observeLifecycleEvent(event)
-    if (event.type === 'snapshot_reconciled') {
-      const snapshot = event.snapshot
-      const nextAddresses = new Set<string>()
-      for (const terminal of snapshot.terminals) {
-        nextAddresses.add(terminal.address)
-        if (terminal.state !== 'live') registry.evictParked(terminal.address)
-        seenTracker.observe(terminal)
-      }
-      if (snapshot.connection === 'connected') {
-        const activeChanged = presence.pruneMissing(
-          nextAddresses,
-          (addr) => transcriptService.hasPendingMissGrace(addr),
-          unwatchAddress,
-        )
-        if (activeChanged) syncNotificationActiveTerminals()
-      }
-      sleepService.observeSnapshot(snapshot)
-      snoozeService.observeSnapshot(snapshot)
-      ongoingService.observeSnapshot(snapshot)
-      activeSubagentsService.observeSnapshot(snapshot)
-      agyStatusArbitrator.observeSnapshot(snapshot)
-      disconnectedService.observeSnapshot(snapshot)
-      transportRetryService.observeSnapshot(snapshot)
-      sessionTitleService.observeSnapshot(snapshot)
-    }
-  }, 'state')
-
-  // Stage 2 ('notify'): notification controller reads settled snooze/subagent state.
-  if (notificationController) {
-    const controller = notificationController
-    terminalLifecycle.subscribe(
-      (event) => controller.observeLifecycleEvent(event),
-      'notify',
-    )
-  }
-
-  // Stage 4 ('dispatch'): post-broadcast actuators (queue auto-drain, scheduled send, archive).
-  terminalLifecycle.subscribe((event) => {
-    if (event.type !== 'snapshot_reconciled') return
-    queueService.observeSnapshot(event.snapshot)
-    scheduledSendService.observeSnapshot(event.snapshot)
-    archiveService.observeSnapshot(event.snapshot)
-  }, 'dispatch')
-
-  const dispatchExtras: HerdrDispatchExtras = {
-    setActiveTerminal: (address, senderId) => {
-      presence.setActiveTerminal(senderId, address)
-      syncNotificationActiveTerminals()
-    },
-    setDraftTerminals: (terminals, senderId) => {
-      presence.setDraftTerminals(senderId, terminals)
-    },
-    watchTranscript,
-    unwatchTranscript,
-    getSettings,
-    saveSettings,
+  const { dispatchExtras, dispose } = wireHerdrRuntimeLifecycle({
+    terminalLifecycle,
+    registry,
+    seenTracker,
+    presence,
+    transcriptMetaCache,
+    transcriptService,
     sideChatService,
-    intelligenceService,
+    checkpointStore,
     modelControlService,
     slashCommandService,
     queueService,
     rewindService,
     branchService,
+    sleepService,
+    snoozeService,
+    ongoingService,
+    activeSubagentsService,
+    agyStatusArbitrator,
+    disconnectedService,
+    transportRetryService,
     scheduledSendService,
+    sessionTitleService,
+    intelligenceService,
     archiveService,
     subagentTranscriptService,
     transcriptSearchService,
@@ -609,16 +494,17 @@ export function createHerdrRuntimeServices(params: {
     attachmentImageReader,
     assistantImageReader,
     launchOptions,
-    sleepService,
-    snoozeService,
-    disconnectedService,
-    transportRetryService,
+    notificationController,
+    watchTranscript,
+    unwatchTranscript,
+    unwatchAddress,
+    getSettings,
+    saveSettings,
     launchTerminal: launchTerminalWithReclamation,
     withPtyReclamation,
-    terminalLifecycle,
-    replaceProjectTerminal: terminalLifecycle.asProjectTerminalReplacer(),
-    onTerminalRelaunched: handleRelaunched,
-  }
+    handleRelaunched,
+    syncNotificationActiveTerminals,
+  })
 
   return {
     sessionTitleService,
@@ -649,31 +535,6 @@ export function createHerdrRuntimeServices(params: {
     saveSettings,
     rememberTranscriptMeta,
     syncNotificationActiveTerminals,
-    dispose() {
-      terminalLifecycle.dispose()
-      sleepService.dispose()
-      snoozeService.dispose()
-      ongoingService.dispose()
-      activeSubagentsService.dispose()
-      agyStatusArbitrator.dispose()
-      disconnectedService.dispose()
-      transportRetryService.dispose()
-      notificationController?.dispose()
-      modelControlService.dispose()
-      slashCommandService.clear()
-      queueService.dispose()
-      scheduledSendService.dispose()
-      archiveService.dispose()
-      transcriptSearchService.dispose()
-      permissionService.dispose()
-      worktreeService.dispose()
-      transcriptMetaCache.clear()
-      attachmentImageReader.clear()
-      assistantImageReader.clear()
-      sideChatService.dispose()
-      intelligenceService.dispose()
-      sessionTitleService.dispose()
-      transcriptService.dispose()
-    },
+    dispose,
   }
 }

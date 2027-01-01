@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { HerdrClient } from '../src/main/herdr/client.ts'
 import type { HerdrOverlayPatch } from '../src/main/herdr/client-snapshot.ts'
 import type { HerdrNotificationPayload } from '../src/main/herdr/notifications.ts'
+import { HerdrQueueService } from '../src/main/herdr/queue-service.ts'
 import {
   createHerdrRuntime,
   type HerdrRuntime,
@@ -20,9 +21,15 @@ import {
   type TerminalPhaseInputs,
 } from '../src/main/herdr/terminal-lifecycle/state-machine.ts'
 import { TerminalLifecycleStore } from '../src/main/herdr/terminal-lifecycle/store.ts'
+import { HerdrTransportRetryService } from '../src/main/herdr/transport-retry.ts'
 import { ProjectRuntime } from '../src/main/projects/runtime.ts'
 import { createV3WakeWatchdogHooks } from '../src/main/projects/turn-status.ts'
 import type { HerdrSnapshot, HerdrTerminal } from '../src/shared/herdr.ts'
+import {
+  PROJECT_LABEL_KEY,
+  PROJECT_ROLE_LABEL_KEY,
+  PROJECT_THREAD_LABEL_KEY,
+} from '../src/shared/projects.ts'
 import {
   FakeHerdrCore,
   makeTerminalRecord,
@@ -803,5 +810,344 @@ describe('HerdrRuntime & ProjectRuntime unified lifecycle integration', () => {
     lifecycle.dispose()
     fakeHost.dispose()
     expect(lifecycle.getSlotCount()).toBe(0)
+  })
+
+  test('enforces strict exited transition table, staged recomputeAndEmit, and clears cached modal_blocking screen on clearStartupBlocked', () => {
+    let clock = 20_000
+    const trace: string[] = []
+    const store = new TerminalLifecycleStore({
+      now: () => clock,
+      publishOverlays: (patch) => {
+        trace.push(`flush:${Object.keys(patch).sort().join(',')}`)
+      },
+    })
+
+    store.observeSnapshot(
+      makeSnap([
+        makeTerm({
+          address: 't-exit',
+          state: 'live',
+          created_ms: 10_000,
+          status: { state: 'working', app: 'claude-code' },
+        }),
+      ]),
+    )
+    store.setFacet('snooze', 't-exit', {
+      resumeAtMs: 90_000,
+      snoozedAtMs: clock,
+      reason: 'manual',
+      auto: false,
+    })
+    expect(store.getPhase('t-exit')).toBe('snoozed')
+
+    // Terminal finishes -> exited; disappearing from snapshot.terminals must NOT illegally transition exited -> snoozed.
+    clock += 1_000
+    store.observeSnapshot(
+      makeSnap([
+        makeTerm({
+          address: 't-exit',
+          state: 'finished',
+          created_ms: 10_000,
+          status: null,
+        }),
+      ]),
+    )
+    expect(store.getPhase('t-exit')).toBe('exited')
+
+    clock += 1_000
+    store.observeSnapshot(makeSnap([]))
+    expect(store.getPhase('t-exit')).toBe('exited')
+
+    // Incarnation reset / sleep remain legal transitions out of exited.
+    store.setFacet('sleep', 't-exit', {
+      agent: 'claude',
+      sessionId: '11111111-2222-3333-4444-555555555509',
+      sleptAtMs: clock,
+      resting: false,
+    })
+    expect(store.getPhase('t-exit')).toBe('sleeping')
+
+    // Staged recomputeAndEmit inside batch() defers broadcast/dispatch until AFTER overlay flush,
+    // and clearStartupBlocked clears a cached modal_blocking screen so the terminal exits blocked_startup.
+    store.observeSnapshot(
+      makeSnap([
+        makeTerm({
+          address: 't-modal',
+          state: 'live',
+          status: { state: 'idle', app: 'codex' },
+        }),
+      ]),
+    )
+    store.subscribe((ev) => {
+      if (ev.type === 'phase_changed' && ev.address === 't-modal') {
+        trace.push(`state:${ev.phase}`)
+      }
+    }, 'state')
+    store.subscribe((ev) => {
+      if (ev.type === 'phase_changed' && ev.address === 't-modal') {
+        trace.push(`broadcast:${ev.phase}`)
+      }
+    }, 'broadcast')
+
+    trace.length = 0
+    store.batch(() => {
+      store.setFacet('sessionTitle', 't-modal', 'Auth modal')
+      store.markStartupBlocked('t-modal', {
+        engine: 'codex',
+        dialogKind: 'sign_in',
+        reason: 'sign_in',
+        blockedAtMs: clock,
+      })
+      store.recordScreenState(
+        't-modal',
+        {
+          kind: 'modal_blocking',
+          dialogKind: 'sign_in',
+          screenSnippet: 'Sign in with ChatGPT',
+        },
+        clock,
+      )
+    })
+    expect(trace).toEqual([
+      'state:blocked_startup',
+      'flush:sessionTitles',
+      'broadcast:blocked_startup',
+    ])
+    expect(store.getPhase('t-modal')).toBe('blocked_startup')
+
+    store.clearStartupBlocked('t-modal')
+    expect(store.getTerminal('t-modal')?.screen).toBeNull()
+    expect(store.getPhase('t-modal')).toBe('idle')
+    store.dispose()
+  })
+
+  test('HerdrRuntime migrates scheduledSendService atomically on migrateTerminal without leaving stale entries', async () => {
+    const core = new FakeHerdrCore()
+    activeCores.push(core)
+    const dir = makeTrackedTempDir(tempDirs, 'vela-lifecycle-mig-')
+    core.terminals.set(
+      't-old',
+      makeTerminalRecord('t-old', {
+        status: { state: 'idle', app: 'claude-code' },
+      }),
+    )
+    core.terminals.set(
+      't-new',
+      makeTerminalRecord('t-new', {
+        status: { state: 'idle', app: 'claude-code' },
+      }),
+    )
+    await core.listen()
+
+    const runtime = createHerdrRuntime(
+      { socketPath: core.socketPath, snapshotCoalesceMs: 0 },
+      { userDataDir: dir, sleepOptions: { sweepIntervalMs: 0 } },
+    )
+    activeRuntimes.push(runtime)
+    await waitFor(
+      () =>
+        runtime.client.getSnapshot().connection === 'connected' &&
+        runtime.terminalLifecycle.getTerminal('t-old') !== null,
+    )
+
+    runtime.scheduledSendService.setScheduledSend({
+      terminal: 't-old',
+      text: 'follow up after relaunch',
+      sendAt: Date.now() + 120_000,
+    })
+    expect(Object.keys(runtime.scheduledSendService.getSnapshot())).toEqual([
+      't-old',
+    ])
+
+    runtime.terminalLifecycle.migrateTerminal('t-old', 't-new', 'sleep_wake')
+
+    expect(Object.keys(runtime.scheduledSendService.getSnapshot())).toEqual([
+      't-new',
+    ])
+    expect(runtime.scheduledSendService.getSnapshot()['t-new']?.terminal).toBe(
+      't-new',
+    )
+    expect(
+      runtime.client.getSnapshot().scheduledSends?.['t-old'],
+    ).toBeUndefined()
+    expect(runtime.client.getSnapshot().scheduledSends?.['t-new']?.text).toBe(
+      'follow up after relaunch',
+    )
+  })
+
+  test('ProjectRuntime.start seeds ProjectV3Harness when shared lifecycle already observed initial connected snapshot', async () => {
+    const dir = makeTrackedTempDir(tempDirs, 'vela-proj-seed-')
+    const fakeHost = createFakeProjectHerdrHost(dir, {
+      readScreen: async () => '',
+    })
+    const lifecycle = createManagedTerminalLifecycle({
+      client: fakeHost.client,
+      launchTerminal: (input) => fakeHost.client.run(input),
+    })
+
+    // Pre-populate a project and a blocked worker terminal into the shared lifecycle BEFORE ProjectRuntime.start().
+    const seedRuntime = new ProjectRuntime({
+      paths: { agentDir: dir },
+      herdr: { ...fakeHost.host, terminalLifecycle: lifecycle },
+      launchOptions: { home: dir },
+      sleepPolicyOptions: { sweepIntervalMs: 0 },
+      worktreeGcOptions: { sweepIntervalMs: 0 },
+      v3Options: { mcpServer: { enabled: false } },
+    })
+    await seedRuntime.start()
+    const proj = await seedRuntime.createProject({ name: 'SeedBaseline' })
+    const threadId = 'th-pre-blocked'
+    const workerAddr = 't-worker-pre'
+    await seedRuntime.store.upsertThread(proj.slug, {
+      id: threadId,
+      title: 'Blocked Worker',
+      terminalAddress: workerAddr,
+      machine: null,
+      engine: 'claude',
+      status: 'working',
+      pinned: false,
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_000_000,
+    })
+    await seedRuntime.dispose()
+
+    fakeHost.terminals.set(
+      workerAddr,
+      makeTerm({
+        address: workerAddr,
+        state: 'live',
+        status: { state: 'blocked', app: 'claude-code', msg: 'Approve edit?' },
+        labels: {
+          [PROJECT_LABEL_KEY]: proj.slug,
+          [PROJECT_ROLE_LABEL_KEY]: 'thread',
+          [PROJECT_THREAD_LABEL_KEY]: threadId,
+        },
+      }),
+    )
+    // Simulate HerdrRuntime observing the baseline snapshot BEFORE ProjectRuntime starts,
+    // returning the exact same snapshot reference so observeSnapshot() is an idempotent no-op.
+    const baselineSnap = fakeHost.getSnapshot()
+    fakeHost.client.getSnapshot = () => baselineSnap
+    lifecycle.observeSnapshot(baselineSnap)
+    expect(lifecycle.getPhase(workerAddr)).toBe('awaiting_approval')
+
+    const runtime = new ProjectRuntime({
+      paths: { agentDir: dir },
+      herdr: { ...fakeHost.host, terminalLifecycle: lifecycle },
+      launchOptions: { home: dir },
+      sleepPolicyOptions: { sweepIntervalMs: 0 },
+      worktreeGcOptions: { sweepIntervalMs: 0 },
+      v3Options: { mcpServer: { enabled: false } },
+    })
+    activeProjectRuntimes.push(runtime)
+
+    const notifications: string[] = []
+    const unsub = runtime.subscribe((ev) => {
+      if (ev.type === 'project_notification') {
+        const itemThreadId = ev.notification.items[0]?.threadId ?? ''
+        notifications.push(`${ev.notification.kind}:${itemThreadId}`)
+      }
+    })
+    await runtime.start()
+    await waitFor(() => notifications.includes(`waiting_human:${threadId}`))
+
+    unsub()
+    await runtime.dispose()
+    lifecycle.dispose()
+    fakeHost.dispose()
+  })
+
+  test('queue and transport-retry forgetTerminal preserve invalidating epochs while async ops are in flight', async () => {
+    const term = makeTerm({
+      address: 't-race',
+      state: 'live',
+      status: { state: 'done', app: 'claude-code' },
+    })
+    const snap = makeSnap([term])
+    let sendCalls = 0
+    let resolveUpload!: () => void
+    const uploadGate = new Promise<void>((resolve) => {
+      resolveUpload = resolve
+    })
+
+    const queueService = new HerdrQueueService({
+      client: {
+        getSnapshot: () => snap,
+        get: async () => term,
+        send: async () => {
+          sendCalls += 1
+          return {
+            terminal: 't-race',
+            turn: 2,
+            started: true,
+            status: 'working',
+          }
+        },
+        keys: async () => ({ terminal: 't-race', ok: true }),
+        put: async () => {
+          await uploadGate
+          return { terminal: 't-race', path: '/tmp/a.txt', bytes: 3 }
+        },
+        attach: () => () => {},
+      },
+    })
+
+    const steerPromise = queueService.steerMessage({
+      terminal: 't-race',
+      text: 'stale steer',
+      attachments: [
+        {
+          name: 'a.txt',
+          mimeType: 'text/plain',
+          dataBase64: Buffer.from('abc').toString('base64'),
+        },
+      ],
+    })
+    await Promise.resolve()
+    // Teardown while attachment upload is in flight must keep incremented generation so steer aborts cleanly.
+    queueService.forgetTerminal('t-race')
+    resolveUpload()
+    const steerRes = await steerPromise
+    expect(steerRes.dispatched).toBe(false)
+    expect(sendCalls).toBe(0)
+    queueService.dispose()
+
+    // Transport retry probe awaiting readLatestAssistantText must abort when forgetTerminal runs mid-probe.
+    let resolveProbe!: (text: string | null) => void
+    const probePromise = new Promise<string | null>((resolve) => {
+      resolveProbe = resolve
+    })
+    const retriesPublished: Array<Record<string, unknown>> = []
+    const workingTerm = makeTerm({
+      address: 't-retry',
+      state: 'live',
+      status: { state: 'working', app: 'claude-code' },
+    })
+    const doneTerm = makeTerm({
+      address: 't-retry',
+      state: 'live',
+      status: { state: 'done', app: 'claude-code' },
+    })
+    let retrySnap = makeSnap([workingTerm])
+    const retryService = new HerdrTransportRetryService({
+      getSnapshot: () => retrySnap,
+      setTransportRetries: (next) => {
+        retriesPublished.push({ ...next })
+      },
+      readLatestAssistantText: () => probePromise,
+      deliverRetryPrompt: async () => {},
+      delaysMs: [5_000],
+    })
+    retryService.observeSnapshot(retrySnap)
+    retrySnap = makeSnap([doneTerm])
+    retryService.observeSnapshot(retrySnap)
+    await Promise.resolve()
+
+    retryService.forgetTerminal('t-retry')
+    resolveProbe('API Error: 529 overloaded_error')
+    await new Promise((resolve) => setTimeout(resolve, 15))
+    expect(retryService.getStateSnapshot()).toEqual({})
+    expect(retriesPublished).toEqual([])
+    retryService.dispose()
   })
 })

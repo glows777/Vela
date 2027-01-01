@@ -317,12 +317,11 @@ export function recomputeSlotTransition(params: {
   const desiredPhase = deriveTerminalLifecyclePhase(slot, nowMs)
 
   let nextPhase = prevPhase
-  if (desiredPhase !== prevPhase) {
-    if (isAllowedPhaseTransition(prevPhase, desiredPhase)) {
-      nextPhase = desiredPhase
-    } else if (prevPhase === 'exited' && desiredPhase !== 'exited') {
-      nextPhase = desiredPhase
-    }
+  if (
+    desiredPhase !== prevPhase &&
+    isAllowedPhaseTransition(prevPhase, desiredPhase)
+  ) {
+    nextPhase = desiredPhase
   }
 
   slot.rawStatusState = nextRawStatus
@@ -514,9 +513,31 @@ export function ingestRawTerminalIntoSlots(params: {
     }
     slot.phase = 'starting'
     slot.phaseEnteredAtMs = nowMs
+    slot.record = freezeSlot(slot)
+    events.push({
+      type: 'phase_changed',
+      address,
+      previousPhase: 'exited',
+      phase: 'starting',
+      previous: prevRecord,
+      current: slot.record,
+      reason: 'incarnation_reset',
+      isBaseline,
+      snapshot,
+      timestampMs: nowMs,
+    })
   }
 
   syncUnownedFacetsForAddress(slot, address, snapshot, ownedFacets)
+  if (
+    isNew &&
+    slot.phase === 'exited' &&
+    raw.state === 'live' &&
+    slot.createdMs !== null &&
+    slot.createdMs !== raw.created_ms
+  ) {
+    slot.snooze = null
+  }
   slot.raw = raw
   slot.turn = raw.turn
   slot.statusMs = raw.status_ms
