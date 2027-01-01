@@ -573,7 +573,11 @@ describe('buildCodecFallbackDispatch audio preference regression', () => {
       audio: true,
     })
 
-    // Advance virtual clock beyond 1.5s without decoded frames -> fallback must preserve audio: true.
+    // Host reports WebRTC connected; advance virtual clock beyond 1.5s without decoded frames -> fallback must preserve audio: true.
+    adapter.callbacks!.onMessage(
+      { type: 'rtc', state: 'connected', codec: 'h265_444' },
+      'viewer-audio',
+    )
     nowMs += 1_600
     await waitFor(
       () =>

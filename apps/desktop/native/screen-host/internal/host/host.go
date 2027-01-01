@@ -66,12 +66,15 @@ func (nativeBackend) NewOpus(bitrate int) (audio.Encoder, error) {
 	return audio.NewOpusEncoder(bitrate)
 }
 
+var errCaptureSuperseded = errors.New("capture restart superseded")
+
 // Config configures a Host session.
 type Config struct {
 	Token                 string
 	Version               string
 	Backend               Backend
 	Controller            control.Controller
+	IsScreenLocked        func() bool
 	VirtualDisplay        VirtualDisplayController
 	VirtualDisplaySupport *bool
 	PrivacyCurtain        PrivacyCurtainController
@@ -83,6 +86,7 @@ type Config struct {
 	ClipboardPollInterval time.Duration
 	LockPollInterval      time.Duration
 	LockFrameInterval     time.Duration
+	WindowsPollInterval   time.Duration
 	StallAfter            time.Duration
 	WatchdogCheck         time.Duration
 	WatchdogCoolOff       time.Duration
@@ -91,6 +95,7 @@ type Config struct {
 // viewerSession tracks one viewer's isolated WebRTC sender and encoder state.
 type viewerSession struct {
 	viewerID      string
+	encodeMu      sync.Mutex
 	mu            sync.Mutex
 	sender        *rtc.Sender
 	codecMode     encoder.CodecMode
@@ -104,8 +109,10 @@ type viewerSession struct {
 	encW          int
 	encH          int
 	encStart      time.Time
+	lastEncTS     time.Duration
 	encFailUntil  time.Time
 	encFailCount  int
+	lastCachedIDR time.Time
 	forceKey      atomic.Bool
 }
 
@@ -144,27 +151,33 @@ func (vs *viewerSession) currentEncoder() encoder.VideoEncoder {
 // per-viewer pion/webrtc/v4 streaming, JPEG fallback frames, HID/window/clipboard/
 // lock-screen control via vela-screen-control, and the capture watchdog.
 type Host struct {
-	cfg       Config
-	backend   Backend
-	ctrl      control.Controller
-	newSender func(rtc.Options, rtc.Handlers) (*rtc.Sender, error)
-	wr        *ipc.Writer
-	rd        *ipc.Reader
+	cfg            Config
+	backend        Backend
+	ctrl           control.Controller
+	isScreenLocked func() bool
+	newSender      func(rtc.Options, rtc.Handlers) (*rtc.Sender, error)
+	wr             *ipc.Writer
+	rd             *ipc.Reader
 
+	captureOpMu        sync.Mutex
 	mu                 sync.Mutex
 	closed             bool
 	displays           []capture.DisplayInfo
 	displayID          uint32
 	windowID           uint32
 	selectedWindow     *ipc.WindowSummary
+	lastWindows        []ipc.WindowSummary
+	hasLastWindows     bool
 	mode               string
 	prevModeBeforeLock string
 	locked             bool
+	captureGen         uint64
 	stream             capture.Stream
 	streamPixFmt       uint32
 	streamAudio        bool
 	targetW            int
 	targetH            int
+	targetEdge         int
 	targetFPS          int
 	opus               audio.Encoder
 	sessions           map[string]*viewerSession
@@ -172,6 +185,9 @@ type Host struct {
 	lastJPEGSent       time.Time
 	hasScreenPerm      bool
 	rebuildScheduled   atomic.Bool
+
+	lastFrameMu sync.Mutex
+	lastFrame   capture.Frame
 
 	motionMu      sync.Mutex
 	pendingMotion *control.PointerRequest
@@ -235,6 +251,9 @@ func New(rw io.ReadWriter, cfg Config) *Host {
 	if cfg.LockFrameInterval <= 0 {
 		cfg.LockFrameInterval = 400 * time.Millisecond
 	}
+	if cfg.WindowsPollInterval <= 0 {
+		cfg.WindowsPollInterval = 2 * time.Second
+	}
 	if cfg.StallAfter <= 0 {
 		cfg.StallAfter = 4 * time.Second
 	}
@@ -245,10 +264,18 @@ func New(rw io.ReadWriter, cfg Config) *Host {
 		cfg.WatchdogCoolOff = 5 * time.Second
 	}
 
+	lockProbe := cfg.IsScreenLocked
+	if lockProbe == nil {
+		if _, isStdio := cfg.Controller.(*control.StdioClient); isStdio {
+			lockProbe = privacy.IsScreenLocked
+		}
+	}
+
 	h := &Host{
 		cfg:                cfg,
 		backend:            cfg.Backend,
 		ctrl:               cfg.Controller,
+		isScreenLocked:     lockProbe,
 		newSender:          cfg.NewSender,
 		wr:                 ipc.NewWriter(rw),
 		rd:                 ipc.NewReader(rw),
@@ -309,9 +336,9 @@ func (h *Host) Run(ctx context.Context) error {
 	// triggers the adapter's 5s handshake timeout or JPEG-before-status races.
 	canCapture := h.initDisplays()
 	initiallyLocked := false
-	if h.ctrl != nil {
+	if h.ctrl != nil || h.isScreenLocked != nil {
 		probeCtx, probeCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
-		locked, err := h.ctrl.LockStatus(probeCtx)
+		locked, err := h.checkScreenLocked(probeCtx)
 		probeCancel()
 		if err == nil && locked {
 			h.mu.Lock()
@@ -358,11 +385,18 @@ func (h *Host) Run(ctx context.Context) error {
 		}()
 		go func() {
 			defer wg.Done()
-			h.lockLoop(runCtx)
+			h.refreshAndBroadcastWindows(runCtx)
 		}()
 		go func() {
 			defer wg.Done()
-			h.refreshAndBroadcastWindows(runCtx)
+			h.windowsLoop(runCtx)
+		}()
+	}
+	if h.ctrl != nil || h.isScreenLocked != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			h.lockLoop(runCtx)
 		}()
 	}
 
@@ -539,6 +573,68 @@ func (h *Host) handleCommand(ctx context.Context, viewerID string, raw json.RawM
 	}
 }
 
+// recomputeTargetSizeForCurrentSourceLocked recalculates cached capture
+// dimensions for the newly selected display, phone display, or window so
+// switching between landscape/portrait displays or single windows never bakes
+// black bars or breaks normalized (0..1) coordinate mapping.
+func (h *Host) recomputeTargetSizeForCurrentSourceLocked() {
+	h.captureGen++
+	if h.windowID != 0 {
+		h.targetW = 0
+		h.targetH = 0
+		return
+	}
+
+	var srcW, srcH float64
+	if h.phoneInfo != nil && h.phoneInfo.DisplayID == h.displayID {
+		scale := h.phoneInfo.Scale
+		if scale <= 0 {
+			scale = 1
+		}
+		srcW = h.phoneInfo.Width * scale
+		srcH = h.phoneInfo.Height * scale
+	} else {
+		for _, d := range h.displays {
+			if d.DisplayID == h.displayID {
+				scale := d.Scale
+				if scale <= 0 {
+					scale = 1
+				}
+				srcW = float64(d.Width) * scale
+				srcH = float64(d.Height) * scale
+				break
+			}
+		}
+	}
+
+	if srcW < 2 || srcH < 2 {
+		h.targetW = 0
+		h.targetH = 0
+		return
+	}
+
+	// Orientation flip (e.g. landscape Mac -> portrait Fit to Phone): drop the
+	// old orientation's fitted viewer edge so the new source is not crushed until
+	// the viewer lays out the new aspect ratio and sends rtc_quality.
+	if h.targetW > 0 && h.targetH > 0 && (srcW > srcH) != (h.targetW > h.targetH) {
+		h.targetEdge = 0
+		h.targetW = 0
+		h.targetH = 0
+		return
+	}
+
+	edge := h.targetEdge
+	if edge <= 0 && h.targetW > 0 && h.targetH > 0 {
+		edge = max(h.targetW, h.targetH)
+	}
+	if edge > 0 {
+		h.targetW, h.targetH = capture.FitCaptureSize(srcW, srcH, edge, edge)
+	} else {
+		h.targetW = 0
+		h.targetH = 0
+	}
+}
+
 func (h *Host) handleSelectDisplay(displayID uint32) {
 	h.mu.Lock()
 	if displayID == 0 {
@@ -557,6 +653,7 @@ func (h *Host) handleSelectDisplay(displayID uint32) {
 		h.mode = nextMode
 	}
 	h.lastError = ""
+	h.recomputeTargetSizeForCurrentSourceLocked()
 	hasPerm := h.hasScreenPerm
 	locked := h.locked
 	h.mu.Unlock()
@@ -581,6 +678,7 @@ func (h *Host) handleSelectWindow(ctx context.Context, windowID *uint32) {
 		h.mode = "window"
 	}
 	h.lastError = ""
+	h.recomputeTargetSizeForCurrentSourceLocked()
 	hasPerm := h.hasScreenPerm
 	locked := h.locked
 	h.mu.Unlock()
@@ -590,7 +688,7 @@ func (h *Host) handleSelectWindow(ctx context.Context, windowID *uint32) {
 		_ = h.sendStatus("")
 		return
 	}
-	if err := h.restartCaptureLocked(false); err != nil {
+	if err := h.restartCaptureLocked(false); err != nil && !errors.Is(err, errCaptureSuperseded) {
 		// Window missing/closed -> automatically fall back to main display.
 		h.mu.Lock()
 		h.windowID = 0
@@ -601,6 +699,7 @@ func (h *Host) handleSelectWindow(ctx context.Context, windowID *uint32) {
 			h.displayID = h.displays[0].DisplayID
 		}
 		h.lastError = ""
+		h.recomputeTargetSizeForCurrentSourceLocked()
 		h.mu.Unlock()
 		_ = h.restartCaptureLocked(false)
 	}
@@ -647,10 +746,14 @@ func (h *Host) syncCaptureRequirementsLocked(targetW, targetH, targetFPS int) (n
 	if targetW > 0 && targetH > 0 {
 		h.targetW = targetW
 		h.targetH = targetH
+		h.targetEdge = max(targetW, targetH)
 	}
 	h.targetFPS = maxFPS
 
 	needRestart = h.stream == nil || h.streamPixFmt != wantPix || h.streamAudio != anyAudio
+	if needRestart {
+		h.captureGen++
+	}
 	h.streamPixFmt = wantPix
 	h.streamAudio = anyAudio
 	return needRestart, h.targetW, h.targetH, h.targetFPS, staleOpus
@@ -816,6 +919,9 @@ func (h *Host) handleRTCStart(viewerID string, cmd ipc.RtcStartCommand, meta *ip
 				State: state,
 				Codec: codec,
 			})
+			if state == "connected" {
+				go h.reencodeCachedFrameForSession(sess, true)
+			}
 		},
 		OnCodecBound: func(mode encoder.CodecMode, _ string, _ string) {
 			sess.mu.Lock()
@@ -833,6 +939,7 @@ func (h *Host) handleRTCStart(viewerID string, cmd ipc.RtcStartCommand, meta *ip
 				oldEnc.Close()
 			}
 			sess.forceKey.Store(true)
+			go h.reencodeCachedFrameForSession(sess, false)
 		},
 		OnTargetBitrate: func(bps int) {
 			sess.mu.Lock()
@@ -845,6 +952,7 @@ func (h *Host) handleRTCStart(viewerID string, cmd ipc.RtcStartCommand, meta *ip
 		},
 		OnPLI: func() {
 			sess.forceKey.Store(true)
+			go h.reencodeCachedFrameForSession(sess, true)
 		},
 		OnMotion: func(raw []byte) {
 			h.onMotionDataChannel(raw)
@@ -888,8 +996,13 @@ func (h *Host) handleRTCStart(viewerID string, cmd ipc.RtcStartCommand, meta *ip
 	sess.mu.Lock()
 	sess.sender = sender
 	sess.codecMode = sender.BoundMode()
+	connectedNow := sender.Connected()
 	sess.mu.Unlock()
 	h.mu.Unlock()
+
+	if connectedNow {
+		go h.reencodeCachedFrameForSession(sess, true)
+	}
 }
 
 func (h *Host) getSession(viewerID string) *viewerSession {
@@ -1015,14 +1128,83 @@ func (h *Host) handleRTCStop(viewerID string) {
 	}
 }
 
+const pliReencodeDebounce = 150 * time.Millisecond
+
+func (h *Host) setLastFrameLocked(f capture.Frame) capture.Frame {
+	if f != nil {
+		f.Retain()
+	}
+	h.lastFrameMu.Lock()
+	old := h.lastFrame
+	h.lastFrame = f
+	h.lastFrameMu.Unlock()
+	return old
+}
+
+func (h *Host) retainLastFrame() capture.Frame {
+	h.lastFrameMu.Lock()
+	f := h.lastFrame
+	if f != nil {
+		f.Retain()
+	}
+	h.lastFrameMu.Unlock()
+	return f
+}
+
+func (h *Host) reencodeCachedFrameForSession(sess *viewerSession, debounce bool) {
+	if sess == nil {
+		return
+	}
+	sess.forceKey.Store(true)
+	now := time.Now()
+	sess.mu.Lock()
+	s := sess.sender
+	if s == nil || !s.Connected() {
+		sess.mu.Unlock()
+		return
+	}
+	if debounce && !sess.lastCachedIDR.IsZero() && now.Sub(sess.lastCachedIDR) < pliReencodeDebounce {
+		sess.mu.Unlock()
+		return
+	}
+	sess.lastCachedIDR = now
+	sess.mu.Unlock()
+
+	h.mu.Lock()
+	if h.closed || h.locked {
+		h.mu.Unlock()
+		return
+	}
+	h.mu.Unlock()
+
+	f := h.retainLastFrame()
+	if f == nil {
+		return
+	}
+	defer f.Release()
+
+	fw, fh := f.Size()
+	fw &^= 1
+	fh &^= 1
+	if fw < 2 || fh < 2 {
+		return
+	}
+	h.encodeFrameForSession(sess, f, fw, fh, time.Now())
+}
+
 func (h *Host) restartCaptureLocked(forceKey bool) error {
+	h.captureOpMu.Lock()
+	defer h.captureOpMu.Unlock()
+
 	h.mu.Lock()
 	if h.closed || h.locked {
 		h.mu.Unlock()
 		return errors.New("host closed or locked")
 	}
+	gen := h.captureGen
 	oldStream := h.stream
 	h.stream = nil
+	oldFrame := h.setLastFrameLocked(nil)
 	hadErr := h.lastError != ""
 	sessions := make([]*viewerSession, 0, len(h.sessions))
 	for _, sess := range h.sessions {
@@ -1049,6 +1231,9 @@ func (h *Host) restartCaptureLocked(forceKey bool) error {
 	h.mu.Unlock()
 
 	h.watchdog.SetActive(false)
+	if oldFrame != nil {
+		oldFrame.Release()
+	}
 	if oldStream != nil {
 		oldStream.Stop()
 	}
@@ -1059,7 +1244,14 @@ func (h *Host) restartCaptureLocked(forceKey bool) error {
 	st, err := h.backend.StartCapture(opts)
 	if err != nil {
 		h.mu.Lock()
-		canRetry := !h.closed && !h.locked && h.hasScreenPerm
+		if h.closed || h.locked || h.captureGen != gen {
+			h.mu.Unlock()
+			if h.closed || h.locked {
+				return errors.New("host closed or locked")
+			}
+			return errCaptureSuperseded
+		}
+		canRetry := h.hasScreenPerm
 		if canRetry {
 			h.lastError = err.Error()
 			// Re-arm watchdog under lock so concurrent lock entry cannot be overridden.
@@ -1073,10 +1265,13 @@ func (h *Host) restartCaptureLocked(forceKey bool) error {
 	}
 
 	h.mu.Lock()
-	if h.closed || h.locked {
+	if h.closed || h.locked || h.captureGen != gen {
 		h.mu.Unlock()
 		st.Stop()
-		return errors.New("host closed or locked")
+		if h.closed || h.locked {
+			return errors.New("host closed or locked")
+		}
+		return errCaptureSuperseded
 	}
 	h.stream = st
 	h.lastError = ""
@@ -1121,6 +1316,7 @@ func (h *Host) onCaptureStop(_ error) {
 				h.displayID = h.displays[0].DisplayID
 			}
 		}
+		h.recomputeTargetSizeForCurrentSourceLocked()
 	}
 	h.mu.Unlock()
 
@@ -1156,6 +1352,7 @@ func (h *Host) onCaptureFrame(f capture.Frame) {
 		h.mu.Unlock()
 		return
 	}
+	oldFrame := h.setLastFrameLocked(f)
 	h.watchdog.MarkFrame()
 	h.totalFrames.Add(1)
 	activeSessions := make([]*viewerSession, 0, len(h.sessions))
@@ -1173,10 +1370,16 @@ func (h *Host) onCaptureFrame(f capture.Frame) {
 		now := time.Now()
 		if !h.lastJPEGSent.IsZero() && now.Sub(h.lastJPEGSent) < h.cfg.JPEGInterval {
 			h.mu.Unlock()
+			if oldFrame != nil {
+				oldFrame.Release()
+			}
 			return
 		}
 		h.lastJPEGSent = now
 		h.mu.Unlock()
+		if oldFrame != nil {
+			oldFrame.Release()
+		}
 
 		jpg, w, ht, err := f.EncodeJPEG(1280, 72)
 		if err != nil || len(jpg) == 0 {
@@ -1191,6 +1394,9 @@ func (h *Host) onCaptureFrame(f capture.Frame) {
 		return
 	}
 	h.mu.Unlock()
+	if oldFrame != nil {
+		oldFrame.Release()
+	}
 
 	fw, fh := f.Size()
 	fw &^= 1
@@ -1206,6 +1412,9 @@ func (h *Host) onCaptureFrame(f capture.Frame) {
 }
 
 func (h *Host) encodeFrameForSession(sess *viewerSession, f capture.Frame, fw, fh int, now time.Time) {
+	sess.encodeMu.Lock()
+	defer sess.encodeMu.Unlock()
+
 	sess.mu.Lock()
 	s := sess.sender
 	if s == nil || !s.Connected() {
@@ -1265,12 +1474,17 @@ func (h *Host) encodeFrameForSession(sess *viewerSession, f capture.Frame, fw, f
 		sess.encH = fh
 		sess.encMode = mode
 		sess.encStart = now
+		sess.lastEncTS = 0
 		sess.encFailCount = 0
 		sess.encFailUntil = time.Time{}
 		sess.forceKey.Store(true)
 	}
 	enc := sess.enc
 	ts := now.Sub(sess.encStart)
+	if ts <= sess.lastEncTS && sess.lastEncTS > 0 {
+		ts = sess.lastEncTS + time.Millisecond
+	}
+	sess.lastEncTS = ts
 	sess.mu.Unlock()
 
 	if oldEnc != nil {
@@ -1497,6 +1711,7 @@ func (h *Host) Close() {
 	}
 	st := h.stream
 	h.stream = nil
+	oldFrame := h.setLastFrameLocked(nil)
 	op := h.opus
 	h.opus = nil
 	ctrl := h.ctrl
@@ -1504,6 +1719,9 @@ func (h *Host) Close() {
 
 	h.watchdog.SetActive(false)
 	h.watchdog.Stop()
+	if oldFrame != nil {
+		oldFrame.Release()
+	}
 	for _, sess := range sessions {
 		sess.close()
 	}

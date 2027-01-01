@@ -412,3 +412,85 @@ func TestManagerLockDuringProvingNoPhysicalScreenAndDisableReasonPreservation(t 
 		t.Fatalf("Disable on already-off curtain must preserve screen_locked reason, got %+v", afterDisable)
 	}
 }
+
+func TestManagerTransientErrorsRevertToRetryableOffWhileRealProofFailureLatchesUnsupported(t *testing.T) {
+	supportedTrue := true
+	checkerboard := RenderSyntheticCheckerboardBGRA()
+	solidGreen := make([]byte, ProbeSide*ProbeSide*4)
+	for i := 0; i < len(solidGreen); i += 4 {
+		solidGreen[i], solidGreen[i+1], solidGreen[i+2], solidGreen[i+3] = 120, 220, 0, 255
+	}
+
+	// 1. Transient probe_control_read_failed (ErrSourceNotFound) -> reverts to retryable 'off' (supported=true),
+	//    and a subsequent Enable() retry succeeds cleanly to 'on'.
+	var failControl atomic.Bool
+	failControl.Store(true)
+	mgr := NewManager(ManagerOptions{
+		Supported:   &supportedTrue,
+		SettleDelay: 5 * time.Millisecond,
+		BuildCmd:    makeFakePrivacyBuildCmd("stay"),
+		SetExcluded: func(_ []uint32) error { return nil },
+		ProbePatch: func(_ uint32, _ capture.CGRect, _, _ int, useExcl bool) ([]byte, error) {
+			if failControl.Load() {
+				return nil, capture.ErrSourceNotFound
+			}
+			if !useExcl {
+				return checkerboard, nil
+			}
+			return solidGreen, nil
+		},
+		IsLocked: func() bool { return false },
+	})
+
+	first := mgr.Enable(context.Background())
+	if first.State != "off" || !first.Supported {
+		t.Fatalf("expected transient probe error to revert to retryable off + supported=true, got %+v", first)
+	}
+	if first.Reason == "" {
+		t.Fatalf("expected specific failure reason on transient off")
+	}
+
+	failControl.Store(false)
+	retry := mgr.Enable(context.Background())
+	if retry.State != "on" || !retry.Supported {
+		t.Fatalf("expected retry after transient error to succeed to 'on', got %+v", retry)
+	}
+	_ = mgr.Disable("test_done")
+
+	// 2. Transient exclude_windows_failed -> retryable 'off' + supported=true.
+	exclMgr := NewManager(ManagerOptions{
+		Supported:   &supportedTrue,
+		SettleDelay: 5 * time.Millisecond,
+		BuildCmd:    makeFakePrivacyBuildCmd("stay"),
+		SetExcluded: func(ids []uint32) error {
+			if len(ids) > 0 {
+				return capture.ErrSourceNotFound
+			}
+			return nil
+		},
+		ProbePatch: func(_ uint32, _ capture.CGRect, _, _ int, _ bool) ([]byte, error) {
+			return checkerboard, nil
+		},
+		IsLocked: func() bool { return false },
+	})
+	exclSt := exclMgr.Enable(context.Background())
+	if exclSt.State != "off" || !exclSt.Supported {
+		t.Fatalf("expected transient exclude error to revert to retryable off, got %+v", exclSt)
+	}
+
+	// 3. True 4x4 checkerboard_control_mismatch still latches 'unsupported' + supported=false.
+	mismatchMgr := NewManager(ManagerOptions{
+		Supported:   &supportedTrue,
+		SettleDelay: 5 * time.Millisecond,
+		BuildCmd:    makeFakePrivacyBuildCmd("stay"),
+		SetExcluded: func(_ []uint32) error { return nil },
+		ProbePatch: func(_ uint32, _ capture.CGRect, _, _ int, _ bool) ([]byte, error) {
+			return solidGreen, nil // 0/16 on control pass!
+		},
+		IsLocked: func() bool { return false },
+	})
+	misSt := mismatchMgr.Enable(context.Background())
+	if misSt.State != "unsupported" || misSt.Supported {
+		t.Fatalf("expected real checkerboard_control_mismatch to latch unsupported, got %+v", misSt)
+	}
+}

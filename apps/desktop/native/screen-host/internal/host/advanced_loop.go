@@ -2,6 +2,7 @@ package host
 
 import (
 	"context"
+	"errors"
 	"math"
 
 	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/capture"
@@ -43,6 +44,7 @@ func (h *Host) snapshotWindowBounds(ctx context.Context) []vdisplay.WindowBounds
 						W: w.Bounds.Width,
 						H: w.Bounds.Height,
 					},
+					Focused: w.Focused,
 				})
 			}
 			return out
@@ -202,15 +204,124 @@ func (h *Host) handlePhoneDisplay(ctx context.Context, viewerID string, cmd ipc.
 	} else {
 		h.mode = "phone"
 	}
+	h.recomputeTargetSizeForCurrentSourceLocked()
 	hasPerm := h.hasScreenPerm
 	isLocked := h.locked
+	preSnap := append([]vdisplay.WindowBounds(nil), h.vdPreSnapshot...)
 	h.mu.Unlock()
 
 	if hasPerm && !isLocked {
-		_ = h.restartCaptureLocked(true)
+		if err := h.restartCaptureLocked(true); err != nil && !errors.Is(err, errCaptureSuperseded) {
+			// Cleanly roll back the virtual display so mode="phone" / phoneDisplay.active=true
+			// never point at an uncapturable display.
+			phoneErr := err.Error()
+			h.disablePhoneDisplayLocked(ctx, true)
+			h.mu.Lock()
+			if !h.closed {
+				h.phoneError = phoneErr
+			}
+			closedNow := h.closed
+			h.mu.Unlock()
+			if !closedNow {
+				_ = h.sendStatus("")
+			}
+			return
+		}
+	}
+	if !isLocked {
+		h.bringFrontWindowToPhone(ctx, infoCopy, preSnap)
 	}
 	h.refreshAndBroadcastWindows(ctx)
 	_ = h.sendStatus("")
+}
+
+func (h *Host) bringFrontWindowToPhone(ctx context.Context, phone vdisplay.Info, preSnap []vdisplay.WindowBounds) {
+	if phone.Alone || phone.Width <= 0 || phone.Height <= 0 {
+		return
+	}
+	vdRect := vdisplay.Rect{X: phone.X, Y: phone.Y, W: phone.Width, H: phone.Height}
+	if liveRect, ok := vdisplay.ProbeLiveBounds(ctx, phone.DisplayID); ok && liveRect.W > 0 && liveRect.H > 0 {
+		vdRect = liveRect
+	}
+	curWins := h.snapshotWindowBounds(ctx)
+	// Preserve pre-enable focused window hint if display creation briefly dropped focus.
+	focusedPreID := uint32(0)
+	for _, w := range preSnap {
+		if w.Focused {
+			focusedPreID = w.ID
+			break
+		}
+	}
+	if focusedPreID != 0 {
+		hasCurFocus := false
+		for _, w := range curWins {
+			if w.Focused {
+				hasCurFocus = true
+				break
+			}
+		}
+		if !hasCurFocus {
+			for i := range curWins {
+				if curWins[i].ID == focusedPreID {
+					curWins[i].Focused = true
+					break
+				}
+			}
+		}
+	}
+	win, target, ok := vdisplay.SelectFrontWindowToBring(curWins, phone.DisplayID, vdRect)
+	if !ok {
+		return
+	}
+	h.applyWindowMovePlan(ctx, map[int32]map[uint32]vdisplay.Rect{
+		win.PID: {win.ID: target},
+	})
+	if h.ctrl != nil {
+		_, _ = h.ctrl.FocusWindow(ctx, win.ID)
+	}
+}
+
+func (h *Host) moveWindowOntoPhoneDisplay(ctx context.Context, phone vdisplay.Info, windowID uint32) {
+	if phone.Alone || phone.Width <= 0 || phone.Height <= 0 || windowID == 0 {
+		return
+	}
+	vdRect := vdisplay.Rect{X: phone.X, Y: phone.Y, W: phone.Width, H: phone.Height}
+	curWins := h.snapshotWindowBounds(ctx)
+	var matched *vdisplay.WindowBounds
+	for i := range curWins {
+		if curWins[i].ID == windowID {
+			cp := curWins[i]
+			matched = &cp
+			break
+		}
+	}
+	if matched == nil {
+		return
+	}
+	target, shouldMove := vdisplay.ComputeMoveOntoRect(*matched, phone.DisplayID, vdRect)
+	if !shouldMove {
+		return
+	}
+	// Remember pre-move bounds in vdPreSnapshot if this window opened after Fit to Phone started,
+	// so disabling Fit to Phone restores it back to its original main-display location too.
+	h.mu.Lock()
+	if h.phoneInfo != nil && h.phoneInfo.DisplayID == phone.DisplayID {
+		known := false
+		for _, s := range h.vdPreSnapshot {
+			if s.ID == matched.ID {
+				known = true
+				break
+			}
+		}
+		if !known {
+			h.vdPreSnapshot = append(h.vdPreSnapshot, *matched)
+		}
+	}
+	h.mu.Unlock()
+
+	h.applyWindowMovePlan(ctx, map[int32]map[uint32]vdisplay.Rect{
+		matched.PID: {matched.ID: target},
+	})
 }
 
 // disablePhoneDisplayLocked evacuates windows off the virtual display, destroys
@@ -272,6 +383,7 @@ func (h *Host) disablePhoneDisplayLocked(ctx context.Context, restartCapture boo
 	if h.prevModeBeforeLock == "phone" {
 		h.prevModeBeforeLock = "display"
 	}
+	h.recomputeTargetSizeForCurrentSourceLocked()
 	shouldRestart := restartCapture && !h.closed && !h.locked && h.hasScreenPerm
 	closed := h.closed
 	h.mu.Unlock()
@@ -315,6 +427,7 @@ func (h *Host) onVirtualDisplayExited(info vdisplay.Info) {
 	if h.prevModeBeforeLock == "phone" {
 		h.prevModeBeforeLock = "display"
 	}
+	h.recomputeTargetSizeForCurrentSourceLocked()
 	hasPerm := h.hasScreenPerm
 	locked := h.locked
 	h.mu.Unlock()

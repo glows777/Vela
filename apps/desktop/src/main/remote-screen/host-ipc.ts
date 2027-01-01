@@ -137,9 +137,11 @@ export type ViewerRecord = {
   view?: ScreenViewSize
   quality?: ScreenQualityPreset
   background: boolean
+  rtcActive: boolean
   codecTracker: CodecFallbackTracker | null
   releaseUnlockSecret: (() => void) | null
   sentStatus: boolean
+  sentWindows: boolean
   ready: boolean
   readyPromise: Promise<boolean>
   resolveReady: (ok: boolean) => void
@@ -159,9 +161,11 @@ export function createViewerRecord(
     }),
     view: transport.connectParams.fit,
     background: false,
+    rtcActive: false,
     codecTracker: null,
     releaseUnlockSecret: null,
     sentStatus: false,
+    sentWindows: false,
     ready: false,
     readyPromise,
     resolveReady,
@@ -180,6 +184,7 @@ export function prepareViewerRtcStart(params: {
   if (message.audio !== undefined) record.audio = message.audio
   if (message.view) record.view = message.view
   if (message.quality) record.quality = message.quality
+  record.rtcActive = true
   const limits = computeScreenVideoLimits(
     metrics.srcWidth,
     metrics.srcHeight,
@@ -315,6 +320,7 @@ export type ScreenSessionMetrics = {
   bitrateKbps: number
   rttMs: number | null
   lastFrameAtMs: number | null
+  lastHostPulseAtMs: number | null
   sessionStartedAtMs: number | null
   totalFramesReceived: number
   cumulativeDroppedFrames: number
@@ -322,6 +328,7 @@ export type ScreenSessionMetrics = {
   stalled: boolean
   lastError: string | undefined
   lastStatus: Extract<ScreenHostMessage, { type: 'status' }> | null
+  lastWindows: Extract<ScreenHostMessage, { type: 'windows' }> | null
   permissions: ScreenPermissionsStatus
   resetOnHostStop(): void
   toDiagSnapshot(params: {
@@ -404,6 +411,82 @@ export function applyHostRtcStats(params: {
   }
 }
 
+export function applyHostStatusDimensions(
+  message: Extract<ScreenHostMessage, { type: 'status' }>,
+  metrics: ScreenSessionMetrics,
+): void {
+  metrics.mode = message.mode
+  if (message.width > 0 && message.height > 0) {
+    const scale =
+      Number.isFinite(message.scale) && message.scale > 0 ? message.scale : 1
+    metrics.srcWidth = Math.round(message.width * scale)
+    metrics.srcHeight = Math.round(message.height * scale)
+  }
+}
+
+export function markViewersRtcConnected(
+  viewers: ReadonlyMap<string, ViewerRecord>,
+  targetViewerId: string | undefined,
+  connectedAtMs: number,
+): void {
+  if (targetViewerId) {
+    viewers.get(targetViewerId)?.codecTracker?.markConnected(connectedAtMs)
+    return
+  }
+  for (const rec of viewers.values()) {
+    rec.codecTracker?.markConnected(connectedAtMs)
+  }
+}
+
+export function releaseViewerUnlockSecrets(
+  viewers: ReadonlyMap<string, ViewerRecord>,
+  targetViewerId: string | undefined,
+): void {
+  const list = targetViewerId
+    ? [viewers.get(targetViewerId)]
+    : [...viewers.values()]
+  for (const rec of list) {
+    if (!rec) continue
+    rec.releaseUnlockSecret?.()
+    rec.releaseUnlockSecret = null
+  }
+}
+
+export function stopViewerRtcOnDetach(params: {
+  record: ViewerRecord
+  hostState: ScreenHostState
+  remainingViewers: number
+  pendingRelock: boolean
+  adapter: ScreenHostAdapter
+  onError: (context: string, error: unknown) => void
+}): Promise<void> | undefined {
+  if (
+    !params.record.rtcActive ||
+    (params.hostState !== 'running' && params.hostState !== 'degraded') ||
+    (params.remainingViewers === 0 && !params.pendingRelock)
+  ) {
+    return undefined
+  }
+  params.record.rtcActive = false
+  return Promise.resolve(
+    params.adapter.sendCommand(params.record.transport.id, {
+      type: 'rtc_stop',
+      reason: 'viewer_disconnected',
+    }),
+  ).catch((error) => params.onError('viewer:rtcStop', error))
+}
+
+export function shouldEmitFallbackPulse(
+  metrics: ScreenSessionMetrics,
+  nowMs: number,
+  pulseIntervalMs: number,
+): boolean {
+  return (
+    metrics.lastHostPulseAtMs === null ||
+    nowMs - metrics.lastHostPulseAtMs >= pulseIntervalMs * 2
+  )
+}
+
 export function applyHostPulse(params: {
   message: Extract<ScreenHostMessage, { type: 'pulse' }>
   metrics: ScreenSessionMetrics
@@ -411,6 +494,7 @@ export function applyHostPulse(params: {
   stallTimeoutMs: number
 }): void {
   const { message, metrics } = params
+  metrics.lastHostPulseAtMs = params.nowMs
   metrics.pulseSeq = Math.max(metrics.pulseSeq, message.seq)
   metrics.totalFramesReceived = Math.max(
     metrics.totalFramesReceived,
@@ -434,6 +518,7 @@ export function createScreenSessionMetrics(): ScreenSessionMetrics {
     bitrateKbps: 0,
     rttMs: null,
     lastFrameAtMs: null,
+    lastHostPulseAtMs: null,
     sessionStartedAtMs: null,
     totalFramesReceived: 0,
     cumulativeDroppedFrames: 0,
@@ -441,6 +526,7 @@ export function createScreenSessionMetrics(): ScreenSessionMetrics {
     stalled: false,
     lastError: undefined,
     lastStatus: null,
+    lastWindows: null,
     permissions: { screenRecording: 'unknown', accessibility: 'unknown' },
     resetOnHostStop(): void {
       state.activeCodec = null
@@ -449,8 +535,10 @@ export function createScreenSessionMetrics(): ScreenSessionMetrics {
       state.rttMs = null
       state.stalled = false
       state.lastFrameAtMs = null
+      state.lastHostPulseAtMs = null
       state.sessionStartedAtMs = null
       state.lastStatus = null
+      state.lastWindows = null
     },
     toDiagSnapshot(params): ScreenDiagSnapshot {
       const captureAgeMs =

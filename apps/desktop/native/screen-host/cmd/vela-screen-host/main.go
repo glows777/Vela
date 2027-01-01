@@ -23,11 +23,25 @@ import (
 
 const ipcTokenEnvVar = "VELA_SCREEN_IPC_TOKEN"
 
+func needsMainOSThread(args []string) bool {
+	if len(args) > 1 {
+		switch args[1] {
+		case privacy.HelperArg:
+			return true
+		case vdisplay.HelperArg, vdisplay.ProbeArg, "--version", "-version", "--probe-permissions", "-probe-permissions":
+			return false
+		}
+	}
+	return runtime.GOOS == "darwin"
+}
+
 func init() {
 	// Pin the initial OS main thread (M0) before Go's runtime.main unlocks it prior
-	// to calling main.main(). Required for AppKit NSPanel and CFRunLoopGetMain()
-	// CGEventTap inside `--privacy-curtain-helper`.
-	if len(os.Args) > 1 && os.Args[1] == privacy.HelperArg {
+	// to calling main.main(). Required for AppKit NSPanel / CFRunLoopGetMain()
+	// CGEventTap inside `--privacy-curtain-helper` AND for pumping the main
+	// CFRunLoop in `vela-screen-host` so CoreGraphics/ScreenCaptureKit display
+	// table updates (such as newly created CGVirtualDisplay) propagate live.
+	if needsMainOSThread(os.Args) {
 		runtime.LockOSThread()
 	}
 }
@@ -145,12 +159,13 @@ func main() {
 	}
 
 	h := host.New(conn, host.Config{
-		Token:      token,
-		Version:    host.Version,
-		Controller: ctrl,
-		PrivacyTTL: privacyTTL,
+		Token:          token,
+		Version:        host.Version,
+		Controller:     ctrl,
+		PrivacyTTL:     privacyTTL,
+		IsScreenLocked: privacy.IsScreenLocked,
 	})
-	if err := h.Run(ctx); err != nil && !errors.Is(err, net.ErrClosed) {
+	if err := runWithMainLoop(func() error { return h.Run(ctx) }); err != nil && !errors.Is(err, net.ErrClosed) {
 		fmt.Fprintf(os.Stderr, "vela-screen-host: session error: %v\n", err)
 		os.Exit(1)
 	}

@@ -25,18 +25,23 @@ import {
   allocateScreenHostIpcConfig,
   applyHostPulse,
   applyHostRtcStats,
+  applyHostStatusDimensions,
   buildCodecFallbackDispatch,
   cleanupScreenHostIpcConfig,
   createScreenSessionMetrics,
   createTransientSecretScrubber,
   createViewerRecord,
   fanoutBinaryFrame,
+  markViewersRtcConnected,
   prepareViewerRtcQuality,
   prepareViewerRtcStart,
+  releaseViewerUnlockSecrets,
   type ScreenHostIpcConfig,
   type ScreenHostSupervisor,
   type ScreenHostSupervisorOptions,
   type ScreenViewerTransport,
+  shouldEmitFallbackPulse,
+  stopViewerRtcOnDetach,
   type ViewerRecord,
 } from './host-ipc.ts'
 import { createDefaultScreenHostAdapter } from './native-host-adapter.ts'
@@ -110,6 +115,7 @@ export function createScreenHostSupervisor(
     message: ScreenHostMessage,
   ): void => {
     if (message.type === 'status') record.sentStatus = true
+    if (message.type === 'windows') record.sentWindows = true
     try {
       record.transport.sendJson(message)
     } catch (error) {
@@ -293,14 +299,16 @@ export function createScreenHostSupervisor(
         0,
         nowMs - (metrics.lastFrameAtMs ?? metrics.sessionStartedAtMs ?? nowMs),
       )
-      metrics.pulseSeq = (metrics.pulseSeq + 1) >>> 0
-      broadcastJson({
-        type: 'pulse',
-        seq: metrics.pulseSeq,
-        frames: metrics.totalFramesReceived,
-        captureAgeMs,
-        timestampMs: nowMs,
-      })
+      if (shouldEmitFallbackPulse(metrics, nowMs, pulseIntervalMs)) {
+        metrics.pulseSeq = (metrics.pulseSeq + 1) >>> 0
+        broadcastJson({
+          type: 'pulse',
+          seq: metrics.pulseSeq,
+          frames: metrics.totalFramesReceived,
+          captureAgeMs,
+          timestampMs: nowMs,
+        })
+      }
       if (
         hostState === 'running' &&
         captureAgeMs >= stallTimeoutMs &&
@@ -336,11 +344,7 @@ export function createScreenHostSupervisor(
 
     switch (message.type) {
       case 'status': {
-        metrics.mode = message.mode
-        if (message.width > 0 && message.height > 0) {
-          metrics.srcWidth = message.width
-          metrics.srcHeight = message.height
-        }
+        applyHostStatusDimensions(message, metrics)
         const wasLocked = metrics.locked
         metrics.locked = message.locked
         if (metrics.locked && !wasLocked) {
@@ -361,11 +365,17 @@ export function createScreenHostSupervisor(
           message = { ...message, error: scrubText(message.error, ipcToken) }
           metrics.lastError = message.error
           if (hostState === 'running') hostState = 'degraded'
+        } else {
+          metrics.lastError = undefined
+          if (hostState === 'degraded') hostState = 'running'
         }
         message = { ...message, privacyScreen: syncedPrivacy }
         metrics.lastStatus = message
         break
       }
+      case 'windows':
+        metrics.lastWindows = message
+        break
       case 'rtc_offer':
         if (message.codec) metrics.activeCodec = message.codec
         if (message.motionChannelId === undefined) {
@@ -376,6 +386,9 @@ export function createScreenHostSupervisor(
         if (message.codec) metrics.activeCodec = message.codec
         if (message.reason) {
           message = { ...message, reason: scrubText(message.reason, ipcToken) }
+        }
+        if (message.state === 'connected') {
+          markViewersRtcConnected(viewers, targetViewerId, nowFn())
         }
         break
       case 'rtc_stats':
@@ -389,12 +402,7 @@ export function createScreenHostSupervisor(
         })
         break
       case 'pulse':
-        applyHostPulse({
-          message,
-          metrics,
-          nowMs: nowFn(),
-          stallTimeoutMs,
-        })
+        applyHostPulse({ message, metrics, nowMs: nowFn(), stallTimeoutMs })
         break
       case 'unlock_result': {
         if (message.status === 'unlocked') relockPolicy.onRemoteUnlocked()
@@ -404,14 +412,7 @@ export function createScreenHostSupervisor(
             message: scrubText(message.message, ipcToken),
           }
         }
-        const targets = targetViewerId
-          ? [viewers.get(targetViewerId)].filter(Boolean)
-          : [...viewers.values()]
-        for (const rec of targets) {
-          if (!rec) continue
-          rec.releaseUnlockSecret?.()
-          rec.releaseUnlockSecret = null
-        }
+        releaseViewerUnlockSecrets(viewers, targetViewerId)
         break
       }
       default:
@@ -542,35 +543,30 @@ export function createScreenHostSupervisor(
         return
       }
 
-      if (disposed || viewers.get(viewer.id) !== record) {
-        record.resolveReady(false)
-        return
-      }
+      const isStale = () => disposed || viewers.get(viewer.id) !== record
+      if (isStale()) return record.resolveReady(false)
       if (!record.sentStatus && metrics.lastStatus !== null) {
         deliverJsonToViewer(record, {
           ...metrics.lastStatus,
           privacyScreen: privacyPolicy.getStatus(),
         })
       }
+      if (!record.sentWindows && metrics.lastWindows !== null) {
+        deliverJsonToViewer(record, metrics.lastWindows)
+      }
       if (viewer.connectParams.displayId !== undefined) {
         await adapter.sendCommand(viewer.id, {
           type: 'select_display',
           displayId: viewer.connectParams.displayId,
         })
-      }
-      if (disposed || viewers.get(viewer.id) !== record) {
-        record.resolveReady(false)
-        return
+        if (isStale()) return record.resolveReady(false)
       }
       if (viewer.connectParams.windowId !== undefined) {
         await adapter.sendCommand(viewer.id, {
           type: 'select_window',
           windowId: viewer.connectParams.windowId,
         })
-      }
-      if (disposed || viewers.get(viewer.id) !== record) {
-        record.resolveReady(false)
-        return
+        if (isStale()) return record.resolveReady(false)
       }
       record.ready = true
       record.resolveReady(true)
@@ -589,6 +585,15 @@ export function createScreenHostSupervisor(
         privacyPolicy.requestDisable('all_viewers_left')
       }
       relockPolicy.onViewerLeft()
+      const rtcStop = stopViewerRtcOnDetach({
+        record,
+        hostState,
+        remainingViewers: viewers.size,
+        pendingRelock: relockPolicy.getSnapshot().pendingRelock,
+        adapter,
+        onError: reportSafeError,
+      })
+      if (rtcStop) await rtcStop
 
       if (pendingRelockPromise) {
         await pendingRelockPromise
@@ -645,6 +650,7 @@ export function createScreenHostSupervisor(
           )
           return
         case 'rtc_stop':
+          record.rtcActive = false
           record.codecTracker = null
           await adapter.sendCommand(viewerId, message)
           return

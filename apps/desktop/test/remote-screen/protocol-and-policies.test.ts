@@ -407,18 +407,20 @@ describe('Remote Screen video limits & Slice 0 codec negotiation', () => {
 
     const now = 10_000
     const tracker = createCodecFallbackTracker(hevc444Plan, () => now)
+    // Timer does NOT start until WebRTC enters `connected`.
+    expect(tracker.evaluate(now + 10_000)).toBeNull()
+    tracker.markConnected(now)
     expect(tracker.evaluate(now + HEVC_444_FALLBACK_TIMEOUT_MS - 1)).toBeNull()
     const downgraded = tracker.evaluate(now + HEVC_444_FALLBACK_TIMEOUT_MS)
     expect(downgraded?.codec).toBe('h265')
     expect(downgraded?.enableLowLatencyRateControl).toBe(true)
-    const downgradedH264 = tracker.evaluate(
-      now + HEVC_444_FALLBACK_TIMEOUT_MS * 2,
-    )
-    expect(downgradedH264?.codec).toBe('h264_high')
+    // Normal `h265` (non-4:4:4) must NEVER be downgraded by the HEVC 4:4:4 timer.
+    tracker.markConnected(now + HEVC_444_FALLBACK_TIMEOUT_MS)
     expect(tracker.evaluate(now + HEVC_444_FALLBACK_TIMEOUT_MS * 5)).toBeNull()
 
     // When frames decode before 1.5s, tracker confirms HEVC 4:4:4 and never downgrades
     const confirmedTracker = createCodecFallbackTracker(hevc444Plan, () => now)
+    confirmedTracker.markConnected(now)
     confirmedTracker.recordDecodedFrames(5)
     expect(confirmedTracker.isConfirmed()).toBe(true)
     expect(confirmedTracker.evaluate(now + 10_000)).toBeNull()
@@ -652,7 +654,7 @@ describe('ScreenHostSupervisor IPC hygiene, permissions, stall watchdog, and HEV
     expect(existsSync(capturedIpc!.socketDir!)).toBe(true)
     expect(statSync(capturedIpc!.socketDir!).mode & 0o777).toBe(0o700)
 
-    // Start HEVC 4:4:4; advance fake clock past 1.5s and 6s to trigger fallback & stall watchdog
+    // Start HEVC 4:4:4; host reports rtc connected, then advance fake clock past 1.5s and 6s
     await supervisor.handleViewerMessage('v1', {
       type: 'rtc_start',
       codecs: ['h265_444', 'h265', 'h264_high'],
@@ -662,6 +664,10 @@ describe('ScreenHostSupervisor IPC hygiene, permissions, stall watchdog, and HEV
     expect(
       commands[0]?.meta?.codecPlan?.selected.enableLowLatencyRateControl,
     ).toBe(false)
+    hostCbs!.onMessage(
+      { type: 'rtc', state: 'connected', codec: 'h265_444' },
+      'v1',
+    )
 
     fakeNow += 6_500
     await new Promise<void>((resolve, reject) => {

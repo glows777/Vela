@@ -1,10 +1,12 @@
 package vdisplay
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
 	"sync"
+	"time"
 )
 
 const (
@@ -106,6 +108,7 @@ type WindowBounds struct {
 	PID       int32
 	DisplayID uint32
 	Bounds    Rect
+	Focused   bool
 }
 
 // SlotName returns the human-readable display name for slot 0 or 1.
@@ -442,4 +445,154 @@ func ComputeRestorePlan(preSnapshot, current []WindowBounds) map[int32]map[uint3
 		return nil
 	}
 	return plan
+}
+
+const (
+	menuBarHeight     = 25.0
+	realWindowMinW    = 320.0
+	realWindowMinH    = 240.0
+	fillMatchSlack    = 8.0
+	keepPlacedInitGap = 3 * time.Second
+	keepPlacedMaxGap  = 60 * time.Second
+	keepPlacedSteady  = 5
+)
+
+// FillRect returns the full usable area of display underneath its 25pt menu bar.
+func FillRect(display Rect) Rect {
+	if display.W <= 0 || display.H <= menuBarHeight {
+		return display
+	}
+	return Rect{
+		X: display.X,
+		Y: display.Y + menuBarHeight,
+		W: display.W,
+		H: display.H - menuBarHeight,
+	}
+}
+
+// IsRealWindow filters out tiny helper/palette slivers that should not be
+// promoted onto or treated as filling the phone display.
+func IsRealWindow(w WindowBounds) bool {
+	return w.Bounds.W >= realWindowMinW && w.Bounds.H >= realWindowMinH
+}
+
+// FillsRect reports whether a window rect already fills display under its menu bar.
+func FillsRect(win, display Rect) bool {
+	return math.Abs(win.X-display.X) <= fillMatchSlack &&
+		math.Abs(win.X+win.W-(display.X+display.W)) <= fillMatchSlack &&
+		win.Y <= display.Y+40 &&
+		win.Y >= display.Y-fillMatchSlack &&
+		math.Abs(win.Y+win.H-(display.Y+display.H)) <= fillMatchSlack
+}
+
+// SelectFrontWindowToBring chooses the foreground real-size window to bring onto
+// a newly created virtual display so Fit to Phone opens on active work instead of
+// blank wallpaper. Returns (_, _, false) if a real window already fills vdRect
+// or no controllable real window exists.
+func SelectFrontWindowToBring(wins []WindowBounds, vdID uint32, vdRect Rect) (WindowBounds, Rect, bool) {
+	if vdRect.W <= 0 || vdRect.H <= menuBarHeight {
+		return WindowBounds{}, Rect{}, false
+	}
+	real := make([]WindowBounds, 0, len(wins))
+	for _, w := range wins {
+		if IsRealWindow(w) {
+			real = append(real, w)
+		}
+	}
+	if len(real) == 0 {
+		return WindowBounds{}, Rect{}, false
+	}
+	for _, w := range real {
+		onVD := (vdID != 0 && w.DisplayID == vdID) || RectContainsCenter(w.Bounds, vdRect)
+		if onVD {
+			if FillsRect(w.Bounds, vdRect) {
+				return WindowBounds{}, Rect{}, false
+			}
+			return w, FillRect(vdRect), true
+		}
+	}
+	for _, w := range real {
+		if w.Focused {
+			return w, FillRect(vdRect), true
+		}
+	}
+	return real[0], FillRect(vdRect), true
+}
+
+// ComputeMoveOntoRect computes the target bounds to move window w onto an active
+// virtual display when focused. Returns (Rect{}, false) if w is already on vdRect.
+func ComputeMoveOntoRect(w WindowBounds, vdID uint32, vdRect Rect) (Rect, bool) {
+	if vdRect.W <= 0 || vdRect.H <= menuBarHeight {
+		return Rect{}, false
+	}
+	if (vdID != 0 && w.DisplayID == vdID) || RectContainsCenter(w.Bounds, vdRect) {
+		return Rect{}, false
+	}
+	if IsRealWindow(w) {
+		return FillRect(vdRect), true
+	}
+	f := w.Bounds
+	f.W = min(f.W, vdRect.W)
+	f.H = min(f.H, vdRect.H-menuBarHeight)
+	f.X = vdRect.X + (vdRect.W-f.W)/2
+	f.Y = vdRect.Y + menuBarHeight + (vdRect.H-menuBarHeight-f.H)/2
+	return f, true
+}
+
+// KeepPlacedLoop runs bounded placement verification with exponential backoff
+// (3s -> 6s -> 12s -> 24s -> 48s, stopping after maxSteady consecutive clean
+// checks) so steady-state virtual displays stop forking probe subprocesses.
+func KeepPlacedLoop(
+	ctx context.Context,
+	initInterval, maxInterval time.Duration,
+	maxFixes, maxSteady int,
+	wait func(context.Context, time.Duration) bool,
+	checkAndFix func() (fixed bool, ok bool),
+) {
+	if initInterval <= 0 {
+		initInterval = keepPlacedInitGap
+	}
+	if maxInterval < initInterval {
+		maxInterval = keepPlacedMaxGap
+	}
+	if maxFixes <= 0 {
+		maxFixes = 3
+	}
+	if maxSteady <= 0 {
+		maxSteady = keepPlacedSteady
+	}
+	if wait == nil {
+		wait = func(c context.Context, d time.Duration) bool {
+			t := time.NewTimer(d)
+			defer t.Stop()
+			select {
+			case <-c.Done():
+				return false
+			case <-t.C:
+				return true
+			}
+		}
+	}
+
+	interval := initInterval
+	steady := 0
+	for fixes := 0; fixes < maxFixes && steady < maxSteady; {
+		if !wait(ctx, interval) {
+			return
+		}
+		fixed, ok := checkAndFix()
+		if !ok {
+			steady++
+			interval = min(interval*2, maxInterval)
+			continue
+		}
+		if fixed {
+			fixes++
+			steady = 0
+			interval = initInterval
+			continue
+		}
+		steady++
+		interval = min(interval*2, maxInterval)
+	}
 }

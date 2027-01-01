@@ -304,3 +304,99 @@ func TestRunHelperMainExitsImmediatelyOnClosedStdinBeforeDisplayCreate(t *testin
 		t.Fatalf("helper took too long (%v) to abort on pre-closed stdin EOF", elapsed)
 	}
 }
+
+func TestSelectFrontWindowToBringAndMoveOnto(t *testing.T) {
+	vd := Rect{X: -786, Y: 0, W: 786, H: 1704}
+	wins := []WindowBounds{
+		// Tiny floating helper palette must be ignored.
+		{ID: 10, PID: 1, DisplayID: 1, Bounds: Rect{X: 50, Y: 50, W: 180, H: 90}},
+		// Background real window.
+		{ID: 11, PID: 2, DisplayID: 1, Bounds: Rect{X: 100, Y: 100, W: 1000, H: 700}, Focused: false},
+		// Focused real window on main display.
+		{ID: 12, PID: 3, DisplayID: 1, Bounds: Rect{X: 200, Y: 120, W: 900, H: 600}, Focused: true},
+	}
+
+	chosen, target, ok := SelectFrontWindowToBring(wins, 42, vd)
+	if !ok || chosen.ID != 12 {
+		t.Fatalf("expected focused real window 12 selected, got ok=%v win=%+v", ok, chosen)
+	}
+	wantFill := Rect{X: -786, Y: 25, W: 786, H: 1679}
+	if target != wantFill {
+		t.Fatalf("expected fill rect %+v, got %+v", wantFill, target)
+	}
+
+	// If a real window already fills vd, SelectFrontWindowToBring returns ok=false.
+	alreadyFilled := []WindowBounds{
+		{ID: 12, PID: 3, DisplayID: 42, Bounds: wantFill, Focused: true},
+	}
+	if _, _, ok := SelectFrontWindowToBring(alreadyFilled, 42, vd); ok {
+		t.Fatalf("expected no move when a real window already fills virtual display")
+	}
+
+	// ComputeMoveOntoRect moves a real window on main display to fill vd, and skips windows already on vd.
+	moveRect, shouldMove := ComputeMoveOntoRect(wins[1], 42, vd)
+	if !shouldMove || moveRect != wantFill {
+		t.Fatalf("expected move onto fill %+v, got shouldMove=%v rect=%+v", wantFill, shouldMove, moveRect)
+	}
+	if _, shouldMove := ComputeMoveOntoRect(alreadyFilled[0], 42, vd); shouldMove {
+		t.Fatalf("expected no move for window already on virtual display")
+	}
+}
+
+func TestKeepPlacedLoopBackoffAndSteadyBound(t *testing.T) {
+	// Steady state: backs off 3s -> 6s -> 12s -> 24s -> 48s and exits after 5 clean checks (0 infinite loop).
+	var waits []time.Duration
+	probes := 0
+	KeepPlacedLoop(
+		context.Background(),
+		3*time.Second,
+		60*time.Second,
+		3,
+		5,
+		func(_ context.Context, d time.Duration) bool {
+			waits = append(waits, d)
+			return true
+		},
+		func() (bool, bool) {
+			probes++
+			return false, true
+		},
+	)
+	wantWaits := []time.Duration{
+		3 * time.Second,
+		6 * time.Second,
+		12 * time.Second,
+		24 * time.Second,
+		48 * time.Second,
+	}
+	if probes != 5 || len(waits) != len(wantWaits) {
+		t.Fatalf("expected exactly 5 bounded probes, got probes=%d waits=%v", probes, waits)
+	}
+	for i := range wantWaits {
+		if waits[i] != wantWaits[i] {
+			t.Fatalf("wait[%d] = %v, want %v (all=%v)", i, waits[i], wantWaits[i], waits)
+		}
+	}
+
+	// Drift fix resets backoff to 3s and enforces maxFixes ceiling.
+	waits = nil
+	fixCalls := 0
+	KeepPlacedLoop(
+		context.Background(),
+		3*time.Second,
+		60*time.Second,
+		2,
+		5,
+		func(_ context.Context, d time.Duration) bool {
+			waits = append(waits, d)
+			return true
+		},
+		func() (bool, bool) {
+			fixCalls++
+			return true, true
+		},
+	)
+	if fixCalls != 2 || len(waits) != 2 || waits[0] != 3*time.Second || waits[1] != 3*time.Second {
+		t.Fatalf("expected 2 fixes at 3s interval, got fixCalls=%d waits=%v", fixCalls, waits)
+	}
+}
