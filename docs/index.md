@@ -29,7 +29,7 @@ Older installations need one manual install of a release with the signed update 
 
 ## Preview Vela on iPhone
 
-Open `apps/mobile/Vela.xcodeproj` (iOS 26.0+) from a checkout to try the interactive Paper Press onboarding, Mono + Liquid Glass shell, Tailscale Host Bridge pairing, native **Projects** (Main Coordinator, 4-state Threads, Library, Routines, and cross-project P2P approvals), and full **Herdr** chat/terminal parity (host-projected `CanonicalDisplaySegment` rendering, native Intelligent UI & Artifact cards with zero `WKWebView`, Rewind & Branch, Scheduled Send, Sleep/Wake, Archived Chats, and cross-machine transcript search). The [iPhone guide](../apps/mobile/README.md) covers SwiftPM testing, QR/URL pairing, Xcode simulator tests, and one-command device re-signing.
+Open `apps/mobile/Vela.xcodeproj` (iOS 26.0+) from a checkout to try the interactive Paper Press onboarding, Mono + Liquid Glass shell, Tailscale Host Bridge pairing, native **Projects** (Main Coordinator, 4-state Threads, Library, Routines, and cross-project P2P approvals), full **Herdr** chat/terminal parity (host-projected `CanonicalDisplaySegment` rendering, native Intelligent UI & Artifact cards with zero `WKWebView`, Rewind & Branch, Scheduled Send, Sleep/Wake, Archived Chats, and cross-machine transcript search), and native **Remote Screen Control** (WebRTC H.265/H.264 macOS screen control over Tailscale with Fit to Phone virtual displays, 4×4 self-proved privacy curtains, touch/pointer input, and remote unlock). The [iPhone guide](../apps/mobile/README.md) covers SwiftPM testing, QR/URL pairing, Xcode simulator tests, and one-command device re-signing.
 
 ## Automate or embed Vela
 

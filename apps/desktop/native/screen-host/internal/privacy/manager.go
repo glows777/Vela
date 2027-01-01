@@ -272,13 +272,14 @@ func (m *Manager) Enable(ctx context.Context) ipc.PrivacyStatus {
 			m.abortToOff(reason, nil)
 			return m.Status()
 		}
-		// Transient environment states (screen locked or clamshell with zero physical
-		// displays) must return `off`, never permanently latch `unsupported`.
+		// Transient environment/process errors revert to retryable `off`;
+		// only a true 4x4 checkerboard self-proof failure latches `unsupported`.
 		if err.Error() == "screen_locked" || err.Error() == "no_physical_screen" {
 			m.abortToOff(err.Error(), nil)
 			return m.Status()
 		}
-		return m.failUnsupported(fmt.Sprintf("helper_start_failed:%v", err), nil)
+		m.abortToOff(fmt.Sprintf("helper_start_failed:%v", err), nil)
+		return m.Status()
 	}
 
 	m.mu.Lock()
@@ -295,7 +296,8 @@ func (m *Manager) Enable(ctx context.Context) ipc.PrivacyStatus {
 	m.mu.Unlock()
 
 	if len(readyEv.WindowIDs) == 0 || readyEv.ProbeDisplayID == 0 || readyEv.ProbeRect == nil {
-		return m.failUnsupported("helper_missing_probe_metadata", proc)
+		m.abortToOff("helper_missing_probe_metadata", proc)
+		return m.Status()
 	}
 
 	// Wait briefly for WindowServer to composite the transparent probe panel.
@@ -340,7 +342,8 @@ func (m *Manager) Enable(ctx context.Context) ipc.PrivacyStatus {
 		return m.Status()
 	}
 	if ctrlErr != nil {
-		return m.failUnsupported(fmt.Sprintf("probe_control_read_failed:%v", ctrlErr), proc)
+		m.abortToOff(fmt.Sprintf("probe_control_read_failed:%v", ctrlErr), proc)
+		return m.Status()
 	}
 	if !ctrlEval.Detected {
 		return m.failUnsupported(
@@ -355,7 +358,8 @@ func (m *Manager) Enable(ctx context.Context) ipc.PrivacyStatus {
 			m.abortToOff(reason, proc)
 			return m.Status()
 		}
-		return m.failUnsupported(fmt.Sprintf("exclude_windows_failed:%v", err), proc)
+		m.abortToOff(fmt.Sprintf("exclude_windows_failed:%v", err), proc)
+		return m.Status()
 	}
 
 	select {
@@ -377,7 +381,8 @@ func (m *Manager) Enable(ctx context.Context) ipc.PrivacyStatus {
 		return m.Status()
 	}
 	if exclErr != nil {
-		return m.failUnsupported(fmt.Sprintf("probe_excluded_read_failed:%v", exclErr), proc)
+		m.abortToOff(fmt.Sprintf("probe_excluded_read_failed:%v", exclErr), proc)
+		return m.Status()
 	}
 	exclEval := EvaluateCheckerboard(exclPx, ProbeSide, ProbeSide)
 	if exclEval.MatchedCells != 0 {
@@ -399,7 +404,8 @@ func (m *Manager) Enable(ctx context.Context) ipc.PrivacyStatus {
 			m.abortToOff(reason, proc)
 			return m.Status()
 		}
-		return m.failUnsupported(fmt.Sprintf("helper_raise_send_failed:%v", err), proc)
+		m.abortToOff(fmt.Sprintf("helper_raise_send_failed:%v", err), proc)
+		return m.Status()
 	}
 
 	raiseTimer := time.NewTimer(helperRaiseTimeout)
@@ -415,14 +421,16 @@ func (m *Manager) Enable(ctx context.Context) ipc.PrivacyStatus {
 				m.abortToOff(reason, proc)
 				return m.Status()
 			}
-			return m.failUnsupported("helper_raise_timeout", proc)
+			m.abortToOff("helper_raise_timeout", proc)
+			return m.Status()
 		case ev, ok := <-proc.eventsCh:
 			if !ok {
 				if aborted, reason := isAborted(); aborted {
 					m.abortToOff(reason, proc)
 					return m.Status()
 				}
-				return m.failUnsupported("helper_exited_during_raise", proc)
+				m.abortToOff("helper_exited_during_raise", proc)
+				return m.Status()
 			}
 			if ev.Event == "raised" {
 				goto raisedOK
@@ -440,7 +448,8 @@ func (m *Manager) Enable(ctx context.Context) ipc.PrivacyStatus {
 					m.abortToOff(ev.Reason, proc)
 					return m.Status()
 				}
-				return m.failUnsupported("helper_error:"+ev.Reason, proc)
+				m.abortToOff("helper_error:"+ev.Reason, proc)
+				return m.Status()
 			}
 		}
 	}

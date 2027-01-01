@@ -46,21 +46,20 @@ public enum RemoteInput {
     }
 
     public static func resolveTargetPoint(
-        fx: Double,
-        fy: Double,
-        displayId: UInt32?,
-        windowId: UInt32?
+        fx: Double, fy: Double, displayId: UInt32?, windowId: UInt32?
     ) -> (point: CGPoint, window: WindowSummaryDTO?) {
         let win = (windowId != nil && windowId != 0) ? WindowManager.find(windowId!) : nil
+        return (mapPoint(fx: fx, fy: fy, displayId: displayId, windowBounds: win?.bounds.cgRect), win)
+    }
+
+    private static func mapPoint(fx: Double, fy: Double, displayId: UInt32?, windowBounds: CGRect?) -> CGPoint {
         let mainId = CGMainDisplayID()
         let target = CoordinateMapper.resolveBounds(
-            windowBounds: win?.bounds.cgRect,
-            requestedDisplayId: displayId,
+            windowBounds: windowBounds, requestedDisplayId: displayId,
             displayBoundsLookup: { CGDisplayBounds($0) },
-            mainDisplayId: mainId,
-            mainDisplayBounds: CGDisplayBounds(mainId)
+            mainDisplayId: mainId, mainDisplayBounds: CGDisplayBounds(mainId)
         )
-        return (CoordinateMapper.mapNormalized(fx: fx, fy: fy, into: target.bounds), win)
+        return CoordinateMapper.mapNormalized(fx: fx, fy: fy, into: target.bounds)
     }
 
     // MARK: - Pointer
@@ -73,7 +72,9 @@ public enum RemoteInput {
         windowId: UInt32? = nil,
         fresh: Bool = false
     ) throws {
-        let (p, win) = resolveTargetPoint(fx: fx, fy: fy, displayId: displayId, windowId: windowId)
+        let (p, win): (CGPoint, WindowSummaryDTO?) = action == .move
+            ? (mapPoint(fx: fx, fy: fy, displayId: displayId, windowBounds: windowId.flatMap { $0 != 0 ? WindowManager.bounds(of: $0) : nil }), nil)
+            : resolveTargetPoint(fx: fx, fy: fy, displayId: displayId, windowId: windowId)
         let button: MouseButton = switch action {
         case .right: .right
         case .middle: .middle

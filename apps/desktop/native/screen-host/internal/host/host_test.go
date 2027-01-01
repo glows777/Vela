@@ -38,16 +38,17 @@ func (f *fakeFrame) Retain()  {}
 func (f *fakeFrame) Release() {}
 
 type fakeStream struct {
-	w, h   int
-	audio  bool
-	onStop func(error)
+	w, h    int
+	audio   bool
+	onStop  func(error)
+	stopped atomic.Int32
 }
 
 func (s *fakeStream) Size() (int, int)              { return s.w, s.h }
 func (s *fakeStream) AudioActive() bool             { return s.audio }
 func (s *fakeStream) LastSampleAt() time.Time       { return time.Now() }
 func (s *fakeStream) Reconfigure(_, _, _ int) error { return nil }
-func (s *fakeStream) Stop()                         {}
+func (s *fakeStream) Stop()                         { s.stopped.Add(1) }
 
 type fakeOpus struct {
 	closed atomic.Int32
@@ -73,6 +74,8 @@ type fakeBackend struct {
 	onFrame          func(capture.Frame)
 	onAlive          func()
 	missingWindow    uint32
+	missingDisplay   uint32
+	startHook        func(capture.Options) (capture.Stream, error)
 	startDelay       time.Duration
 	failFirstStarts  int
 	startAttempts    int
@@ -101,8 +104,12 @@ func (b *fakeBackend) MainDisplayID() uint32 { return 1 }
 
 func (b *fakeBackend) StartCapture(opts capture.Options) (capture.Stream, error) {
 	b.mu.Lock()
+	hook := b.startHook
 	delay := b.startDelay
 	b.mu.Unlock()
+	if hook != nil {
+		return hook(opts)
+	}
 	if delay > 0 {
 		time.Sleep(delay)
 	}
@@ -113,14 +120,18 @@ func (b *fakeBackend) StartCapture(opts capture.Options) (capture.Stream, error)
 	failUntil := b.failFirstStarts
 	b.starts = append(b.starts, opts)
 	missing := b.missingWindow
+	missingDisp := b.missingDisplay
 	ch := b.captureStartedCh
-	if opts.WindowID == 0 || opts.WindowID != missing {
+	if (opts.WindowID == 0 || opts.WindowID != missing) && (opts.DisplayID == 0 || opts.DisplayID != missingDisp) {
 		b.onFrame = opts.OnFrame
 		b.onAlive = opts.OnAlive
 	}
 	b.mu.Unlock()
 
 	if opts.WindowID != 0 && opts.WindowID == missing {
+		return nil, capture.ErrSourceNotFound
+	}
+	if opts.DisplayID != 0 && opts.DisplayID == missingDisp {
 		return nil, capture.ErrSourceNotFound
 	}
 	if attempt <= failUntil {

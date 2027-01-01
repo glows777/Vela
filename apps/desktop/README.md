@@ -15,6 +15,14 @@ bun run desktop:verify
 bun run desktop:package
 ```
 
+On macOS, build the native Remote Screen Control binaries (`apps/desktop/native/screen-host/bin/vela-screen-host` and `apps/desktop/native/screen-control/bin/vela-screen-control`, packaged under `Resources/bin/` for macOS releases) with:
+
+```sh
+bun run --cwd apps/desktop screen-host:build
+```
+
+Building the macOS native screen host requires Go 1.25+ (compiled with `CGO_ENABLED=0` + `purego`, zero cgo in production) and Swift 5.10+ (Xcode Command Line Tools). Non-macOS builds skip these binaries and degrade cleanly.
+
 `bun run desktop:check` includes the draft tests and macOS update tests. `bun run desktop:verify` and `bun run desktop:verify --packaged apps/desktop/out/Vela-darwin-arm64/Vela.app` use private temporary profiles. Set `VELA_DESKTOP_EVIDENCE` to an absolute output directory to retain screenshots and results after cleanup.
 
 Development, `bun run desktop:preview` and double-clicking a locally packaged app all select [Vela Dev](../../docs/cli.md#development-and-verification). The release job sets `VELA_DESKTOP_RELEASE=1` for Forge packaging. Forge start ignores it. Development packages have a separate macOS bundle ID and cannot install a launcher over the released CLI.

@@ -316,7 +316,19 @@ func (h *Host) onInputDataChannel(viewerID string, raw []byte) {
 
 // MARK: - Window Controls
 
-func (h *Host) refreshAndBroadcastWindows(ctx context.Context) []ipc.WindowSummary {
+func windowsSummariesEqual(a, b []ipc.WindowSummary) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func (h *Host) refreshWindows(ctx context.Context, onlyIfChanged bool) []ipc.WindowSummary {
 	if h.ctrl == nil {
 		return nil
 	}
@@ -342,18 +354,61 @@ func (h *Host) refreshAndBroadcastWindows(ctx context.Context) []ipc.WindowSumma
 	} else {
 		h.selectedWindow = nil
 	}
+	changed := !h.hasLastWindows || !windowsSummariesEqual(h.lastWindows, wins)
+	if changed {
+		h.lastWindows = append([]ipc.WindowSummary(nil), wins...)
+		h.hasLastWindows = true
+	}
 	h.mu.Unlock()
 
-	_ = h.sendHostMessage("", ipc.WindowsMessage{
-		Type:    "windows",
-		Windows: wins,
-	})
+	if !onlyIfChanged || changed {
+		_ = h.sendHostMessage("", ipc.WindowsMessage{
+			Type:    "windows",
+			Windows: wins,
+		})
+	}
 	return wins
+}
+
+func (h *Host) refreshAndBroadcastWindows(ctx context.Context) []ipc.WindowSummary {
+	return h.refreshWindows(ctx, false)
+}
+
+func (h *Host) windowsLoop(ctx context.Context) {
+	if h.ctrl == nil {
+		return
+	}
+	tick := time.NewTicker(h.cfg.WindowsPollInterval)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			h.mu.Lock()
+			skip := h.closed || h.locked
+			h.mu.Unlock()
+			if skip {
+				continue
+			}
+			h.refreshWindows(ctx, true)
+		}
+	}
 }
 
 func (h *Host) handleFocusWindow(ctx context.Context, windowID uint32) {
 	if h.ctrl == nil || windowID == 0 {
 		return
+	}
+	h.mu.Lock()
+	phoneDisplayID := uint32(0)
+	if h.phoneInfo != nil && h.mode == "phone" && !h.locked {
+		phoneDisplayID = h.phoneInfo.DisplayID
+	}
+	h.mu.Unlock()
+
+	if phoneDisplayID != 0 {
+		h.moveWindowOntoPhoneDisplay(ctx, phoneDisplayID, windowID)
 	}
 	_, _ = h.ctrl.FocusWindow(ctx, windowID)
 	h.refreshAndBroadcastWindows(ctx)
@@ -393,6 +448,7 @@ func (h *Host) handleCloseWindow(ctx context.Context, windowID uint32) {
 				h.displayID = h.displays[0].DisplayID
 			}
 		}
+		h.recomputeTargetSizeForCurrentSourceLocked()
 	}
 	isLocked := h.locked
 	hasPerm := h.hasScreenPerm
@@ -518,8 +574,18 @@ func (h *Host) clipboardLoop(ctx context.Context) {
 
 // MARK: - First-Class Lock Screen State Machine
 
-func (h *Host) lockLoop(ctx context.Context) {
+func (h *Host) checkScreenLocked(ctx context.Context) (bool, error) {
+	if h.isScreenLocked != nil {
+		return h.isScreenLocked(), nil
+	}
 	if h.ctrl == nil {
+		return false, nil
+	}
+	return h.ctrl.LockStatus(ctx)
+}
+
+func (h *Host) lockLoop(ctx context.Context) {
+	if h.ctrl == nil && h.isScreenLocked == nil {
 		return
 	}
 	tick := time.NewTicker(h.cfg.LockPollInterval)
@@ -535,10 +601,10 @@ func (h *Host) lockLoop(ctx context.Context) {
 }
 
 func (h *Host) syncLockState(ctx context.Context) {
-	if h.ctrl == nil || ctx.Err() != nil {
+	if (h.ctrl == nil && h.isScreenLocked == nil) || ctx.Err() != nil {
 		return
 	}
-	isLocked, err := h.ctrl.LockStatus(ctx)
+	isLocked, err := h.checkScreenLocked(ctx)
 	if err != nil {
 		return
 	}
@@ -576,13 +642,22 @@ func (h *Host) enterLockedStateLocked(parentCtx context.Context) {
 	h.locked = true
 	h.mode = "locked"
 	h.lastError = ""
+	h.captureGen++
+	h.cancelCaptureStartLocked()
 	h.watchdog.SetActive(false)
 	oldStream := h.stream
 	h.stream = nil
+	oldFrame := h.setLastFrameLocked(nil)
 	h.mu.Unlock()
 
+	if oldFrame != nil {
+		oldFrame.Release()
+	}
 	if oldStream != nil {
 		oldStream.Stop()
+	}
+	if staleFrame := h.setLastFrameLocked(nil); staleFrame != nil {
+		staleFrame.Release()
 	}
 	if h.privMgr != nil {
 		_, _ = h.privMgr.OnHostLocked()

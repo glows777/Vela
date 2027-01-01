@@ -67,6 +67,8 @@ export type ScreenCodecNegotiationPlan = {
 export type CodecFallbackTracker = {
   getCurrentProfile(): ScreenCodecProfile
   isConfirmed(): boolean
+  markConnected(nowMs?: number): void
+  resetConnected(): void
   recordDecodedFrames(framesDecoded: number): void
   evaluate(nowMs?: number): ScreenCodecProfile | null
 }
@@ -305,9 +307,10 @@ export function negotiateVideoCodecPlan(params: {
 }
 
 /**
- * Tracks post-start decoded frames for an active WebRTC session and triggers
- * automatic fallback from HEVC 4:4:4 to HEVC 4:2:0 / H.264 High if zero frames
- * decode within `hevc444FallbackTimeoutMs` (1.5s).
+ * Tracks post-connect decoded frames for an active WebRTC session and triggers
+ * automatic fallback from out-of-band HEVC 4:4:4 (`h265_444`) if zero frames
+ * decode within `hevc444FallbackTimeoutMs` (1.5s) after WebRTC enters
+ * `connected`. Standard `h265` and H.264 profiles are never downgraded.
  */
 export function createCodecFallbackTracker(
   plan: ScreenCodecNegotiationPlan,
@@ -315,7 +318,7 @@ export function createCodecFallbackTracker(
 ): CodecFallbackTracker {
   const chain: ScreenCodecProfile[] = [plan.selected, ...plan.fallbacks]
   let index = 0
-  let stageStartedAtMs = nowFn()
+  let connectedAtMs: number | null = null
   let confirmed = false
 
   return {
@@ -325,6 +328,14 @@ export function createCodecFallbackTracker(
     isConfirmed(): boolean {
       return confirmed
     },
+    markConnected(nowMs = nowFn()): void {
+      if (connectedAtMs === null) {
+        connectedAtMs = nowMs
+      }
+    },
+    resetConnected(): void {
+      connectedAtMs = null
+    },
     recordDecodedFrames(framesDecoded: number): void {
       if (Number.isFinite(framesDecoded) && framesDecoded > 0) {
         confirmed = true
@@ -332,16 +343,13 @@ export function createCodecFallbackTracker(
     },
     evaluate(nowMs = nowFn()): ScreenCodecProfile | null {
       const current = chain[index]!
-      if (
-        confirmed ||
-        (current.codec !== 'h265_444' && current.codec !== 'h265')
-      ) {
+      if (confirmed || !current.outOfBandHevc444 || connectedAtMs === null) {
         return null
       }
-      if (nowMs - stageStartedAtMs < plan.hevc444FallbackTimeoutMs) return null
+      if (nowMs - connectedAtMs < plan.hevc444FallbackTimeoutMs) return null
       if (index + 1 >= chain.length) return null
       index += 1
-      stageStartedAtMs = nowMs
+      connectedAtMs = null
       return chain[index]!
     },
   }

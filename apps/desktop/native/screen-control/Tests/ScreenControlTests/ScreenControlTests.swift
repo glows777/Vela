@@ -456,5 +456,10 @@ final class ScreenControlTests: XCTestCase {
         let cmdShiftPlus = try KeyParser.parse(key: "cmd+shift++")
         XCTAssertEqual(cmdShiftPlus.keyCode, 0x18)
         XCTAssertEqual(cmdShiftPlus.flags, [.maskCommand, .maskShift])
+
+        // Lightweight bounds lookup for non-existent window ID returns nil and cache invalidation is safe.
+        WindowManager.invalidateBoundsCache()
+        XCTAssertNil(WindowManager.bounds(of: 0))
+        WindowManager.invalidateBoundsCache(for: 0)
     }
 }

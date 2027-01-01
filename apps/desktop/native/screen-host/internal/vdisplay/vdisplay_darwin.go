@@ -587,23 +587,21 @@ func (d *helperDisplay) keepPlaced(ctx context.Context) {
 	if d.alone {
 		return
 	}
-	for fixes := 0; fixes < maxPlaceFixes; {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(3 * time.Second):
+	KeepPlacedLoop(ctx, 3*time.Second, 60*time.Second, maxPlaceFixes, 5, nil, func() (fixed bool, ok bool) {
+		snap, probed := freshProbe(ctx, d.exePath)
+		if !probed {
+			return false, false
 		}
-		snap, ok := freshProbe(ctx, d.exePath)
-		if !ok || d.placedIn(snap) {
-			continue
+		if d.placedIn(snap) {
+			return false, true
 		}
-		fixes++
 		d.mu.Lock()
 		if ctx.Err() == nil {
 			d.placeOnlyOurs(snap)
 		}
 		d.mu.Unlock()
-	}
+		return true, true
+	})
 }
 
 func (d *helperDisplay) info() Info {

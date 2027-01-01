@@ -86,8 +86,58 @@ public struct PreviousWindowTracker: Equatable, Sendable {
 
 /// Human-driven macOS window listing, focus, close, and previous-window switching.
 public enum WindowManager {
+    private struct CachedWindowBounds {
+        let windowId: CGWindowID
+        let bounds: CGRect
+        let expiresAt: TimeInterval
+    }
+
     private static let stateLock = NSLock()
     private static var previousTracker = PreviousWindowTracker()
+    private static var boundsCache: CachedWindowBounds?
+
+    /// Clears the lightweight single-window motion bounds cache.
+    public static func invalidateBoundsCache(for windowId: CGWindowID? = nil) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if let windowId, boundsCache?.windowId != windowId { return }
+        boundsCache = nil
+    }
+
+    /// Lightweight `CGRect` lookup for high-frequency `.move` events in single-window
+    /// mode: skips `NSRunningApplication` allocation, `_SLPSGetFrontProcess`, and
+    /// display lookup, and caches the window bounds for `maxAge` seconds (default 50ms).
+    public static func bounds(of id: CGWindowID, maxAge: TimeInterval = 0.05) -> CGRect? {
+        let now = ProcessInfo.processInfo.systemUptime
+        if maxAge > 0 {
+            stateLock.lock()
+            if let cached = boundsCache, cached.windowId == id, now < cached.expiresAt {
+                stateLock.unlock()
+                return cached.bounds
+            }
+            stateLock.unlock()
+        }
+        guard let arr = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
+              let w = arr.first,
+              (w[kCGWindowIsOnscreen as String] as? Bool) == true,
+              let b = w[kCGWindowBounds as String] as? [String: Any]
+        else {
+            invalidateBoundsCache(for: id)
+            return nil
+        }
+        let rect = CGRect(
+            x: (b["X"] as? CGFloat) ?? 0,
+            y: (b["Y"] as? CGFloat) ?? 0,
+            width: (b["Width"] as? CGFloat) ?? 0,
+            height: (b["Height"] as? CGFloat) ?? 0
+        )
+        if maxAge > 0 {
+            stateLock.lock()
+            boundsCache = CachedWindowBounds(windowId: id, bounds: rect, expiresAt: now + maxAge)
+            stateLock.unlock()
+        }
+        return rect
+    }
 
     /// System chrome owners excluded from controllable user window lists.
     public static let ignoredOwners: Set<String> = [
@@ -284,6 +334,7 @@ public enum WindowManager {
         stateLock.unlock()
 
         bringForward(windowId: target.id, pid: target.pid)
+        invalidateBoundsCache(for: target.id)
         return find(windowId, includeOffscreen: true) ?? target
     }
 
@@ -291,6 +342,7 @@ public enum WindowManager {
         guard let target = find(windowId, includeOffscreen: true) else {
             throw ScreenControlError.notFound("window_\(windowId)_not_found")
         }
+        invalidateBoundsCache(for: target.id)
         try ProcessFocus.pressCloseButton(pid: target.pid, windowId: target.id)
     }
 
@@ -304,6 +356,7 @@ public enum WindowManager {
             throw ScreenControlError.notFound("window_\(windowId)_not_found")
         }
         try ProcessFocus.setWindowBounds(pid: resolvedPid, windowId: windowId, bounds: bounds.cgRect)
+        invalidateBoundsCache(for: windowId)
     }
 
     public static func focusPrevious() -> WindowSummaryDTO? {

@@ -3,6 +3,7 @@
 package capture
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -541,6 +542,60 @@ func buildDisplayFilter(content, display objc.ID, excludeIDs []uint32) (objc.ID,
 	return filter, len(excludeIDs) - found
 }
 
+const (
+	displayLookupMaxAttempts = 20
+	displayLookupRetryDelay  = 100 * time.Millisecond
+)
+
+func shareableContentWithDisplay(ctx context.Context, displayID uint32, excludeIDs []uint32) (objc.ID, error) {
+	if err := Load(); err != nil {
+		return 0, err
+	}
+	var lastMissingExcl int
+	var sawDisplay bool
+	sc, found, err := RetryUntilFoundCtx(ctx, displayLookupMaxAttempts, displayLookupRetryDelay, func(_ int) (objc.ID, bool, error) {
+		content, err := shareableContent(true)
+		if err != nil {
+			return 0, false, err
+		}
+		hasDisplay := false
+		missingExcl := 0
+		pool(func() {
+			sel := sckLib.sel
+			for _, d := range nsArray(content.Send(sel("displays"))) {
+				if objc.Send[uint32](d, sel("displayID")) == displayID {
+					hasDisplay = true
+					if len(excludeIDs) > 0 {
+						f, miss := buildDisplayFilter(content, d, excludeIDs)
+						if f != 0 {
+							f.Send(sckLib.sRelease)
+						}
+						missingExcl = miss
+					}
+					break
+				}
+			}
+		})
+		if hasDisplay && missingExcl == 0 {
+			return content, true, nil
+		}
+		sawDisplay = hasDisplay
+		lastMissingExcl = missingExcl
+		pool(func() { content.Send(sckLib.sRelease) })
+		return 0, false, nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	if !found {
+		if !sawDisplay {
+			return 0, fmt.Errorf("%w (display=%d window=0)", ErrSourceNotFound, displayID)
+		}
+		return 0, fmt.Errorf("ScreenCaptureKit missing %d of excluded windows %v", lastMissingExcl, excludeIDs)
+	}
+	return sc, nil
+}
+
 func shareableContentWithWindows(ids []uint32) (objc.ID, error) {
 	if err := Load(); err != nil {
 		return 0, err
@@ -709,15 +764,16 @@ func ProbeDisplayPatch(displayID uint32, rect CGRect, outW, outH int, useExclusi
 }
 
 type sckStream struct {
-	opts     Options
-	stream   objc.ID
-	output   objc.ID
-	w, h     int
-	audioOn  bool
-	mu       sync.Mutex
-	stopped  atomic.Bool
-	sampleAt atomic.Int64
-	pcm      []float32
+	opts       Options
+	stream     objc.ID
+	output     objc.ID
+	w, h       int
+	srcW, srcH float64
+	audioOn    bool
+	mu         sync.Mutex
+	stopped    atomic.Bool
+	sampleAt   atomic.Int64
+	pcm        []float32
 }
 
 func (c *sckStream) Size() (int, int) {
@@ -762,7 +818,9 @@ func Start(opts Options) (Stream, error) {
 
 	var content objc.ID
 	var err error
-	if trackExclusions && len(excludeIDs) > 0 {
+	if opts.WindowID == 0 && opts.DisplayID != 0 {
+		content, err = shareableContentWithDisplay(opts.Ctx, opts.DisplayID, excludeIDs)
+	} else if trackExclusions && len(excludeIDs) > 0 {
 		content, err = shareableContentWithWindows(excludeIDs)
 	} else {
 		content, err = shareableContent(true)
@@ -803,20 +861,47 @@ func Start(opts Options) (Stream, error) {
 			return
 		}
 
-		w, h := opts.Width&^1, opts.Height&^1
-		if w < 2 || h < 2 {
-			if responds(filter, "contentRect") {
-				r := objc.Send[CGRect](filter, sel("contentRect"))
-				scale := 1.0
-				if responds(filter, "pointPixelScale") {
-					scale = float64(objc.Send[float32](filter, sel("pointPixelScale")))
+		srcW, srcH := 0.0, 0.0
+		if responds(filter, "contentRect") {
+			r := objc.Send[CGRect](filter, sel("contentRect"))
+			scale := 1.0
+			if responds(filter, "pointPixelScale") {
+				if ps := float64(objc.Send[float32](filter, sel("pointPixelScale"))); ps > 0 {
+					scale = ps
 				}
-				w = int(r.W*scale) &^ 1
-				h = int(r.H*scale) &^ 1
 			}
-			if w < 2 || h < 2 {
-				w, h = 1280, 720
+			srcW = r.W * scale
+			srcH = r.H * scale
+		}
+		if srcW < 2 || srcH < 2 {
+			if opts.WindowID == 0 && opts.DisplayID != 0 {
+				b := sckLib.cgDisplayBounds(opts.DisplayID)
+				if b.W >= 2 && b.H >= 2 {
+					scale := 1.0
+					if mode := sckLib.cgCopyDisplayMode(opts.DisplayID); mode != 0 {
+						mw := sckLib.cgModeWidth(mode)
+						mpw := sckLib.cgModePixelWidth(mode)
+						sckLib.cgModeRelease(mode)
+						if mw > 0 && mpw > 0 {
+							scale = float64(mpw) / float64(mw)
+						}
+					}
+					srcW = b.W * scale
+					srcH = b.H * scale
+				}
 			}
+		}
+		if srcW < 2 || srcH < 2 {
+			srcW, srcH = 1920, 1080
+		}
+		c.srcW, c.srcH = srcW, srcH
+
+		var w, h int
+		if opts.SourceRect != nil && opts.Width > 0 && opts.Height > 0 {
+			// Exact dimensions for Display Patch probes (e.g. 128x128 4x4 checkerboard).
+			w, h = max(opts.Width, 1), max(opts.Height, 1)
+		} else {
+			w, h = FitCaptureSize(srcW, srcH, opts.Width, opts.Height)
 		}
 		c.w, c.h = w, h
 		c.audioOn = opts.Audio
@@ -925,10 +1010,13 @@ func (c *sckStream) Reconfigure(width, height, fps int) error {
 	if c.stopped.Load() || c.stream == 0 {
 		return errors.New("capture stream stopped")
 	}
-	w := width &^ 1
-	h := height &^ 1
-	if w < 2 || h < 2 {
-		w, h = c.w, c.h
+	w, h := c.w, c.h
+	if width >= 2 && height >= 2 {
+		if c.srcW >= 2 && c.srcH >= 2 {
+			w, h = FitCaptureSize(c.srcW, c.srcH, width, height)
+		} else {
+			w, h = width&^1, height&^1
+		}
 	}
 	if fps <= 0 {
 		fps = c.opts.FPS
