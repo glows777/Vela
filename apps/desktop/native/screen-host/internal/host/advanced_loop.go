@@ -34,8 +34,9 @@ func (h *Host) snapshotWindowBounds(ctx context.Context) []vdisplay.WindowBounds
 			out := make([]vdisplay.WindowBounds, 0, len(wins))
 			for _, w := range wins {
 				out = append(out, vdisplay.WindowBounds{
-					ID:  w.ID,
-					PID: w.PID,
+					ID:        w.ID,
+					PID:       w.PID,
+					DisplayID: w.DisplayID,
 					Bounds: vdisplay.Rect{
 						X: w.Bounds.X,
 						Y: w.Bounds.Y,
@@ -225,11 +226,15 @@ func (h *Host) disablePhoneDisplayLocked(ctx context.Context, restartCapture boo
 	h.mu.Unlock()
 
 	// Step 1: Move windows currently on the virtual display back to main / original bounds
-	// BEFORE destroying the virtual display.
+	// BEFORE destroying the virtual display. Query live bounds (plus DisplayID matching)
+	// so windows are never missed if WindowServer shifted the display after slot rotation.
 	if phone != nil && !phone.Alone {
 		vdRect := vdisplay.Rect{X: phone.X, Y: phone.Y, W: phone.Width, H: phone.Height}
+		if liveRect, ok := vdisplay.ProbeLiveBounds(ctx, phone.DisplayID); ok && liveRect.W > 0 && liveRect.H > 0 {
+			vdRect = liveRect
+		}
 		curWins := h.snapshotWindowBounds(ctx)
-		evacPlan := vdisplay.ComputeEvacuatePlan(curWins, preSnap, vdRect, mainRect)
+		evacPlan := vdisplay.ComputeEvacuatePlan(curWins, preSnap, phone.DisplayID, vdRect, mainRect)
 		h.applyWindowMovePlan(ctx, evacPlan)
 	}
 

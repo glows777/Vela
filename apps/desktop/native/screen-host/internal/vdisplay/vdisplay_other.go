@@ -3,6 +3,7 @@
 package vdisplay
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 )
@@ -12,6 +13,9 @@ func Available() bool { return false }
 
 // DisplayOnline always returns false on non-macOS platforms.
 func DisplayOnline(_ uint32) bool { return false }
+
+// ProbeLiveBounds always returns false on non-macOS platforms.
+func ProbeLiveBounds(_ context.Context, _ uint32) (Rect, bool) { return Rect{}, false }
 
 // DeclareWake is a no-op on non-macOS platforms.
 func DeclareWake() {}

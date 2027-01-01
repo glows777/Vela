@@ -34,33 +34,39 @@ type runningHelper struct {
 // Manager owns the short-lived `--virtual-display-helper` child process.
 // It never creates a CGVirtualDisplay inside the main host process.
 type Manager struct {
-	mu           sync.Mutex
-	slots        *SlotManager
-	current      *runningHelper
-	buildCmd     func(req Request, slot int) (*exec.Cmd, error)
-	isOnline     func(displayID uint32) bool
-	onExited     func(info Info)
-	settleMs     int
+	mu          sync.Mutex
+	slots       *SlotManager
+	current     *runningHelper
+	buildCmd    func(req Request, slot int) (*exec.Cmd, error)
+	isOnline    func(displayID uint32) bool
+	probeBounds func(ctx context.Context, displayID uint32) (Rect, bool)
+	onExited    func(info Info)
+	settleMs    int
 }
 
 // ManagerOptions customizes Manager behavior (primarily for testing).
 type ManagerOptions struct {
-	BuildCmd func(req Request, slot int) (*exec.Cmd, error)
-	IsOnline func(displayID uint32) bool
-	OnExited func(info Info)
-	SettleMs int
+	BuildCmd    func(req Request, slot int) (*exec.Cmd, error)
+	IsOnline    func(displayID uint32) bool
+	ProbeBounds func(ctx context.Context, displayID uint32) (Rect, bool)
+	OnExited    func(info Info)
+	SettleMs    int
 }
 
 // NewManager constructs a virtual display Manager.
 func NewManager(opts ManagerOptions) *Manager {
 	m := &Manager{
-		slots:    NewSlotManager(),
-		isOnline: opts.IsOnline,
-		onExited: opts.OnExited,
-		settleMs: opts.SettleMs,
+		slots:       NewSlotManager(),
+		isOnline:    opts.IsOnline,
+		probeBounds: opts.ProbeBounds,
+		onExited:    opts.OnExited,
+		settleMs:    opts.SettleMs,
 	}
 	if m.isOnline == nil {
 		m.isOnline = DisplayOnline
+	}
+	if m.probeBounds == nil {
+		m.probeBounds = ProbeLiveBounds
 	}
 	if opts.BuildCmd != nil {
 		m.buildCmd = opts.BuildCmd
@@ -228,21 +234,37 @@ func (m *Manager) Enable(ctx context.Context, req Request) (Info, error) {
 		<-h.doneCh
 		m.mu.Lock()
 		wasCurrent := m.current == h
+		exitInfo := h.info
 		if wasCurrent {
 			m.current = nil
 		}
 		m.mu.Unlock()
 		h.releaseOnce.Do(func() { m.slots.Release(h.slot) })
 		if wasCurrent && m.onExited != nil {
-			m.onExited(h.info)
+			m.onExited(exitInfo)
 		}
 	}()
 
-	// Tear down the replaced helper cleanly after the new display is up.
+	// Tear down the replaced helper cleanly after the new display is up, then
+	// refresh the surviving display's live bounds because WindowServer shifts
+	// the replacement slot back toward Main once the outgoing slot vanishes.
 	if prev != nil {
 		m.terminateHelper(prev)
 		prev.releaseOnce.Do(func() { m.slots.Release(prev.slot) })
 		m.waitDisplayGone(prev.info.DisplayID, defaultDisplayGoneMax)
+		if m.probeBounds != nil {
+			if live, ok := m.probeBounds(ctx, ready.DisplayID); ok && live.W > 0 && live.H > 0 {
+				ready.X = live.X
+				ready.Y = live.Y
+				ready.Width = live.W
+				ready.Height = live.H
+				m.mu.Lock()
+				if m.current == h {
+					h.info = ready
+				}
+				m.mu.Unlock()
+			}
+		}
 	}
 
 	return ready, nil

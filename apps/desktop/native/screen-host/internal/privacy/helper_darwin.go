@@ -689,9 +689,14 @@ func RunHelperMain(args []string, in io.Reader, out io.Writer) int {
 						shutdown("local_escape", true)
 						return
 					}
-				} else if fsm.IsHeld(now) {
-					shutdown("local_escape", true)
-					return
+				} else {
+					if fsm.DegradedPolling() {
+						fsm.OnExitPolling(privNative.keyState(1, uint16(EscKeyCode)))
+					}
+					if fsm.IsHeld(now) {
+						shutdown("local_escape", true)
+						return
+					}
 				}
 				if tickCount%5 == 0 {
 					var curLayout []ScreenLayoutEntry

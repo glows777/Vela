@@ -148,9 +148,13 @@ describe('ScreenHostSupervisor bidirectional privacy curtain sync', () => {
     )
     expect(sup.getDiagSnapshot().privacyState).toBe('off')
 
-    // 5. Lock lowers curtain; unlock never auto-raises
+    // 5. Lock lowers curtain WITHOUT echoing privacy_screen{on:false} back to host (preserves screen_locked);
+    //    unlock never auto-raises.
     cbs!.onMessage(buildStatus({ state: 'on', supported: true }))
     expect(sup.getDiagSnapshot().privacyState).toBe('on')
+    const disablesBeforeLock = commands.filter(
+      (c) => c.message.type === 'privacy_screen' && c.message.on === false,
+    ).length
     cbs!.onMessage(
       buildStatus(
         { state: 'off', supported: true, reason: 'screen_locked' },
@@ -158,10 +162,32 @@ describe('ScreenHostSupervisor bidirectional privacy curtain sync', () => {
       ),
     )
     expect(sup.getDiagSnapshot().privacyState).toBe('off')
+    expect(
+      (received.at(-1) as Extract<ScreenHostMessage, { type: 'status' }>)
+        .privacyScreen.reason,
+    ).toBe('screen_locked')
+    expect(
+      commands.filter(
+        (c) => c.message.type === 'privacy_screen' && c.message.on === false,
+      ).length,
+    ).toBe(disablesBeforeLock)
     cbs!.onMessage(buildStatus({ state: 'off', supported: true }, false))
     expect(sup.getDiagSnapshot().privacyState).toBe('off')
 
-    // 6. Host reports unsupported -> preserves supported=false & reason
+    // 6. Viewer-requested disable sends exactly ONE privacy_screen{on:false} command (no duplicate).
+    cbs!.onMessage(buildStatus({ state: 'on', supported: true }))
+    const disablesBeforeViewerOff = commands.filter(
+      (c) => c.message.type === 'privacy_screen' && c.message.on === false,
+    ).length
+    await sup.handleViewerMessage('pv1', { type: 'privacy_screen', on: false })
+    expect(
+      commands.filter(
+        (c) => c.message.type === 'privacy_screen' && c.message.on === false,
+      ).length,
+    ).toBe(disablesBeforeViewerOff + 1)
+
+    // 7. Host reports unsupported -> preserves supported=false & reason, then recovers cleanly
+    //    when a live or restarted host reports supported=true (state='off').
     cbs!.onMessage(
       buildStatus({
         state: 'unsupported',
@@ -178,6 +204,52 @@ describe('ScreenHostSupervisor bidirectional privacy curtain sync', () => {
     expect(unsp.privacyScreen.reason).toBe(
       'checkerboard_leaked_into_capture:16/16',
     )
+    cbs!.onMessage(buildStatus({ state: 'off', supported: true, ttlMs: 240 }))
+    expect(sup.getDiagSnapshot().privacyState).toBe('off')
+    const recovered = received.at(-1) as Extract<
+      ScreenHostMessage,
+      { type: 'status' }
+    >
+    expect(recovered.privacyScreen.supported).toBe(true)
+
+    // 8. Host reporting a shorter ttlMs dynamically speeds up the supervisor heartbeat loop.
+    const beatsBeforeShortTtl = commands.filter(
+      (c) => c.meta?.privacyHeartbeat,
+    ).length
+    cbs!.onMessage(buildStatus({ state: 'on', supported: true, ttlMs: 200 }))
+    await new Promise<void>((resolve, reject) => {
+      const deadline = Date.now() + 500
+      const check = () => {
+        if (
+          commands.filter((c) => c.meta?.privacyHeartbeat).length >
+          beatsBeforeShortTtl
+        ) {
+          resolve()
+          return
+        }
+        if (Date.now() > deadline) {
+          reject(new Error('Expected faster heartbeat for shorter host ttlMs'))
+          return
+        }
+        setTimeout(check, 15)
+      }
+      check()
+    })
+
+    // 9. Detaching the last viewer stops the host and resets privacyPolicy out of unsupported on restart.
+    cbs!.onMessage(
+      buildStatus({ state: 'unsupported', supported: false, reason: 'tmp' }),
+    )
+    expect(sup.getDiagSnapshot().privacyState).toBe('unsupported')
+    await sup.detachViewer('pv1')
+    await sup.attachViewer({
+      id: 'pv2',
+      connectParams: { binary: true, ack: true },
+      sendJson: () => {},
+      sendBinary: () => {},
+      close: () => {},
+    })
+    expect(sup.getDiagSnapshot().privacyState).toBe('off')
   })
 
   test('lowers privacy curtain immediately when last viewer detaches during pending relock grace', async () => {

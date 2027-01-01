@@ -23,6 +23,15 @@ import (
 
 const ipcTokenEnvVar = "VELA_SCREEN_IPC_TOKEN"
 
+func init() {
+	// Pin the initial OS main thread (M0) before Go's runtime.main unlocks it prior
+	// to calling main.main(). Required for AppKit NSPanel and CFRunLoopGetMain()
+	// CGEventTap inside `--privacy-curtain-helper`.
+	if len(os.Args) > 1 && os.Args[1] == privacy.HelperArg {
+		runtime.LockOSThread()
+	}
+}
+
 type versionOutput struct {
 	Version  string   `json:"version"`
 	Platform string   `json:"platform"`

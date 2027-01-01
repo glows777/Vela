@@ -419,3 +419,124 @@ func TestHostPrivacyScreenProofHeartbeatLockAndFailure(t *testing.T) {
 	<-runDone
 	_ = capture.GetExcludedWindows()
 }
+
+func TestHostCloseWindowFallsBackToPhoneDisplayAndLockEvacuatesBeforeLocking(t *testing.T) {
+	clientConn, hostConn := net.Pipe()
+	defer clientConn.Close()
+	defer hostConn.Close()
+
+	fb := &fakeBackend{}
+	mc := newMockController()
+	vd := &mockVDisplay{}
+	priv := newMockPrivacy()
+	vdSup := true
+
+	h := New(hostConn, Config{
+		Token:                 "tok-s4-hardening",
+		Backend:               fb,
+		Controller:            mc,
+		VirtualDisplay:        vd,
+		VirtualDisplaySupport: &vdSup,
+		PrivacyCurtain:        priv,
+		PulseInterval:         10 * time.Second,
+		StatsInterval:         10 * time.Second,
+		ClipboardPollInterval: 10 * time.Second,
+		LockPollInterval:      10 * time.Second,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() { runDone <- h.Run(ctx) }()
+
+	rd := ipc.NewReader(clientConn)
+	wr := ipc.NewWriter(clientConn)
+	_, _ = rd.ReadFrame() // hello
+
+	waitStatus := func(match func(ipc.StatusMessage) bool) ipc.StatusMessage {
+		t.Helper()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			_ = clientConn.SetReadDeadline(time.Now().Add(400 * time.Millisecond))
+			f, err := rd.ReadFrame()
+			if err != nil || f.Kind != ipc.FrameKindJSON {
+				continue
+			}
+			var env struct {
+				Type    string          `json:"type"`
+				Message json.RawMessage `json:"message"`
+			}
+			if json.Unmarshal(f.Payload, &env) != nil || env.Type != "msg" {
+				continue
+			}
+			var probe ipc.ViewerTypeProbe
+			if json.Unmarshal(env.Message, &probe) != nil || probe.Type != "status" {
+				continue
+			}
+			var st ipc.StatusMessage
+			if json.Unmarshal(env.Message, &st) == nil && match(st) {
+				return st
+			}
+		}
+		t.Fatalf("timed out waiting for status")
+		return ipc.StatusMessage{}
+	}
+
+	_ = waitStatus(func(st ipc.StatusMessage) bool { return !st.PhoneDisplay.Active })
+
+	// 1. Enable phone display (displayId=42), select window 101, then close window 101 ->
+	//    must fall back to active phone display (mode="phone", displayId=42), NOT main display 1.
+	_ = wr.WriteJSON(ipc.AdapterEnvelope{
+		Type:     "cmd",
+		ViewerID: "v1",
+		Message:  json.RawMessage(`{"type":"phone_display","enabled":true,"width":393,"height":852,"scale":2}`),
+	})
+	_ = waitStatus(func(st ipc.StatusMessage) bool { return st.PhoneDisplay.Active && st.DisplayID == 42 })
+
+	_ = wr.WriteJSON(ipc.AdapterEnvelope{
+		Type:     "cmd",
+		ViewerID: "v1",
+		Message:  json.RawMessage(`{"type":"select_window","windowId":101}`),
+	})
+	_ = waitStatus(func(st ipc.StatusMessage) bool { return st.Mode == "window" })
+
+	_ = wr.WriteJSON(ipc.AdapterEnvelope{
+		Type:     "cmd",
+		ViewerID: "v1",
+		Message:  json.RawMessage(`{"type":"close_window","windowId":101}`),
+	})
+	fallbackSt := waitStatus(func(st ipc.StatusMessage) bool { return st.Mode == "phone" && st.DisplayID == 42 })
+	if fallbackSt.Mode != "phone" || fallbackSt.DisplayID != 42 {
+		t.Fatalf("expected close_window fallback to active phone display 42, got %+v", fallbackSt)
+	}
+
+	// 2. Move a window onto the virtual display and send `lock` -> must evacuate window
+	//    and tear down virtual display BEFORE LockNow locks macOS.
+	mc.mu.Lock()
+	origBounds := mc.windows[0].Bounds
+	mc.windows[0].Bounds = ipc.Rect{X: -786, Y: 25, Width: 786, Height: 1679}
+	mc.windows[0].DisplayID = 42
+	mc.mu.Unlock()
+
+	_ = wr.WriteJSON(ipc.AdapterEnvelope{
+		Type:     "cmd",
+		ViewerID: "supervisor",
+		Message:  json.RawMessage(`{"type":"lock"}`),
+	})
+	lockedSt := waitStatus(func(st ipc.StatusMessage) bool { return st.Locked && !st.PhoneDisplay.Active })
+	if !lockedSt.Locked || lockedSt.PhoneDisplay.Active {
+		t.Fatalf("expected locked with phone display disabled, got %+v", lockedSt)
+	}
+
+	mc.mu.Lock()
+	restored := mc.windows[0].Bounds
+	locks := mc.lockNowCalls
+	mc.mu.Unlock()
+	if locks < 1 || restored != origBounds {
+		t.Fatalf("expected window evacuated to %+v before LockNow (locks=%d), got %+v", origBounds, locks, restored)
+	}
+
+	// Close clientConn alongside cancel() so any in-flight lock-frame write on the unbuffered net.Pipe unblocks immediately.
+	cancel()
+	_ = clientConn.Close()
+	<-runDone
+}

@@ -41,8 +41,8 @@ import {
 } from './host-ipc.ts'
 import { createDefaultScreenHostAdapter } from './native-host-adapter.ts'
 import {
+  createPrivacyHeartbeatLoop,
   createScreenPrivacyPolicy,
-  PRIVACY_HEARTBEAT_INTERVAL_MS,
   PRIVACY_TTL_MS,
   type ScreenPrivacySelfProofResult,
 } from './privacy-policy.ts'
@@ -88,7 +88,6 @@ export function createScreenHostSupervisor(
   let pendingRelockPromise: Promise<void> | null = null
   let pendingRelockSeq = 0
   let pulseTimer: ReturnType<typeof setInterval> | null = null
-  let privacyHeartbeatTimer: ReturnType<typeof setInterval> | null = null
   let disposed = false
 
   const scrubText = (input: string, extraSecret?: string): string =>
@@ -128,27 +127,13 @@ export function createScreenHostSupervisor(
       ...metrics.lastStatus,
       privacyScreen: privacyPolicy.getStatus(),
     }
-    if (!disposed && viewers.size > 0) {
-      broadcastJson(metrics.lastStatus)
-    }
+    if (!disposed && viewers.size > 0) broadcastJson(metrics.lastStatus)
   }
 
-  const stopPrivacyHeartbeatLoop = (): void => {
-    if (privacyHeartbeatTimer !== null) {
-      clearInterval(privacyHeartbeatTimer)
-      privacyHeartbeatTimer = null
-    }
-  }
-
-  const startPrivacyHeartbeatLoop = (): void => {
-    stopPrivacyHeartbeatLoop()
-    const intervalMs = Math.min(
-      PRIVACY_HEARTBEAT_INTERVAL_MS,
-      Math.max(50, Math.floor((options.privacyTtlMs ?? PRIVACY_TTL_MS) / 4)),
-    )
-    privacyHeartbeatTimer = setInterval(() => {
+  const privacyHeartbeat = createPrivacyHeartbeatLoop({
+    onBeat: () => {
       if (disposed || viewers.size === 0 || !privacyPolicy.recordHeartbeat()) {
-        stopPrivacyHeartbeatLoop()
+        privacyHeartbeat.stop()
         return
       }
       if (hostState !== 'running' && hostState !== 'degraded') return
@@ -159,15 +144,18 @@ export function createScreenHostSupervisor(
           { privacyHeartbeat: true },
         ),
       ).catch((error) => reportSafeError('privacy:heartbeat', error))
-    }, intervalMs)
-    privacyHeartbeatTimer.unref?.()
-  }
+    },
+  })
 
   const privacyPolicy = createScreenPrivacyPolicy({
     ttlMs: options.privacyTtlMs ?? PRIVACY_TTL_MS,
     onAutoLower: (reason) => {
-      stopPrivacyHeartbeatLoop()
-      if (hostState === 'running' || hostState === 'degraded') {
+      privacyHeartbeat.stop()
+      if (
+        reason !== 'screen_locked' &&
+        reason !== 'viewer_requested' &&
+        (hostState === 'running' || hostState === 'degraded')
+      ) {
         void Promise.resolve(
           adapter.sendCommand('supervisor', {
             type: 'privacy_screen',
@@ -208,7 +196,7 @@ export function createScreenHostSupervisor(
     const seq = ++stopSeq
     stopPromise = (async () => {
       stopPulseWatchdog()
-      stopPrivacyHeartbeatLoop()
+      privacyHeartbeat.stop()
       privacyPolicy.requestDisable('all_viewers_left')
       startPromise = null
       const ipcToClean = activeIpc
@@ -221,6 +209,7 @@ export function createScreenHostSupervisor(
       } finally {
         cleanupScreenHostIpcConfig(ipcToClean)
         hostState = disposed ? 'stopped' : 'idle'
+        privacyPolicy.reset()
         metrics.resetOnHostStop()
         if (stopSeq === seq) stopPromise = null
       }
@@ -364,11 +353,10 @@ export function createScreenHostSupervisor(
         const syncedPrivacy = privacyPolicy.syncHostStatus(
           message.privacyScreen,
         )
-        if (syncedPrivacy.state === 'on' && viewers.size > 0) {
-          if (privacyHeartbeatTimer === null) startPrivacyHeartbeatLoop()
-        } else {
-          stopPrivacyHeartbeatLoop()
-        }
+        privacyHeartbeat.sync(
+          syncedPrivacy.state === 'on' && viewers.size > 0,
+          syncedPrivacy.ttlMs,
+        )
         if (message.error) {
           message = { ...message, error: scrubText(message.error, ipcToken) }
           metrics.lastError = message.error
@@ -489,17 +477,16 @@ export function createScreenHostSupervisor(
             reportSafeError('host:error', error, ipc.ephemeralToken)
           },
           onExit: (code, signal) => {
-            if (
+            const isUnrecoverableExit =
               disposed ||
               seq !== startSeq ||
               stopPromise !== null ||
               hostState === 'stopped'
-            ) {
-              return
-            }
+            if (isUnrecoverableExit) return
             stopPulseWatchdog()
-            stopPrivacyHeartbeatLoop()
+            privacyHeartbeat.stop()
             privacyPolicy.requestDisable('all_viewers_left')
+            privacyPolicy.reset()
             cleanupScreenHostIpcConfig(activeIpc)
             activeIpc = null
             metrics.resetOnHostStop()
@@ -598,7 +585,7 @@ export function createScreenHostSupervisor(
       record.backpressure.clear()
       viewers.delete(viewerId)
       if (viewers.size === 0) {
-        stopPrivacyHeartbeatLoop()
+        privacyHeartbeat.stop()
         privacyPolicy.requestDisable('all_viewers_left')
       }
       relockPolicy.onViewerLeft()
@@ -674,7 +661,7 @@ export function createScreenHostSupervisor(
               return
             }
           } else {
-            stopPrivacyHeartbeatLoop()
+            privacyHeartbeat.stop()
             privacyPolicy.requestDisable('viewer_requested')
           }
           await adapter.sendCommand(viewerId, message)
@@ -711,8 +698,10 @@ export function createScreenHostSupervisor(
 
     completePrivacySelfProof(proof: ScreenPrivacySelfProofResult) {
       const outcome = privacyPolicy.completeSelfProof(proof)
-      if (outcome.passed && viewers.size > 0) startPrivacyHeartbeatLoop()
-      else stopPrivacyHeartbeatLoop()
+      privacyHeartbeat.sync(
+        outcome.passed && viewers.size > 0,
+        privacyPolicy.getStatus().ttlMs,
+      )
       syncAndBroadcastPrivacyStatus()
       return { passed: outcome.passed, reason: outcome.reason }
     },
@@ -761,7 +750,7 @@ export function createScreenHostSupervisor(
       if (disposed) return
       disposed = true
       stopPulseWatchdog()
-      stopPrivacyHeartbeatLoop()
+      privacyHeartbeat.stop()
       const relockSnap = relockPolicy.getSnapshot()
       const shouldRelock = relockSnap.armed || relockSnap.pendingRelock
       relockPolicy.dispose()

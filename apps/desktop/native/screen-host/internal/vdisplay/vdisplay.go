@@ -102,9 +102,10 @@ type Request struct {
 
 // WindowBounds records a single layer-0 window's position for snapshot & restore.
 type WindowBounds struct {
-	ID     uint32
-	PID    int32
-	Bounds Rect
+	ID        uint32
+	PID       int32
+	DisplayID uint32
+	Bounds    Rect
 }
 
 // SlotName returns the human-readable display name for slot 0 or 1.
@@ -376,18 +377,20 @@ func RectContainsCenter(inner, outer Rect) bool {
 }
 
 // ComputeEvacuatePlan computes target rectangles for all windows currently on
-// vdRect before vdRect is destroyed.
+// the virtual display (matched by DisplayID or center inside vdRect) before
+// vdRect is destroyed.
 // If a window existed in preSnapshot (taken before the virtual display was created)
 // and its original rect was NOT on vdRect, it is restored directly to its original
 // bounds; otherwise it is clamped safely inside mainRect under the 25pt menu bar.
-func ComputeEvacuatePlan(current []WindowBounds, preSnapshot []WindowBounds, vdRect, mainRect Rect) map[int32]map[uint32]Rect {
+func ComputeEvacuatePlan(current []WindowBounds, preSnapshot []WindowBounds, vdID uint32, vdRect, mainRect Rect) map[int32]map[uint32]Rect {
 	origByID := make(map[uint32]Rect, len(preSnapshot))
 	for _, w := range preSnapshot {
 		origByID[w.ID] = w.Bounds
 	}
 	plan := map[int32]map[uint32]Rect{}
 	for _, w := range current {
-		if !RectContainsCenter(w.Bounds, vdRect) {
+		onVD := (vdID != 0 && w.DisplayID == vdID) || RectContainsCenter(w.Bounds, vdRect)
+		if !onVD {
 			continue
 		}
 		var target Rect

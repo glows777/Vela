@@ -153,14 +153,16 @@ func TestWindowEvacuateAndRestorePlans(t *testing.T) {
 	}
 
 	// Window 101 was moved onto virtual display; window 303 is a brand new window on virtual display;
+	// window 404 sits on a drifted rect matched via DisplayID=42 (post-rotation shift);
 	// window 202 stayed on main but shifted slightly.
 	current := []WindowBounds{
-		{ID: 101, PID: 500, Bounds: Rect{X: -786, Y: 25, W: 786, H: 1679}},
-		{ID: 303, PID: 700, Bounds: Rect{X: -700, Y: 100, W: 600, H: 1400}},
-		{ID: 202, PID: 600, Bounds: Rect{X: 240, Y: 120, W: 800, H: 500}},
+		{ID: 101, PID: 500, DisplayID: 42, Bounds: Rect{X: -786, Y: 25, W: 786, H: 1679}},
+		{ID: 303, PID: 700, DisplayID: 42, Bounds: Rect{X: -700, Y: 100, W: 600, H: 1400}},
+		{ID: 404, PID: 800, DisplayID: 42, Bounds: Rect{X: -2400, Y: 120, W: 600, H: 500}},
+		{ID: 202, PID: 600, DisplayID: 1, Bounds: Rect{X: 240, Y: 120, W: 800, H: 500}},
 	}
 
-	evac := ComputeEvacuatePlan(current, preSnapshot, vd, main)
+	evac := ComputeEvacuatePlan(current, preSnapshot, 42, vd, main)
 	// Window 101 restores directly to pre-snapshot rect on main.
 	if got := evac[500][101]; got != preSnapshot[0].Bounds {
 		t.Fatalf("expected window 101 evacuated to original %+v, got %+v", preSnapshot[0].Bounds, got)
@@ -172,6 +174,11 @@ func TestWindowEvacuateAndRestorePlans(t *testing.T) {
 	}
 	if !RectContainsCenter(got303, main) || got303.Y < 25 || got303.H > main.H-25 {
 		t.Fatalf("expected window 303 clamped inside main, got %+v", got303)
+	}
+	// Window 404 on displayId=42 evacuated even though its bounds were outside stale vdRect.
+	got404, ok := evac[800][404]
+	if !ok || !RectContainsCenter(got404, main) {
+		t.Fatalf("expected DisplayID-matched window 404 to be evacuated into main, got ok=%v rect=%+v", ok, got404)
 	}
 	// Window 202 was not on vd, so not in evacuate plan.
 	if _, exists := evac[600]; exists {
@@ -196,12 +203,17 @@ func TestHelperProcessVDisplay(t *testing.T) {
 	}
 	slot := 0
 	_, _ = fmt.Sscan(os.Getenv("VELA_TEST_VD_SLOT"), &slot)
+	initialX := -786.0
+	if slot == 1 {
+		// Simulate slot 1 initially placed left of slot 0 before slot 0 is torn down.
+		initialX = -2490.0
+	}
 	info := Info{
 		DisplayID:   uint32(90 + slot),
 		Slot:        slot,
 		Serial:      SlotSerial(slot),
 		Name:        SlotName(slot),
-		X:           -786,
+		X:           initialX,
 		Y:           float64(slot * 120),
 		Width:       786,
 		Height:      1704,
@@ -227,6 +239,13 @@ func TestManagerEnableReplaceDisableAndExternalExit(t *testing.T) {
 			return cmd, nil
 		},
 		IsOnline: func(_ uint32) bool { return false },
+		ProbeBounds: func(_ context.Context, displayID uint32) (Rect, bool) {
+			if displayID == 91 {
+				// WindowServer snaps slot 1 back adjacent to Main after slot 0 vanishes.
+				return Rect{X: -1704, Y: 0, W: 1704, H: 786}, true
+			}
+			return Rect{}, false
+		},
 		OnExited: func(info Info) { exitedCh <- info },
 	})
 
@@ -247,13 +266,19 @@ func TestManagerEnableReplaceDisableAndExternalExit(t *testing.T) {
 		t.Fatalf("expected idempotent reuse of display 90, got %+v err=%v", same, err)
 	}
 
-	// Landscape shape replaces onto slot 1 and cleanly stops slot 0.
+	// Landscape shape replaces onto slot 1, tears down slot 0, and refreshes live post-teardown bounds.
 	info1, err := mgr.Enable(ctx, Request{Width: 852, Height: 393, Scale: 2})
 	if err != nil {
 		t.Fatalf("Enable slot 1 failed: %v", err)
 	}
 	if info1.DisplayID != 91 || info1.Slot != 1 {
 		t.Fatalf("unexpected info1: %+v", info1)
+	}
+	if info1.X != -1704 || info1.Y != 0 || info1.Width != 1704 || info1.Height != 786 {
+		t.Fatalf("expected post-replacement live bounds (-1704, 0, 1704x786), got %+v", info1)
+	}
+	if active, ok := mgr.Active(); !ok || active.X != -1704 {
+		t.Fatalf("expected mgr.Active() to hold refreshed bounds, got ok=%v info=%+v", ok, active)
 	}
 
 	if err := mgr.Disable(); err != nil {

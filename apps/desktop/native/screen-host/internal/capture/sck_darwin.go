@@ -541,18 +541,17 @@ func buildDisplayFilter(content, display objc.ID, excludeIDs []uint32) (objc.ID,
 	return filter, len(excludeIDs) - found
 }
 
-func applyExcludedWindowsLocked(ids []uint32) error {
+func shareableContentWithWindows(ids []uint32) (objc.ID, error) {
 	if err := Load(); err != nil {
-		return err
+		return 0, err
 	}
-	var content objc.ID
+	if len(ids) == 0 {
+		return shareableContent(true)
+	}
 	for try := 0; ; try++ {
 		sc, err := shareableContent(true)
 		if err != nil {
-			if len(ids) == 0 {
-				return nil
-			}
-			return err
+			return 0, err
 		}
 		missing := 0
 		pool(func() {
@@ -568,20 +567,44 @@ func applyExcludedWindowsLocked(ids []uint32) error {
 			missing = miss
 		})
 		if missing == 0 {
-			content = sc
-			break
+			return sc, nil
 		}
 		pool(func() { sc.Send(sckLib.sRelease) })
 		if missing < 0 {
-			if len(ids) == 0 {
-				return nil
-			}
-			return errors.New("ScreenCaptureKit lists no displays")
+			return 0, errors.New("ScreenCaptureKit lists no displays")
 		}
 		if try >= 20 {
-			return fmt.Errorf("ScreenCaptureKit missing %d of excluded windows %v", missing, ids)
+			return 0, fmt.Errorf("ScreenCaptureKit missing %d of excluded windows %v", missing, ids)
 		}
 		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func applyExcludedWindowsLocked(ids []uint32) error {
+	if err := Load(); err != nil {
+		return err
+	}
+	var content objc.ID
+	if len(ids) == 0 {
+		sc, err := shareableContent(true)
+		if err != nil {
+			return nil
+		}
+		hasDisplays := false
+		pool(func() {
+			hasDisplays = len(nsArray(sc.Send(sckLib.sel("displays")))) > 0
+		})
+		if !hasDisplays {
+			pool(func() { sc.Send(sckLib.sRelease) })
+			return nil
+		}
+		content = sc
+	} else {
+		sc, err := shareableContentWithWindows(ids)
+		if err != nil {
+			return err
+		}
+		content = sc
 	}
 	defer pool(func() { content.Send(sckLib.sRelease) })
 
@@ -606,10 +629,11 @@ func (c *sckStream) updateFilter(content objc.ID, excludeIDs []uint32) error {
 		return nil
 	}
 	var filter objc.ID
+	missing := 0
 	pool(func() {
 		for _, d := range nsArray(content.Send(sckLib.sel("displays"))) {
 			if objc.Send[uint32](d, sckLib.sel("displayID")) == c.opts.DisplayID {
-				filter, _ = buildDisplayFilter(content, d, excludeIDs)
+				filter, missing = buildDisplayFilter(content, d, excludeIDs)
 				break
 			}
 		}
@@ -618,6 +642,9 @@ func (c *sckStream) updateFilter(content objc.ID, excludeIDs []uint32) error {
 		return ErrSourceNotFound
 	}
 	defer pool(func() { filter.Send(sckLib.sRelease) })
+	if missing > 0 {
+		return fmt.Errorf("SCContentFilter missing %d excluded windows %v", missing, excludeIDs)
+	}
 	if !responds(c.stream, "updateContentFilter:completionHandler:") {
 		return errors.New("SCStream does not support updateContentFilter")
 	}
@@ -723,12 +750,9 @@ func Start(opts Options) (Stream, error) {
 	if opts.PixelFormat == 0 {
 		opts.PixelFormat = Pix420v
 	}
-	content, err := shareableContent(true)
-	if err != nil {
-		return nil, err
-	}
-	defer pool(func() { content.Send(sckLib.sRelease) })
-
+	// Snapshot global exclusions BEFORE fetching SCShareableContent so content is
+	// guaranteed to be at least as fresh as excludeIDs, and fail loudly if any
+	// excluded window is missing.
 	var excludeIDs []uint32
 	var excludeVer uint64
 	trackExclusions := !opts.IgnoreGlobalExclusions && opts.WindowID == 0
@@ -736,11 +760,24 @@ func Start(opts Options) (Stream, error) {
 		excludeIDs, excludeVer = getExcludedWindowsWithVersion()
 	}
 
+	var content objc.ID
+	var err error
+	if trackExclusions && len(excludeIDs) > 0 {
+		content, err = shareableContentWithWindows(excludeIDs)
+	} else {
+		content, err = shareableContent(true)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer pool(func() { content.Send(sckLib.sRelease) })
+
 	c := &sckStream{opts: opts}
 	var startErr error
 	pool(func() {
 		sel := sckLib.sel
 		var filter objc.ID
+		missingExcl := 0
 		if opts.WindowID != 0 {
 			for _, w := range nsArray(content.Send(sel("windows"))) {
 				if objc.Send[uint32](w, sel("windowID")) == opts.WindowID {
@@ -751,7 +788,7 @@ func Start(opts Options) (Stream, error) {
 		} else {
 			for _, d := range nsArray(content.Send(sel("displays"))) {
 				if objc.Send[uint32](d, sel("displayID")) == opts.DisplayID {
-					filter, _ = buildDisplayFilter(content, d, excludeIDs)
+					filter, missingExcl = buildDisplayFilter(content, d, excludeIDs)
 					break
 				}
 			}
@@ -761,6 +798,10 @@ func Start(opts Options) (Stream, error) {
 			return
 		}
 		defer filter.Send(sckLib.sRelease)
+		if missingExcl > 0 {
+			startErr = fmt.Errorf("SCContentFilter missing %d excluded windows %v", missingExcl, excludeIDs)
+			return
+		}
 
 		w, h := opts.Width&^1, opts.Height&^1
 		if w < 2 || h < 2 {
@@ -822,11 +863,18 @@ func Start(opts Options) (Stream, error) {
 			sckLib.live.Store(c.output, c)
 		}
 		if needReconcile {
-			if freshContent, err := shareableContent(true); err == nil {
+			var freshContent objc.ID
+			var freshErr error
+			if len(reconcileIDs) > 0 {
+				freshContent, freshErr = shareableContentWithWindows(reconcileIDs)
+			} else {
+				freshContent, freshErr = shareableContent(true)
+			}
+			if freshErr == nil {
 				startErr = c.updateFilter(freshContent, reconcileIDs)
 				pool(func() { freshContent.Send(sckLib.sRelease) })
 			} else if len(reconcileIDs) > 0 {
-				startErr = err
+				startErr = freshErr
 			}
 		}
 	}

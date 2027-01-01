@@ -99,6 +99,21 @@ func TestEscHoldFSMIgnoresSyntheticSentinelAndTriggersAt1500ms(t *testing.T) {
 	if !pollFSM.OnPollState(true, t0.Add(1500*time.Millisecond)) {
 		t.Fatalf("expected degraded polling fallback to trigger at 1500ms")
 	}
+
+	// Regression (Secure Event Input): a brief Esc press sampled while polling
+	// MUST NOT ghost-trigger 1.5s later once Secure Event Input closes and
+	// monitoring returns to the event tap.
+	seiFSM := NewEscHoldFSM(1500 * time.Millisecond)
+	if seiFSM.OnPollState(true, t0) {
+		t.Fatalf("brief Esc in password prompt must not trigger immediately")
+	}
+	seiFSM.OnExitPolling(false)
+	if seiFSM.DegradedPolling() {
+		t.Fatalf("expected DegradedPolling() == false after OnExitPolling")
+	}
+	if seiFSM.IsHeld(t0.Add(2 * time.Second)) {
+		t.Fatalf("stale polling downSince MUST NOT ghost-trigger local_escape after leaving Secure Event Input")
+	}
 }
 
 // Helper subprocess entrypoint for Manager tests (runs on any OS).
@@ -108,6 +123,19 @@ func TestHelperProcessPrivacyCurtain(t *testing.T) {
 		return
 	}
 	enc := json.NewEncoder(os.Stdout)
+	if mode == "no_physical_screen" {
+		_ = enc.Encode(HelperEvent{Event: "error", Reason: "no_physical_screen"})
+		os.Exit(1)
+	}
+	if mode == "stall_ready" {
+		// Wait until stdin closes so Manager.OnHostLocked() can test cancelling an in-flight proving helper.
+		buf := make([]byte, 64)
+		for {
+			if _, err := os.Stdin.Read(buf); err != nil {
+				os.Exit(0)
+			}
+		}
+	}
 	_ = enc.Encode(HelperEvent{
 		Event:          "ready",
 		WindowIDs:      []uint32{7001, 7002},
@@ -306,5 +334,81 @@ func TestSameScreenLayoutDetectsHotPlugRemoveAndResize(t *testing.T) {
 	resized := []ScreenLayoutEntry{a[0], {DisplayID: 2, X: -153, Y: -1080, W: 2560, H: 1440}}
 	if SameScreenLayout(a, resized) {
 		t.Fatalf("expected resized monitor to be detected as layout change")
+	}
+}
+
+func TestManagerLockDuringProvingNoPhysicalScreenAndDisableReasonPreservation(t *testing.T) {
+	supportedTrue := true
+	solidGreen := make([]byte, ProbeSide*ProbeSide*4)
+	for i := 0; i < len(solidGreen); i += 4 {
+		solidGreen[i], solidGreen[i+1], solidGreen[i+2], solidGreen[i+3] = 120, 220, 0, 255
+	}
+	checkerboard := RenderSyntheticCheckerboardBGRA()
+
+	// 1. Clamshell `no_physical_screen` is transient: aborts to 'off' while staying supported=true.
+	clamshellMgr := NewManager(ManagerOptions{
+		Supported:   &supportedTrue,
+		SettleDelay: 10 * time.Millisecond,
+		BuildCmd:    makeFakePrivacyBuildCmd("no_physical_screen"),
+		SetExcluded: func(_ []uint32) error { return nil },
+		IsLocked:    func() bool { return false },
+	})
+	cs := clamshellMgr.Enable(context.Background())
+	if cs.State != "off" || !cs.Supported || cs.Reason != "no_physical_screen" {
+		t.Fatalf("expected transient off + supported=true for no_physical_screen, got %+v", cs)
+	}
+
+	// 2. Host locks while Enable() is mid-proving -> cancels in-flight helper, returns off + supported=true.
+	var locked atomic.Bool
+	lockMgr := NewManager(ManagerOptions{
+		Supported:   &supportedTrue,
+		SettleDelay: 10 * time.Millisecond,
+		BuildCmd:    makeFakePrivacyBuildCmd("stall_ready"),
+		SetExcluded: func(_ []uint32) error { return nil },
+		IsLocked:    func() bool { return locked.Load() },
+	})
+	enableDone := make(chan ipc.PrivacyStatus, 1)
+	go func() {
+		enableDone <- lockMgr.Enable(context.Background())
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for lockMgr.Status().State != "proving" && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	locked.Store(true)
+	changed, lockedSt := lockMgr.OnHostLocked()
+	if !changed || lockedSt.State != "off" || !lockedSt.Supported || lockedSt.Reason != "screen_locked" {
+		t.Fatalf("expected OnHostLocked during proving to lower cleanly, got changed=%v st=%+v", changed, lockedSt)
+	}
+	select {
+	case res := <-enableDone:
+		if res.State != "off" || !res.Supported {
+			t.Fatalf("expected cancelled Enable() to stay off + supported=true, got %+v", res)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("Enable() did not abort promptly when OnHostLocked() fired")
+	}
+
+	// 3. Subsequent Disable("viewer_requested") while already off with screen_locked MUST preserve screen_locked.
+	presMgr := NewManager(ManagerOptions{
+		Supported:   &supportedTrue,
+		SettleDelay: 10 * time.Millisecond,
+		BuildCmd:    makeFakePrivacyBuildCmd("stay"),
+		SetExcluded: func(_ []uint32) error { return nil },
+		ProbePatch: func(_ uint32, _ capture.CGRect, _, _ int, useExcl bool) ([]byte, error) {
+			if !useExcl {
+				return checkerboard, nil
+			}
+			return solidGreen, nil
+		},
+		IsLocked: func() bool { return false },
+	})
+	if st := presMgr.Enable(context.Background()); st.State != "on" {
+		t.Fatalf("expected on, got %+v", st)
+	}
+	_, _ = presMgr.OnHostLocked()
+	afterDisable := presMgr.Disable("viewer_requested")
+	if afterDisable.State != "off" || afterDisable.Reason != "screen_locked" {
+		t.Fatalf("Disable on already-off curtain must preserve screen_locked reason, got %+v", afterDisable)
 	}
 }

@@ -87,6 +87,8 @@ type Manager struct {
 	escHold       time.Duration
 	lastProof     *ProofResult
 	proc          *helperProc
+	provingProc   *helperProc
+	provingCancel context.CancelFunc
 	settleDelay   time.Duration
 	buildCmd      func(ttl, escHold time.Duration) (*exec.Cmd, error)
 	setExcluded   func(ids []uint32) error
@@ -229,14 +231,68 @@ func (m *Manager) Enable(ctx context.Context) ipc.PrivacyStatus {
 		m.mu.Unlock()
 		return st
 	}
+	proveCtx, proveCancel := context.WithCancel(ctx)
 	m.state = "proving"
 	m.reason = ""
+	m.provingCancel = proveCancel
+	m.provingProc = nil
 	m.mu.Unlock()
 
-	proc, readyEv, err := m.spawnHelper(ctx)
+	defer func() {
+		proveCancel()
+		m.mu.Lock()
+		m.provingCancel = nil
+		m.provingProc = nil
+		m.mu.Unlock()
+	}()
+
+	isAborted := func() (bool, string) {
+		if m.isLocked() {
+			return true, "screen_locked"
+		}
+		m.mu.Lock()
+		st := m.state
+		r := m.reason
+		m.mu.Unlock()
+		if st != "proving" {
+			if r == "" {
+				r = "proof_cancelled"
+			}
+			return true, r
+		}
+		if proveCtx.Err() != nil {
+			return true, "proof_cancelled"
+		}
+		return false, ""
+	}
+
+	proc, readyEv, err := m.spawnHelper(proveCtx)
 	if err != nil {
+		if aborted, reason := isAborted(); aborted {
+			m.abortToOff(reason, nil)
+			return m.Status()
+		}
+		// Transient environment states (screen locked or clamshell with zero physical
+		// displays) must return `off`, never permanently latch `unsupported`.
+		if err.Error() == "screen_locked" || err.Error() == "no_physical_screen" {
+			m.abortToOff(err.Error(), nil)
+			return m.Status()
+		}
 		return m.failUnsupported(fmt.Sprintf("helper_start_failed:%v", err), nil)
 	}
+
+	m.mu.Lock()
+	if m.state != "proving" || proveCtx.Err() != nil {
+		r := m.reason
+		m.mu.Unlock()
+		if r == "" {
+			r = "proof_cancelled"
+		}
+		m.abortToOff(r, proc)
+		return m.Status()
+	}
+	m.provingProc = proc
+	m.mu.Unlock()
 
 	if len(readyEv.WindowIDs) == 0 || readyEv.ProbeDisplayID == 0 || readyEv.ProbeRect == nil {
 		return m.failUnsupported("helper_missing_probe_metadata", proc)
@@ -245,8 +301,13 @@ func (m *Manager) Enable(ctx context.Context) ipc.PrivacyStatus {
 	// Wait briefly for WindowServer to composite the transparent probe panel.
 	select {
 	case <-time.After(m.settleDelay):
-	case <-ctx.Done():
-		m.abortToOff("proof_cancelled", proc)
+	case <-proveCtx.Done():
+		_, reason := isAborted()
+		m.abortToOff(reason, proc)
+		return m.Status()
+	}
+	if aborted, reason := isAborted(); aborted {
+		m.abortToOff(reason, proc)
 		return m.Status()
 	}
 
@@ -254,8 +315,8 @@ func (m *Manager) Enable(ctx context.Context) ipc.PrivacyStatus {
 	var ctrlEval CheckerboardEval
 	var ctrlErr error
 	for attempt := 0; attempt < probeControlRetries; attempt++ {
-		if ctx.Err() != nil {
-			m.abortToOff("proof_cancelled", proc)
+		if aborted, reason := isAborted(); aborted {
+			m.abortToOff(reason, proc)
 			return m.Status()
 		}
 		var px []byte
@@ -266,7 +327,17 @@ func (m *Manager) Enable(ctx context.Context) ipc.PrivacyStatus {
 				break
 			}
 		}
-		time.Sleep(probeRetryGap)
+		select {
+		case <-time.After(probeRetryGap):
+		case <-proveCtx.Done():
+			_, reason := isAborted()
+			m.abortToOff(reason, proc)
+			return m.Status()
+		}
+	}
+	if aborted, reason := isAborted(); aborted {
+		m.abortToOff(reason, proc)
+		return m.Status()
 	}
 	if ctrlErr != nil {
 		return m.failUnsupported(fmt.Sprintf("probe_control_read_failed:%v", ctrlErr), proc)
@@ -280,18 +351,31 @@ func (m *Manager) Enable(ctx context.Context) ipc.PrivacyStatus {
 
 	// Stage 2: register panel CGWindowIDs into global exclusion set & live SCStream filter.
 	if err := m.setExcluded(readyEv.WindowIDs); err != nil {
+		if aborted, reason := isAborted(); aborted {
+			m.abortToOff(reason, proc)
+			return m.Status()
+		}
 		return m.failUnsupported(fmt.Sprintf("exclude_windows_failed:%v", err), proc)
 	}
 
 	select {
 	case <-time.After(m.settleDelay):
-	case <-ctx.Done():
-		m.abortToOff("proof_cancelled", proc)
+	case <-proveCtx.Done():
+		_, reason := isAborted()
+		m.abortToOff(reason, proc)
+		return m.Status()
+	}
+	if aborted, reason := isAborted(); aborted {
+		m.abortToOff(reason, proc)
 		return m.Status()
 	}
 
 	// Stage 2 (Excluded pass): confirm 0/16 checkerboard cells visible in excluded capture.
 	exclPx, exclErr := m.probePatch(readyEv.ProbeDisplayID, *readyEv.ProbeRect, ProbeSide, ProbeSide, true)
+	if aborted, reason := isAborted(); aborted {
+		m.abortToOff(reason, proc)
+		return m.Status()
+	}
 	if exclErr != nil {
 		return m.failUnsupported(fmt.Sprintf("probe_excluded_read_failed:%v", exclErr), proc)
 	}
@@ -303,14 +387,18 @@ func (m *Manager) Enable(ctx context.Context) ipc.PrivacyStatus {
 		)
 	}
 
-	// Check lock state one more time before raising solid black panels.
-	if m.isLocked() {
-		m.abortToOff("screen_locked", proc)
+	// Final lock/abort check before sending "raise" so we never flash solid black over a locked screen.
+	if aborted, reason := isAborted(); aborted {
+		m.abortToOff(reason, proc)
 		return m.Status()
 	}
 
 	// Proof succeeded (16/16 -> 0/16): raise solid black curtain!
 	if err := proc.send(HelperCommand{Cmd: "raise"}); err != nil {
+		if aborted, reason := isAborted(); aborted {
+			m.abortToOff(reason, proc)
+			return m.Status()
+		}
 		return m.failUnsupported(fmt.Sprintf("helper_raise_send_failed:%v", err), proc)
 	}
 
@@ -318,13 +406,22 @@ func (m *Manager) Enable(ctx context.Context) ipc.PrivacyStatus {
 	defer raiseTimer.Stop()
 	for {
 		select {
-		case <-ctx.Done():
-			m.abortToOff("proof_cancelled", proc)
+		case <-proveCtx.Done():
+			_, reason := isAborted()
+			m.abortToOff(reason, proc)
 			return m.Status()
 		case <-raiseTimer.C:
+			if aborted, reason := isAborted(); aborted {
+				m.abortToOff(reason, proc)
+				return m.Status()
+			}
 			return m.failUnsupported("helper_raise_timeout", proc)
 		case ev, ok := <-proc.eventsCh:
 			if !ok {
+				if aborted, reason := isAborted(); aborted {
+					m.abortToOff(reason, proc)
+					return m.Status()
+				}
 				return m.failUnsupported("helper_exited_during_raise", proc)
 			}
 			if ev.Event == "raised" {
@@ -339,6 +436,10 @@ func (m *Manager) Enable(ctx context.Context) ipc.PrivacyStatus {
 				return m.Status()
 			}
 			if ev.Event == "error" {
+				if ev.Reason == "screen_locked" || ev.Reason == "no_physical_screen" {
+					m.abortToOff(ev.Reason, proc)
+					return m.Status()
+				}
 				return m.failUnsupported("helper_error:"+ev.Reason, proc)
 			}
 		}
@@ -346,12 +447,16 @@ func (m *Manager) Enable(ctx context.Context) ipc.PrivacyStatus {
 
 raisedOK:
 	m.mu.Lock()
-	if m.state != "proving" {
+	if m.state != "proving" || m.isLocked() {
+		r := m.reason
 		m.mu.Unlock()
-		m.terminateProc(proc, "cancelled")
-		_ = m.setExcluded(nil)
+		if r == "" {
+			r = "screen_locked"
+		}
+		m.abortToOff(r, proc)
 		return m.Status()
 	}
+	m.provingProc = nil
 	m.proc = proc
 	m.state = "on"
 	m.reason = ""
@@ -385,35 +490,51 @@ func (m *Manager) Heartbeat() bool {
 	return p.send(HelperCommand{Cmd: "heartbeat"}) == nil
 }
 
-// Disable lowers the privacy curtain, terminates the helper, and clears capture exclusions.
+// Disable lowers the privacy curtain, terminates any live or proving helper, and clears capture exclusions.
+// When already off with no helper running, preserves the existing lower reason (e.g. screen_locked/local_escape).
 func (m *Manager) Disable(reason string) ipc.PrivacyStatus {
 	if reason == "" {
 		reason = "viewer_requested"
 	}
 	m.mu.Lock()
 	p := m.proc
+	prov := m.provingProc
+	cancelProve := m.provingCancel
 	m.proc = nil
-	if m.state != "unsupported" {
+	m.provingProc = nil
+	wasActive := m.state == "on" || m.state == "proving" || p != nil || prov != nil
+	if m.state != "unsupported" && wasActive {
 		m.state = "off"
 		m.reason = reason
 	}
 	st := m.statusLocked()
 	m.mu.Unlock()
 
+	if cancelProve != nil {
+		cancelProve()
+	}
 	if p != nil {
 		m.terminateProc(p, reason)
 	}
-	_ = m.setExcluded(nil)
+	if prov != nil && prov != p {
+		m.terminateProc(prov, reason)
+	}
+	if wasActive {
+		_ = m.setExcluded(nil)
+	}
 	return st
 }
 
-// OnHostLocked immediately tears down the curtain and clears exclusions on lock.
+// OnHostLocked immediately tears down any live or in-flight proving curtain and clears exclusions on lock.
 // Unlocking NEVER auto-raises; a viewer must re-request and re-prove 4x4 checkerboard.
 func (m *Manager) OnHostLocked() (changed bool, status ipc.PrivacyStatus) {
 	m.mu.Lock()
 	wasActive := m.state == "on" || m.state == "proving"
 	p := m.proc
+	prov := m.provingProc
+	cancelProve := m.provingCancel
 	m.proc = nil
+	m.provingProc = nil
 	if wasActive {
 		m.state = "off"
 		m.reason = "screen_locked"
@@ -421,10 +542,16 @@ func (m *Manager) OnHostLocked() (changed bool, status ipc.PrivacyStatus) {
 	st := m.statusLocked()
 	m.mu.Unlock()
 
+	if cancelProve != nil {
+		cancelProve()
+	}
 	if p != nil {
 		m.terminateProc(p, "screen_locked")
 	}
-	if wasActive || p != nil {
+	if prov != nil && prov != p {
+		m.terminateProc(prov, "screen_locked")
+	}
+	if wasActive || p != nil || prov != nil {
 		_ = m.setExcluded(nil)
 	}
 	return wasActive, st

@@ -219,10 +219,41 @@ func currentSnapshot() ProbeSnapshot {
 	return snap
 }
 
-// DisplayOnline reports whether displayID is currently online in CoreGraphics.
+// ProbeLiveBounds queries live WindowServer bounds for displayID via a fresh
+// `--virtual-display-probe` subprocess so non-AppKit host processes never rely
+// on stale cached CoreGraphics arrangements (e.g. after slot rotation).
+func ProbeLiveBounds(ctx context.Context, displayID uint32) (Rect, bool) {
+	if displayID == 0 || loadCG() != nil {
+		return Rect{}, false
+	}
+	if exePath, err := os.Executable(); err == nil && exePath != "" {
+		if snap, ok := freshProbe(ctx, exePath); ok {
+			if disp, found := snap.FindDisplay(displayID); found {
+				return disp.Rect, true
+			}
+			return Rect{}, false
+		}
+	}
+	for _, id := range listOnlineIDs() {
+		if id == displayID {
+			return cg.bounds(displayID), true
+		}
+	}
+	return Rect{}, false
+}
+
+// DisplayOnline reports whether displayID is currently online in WindowServer,
+// preferring a fresh `--virtual-display-probe` subprocess over the cached
+// in-process CoreGraphics display list.
 func DisplayOnline(displayID uint32) bool {
-	if loadCG() != nil {
+	if displayID == 0 || loadCG() != nil {
 		return false
+	}
+	if exePath, err := os.Executable(); err == nil && exePath != "" {
+		if snap, ok := freshProbe(context.Background(), exePath); ok {
+			_, found := snap.FindDisplay(displayID)
+			return found
+		}
 	}
 	for _, id := range listOnlineIDs() {
 		if id == displayID {
@@ -568,13 +599,20 @@ func (d *helperDisplay) keepPlaced(ctx context.Context) {
 		}
 		fixes++
 		d.mu.Lock()
-		d.placeOnlyOurs(snap)
+		if ctx.Err() == nil {
+			d.placeOnlyOurs(snap)
+		}
 		d.mu.Unlock()
 	}
 }
 
 func (d *helperDisplay) info() Info {
 	b := cg.bounds(d.id)
+	if snap, ok := freshProbe(context.Background(), d.exePath); ok {
+		if disp, found := snap.FindDisplay(d.id); found && disp.Rect.W > 0 && disp.Rect.H > 0 {
+			b = disp.Rect
+		}
+	}
 	pw, ph := d.wantPixelWidth(), int(math.Round(float64(d.h)*d.scale))
 	if m := cg.curMode(d.id); m != 0 {
 		pw = int(cg.modePW(m))
@@ -599,9 +637,11 @@ func (d *helperDisplay) info() Info {
 
 func (d *helperDisplay) release() {
 	DeclareWake()
-	if d.obj != 0 {
-		obj := d.obj
-		d.obj = 0
+	d.mu.Lock()
+	obj := d.obj
+	d.obj = 0
+	d.mu.Unlock()
+	if obj != 0 {
 		pool(func() { obj.Send(objc.RegisterName("release")) })
 	}
 }
@@ -727,6 +767,11 @@ func RunHelperMain(args []string, in io.Reader, out io.Writer) int {
 		return fail(createErr)
 	}
 	defer d.release()
+	var keepWG sync.WaitGroup
+	defer func() {
+		cancel()
+		keepWG.Wait()
+	}()
 	if ctx.Err() != nil {
 		return 0
 	}
@@ -810,7 +855,11 @@ func RunHelperMain(args []string, in io.Reader, out io.Writer) int {
 		return 1
 	}
 
-	go d.keepPlaced(ctx)
+	keepWG.Add(1)
+	go func() {
+		defer keepWG.Done()
+		d.keepPlaced(ctx)
+	}()
 
 	for {
 		select {

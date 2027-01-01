@@ -80,6 +80,22 @@ func (f *EscHoldFSM) DegradedPolling() bool {
 	return f.degradedPolling
 }
 
+// OnExitPolling transitions cleanly from degraded polling (e.g. Secure Event Input
+// password dialog) back to the listen-only event tap. If the Esc key is no longer
+// physically pressed, any polled downSince timestamp is cleared so a brief Esc that
+// dismissed the dialog cannot trigger a ghost local_escape 1.5s later.
+func (f *EscHoldFSM) OnExitPolling(liveKeyPressed bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if !f.degradedPolling {
+		return
+	}
+	f.degradedPolling = false
+	if !liveKeyPressed {
+		f.downSince = time.Time{}
+	}
+}
+
 // Reset clears any in-progress hold state.
 func (f *EscHoldFSM) Reset() {
 	f.mu.Lock()
