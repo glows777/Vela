@@ -32,6 +32,7 @@ import { StatusMark } from '../ui/status-mark.tsx'
 import { vela } from '../vela.ts'
 import {
   computeNormalizedPoint,
+  forwardKeyAfterClipboardSync,
   isFullscreenToggleShortcut,
   mapKeyboardEventToScreenMessage,
   modifierForCode,
@@ -198,15 +199,15 @@ export function RemoteScreenView({
     return { w: 1920, h: 1080 }
   }, [session.showsLiveVideo, session.status])
 
-  const pointFromMouse = useCallback(
-    (event: MouseEvent<HTMLDivElement>) => {
+  const pointFromClientCoords = useCallback(
+    (clientX: number, clientY: number) => {
       const stage = stageRef.current
       if (!stage) return null
       const rect = stage.getBoundingClientRect()
       const dims = resolveMediaDimensions()
       return computeNormalizedPoint(
-        event.clientX,
-        event.clientY,
+        clientX,
+        clientY,
         {
           left: rect.left,
           top: rect.top,
@@ -220,7 +221,35 @@ export function RemoteScreenView({
     [resolveMediaDimensions],
   )
 
+  const pointFromMouse = useCallback(
+    (event: MouseEvent<HTMLDivElement>) =>
+      pointFromClientCoords(event.clientX, event.clientY),
+    [pointFromClientCoords],
+  )
+
+  // Capture left-button release at window scope so dragging onto the toolbar or
+  // sidebar never leaves the remote Mac stuck in a held-button drag state.
+  useEffect(() => {
+    const onWindowMouseUp = (event: globalThis.MouseEvent) => {
+      if (event.button !== 0) return
+      const tracker = inputTrackerRef.current
+      if (!tracker?.isPointerButtonDown()) return
+      const pt = pointFromClientCoords(event.clientX, event.clientY)
+      if (!pt) {
+        tracker.releaseAll((msg) => session.sendInput(msg))
+        return
+      }
+      motionCoalescer.cancelPending()
+      tracker.notePointerUp(pt)
+      session.sendInput({ type: 'pointer', action: 'up', x: pt.x, y: pt.y })
+    }
+    window.addEventListener('mouseup', onWindowMouseUp)
+    return () => window.removeEventListener('mouseup', onWindowMouseUp)
+  }, [motionCoalescer, pointFromClientCoords, session.sendInput])
+
   const interactive = session.connectionState === 'connected' && !unlockOpen
+  const interactiveRef = useRef(interactive)
+  interactiveRef.current = interactive
 
   const scheduleHideHoverBar = useCallback(() => {
     if (hoverHideTimerRef.current) clearTimeout(hoverHideTimerRef.current)
@@ -282,20 +311,12 @@ export function RemoteScreenView({
   const handleStageMouseUp = (event: MouseEvent<HTMLDivElement>) => {
     if (!interactive || event.button !== 0) return
     event.preventDefault()
+    if (!inputTrackerRef.current?.isPointerButtonDown()) return
     const pt = pointFromMouse(event)
     if (!pt) return
     motionCoalescer.cancelPending()
     inputTrackerRef.current?.notePointerUp(pt)
     session.sendInput({ type: 'pointer', action: 'up', x: pt.x, y: pt.y })
-  }
-
-  const handleStageDoubleClick = (event: MouseEvent<HTMLDivElement>) => {
-    if (!interactive) return
-    event.preventDefault()
-    const pt = pointFromMouse(event)
-    if (!pt) return
-    motionCoalescer.cancelPending()
-    session.sendInput({ type: 'pointer', action: 'double', x: pt.x, y: pt.y })
   }
 
   const handleStageWheel = (event: WheelEvent<HTMLDivElement>) => {
@@ -331,18 +352,24 @@ export function RemoteScreenView({
       return
     }
 
-    // Sync local clipboard to remote right before Cmd+V executes remotely.
-    if (
-      (event.metaKey || event.ctrlKey) &&
-      !event.altKey &&
-      event.code === 'KeyV'
-    ) {
-      void session.syncLocalClipboardToRemote()
-    }
-
     const mapped = mapKeyboardEventToScreenMessage(event, 'press')
     if (mapped) {
       inputTrackerRef.current?.noteKeyDown(mapped.key, mapped.modifiers ?? [])
+      // Sequence local clipboard sync strictly before forwarding Cmd+V / Ctrl+V
+      // so the remote Mac always pastes the newly synced clipboard text.
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        event.code === 'KeyV'
+      ) {
+        void forwardKeyAfterClipboardSync(
+          session.syncLocalClipboardToRemote,
+          () => {
+            if (interactiveRef.current) session.sendInput(mapped)
+          },
+        )
+        return
+      }
       session.sendInput(mapped)
       return
     }
@@ -508,7 +535,6 @@ export function RemoteScreenView({
         onMouseMove={handleStageMouseMove}
         onMouseDown={handleStageMouseDown}
         onMouseUp={handleStageMouseUp}
-        onDoubleClick={handleStageDoubleClick}
         onContextMenu={(event) => event.preventDefault()}
         onWheel={handleStageWheel}
         onKeyDown={handleStageKeyDown}
@@ -674,9 +700,7 @@ export function RemoteScreenView({
         hostName={displayHostName}
         feedback={session.unlockFeedback}
         onOpenChange={setUnlockOpen}
-        onSubmitPassword={(password) =>
-          session.sendOverWs({ type: 'unlock', password })
-        }
+        onSubmitPassword={session.sendUnlock}
       />
     </div>
   )

@@ -15,6 +15,7 @@ import {
 } from '../../src/renderer/remote-screen/codec-capabilities.ts'
 import {
   computeNormalizedPoint,
+  forwardKeyAfterClipboardSync,
   isFullscreenToggleShortcut,
   mapKeyboardEventToScreenMessage,
   normalizeWheelDelta,
@@ -284,6 +285,39 @@ describe('Remote Screen input mapping, modifier release & motion coalescing', ()
     coalescer.cancelPending()
     expect(emitted).toHaveLength(1)
     coalescer.dispose()
+  })
+
+  test('forwardKeyAfterClipboardSync completes clipboard sync before forwarding paste and tracks held drag state', async () => {
+    const order: string[] = []
+    await forwardKeyAfterClipboardSync(
+      async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        order.push('clipboard')
+      },
+      () => {
+        order.push('paste_key')
+      },
+      200,
+    )
+    expect(order).toEqual(['clipboard', 'paste_key'])
+
+    // Bounded timeout still forwards paste if clipboard read stalls.
+    const timedOutOrder: string[] = []
+    await forwardKeyAfterClipboardSync(
+      () => new Promise<void>(() => {}),
+      () => {
+        timedOutOrder.push('paste_key')
+      },
+      15,
+    )
+    expect(timedOutOrder).toEqual(['paste_key'])
+
+    const tracker = new RemoteInputStateTracker()
+    expect(tracker.isPointerButtonDown()).toBe(false)
+    tracker.notePointerDown({ x: 0.2, y: 0.3 })
+    expect(tracker.isPointerButtonDown()).toBe(true)
+    tracker.notePointerUp({ x: 0.8, y: 0.9 })
+    expect(tracker.isPointerButtonDown()).toBe(false)
   })
 })
 

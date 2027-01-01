@@ -8,7 +8,7 @@
  *   and never persisted, cached, or echoed in error messages.
  */
 
-import { type FormEvent, useEffect, useId, useState } from 'react'
+import { type FormEvent, useEffect, useId, useRef, useState } from 'react'
 import { Field, Input } from '../components/field.tsx'
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
@@ -26,7 +26,7 @@ export function RemoteScreenUnlockDialog({
   hostName: string
   feedback: RemoteScreenUnlockFeedback | null
   onOpenChange: (open: boolean) => void
-  onSubmitPassword: (password: string) => void
+  onSubmitPassword: (password: string) => Promise<void>
 }) {
   const { t } = useI18n()
   const inputId = useId()
@@ -36,6 +36,15 @@ export function RemoteScreenUnlockDialog({
   const [lastHandledSeq, setLastHandledSeq] = useState<number>(
     feedback?.seq ?? 0,
   )
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      setPassword('')
+    }
+  }, [])
 
   useEffect(() => {
     if (!open) {
@@ -44,12 +53,6 @@ export function RemoteScreenUnlockDialog({
       setErrorText(null)
     }
   }, [open])
-
-  useEffect(() => {
-    return () => {
-      setPassword('')
-    }
-  }, [])
 
   useEffect(() => {
     if (!feedback || feedback.seq === lastHandledSeq) return
@@ -79,7 +82,18 @@ export function RemoteScreenUnlockDialog({
     setPassword('')
     setErrorText(null)
     setSubmitting(true)
-    onSubmitPassword(secret)
+    void onSubmitPassword(secret).catch((cause) => {
+      if (!mountedRef.current) return
+      setSubmitting(false)
+      const rawDetail = cause instanceof Error ? cause.message : String(cause)
+      const safeDetail =
+        secret.length > 0 && rawDetail.includes(secret)
+          ? rawDetail.split(secret).join('[REDACTED]')
+          : rawDetail
+      setErrorText(
+        t('projects.remoteScreen.unlockFailed', { detail: safeDetail }),
+      )
+    })
   }
 
   return (

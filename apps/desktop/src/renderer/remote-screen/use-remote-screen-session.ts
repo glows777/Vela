@@ -136,6 +136,15 @@ export function useRemoteScreenSession({
     void bridge.send(sid, message).catch(() => {})
   }, [])
 
+  const sendUnlock = useCallback(async (password: string): Promise<void> => {
+    const sid = sessionIdRef.current
+    const bridge = vela?.remoteScreen
+    if (!sid || !bridge) {
+      throw new Error('Remote screen session is not connected.')
+    }
+    await bridge.send(sid, { type: 'unlock', password })
+  }, [])
+
   const sendInput = useCallback(
     (message: ScreenViewerMessage) => {
       const dc = inputDcRef.current
@@ -736,6 +745,7 @@ export function useRemoteScreenSession({
     setAudioMuted,
     reconnect,
     sendOverWs,
+    sendUnlock,
     sendInput,
     sendMotion,
     currentMotionIntervalMs,

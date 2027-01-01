@@ -273,6 +273,10 @@ export class RemoteInputStateTracker {
     this.pointerButtonDown = false
   }
 
+  isPointerButtonDown(): boolean {
+    return this.pointerButtonDown
+  }
+
   hasHeldState(): boolean {
     return (
       this.pressedKeys.size > 0 ||
@@ -302,6 +306,30 @@ export class RemoteInputStateTracker {
       })
     }
   }
+}
+
+/**
+ * Awaits local-to-remote clipboard sync (bounded so a stalled clipboard API
+ * cannot block typing indefinitely) before forwarding a paste keystroke so the
+ * remote Mac always pastes the freshly synced clipboard contents.
+ */
+export async function forwardKeyAfterClipboardSync(
+  syncClipboard: () => Promise<void>,
+  forwardKey: () => void,
+  timeoutMs = 150,
+): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  try {
+    await Promise.race([
+      syncClipboard().catch(() => {}),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs)
+      }),
+    ])
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+  }
+  forwardKey()
 }
 
 /**
