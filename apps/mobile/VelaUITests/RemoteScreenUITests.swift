@@ -102,9 +102,15 @@ final class RemoteScreenUITests: XCTestCase {
 private final class RemoteScreenStubServer: @unchecked Sendable {
     var port: UInt16 { server.port }
     private var server: MockBridgeLoopbackServer!
-    private let state = OSAllocatedUnfairLock<(connected: Bool, receivedTypes: [String])>(
-        initialState: (false, [])
+    private let state = OSAllocatedUnfairLock<(
+        connected: Bool,
+        receivedTypes: [String],
+        pulseSeq: Int,
+        pulseTimer: DispatchSourceTimer?
+    )>(
+        initialState: (false, [], 1, nil)
     )
+    private let pulseQueue = DispatchQueue(label: "si.velab.VelaUITests.screen-pulse")
 
     init(expectedToken: String) throws {
         let jpegBytes = Self.makeValidJpegData()
@@ -152,6 +158,7 @@ private final class RemoteScreenStubServer: @unchecked Sendable {
                 ])
                 conn.sendBinary(Self.encodeBinaryJpegFrame(seq: 1, width: 320, height: 200, jpeg: jpegBytes))
                 conn.sendJSON(["type": "pulse", "seq": 1, "frames": 1, "captureAgeMs": 9.0])
+                self?.startPulseTimer(for: conn)
             },
             onScreenMessage: { [weak self] data, conn in
                 guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -181,7 +188,31 @@ private final class RemoteScreenStubServer: @unchecked Sendable {
         }
     }
 
+    private func startPulseTimer(for conn: MockBridgeLoopbackServer.Connection) {
+        let timer = DispatchSource.makeTimerSource(queue: pulseQueue)
+        timer.schedule(deadline: .now() + .seconds(2), repeating: .seconds(2))
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            let seq = self.state.withLock { s -> Int in
+                s.pulseSeq += 1
+                return s.pulseSeq
+            }
+            conn.sendJSON(["type": "pulse", "seq": seq, "frames": seq, "captureAgeMs": 9.0])
+        }
+        state.withLock { s in
+            s.pulseTimer?.cancel()
+            s.pulseTimer = timer
+        }
+        timer.resume()
+    }
+
     func stop() {
+        let timer = state.withLock { s -> DispatchSourceTimer? in
+            let existing = s.pulseTimer
+            s.pulseTimer = nil
+            return existing
+        }
+        timer?.cancel()
         server.stop()
     }
 

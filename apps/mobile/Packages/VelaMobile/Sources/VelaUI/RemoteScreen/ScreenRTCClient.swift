@@ -1,4 +1,7 @@
 #if os(iOS)
+import AVFoundation
+import CoreMedia
+import CoreVideo
 import Foundation
 import os
 import SwiftUI
@@ -294,21 +297,128 @@ extension ScreenRTCClient: RTCDataChannelDelegate {
     nonisolated func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {}
 }
 
-// MARK: - Hardware-Accelerated Metal Video Renderer
+// MARK: - Hardware-Accelerated Sample-Buffer Video Renderer
 
-/// Lightweight `RTCVideoRenderer` proxy forwarding directly to `RTCMTLVideoView` while edge-triggering
-/// a MainActor callback when a fresh decoded frame arrives (so same-resolution lock -> unlock transitions
-/// recover immediately without waiting for `videoView(_:didChangeVideoSize:)`).
-private final class ScreenVideoRendererProxy: NSObject, RTCVideoRenderer, @unchecked Sendable {
+/// Pure UIKit `AVSampleBufferDisplayLayer` host view (0 WKWebView).
+///
+/// Replaces WebRTC's stock `RTCMTLVideoView`, whose `MTKView` drawable turns black and stays
+/// blank when a remote desktop goes static (0 fps), resizes (`Fit to Phone`), or returns from
+/// PiP/background. `AVSampleBufferDisplayLayer` retains the latest `CMSampleBuffer` across
+/// static frames and layout changes, and re-enqueues it on window attach / foreground resume.
+@MainActor
+final class ScreenSampleBufferVideoHost: UIView {
+    override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
+
+    var displayLayer: AVSampleBufferDisplayLayer {
+        // Guaranteed by `layerClass`.
+        layer as! AVSampleBufferDisplayLayer
+    }
+
+    let renderer: ScreenSampleBufferRenderer
+    private var attachedTrack: RTCVideoTrack?
+    private nonisolated(unsafe) var foregroundObserver: NSObjectProtocol?
+
+    var onVideoFrameRendered: (@MainActor (CGSize?) -> Void)? {
+        didSet {
+            renderer.setOnFrameRendered(onVideoFrameRendered)
+        }
+    }
+
+    override init(frame: CGRect) {
+        renderer = ScreenSampleBufferRenderer()
+        super.init(frame: frame)
+        let targetLayer = displayLayer
+        targetLayer.videoGravity = .resizeAspect
+        targetLayer.backgroundColor = UIColor.clear.cgColor
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        renderer.attachDisplayLayer(targetLayer)
+
+        foregroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.renderer.revive(force: true)
+            }
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        if let foregroundObserver {
+            NotificationCenter.default.removeObserver(foregroundObserver)
+        }
+    }
+
+    func setWantsFrameNotification(_ wants: Bool) {
+        renderer.setWantsFrameNotification(wants)
+    }
+
+    func attach(_ track: RTCVideoTrack?) {
+        guard attachedTrack !== track else { return }
+        if let old = attachedTrack {
+            old.remove(renderer)
+        }
+        renderer.clearAndFlush()
+        attachedTrack = track
+        if let track {
+            track.add(renderer)
+        }
+    }
+
+    func detach() {
+        attachedTrack?.remove(renderer)
+        attachedTrack = nil
+        renderer.clearAndFlush()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil {
+            renderer.revive(force: true)
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        renderer.revive(force: false)
+    }
+}
+
+/// WebRTC `RTCVideoRenderer` delivering decoded frames as immediate `CMSampleBuffer`s to an
+/// `AVSampleBufferDisplayLayer`, with zero-copy `RTCCVPixelBuffer` fast path, I420 -> NV12
+/// IOSurface fallback, cached last-frame recovery, and edge-triggered frame notifications.
+final class ScreenSampleBufferRenderer: NSObject, RTCVideoRenderer, @unchecked Sendable {
+    private static let logger = Logger(subsystem: "si.velab.Vela", category: "ScreenSampleBufferRenderer")
+
     private let lock = NSLock()
-    private weak var targetRenderer: (any RTCVideoRenderer)?
+    private weak var displayLayer: AVSampleBufferDisplayLayer?
+    private var lastSample: CMSampleBuffer?
+    private var lastSize: CGSize = .zero
     private var wantsFrameNotification = false
-    private let onFrameRendered: @MainActor (CGSize?) -> Void
+    private var failureCount = 0
+    private var onFrameRendered: (@MainActor (CGSize?) -> Void)?
 
-    init(targetRenderer: any RTCVideoRenderer, onFrameRendered: @escaping @MainActor (CGSize?) -> Void) {
-        self.targetRenderer = targetRenderer
-        self.onFrameRendered = onFrameRendered
-        super.init()
+    var hasCachedSample: Bool {
+        lock.withLock { lastSample != nil }
+    }
+
+    func attachDisplayLayer(_ layer: AVSampleBufferDisplayLayer) {
+        lock.withLock {
+            displayLayer = layer
+        }
+    }
+
+    func setOnFrameRendered(_ callback: (@MainActor (CGSize?) -> Void)?) {
+        lock.withLock {
+            onFrameRendered = callback
+        }
     }
 
     func setWantsFrameNotification(_ wants: Bool) {
@@ -317,108 +427,201 @@ private final class ScreenVideoRendererProxy: NSObject, RTCVideoRenderer, @unche
         }
     }
 
-    func setSize(_ size: CGSize) {
-        targetRenderer?.setSize(size)
+    func clearAndFlush() {
+        let layer = lock.withLock { () -> AVSampleBufferDisplayLayer? in
+            lastSample = nil
+            lastSize = .zero
+            return displayLayer
+        }
+        layer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
     }
 
+    func revive(force: Bool = false) {
+        let (sample, layer) = lock.withLock { (lastSample, displayLayer) }
+        guard let layer else { return }
+        let sampleRenderer = layer.sampleBufferRenderer
+        let needsFlush = sampleRenderer.status == .failed || sampleRenderer.requiresFlushToResumeDecoding
+        guard force || needsFlush else { return }
+        if needsFlush {
+            sampleRenderer.flush()
+        }
+        if let sample {
+            sampleRenderer.enqueue(sample)
+        }
+    }
+
+    func setSize(_ size: CGSize) {}
+
     func renderFrame(_ frame: RTCVideoFrame?) {
-        targetRenderer?.renderFrame(frame)
-        guard let frame else { return }
-        let shouldNotify = lock.withLock { () -> Bool in
-            guard wantsFrameNotification else { return false }
-            wantsFrameNotification = false
-            return true
+        guard let frame,
+              let pixels = Self.makePixelBuffer(from: frame),
+              let sample = Self.makeSampleBuffer(from: pixels)
+        else { return }
+
+        let size = CGSize(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels))
+        let (layer, shouldNotify, callback) = lock.withLock {
+            () -> (AVSampleBufferDisplayLayer?, Bool, (@MainActor (CGSize?) -> Void)?) in
+            let sizeChanged = size != lastSize
+            lastSize = size
+            lastSample = sample
+            let notify = sizeChanged || wantsFrameNotification
+            if wantsFrameNotification {
+                wantsFrameNotification = false
+            }
+            return (displayLayer, notify, onFrameRendered)
         }
-        guard shouldNotify else { return }
-        let frameSize = CGSize(width: Int(frame.width), height: Int(frame.height))
-        let callback = onFrameRendered
-        Task { @MainActor in
-            callback(frameSize.width > 0 && frameSize.height > 0 ? frameSize : nil)
+
+        if let layer {
+            enqueue(sample, on: layer)
         }
+
+        if shouldNotify, let callback, size.width > 0, size.height > 0 {
+            Task { @MainActor in
+                callback(size)
+            }
+        }
+    }
+
+    private func enqueue(_ sample: CMSampleBuffer, on layer: AVSampleBufferDisplayLayer) {
+        let sampleRenderer = layer.sampleBufferRenderer
+        if sampleRenderer.status == .failed || sampleRenderer.requiresFlushToResumeDecoding {
+            let count = lock.withLock { () -> Int in
+                failureCount += 1
+                return failureCount
+            }
+            if count <= 3 || count % 100 == 0 {
+                let err = sampleRenderer.error?.localizedDescription ?? "none"
+                Self.logger.info("Display layer required flush (count=\(count), error=\(err, privacy: .public))")
+            }
+            sampleRenderer.flush()
+        }
+        sampleRenderer.enqueue(sample)
+    }
+
+    /// Zero-copy fast path for uncropped IOSurface-backed `RTCCVPixelBuffer`, falling back to
+    /// an IOSurface-backed NV12 copy of I420 planes when cropped or software-decoded.
+    static func makePixelBuffer(from frame: RTCVideoFrame) -> CVPixelBuffer? {
+        if let cv = frame.buffer as? RTCCVPixelBuffer {
+            let pb = cv.pixelBuffer
+            let width = CVPixelBufferGetWidth(pb)
+            let height = CVPixelBufferGetHeight(pb)
+            if cv.cropX == 0,
+               cv.cropY == 0,
+               Int(cv.cropWidth) == width,
+               Int(cv.cropHeight) == height,
+               CVPixelBufferGetIOSurface(pb) != nil
+            {
+                return pb
+            }
+        }
+        return makeNV12PixelBuffer(from: frame.buffer.toI420())
+    }
+
+    static func makeNV12PixelBuffer(from i420: RTCI420BufferProtocol) -> CVPixelBuffer? {
+        let width = Int(i420.width)
+        let height = Int(i420.height)
+        guard width > 0, height > 0 else { return nil }
+
+        var pixelBuffer: CVPixelBuffer?
+        let attrs = [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary
+        let status = CVPixelBufferCreate(
+            nil,
+            width,
+            height,
+            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            attrs,
+            &pixelBuffer
+        )
+        guard status == kCVReturnSuccess, let out = pixelBuffer else { return nil }
+
+        CVPixelBufferLockBaseAddress(out, [])
+        defer { CVPixelBufferUnlockBaseAddress(out, []) }
+
+        guard let yDst = CVPixelBufferGetBaseAddressOfPlane(out, 0)?.assumingMemoryBound(to: UInt8.self),
+              let uvDst = CVPixelBufferGetBaseAddressOfPlane(out, 1)?.assumingMemoryBound(to: UInt8.self)
+        else { return nil }
+
+        let yDstStride = CVPixelBufferGetBytesPerRowOfPlane(out, 0)
+        let uvDstStride = CVPixelBufferGetBytesPerRowOfPlane(out, 1)
+        let ySrcStride = Int(i420.strideY)
+        for row in 0..<height {
+            memcpy(yDst + row * yDstStride, i420.dataY + row * ySrcStride, width)
+        }
+
+        let chromaW = (width + 1) / 2
+        let chromaH = (height + 1) / 2
+        let uSrcStride = Int(i420.strideU)
+        let vSrcStride = Int(i420.strideV)
+        for row in 0..<chromaH {
+            let uRow = i420.dataU + row * uSrcStride
+            let vRow = i420.dataV + row * vSrcStride
+            let dstRow = uvDst + row * uvDstStride
+            for col in 0..<chromaW {
+                dstRow[col * 2] = uRow[col]
+                dstRow[col * 2 + 1] = vRow[col]
+            }
+        }
+        return out
+    }
+
+    static func makeSampleBuffer(from pixelBuffer: CVPixelBuffer) -> CMSampleBuffer? {
+        var format: CMVideoFormatDescription?
+        guard CMVideoFormatDescriptionCreateForImageBuffer(
+            allocator: nil,
+            imageBuffer: pixelBuffer,
+            formatDescriptionOut: &format
+        ) == noErr, let format else { return nil }
+
+        var timing = CMSampleTimingInfo(
+            duration: .invalid,
+            presentationTimeStamp: .zero,
+            decodeTimeStamp: .invalid
+        )
+        var sample: CMSampleBuffer?
+        guard CMSampleBufferCreateReadyWithImageBuffer(
+            allocator: nil,
+            imageBuffer: pixelBuffer,
+            formatDescription: format,
+            sampleTiming: &timing,
+            sampleBufferOut: &sample
+        ) == noErr, let sample else { return nil }
+
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true),
+           CFArrayGetCount(attachments) > 0
+        {
+            let dict = unsafeBitCast(CFArrayGetValueAtIndex(attachments, 0), to: CFMutableDictionary.self)
+            CFDictionarySetValue(
+                dict,
+                Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                Unmanaged.passUnretained(kCFBooleanTrue).toOpaque()
+            )
+        }
+        return sample
     }
 }
 
-/// Pure UIKit Metal WebRTC video renderer (`RTCMTLVideoView`, 0 WKWebView).
+/// Pure UIKit `AVSampleBufferDisplayLayer` WebRTC video view (0 WKWebView).
 struct ScreenMetalVideoView: UIViewRepresentable {
     let track: RTCVideoTrack?
     let wantsFrameNotification: Bool
     let onVideoFrameRendered: @MainActor (CGSize?) -> Void
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onVideoFrameRendered: onVideoFrameRendered)
+    func makeUIView(context: Context) -> ScreenSampleBufferVideoHost {
+        let host = ScreenSampleBufferVideoHost(frame: .zero)
+        host.onVideoFrameRendered = onVideoFrameRendered
+        host.setWantsFrameNotification(wantsFrameNotification)
+        host.attach(track)
+        return host
     }
 
-    func makeUIView(context: Context) -> RTCMTLVideoView {
-        let view = RTCMTLVideoView(frame: .zero)
-        view.videoContentMode = .scaleAspectFit
-        view.backgroundColor = .clear
-        view.isUserInteractionEnabled = false
-        view.delegate = context.coordinator
-        context.coordinator.configure(view: view, wantsFrameNotification: wantsFrameNotification)
-        return view
+    func updateUIView(_ uiView: ScreenSampleBufferVideoHost, context: Context) {
+        uiView.onVideoFrameRendered = onVideoFrameRendered
+        uiView.setWantsFrameNotification(wantsFrameNotification)
+        uiView.attach(track)
     }
 
-    func updateUIView(_ uiView: RTCMTLVideoView, context: Context) {
-        context.coordinator.onVideoFrameRendered = onVideoFrameRendered
-        context.coordinator.setWantsFrameNotification(wantsFrameNotification)
-        context.coordinator.attach(track: track, to: uiView)
-    }
-
-    static func dismantleUIView(_ uiView: RTCMTLVideoView, coordinator: Coordinator) {
-        coordinator.detach(from: uiView)
-    }
-
-    @MainActor
-    final class Coordinator: NSObject, RTCVideoViewDelegate {
-        var onVideoFrameRendered: @MainActor (CGSize?) -> Void
-        private var attachedTrack: RTCVideoTrack?
-        private var proxy: ScreenVideoRendererProxy?
-
-        init(onVideoFrameRendered: @escaping @MainActor (CGSize?) -> Void) {
-            self.onVideoFrameRendered = onVideoFrameRendered
-        }
-
-        func configure(view: RTCMTLVideoView, wantsFrameNotification: Bool) {
-            let proxy = ScreenVideoRendererProxy(targetRenderer: view) { [weak self] size in
-                self?.onVideoFrameRendered(size)
-            }
-            proxy.setWantsFrameNotification(wantsFrameNotification)
-            self.proxy = proxy
-        }
-
-        func setWantsFrameNotification(_ wants: Bool) {
-            proxy?.setWantsFrameNotification(wants)
-        }
-
-        func attach(track: RTCVideoTrack?, to view: RTCMTLVideoView) {
-            if proxy == nil {
-                configure(view: view, wantsFrameNotification: true)
-            }
-            guard attachedTrack !== track, let proxy else { return }
-            if let old = attachedTrack {
-                old.remove(proxy)
-            }
-            attachedTrack = track
-            if let track {
-                track.add(proxy)
-            }
-        }
-
-        func detach(from view: RTCMTLVideoView) {
-            if let proxy {
-                attachedTrack?.remove(proxy)
-            }
-            attachedTrack = nil
-            proxy = nil
-            view.delegate = nil
-        }
-
-        nonisolated func videoView(_ videoView: RTCVideoRenderer, didChangeVideoSize size: CGSize) {
-            Task { @MainActor [weak self] in
-                guard let self, size.width > 0, size.height > 0 else { return }
-                self.onVideoFrameRendered(size)
-            }
-        }
+    static func dismantleUIView(_ uiView: ScreenSampleBufferVideoHost, coordinator: ()) {
+        uiView.detach()
     }
 }
 #endif
