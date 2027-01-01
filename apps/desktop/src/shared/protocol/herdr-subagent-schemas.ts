@@ -60,22 +60,27 @@ const HerdrSubagentTranscriptStatusSchema = z
 
 const SUBAGENT_TOOL_USE_ID_WIRE_RE = /^[A-Za-z0-9_.:-]{1,200}$/
 
+export const subagentToolUseIdSchema = identifierString(
+  'toolUseId',
+  200,
+).superRefine((val, ctx) => {
+  if (
+    !SUBAGENT_TOOL_USE_ID_WIRE_RE.test(val) ||
+    val === '.' ||
+    val === '..' ||
+    val.includes('..')
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'toolUseId contains invalid characters',
+    })
+  }
+})
+
 const HerdrSubagentTranscriptInputSchema = z
   .object({
     terminal: terminalSchema,
-    toolUseId: identifierString('toolUseId', 200).superRefine((val, ctx) => {
-      if (
-        !SUBAGENT_TOOL_USE_ID_WIRE_RE.test(val) ||
-        val === '.' ||
-        val === '..' ||
-        val.includes('..')
-      ) {
-        ctx.addIssue({
-          code: 'custom',
-          message: 'toolUseId contains invalid characters',
-        })
-      }
-    }),
+    toolUseId: subagentToolUseIdSchema,
     limit: z
       .number({ error: 'limit must be an integer in [1, 1000]' })
       .int({ error: 'limit must be an integer in [1, 1000]' })
@@ -85,7 +90,7 @@ const HerdrSubagentTranscriptInputSchema = z
   })
   .meta({ id: 'HerdrSubagentTranscriptInput' })
 
-const HerdrSubagentTranscriptResultSchema = z
+export const HerdrSubagentTranscriptResultSchema = z
   .object({
     status: HerdrSubagentTranscriptStatusSchema,
     toolUseId: z.string(),

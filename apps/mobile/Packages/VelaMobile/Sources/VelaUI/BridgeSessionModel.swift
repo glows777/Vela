@@ -361,6 +361,14 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
         await sendDetachedHerdrVoid(.detach(streamId: streamId))
     }
 
+    public func unwatchInteraction(terminal: String) async {
+        await sendDetachedHerdrVoid(.unwatchInteraction(terminal: terminal))
+    }
+
+    public func unwatchSubagent(terminal: String, subagentId: String? = nil) async {
+        await sendDetachedHerdrVoid(.unwatchSubagent(terminal: terminal, subagentId: subagentId))
+    }
+
     public func sendAttachControl(_ control: HerdrAttachControl) async throws {
         try await client.sendAttachControl(control)
     }
@@ -566,7 +574,7 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
         case .project(let projectEvent):
             guard credentials != nil else { return }
             projects.apply(projectEvent)
-        case .transcript, .livePreview, .replySuggestions, .stepSummary, .attachEvent, .ptyFrame:
+        case .transcript, .livePreview, .replySuggestions, .stepSummary, .interaction, .attachEvent, .ptyFrame:
             break
         }
     }

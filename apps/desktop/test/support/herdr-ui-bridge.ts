@@ -14,6 +14,8 @@ import type {
   SettingsState,
 } from '../../src/shared/bridge.ts'
 import type {
+  HerdrApprovalSnapshot,
+  HerdrInteractionState,
   HerdrLivePreview,
   HerdrSnapshot,
   HerdrTranscriptState,
@@ -47,6 +49,8 @@ export interface VelaTestBridgeHandle {
     maybeState?: HerdrTranscriptState<Message>,
   ): void
   emitLivePreview(preview: HerdrLivePreview): void
+  emitInteraction(state: HerdrInteractionState<Message>): void
+  syncInteraction(address: string): Promise<void>
   emitNavigateTerminal(addr: string): void
   patchHerdr(overrides: Record<string, unknown>): void
   patchBridge(overrides: Record<string, unknown>): void
@@ -81,12 +85,18 @@ export function installBaseHerdrBridge(seed: BaseHerdrBridgeSeed): void {
     (state: HerdrTranscriptState<Message>) => void
   >()
   const livePreviewListeners = new Set<(preview: HerdrLivePreview) => void>()
+  const interactionListeners = new Set<
+    (state: HerdrInteractionState<Message>) => void
+  >()
   const navigateListeners = new Set<(addr: string) => void>()
 
   const emitSnapshot = (next?: HerdrSnapshot) => {
     if (next) liveSnap = structuredClone(next)
     const payload = structuredClone(liveSnap)
     for (const fn of snapListeners) fn(payload)
+    for (const addr of watchedInteractions.keys()) {
+      void syncInteraction(addr)
+    }
   }
 
   const emitTranscript = (
@@ -103,6 +113,54 @@ export function installBaseHerdrBridge(seed: BaseHerdrBridgeSeed): void {
   const emitLivePreview = (preview: HerdrLivePreview) => {
     const payload = structuredClone(preview)
     for (const fn of livePreviewListeners) fn(payload)
+  }
+
+  const emitInteraction = (state: HerdrInteractionState<Message>) => {
+    const payload = structuredClone(state)
+    for (const fn of interactionListeners) fn(payload)
+  }
+
+  const watchedInteractions = new Map<string, boolean>()
+  let interactionSeq = 1
+
+  const buildInteractionState = async (
+    terminal: string,
+    probeUnreported: boolean,
+  ): Promise<HerdrInteractionState<Message>> => {
+    const term = liveSnap.terminals.find((t) => t.address === terminal)
+    const rawBlocked =
+      term?.state === 'live' && term.status?.state === 'blocked'
+    const getApprovalFn = herdrBridge.getApproval as (
+      addr: string,
+      opts?: { probeUnreported?: boolean },
+    ) => Promise<HerdrApprovalSnapshot | null>
+    const approvalSnapshot = rawBlocked
+      ? await getApprovalFn(terminal, { probeUnreported: false })
+      : null
+    const unreportedSnapshot =
+      !rawBlocked && probeUnreported
+        ? await getApprovalFn(terminal, { probeUnreported: true })
+        : null
+    return {
+      terminal,
+      arbitratedState: rawBlocked
+        ? approvalSnapshot
+          ? 'blocked'
+          : 'done'
+        : null,
+      approvalChecked: rawBlocked,
+      approvalSnapshot,
+      approvalLoading: false,
+      approvalError: null,
+      unreportedSnapshot,
+      updatedAtMs: Date.now() + interactionSeq++,
+    }
+  }
+
+  const syncInteraction = async (terminal: string): Promise<void> => {
+    const probeUnreported = watchedInteractions.get(terminal) ?? false
+    const next = await buildInteractionState(terminal, probeUnreported)
+    emitInteraction(next)
   }
 
   const findTerminal = (addr: string) =>
@@ -213,11 +271,82 @@ export function installBaseHerdrBridge(seed: BaseHerdrBridgeSeed): void {
     },
     onReplySuggestions: () => () => {},
     onStepSummary: () => () => {},
+    onInteractionState: (
+      listener: (state: HerdrInteractionState<Message>) => void,
+    ) => {
+      interactionListeners.add(listener)
+      return () => interactionListeners.delete(listener)
+    },
     getApproval: async () => null,
     resolveApproval: async () => ({
       ok: true as const,
       via: 'keys' as const,
     }),
+    watchInteraction: async (
+      terminal: string,
+      options?: { probeUnreported?: boolean },
+    ) => {
+      const probe = options?.probeUnreported === true
+      watchedInteractions.set(terminal, probe)
+      return buildInteractionState(terminal, probe)
+    },
+    unwatchInteraction: async (terminal: string) => {
+      watchedInteractions.delete(terminal)
+    },
+    refreshInteraction: async (terminal: string) => {
+      const probe = watchedInteractions.get(terminal) ?? false
+      const next = await buildInteractionState(terminal, probe)
+      emitInteraction(next)
+      return next
+    },
+    watchSubagent: async (input: {
+      terminal: string
+      subagentId: string
+      toolUseId?: string
+      childTerminal?: string
+      limit?: number
+    }) => {
+      let transcript: unknown
+      let childScreenText: string | undefined
+      if (
+        input.toolUseId &&
+        typeof herdrBridge.getSubagentTranscript === 'function'
+      ) {
+        transcript = await (
+          herdrBridge.getSubagentTranscript as (req: {
+            terminal: string
+            toolUseId: string
+            limit?: number
+          }) => Promise<unknown>
+        )({
+          terminal: input.terminal,
+          toolUseId: input.toolUseId,
+          ...(input.limit !== undefined ? { limit: input.limit } : {}),
+        })
+      } else if (
+        input.childTerminal &&
+        typeof herdrBridge.readScreen === 'function'
+      ) {
+        const res = await (
+          herdrBridge.readScreen as (addr: string) => Promise<{
+            text?: string
+            plainText?: string
+          }>
+        )(input.childTerminal)
+        childScreenText = res.plainText ?? res.text ?? ''
+      }
+      return {
+        terminal: input.terminal,
+        subagentId: input.subagentId,
+        ...(input.toolUseId ? { toolUseId: input.toolUseId } : {}),
+        ...(input.childTerminal ? { childTerminal: input.childTerminal } : {}),
+        ...(transcript !== undefined ? { transcript } : {}),
+        ...(childScreenText !== undefined ? { childScreenText } : {}),
+        loading: false,
+        updatedAtMs: Date.now(),
+      }
+    },
+    unwatchSubagent: async () => {},
     setActiveTerminal: async () => {},
     onNavigateTerminal: (listener: (addr: string) => void) => {
       navigateListeners.add(listener)
@@ -483,6 +612,8 @@ export function installBaseHerdrBridge(seed: BaseHerdrBridgeSeed): void {
     },
     emitTranscript,
     emitLivePreview,
+    emitInteraction,
+    syncInteraction,
     emitNavigateTerminal: (addr) => {
       for (const fn of navigateListeners) fn(addr)
     },

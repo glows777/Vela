@@ -14,6 +14,7 @@ import {
 } from '../../bridge/protocol.ts'
 import type {
   HerdrAttachEvent,
+  HerdrInteractionState,
   HerdrLivePreview,
   HerdrReplySuggestionsState,
   HerdrSnapshot,
@@ -223,6 +224,7 @@ export type RemoteBridgeEventMap = {
   livePreview: HerdrLivePreview
   replySuggestions: HerdrReplySuggestionsState
   stepSummary: HerdrStepSummaryUpdate
+  interaction: HerdrInteractionState
   attach: { streamId: string; event: HerdrAttachEvent }
   pty: { streamId: string; data: Uint8Array }
 }
@@ -506,6 +508,11 @@ function dispatchBridgeServerEvent(
     case 'stepSummary':
       if (isRecord(frame.data)) {
         emit('stepSummary', frame.data as unknown as HerdrStepSummaryUpdate)
+      }
+      return
+    case 'interaction':
+      if (isRecord(frame.data)) {
+        emit('interaction', frame.data as unknown as HerdrInteractionState)
       }
       return
     case 'attach':

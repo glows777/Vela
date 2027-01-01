@@ -37,11 +37,10 @@ import {
   HerdrSubagentTranscriptView,
   resolveSubagentTurns,
 } from './herdr-subagent-transcript-view.tsx'
+import { useHerdrSubagentDetail } from './use-herdr-approval-poll.ts'
 import { formatHerdrElapsed } from './view-helpers.ts'
 
 export { extractHerdrSubagents, type HerdrSubagentItem, stripSubagentAnsi }
-
-const LIVE_TAIL_POLL_MS = 2_000
 
 export type HerdrSubagentPillProps = {
   terminal: HerdrTerminal
@@ -61,7 +60,6 @@ export function HerdrSubagentPill({
   snapshot,
   activeSubagents,
   isReadOnly = false,
-  onRefreshTranscript,
   onSelectTerminal,
 }: HerdrSubagentPillProps) {
   const { t } = useI18n()
@@ -79,11 +77,7 @@ export function HerdrSubagentPill({
   const [open, setOpen] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
-  const [childLog, setChildLog] = useState<{
-    address: string
-    text: string
-  } | null>(null)
-  const [sidechainState, setSidechainState] = useState<{
+  const [archivedSidechain, setArchivedSidechain] = useState<{
     key: string
     loading: boolean
     result: HerdrSubagentTranscriptResult<Message> | null
@@ -100,8 +94,7 @@ export function HerdrSubagentPill({
     setTrackedAddress(terminal.address)
     setOpen(false)
     setSelectedId(null)
-    setChildLog(null)
-    setSidechainState(null)
+    setArchivedSidechain(null)
   }
 
   const runningCount = useMemo(
@@ -162,77 +155,45 @@ export function HerdrSubagentPill({
   const selectedChildAddr = selected?.childTerminalAddress ?? null
   const selectedToolUseId = selected?.toolUseId ?? null
   const selectedRunning = selected?.status === 'running'
-  const onRefreshTranscriptRef = useRef(onRefreshTranscript)
-  onRefreshTranscriptRef.current = onRefreshTranscript
 
-  // Poll child terminal screen output when inspecting a child `HerdrTerminal`.
+  // Live sessions consume Host-pushed subagent detail updates (zero renderer timers).
+  const liveDetail = useHerdrSubagentDetail({
+    terminal: terminal.address,
+    subagentId: activeSelectedId,
+    toolUseId: selectedChildAddr ? undefined : (selectedToolUseId ?? undefined),
+    childTerminal: selectedChildAddr ?? undefined,
+    active: open && !isReadOnly && Boolean(activeSelectedId),
+  })
+
+  // Archived/read-only sessions perform a single one-shot sidechain read (never polls).
   useEffect(() => {
-    if (!open || !activeSelectedId || !selectedChildAddr) return
-    if (typeof vela?.herdr?.readScreen !== 'function') return
-    let cancelled = false
-
-    const poll = () => {
-      void vela.herdr.readScreen(selectedChildAddr).then(
-        (res) => {
-          if (!cancelled) {
-            setChildLog({
-              address: selectedChildAddr,
-              text: stripSubagentAnsi(res.text),
-            })
-          }
-        },
-        () => {},
-      )
-    }
-
-    poll()
-    const timer = selectedRunning
-      ? setInterval(poll, LIVE_TAIL_POLL_MS)
-      : undefined
-    return () => {
-      cancelled = true
-      if (timer) clearInterval(timer)
-    }
-  }, [open, activeSelectedId, selectedChildAddr, selectedRunning])
-
-  // Fetch and live-poll sidechain JSONL transcript for tool-backed subagents.
-  useEffect(() => {
-    if (!open || !selectedToolUseId || selectedChildAddr) return
+    if (!open || !isReadOnly || !selectedToolUseId || selectedChildAddr) return
     const fetcher = vela?.herdr?.getSubagentTranscript
     if (typeof fetcher !== 'function') {
-      setSidechainState(null)
+      setArchivedSidechain(null)
       return
     }
     const fetchKey = `${terminal.address}::${selectedToolUseId}`
     let cancelled = false
-    let timer: ReturnType<typeof setTimeout> | undefined
 
-    setSidechainState((prev) =>
+    setArchivedSidechain((prev) =>
       prev && prev.key === fetchKey
         ? { ...prev, loading: prev.result === null }
         : { key: fetchKey, loading: true, result: null },
     )
 
-    const runFetch = async () => {
-      try {
-        const res = await fetcher({
-          terminal: terminal.address,
-          toolUseId: selectedToolUseId,
-        })
-        if (cancelled) return
-        setSidechainState({ key: fetchKey, loading: false, result: res })
-        const shouldContinuePolling =
-          !isReadOnly &&
-          !res.finished &&
-          (res.status === 'ready' ||
-            (res.status === 'missing' && selectedRunning))
-        if (shouldContinuePolling) {
-          void onRefreshTranscriptRef.current?.()
-          timer = setTimeout(() => void runFetch(), LIVE_TAIL_POLL_MS)
+    void fetcher({
+      terminal: terminal.address,
+      toolUseId: selectedToolUseId,
+    }).then(
+      (res) => {
+        if (!cancelled) {
+          setArchivedSidechain({ key: fetchKey, loading: false, result: res })
         }
-      } catch (error) {
+      },
+      (error) => {
         if (cancelled) return
-        setSidechainState({
+        setArchivedSidechain({
           key: fetchKey,
           loading: false,
           result: {
@@ -245,36 +206,39 @@ export function HerdrSubagentPill({
             error: error instanceof Error ? error.message : String(error),
           },
         })
-      }
-    }
+      },
+    )
 
-    void runFetch()
     return () => {
       cancelled = true
-      if (timer !== undefined) clearTimeout(timer)
     }
-  }, [
-    open,
-    terminal.address,
-    selectedToolUseId,
-    selectedChildAddr,
-    selectedRunning,
-    isReadOnly,
-  ])
+  }, [open, isReadOnly, terminal.address, selectedToolUseId, selectedChildAddr])
 
-  const activeSidechain =
-    selectedToolUseId &&
-    sidechainState?.key === `${terminal.address}::${selectedToolUseId}`
-      ? sidechainState
+  const childLogText =
+    !isReadOnly &&
+    selectedChildAddr &&
+    liveDetail.detail?.childTerminal === selectedChildAddr
+      ? (liveDetail.detail.childScreenText ?? null)
       : null
+
+  const activeSidechain = (() => {
+    if (!selectedToolUseId || selectedChildAddr) return null
+    if (isReadOnly) {
+      return archivedSidechain?.key ===
+        `${terminal.address}::${selectedToolUseId}`
+        ? archivedSidechain
+        : null
+    }
+    return {
+      loading: liveDetail.loading,
+      result: liveDetail.detail?.transcript ?? null,
+    }
+  })()
 
   const copyText = useMemo(() => {
     if (!selected) return ''
-    if (
-      selected.childTerminalAddress &&
-      childLog?.address === selected.childTerminalAddress
-    ) {
-      return childLog.text
+    if (selected.childTerminalAddress && childLogText !== null) {
+      return childLogText
     }
     if (activeSidechain?.result) {
       return formatSubagentTranscriptForCopy(
@@ -283,7 +247,7 @@ export function HerdrSubagentPill({
       )
     }
     return selected.output
-  }, [selected, childLog, activeSidechain])
+  }, [selected, childLogText, activeSidechain])
 
   const selectedToolCallCount = useMemo(() => {
     if (activeSidechain?.result?.status !== 'ready') return 0
@@ -296,7 +260,7 @@ export function HerdrSubagentPill({
       activeSidechain?.result?.finished !== true,
   )
 
-  const tailScrollKey = `${activeSidechain?.result?.totalLines ?? 0}:${childLog?.text.length ?? 0}`
+  const tailScrollKey = `${activeSidechain?.result?.totalLines ?? 0}:${childLogText?.length ?? 0}`
 
   useEffect(() => {
     if (!selectedEffectiveRunning || !tailScrollKey) return
@@ -445,12 +409,12 @@ export function HerdrSubagentPill({
                   data-herdr-subagent-log="true"
                   className="m-0 min-h-[120px] flex-1 overflow-auto px-3 py-2.5 font-mono text-[11.5px] leading-[1.55] text-ink whitespace-pre-wrap break-words selectable"
                 >
-                  {(childLog?.address === selected.childTerminalAddress
-                    ? childLog.text
-                    : selected.output) || t('herdr.subagent.waitingOutput')}
+                  {(childLogText ?? selected.output) ||
+                    t('herdr.subagent.waitingOutput')}
                 </pre>
               ) : selected.toolUseId &&
-                typeof vela?.herdr?.getSubagentTranscript === 'function' ? (
+                (typeof vela?.herdr?.watchSubagent === 'function' ||
+                  typeof vela?.herdr?.getSubagentTranscript === 'function') ? (
                 <HerdrSubagentTranscriptView
                   result={activeSidechain?.result ?? null}
                   loading={activeSidechain?.loading ?? true}

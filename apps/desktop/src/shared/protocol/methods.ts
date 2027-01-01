@@ -68,6 +68,7 @@ export const HERDR_TRANSCRIPT_UPDATE = 'vela:herdr-transcript-update'
 export const HERDR_LIVE_PREVIEW = 'vela:herdr-live-preview'
 export const HERDR_REPLY_SUGGESTIONS = 'vela:herdr-reply-suggestions'
 export const HERDR_STEP_SUMMARY = 'vela:herdr-step-summary'
+export const HERDR_INTERACTION_STATE = 'vela:herdr-interaction-state'
 export const HERDR_NAVIGATE_TERMINAL = 'vela:herdr-navigate-terminal'
 
 /** Maximum raw byte length accepted by `terminal.put` (8 MiB). */

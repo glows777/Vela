@@ -78,8 +78,8 @@ export async function dispatchHerdrTranscriptRequest(
             }
           : {}),
       })
-    case 'resolveApproval':
-      return resolveHerdrApproval(client, req.input, {
+    case 'resolveApproval': {
+      const result = await resolveHerdrApproval(client, req.input, {
         ...(transcriptService
           ? {
               readPendingCalls: (address) =>
@@ -87,6 +87,11 @@ export async function dispatchHerdrTranscriptRequest(
             }
           : {}),
       })
+      if (result.ok) {
+        extras?.liveInteractionService?.notifyApprovalResolved(req.input)
+      }
+      return result
+    }
     case 'askSideChat': {
       if (!extras?.sideChatService) {
         return {

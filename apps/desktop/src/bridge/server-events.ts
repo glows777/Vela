@@ -287,6 +287,22 @@ export function attachBridgeRuntimeEvents(params: {
               client.watchedTerminals.delete(addr)
             }
           }
+          for (const addr of [...client.watchedInteractions.keys()]) {
+            if (
+              !liveAddresses.has(addr) &&
+              !runtime.transcriptService.hasPendingMissGrace(addr)
+            ) {
+              client.watchedInteractions.delete(addr)
+            }
+          }
+          for (const addr of [...client.watchedSubagents.keys()]) {
+            if (
+              !liveAddresses.has(addr) &&
+              !runtime.transcriptService.hasPendingMissGrace(addr)
+            ) {
+              client.watchedSubagents.delete(addr)
+            }
+          }
           if (
             client.activeTerminal !== null &&
             !liveAddresses.has(client.activeTerminal) &&
@@ -357,6 +373,26 @@ export function attachBridgeRuntimeEvents(params: {
     broadcastWatched(update.terminal, 'stepSummary', update),
   )
 
+  const unsubscribeInteraction = runtime.subscribeInteraction((state) => {
+    if (isDisposed() || clients.size === 0) return
+    let wire: string | undefined
+    for (const client of clients.values()) {
+      if (
+        !client.watchedInteractions.has(state.terminal) &&
+        !client.watchedSubagents.has(state.terminal) &&
+        !client.watchedTerminals.has(state.terminal)
+      ) {
+        continue
+      }
+      wire ??= JSON.stringify({
+        type: 'event',
+        event: 'interaction',
+        data: state,
+      })
+      sendTextSafe(client, wire, onError)
+    }
+  })
+
   const unsubscribeProjects = projectRuntime
     ? projectRuntime.subscribe((event) => {
         if (isDisposed() || clients.size === 0) return
@@ -385,6 +421,7 @@ export function attachBridgeRuntimeEvents(params: {
       unsubscribeLivePreview()
       unsubscribeReplySuggestions()
       unsubscribeStepSummary()
+      unsubscribeInteraction()
       unsubscribeProjects?.()
     },
   }

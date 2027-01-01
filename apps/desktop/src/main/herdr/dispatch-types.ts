@@ -21,6 +21,7 @@ import type { HerdrBranchServiceLike } from './branch.ts'
 import type { HerdrDisconnectedServiceLike } from './disconnected-service.ts'
 import type { HerdrIntelligenceService } from './intelligence-wiring.ts'
 import type { HerdrLaunchOptions } from './launch.ts'
+import type { HerdrLiveInteractionService } from './live-interaction.ts'
 import type { HerdrPermissionServiceLike } from './permission-service.ts'
 import type { HerdrProjectTerminalReplacer } from './project-relaunch.ts'
 import type { HerdrQueueServiceLike } from './queue-service.ts'
@@ -82,6 +83,15 @@ export type HerdrDispatchExtras = {
   >
   archiveService?: HerdrArchiveServiceLike
   subagentTranscriptService?: HerdrSubagentTranscriptServiceLike
+  liveInteractionService?: Pick<
+    HerdrLiveInteractionService,
+    | 'watchInteraction'
+    | 'unwatchInteraction'
+    | 'refreshInteraction'
+    | 'watchSubagent'
+    | 'unwatchSubagent'
+    | 'notifyApprovalResolved'
+  >
   transcriptSearchService?: HerdrTranscriptSearchServiceLike
   permissionService?: HerdrPermissionServiceLike
   worktreeService?: HerdrWorktreeServiceLike

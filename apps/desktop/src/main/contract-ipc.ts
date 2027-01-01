@@ -5,8 +5,8 @@
 import { BrowserWindow, ipcMain, type WebContents } from 'electron'
 import { isArtifactPopoutWindow } from './artifacts/popout-model.ts'
 import {
-  filterMainWindows,
   isNotificationHudWindow,
+  sendToLiveMainWindows,
 } from './notification-hud-model.ts'
 
 export function isAuthorizedMainFrameSender(
@@ -29,9 +29,7 @@ export function broadcastToMainWindows(
   channel: string,
   ...args: unknown[]
 ): void {
-  for (const win of filterMainWindows(BrowserWindow.getAllWindows())) {
-    if (!win.isDestroyed()) win.webContents.send(channel, ...args)
-  }
+  sendToLiveMainWindows(BrowserWindow.getAllWindows(), channel, ...args)
 }
 
 /**

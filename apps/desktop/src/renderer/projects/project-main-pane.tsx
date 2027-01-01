@@ -25,6 +25,7 @@ import { SessionArtifactsContext } from '../artifacts/artifact-context.tsx'
 import type { SessionArtifactItem } from '../artifacts/artifact-types.ts'
 import { useHerdrApprovalSlot } from '../herdr/herdr-approval.tsx'
 import { HerdrChatView } from '../herdr/herdr-chat-view.tsx'
+import { useHerdrInteractionState } from '../herdr/use-herdr-approval-poll.ts'
 import { formatHerdrCwd, type HerdrViewMode } from '../herdr/view-helpers.ts'
 import { useI18n } from '../i18n.tsx'
 import { P2PApprovalCard } from './p2p-approval-card.tsx'
@@ -221,6 +222,27 @@ export function ProjectMainPane(
 
   const effectivePaneMode: ProjectConversationViewMode =
     paneMode === 'session' && mainTerminal ? 'session' : 'messages'
+  const mainInteraction = useHerdrInteractionState(mainTerminal?.address, {
+    enabled:
+      effectivePaneMode === 'messages' &&
+      !isRemoteOffline &&
+      mainTerminal?.state === 'live',
+    probeUnreported: true,
+  })
+  const arbitratedMainTerminal = useMemo<HerdrTerminal | undefined>(() => {
+    if (
+      mainTerminal?.state !== 'live' ||
+      mainTerminal.status?.state !== 'blocked'
+    ) {
+      return mainTerminal
+    }
+    const nextState = mainInteraction.state?.arbitratedState
+    if (!nextState || nextState === 'blocked') return mainTerminal
+    return {
+      ...mainTerminal,
+      status: { ...mainTerminal.status, state: nextState },
+    }
+  }, [mainTerminal, mainInteraction.state?.arbitratedState])
   const mainTranscript = useOptionalHerdrTranscript(
     mainTerminal,
     !isRemoteOffline && effectivePaneMode === 'messages',
@@ -484,7 +506,7 @@ export function ProjectMainPane(
   )
   const isMainWorking = isProjectStreamWorking({
     turnStatus,
-    terminal: mainTerminal,
+    terminal: arbitratedMainTerminal,
   })
   const isFreshEmptyProject =
     feed.loaded &&
@@ -606,7 +628,7 @@ export function ProjectMainPane(
           placeholder={t('projects.v3.messages.sendPlaceholderChannel')}
           sendAria={t('projects.v3.messages.sendAria')}
           disabled={isRemoteOffline}
-          terminal={mainTerminal}
+          terminal={arbitratedMainTerminal}
           boundTranscript={mainTranscript}
           fallbackEngine={project.engineDefaults.coordinator.engine}
           fallbackModel={project.engineDefaults.coordinator.model}

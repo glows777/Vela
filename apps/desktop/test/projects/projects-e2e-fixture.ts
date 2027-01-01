@@ -7,6 +7,7 @@ import type {
 import type {
   HerdrApprovalAction,
   HerdrApprovalSnapshot,
+  HerdrInteractionState,
   HerdrSnapshot,
   HerdrTerminal,
   HerdrTranscriptState,
@@ -811,6 +812,31 @@ export function installProjectsE2EBridge({
     },
   } as unknown as ProjectsBridge
 
+  const interactionListeners = new Set<
+    (s: HerdrInteractionState<Message>) => void
+  >()
+  let interactionSeq = 1
+  const buildInteraction = (addr: string): HerdrInteractionState<Message> => {
+    const term = herdrSnap.terminals.find((t) => t.address === addr)
+    const rawBlocked =
+      term?.state === 'live' && term.status?.state === 'blocked'
+    const snap = herdrApprovals.get(addr) ?? null
+    return {
+      terminal: addr,
+      arbitratedState: rawBlocked ? (snap ? 'blocked' : 'done') : null,
+      approvalChecked: rawBlocked,
+      approvalSnapshot: rawBlocked && snap ? structuredClone(snap) : null,
+      approvalLoading: false,
+      approvalError: null,
+      unreportedSnapshot: null,
+      updatedAtMs: Date.now() + interactionSeq++,
+    }
+  }
+  const emitInteraction = (addr: string) => {
+    const state = buildInteraction(addr)
+    for (const cb of interactionListeners) cb(structuredClone(state))
+  }
+
   const herdrBridge = {
     getSnapshot: async () => structuredClone(herdrSnap),
     onSnapshot: (cb: (s: HerdrSnapshot) => void) => {
@@ -831,6 +857,24 @@ export function installProjectsE2EBridge({
     unwatchTranscript: noopAsync,
     onTranscriptUpdate: noopUnsub,
     onLivePreview: noopUnsub,
+    onInteractionState: (cb: (s: HerdrInteractionState<Message>) => void) => {
+      interactionListeners.add(cb)
+      return () => interactionListeners.delete(cb)
+    },
+    watchInteraction: async (addr: string) => buildInteraction(addr),
+    unwatchInteraction: noopAsync,
+    refreshInteraction: async (addr: string) => {
+      const state = buildInteraction(addr)
+      for (const cb of interactionListeners) cb(structuredClone(state))
+      return state
+    },
+    watchSubagent: async (input: { terminal: string; subagentId: string }) => ({
+      terminal: input.terminal,
+      subagentId: input.subagentId,
+      loading: false,
+      updatedAtMs: Date.now(),
+    }),
+    unwatchSubagent: noopAsync,
     getApproval: async (addr: string) =>
       structuredClone(herdrApprovals.get(addr) ?? null),
     resolveApproval: async (input: {
@@ -848,6 +892,7 @@ export function installProjectsE2EBridge({
         term.status_ms = Date.now()
         emitHerdr()
       }
+      emitInteraction(input.terminal)
       return { ok: true }
     },
     setActiveTerminal: noopAsync,
@@ -1092,6 +1137,7 @@ export function installProjectsE2EBridge({
         term.status_ms = Date.now()
         emitHerdr()
       }
+      emitInteraction(address)
     },
     setNextContextMenuAction: (action) => {
       nextContextMenuAction = action

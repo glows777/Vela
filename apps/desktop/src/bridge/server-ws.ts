@@ -34,6 +34,8 @@ export type ConnectedBridgeClient = {
   closed: boolean
   lastSeenMs: number
   watchedTerminals: Map<string, number>
+  watchedInteractions: Map<string, number>
+  watchedSubagents: Map<string, Set<string>>
   activeTerminal: string | null
   wantsDelta: boolean
   snapshotSender: ReturnType<typeof createSnapshotDeltaSender>
@@ -274,6 +276,8 @@ export function bindBridgeClientSocket(params: {
     closed: false,
     lastSeenMs: Date.now(),
     watchedTerminals: new Map(),
+    watchedInteractions: new Map(),
+    watchedSubagents: new Map(),
     activeTerminal: null,
     wantsDelta,
     snapshotSender: createSnapshotDeltaSender((frame) => {

@@ -16,6 +16,10 @@ import {
   validateAttachControlPayload,
 } from './herdr-core-contract.ts'
 import {
+  HERDR_INTERACTION_METHODS,
+  HERDR_INTERACTION_MODELS,
+} from './herdr-interaction-schemas.ts'
+import {
   HERDR_MODEL_METHODS,
   HERDR_MODEL_MODELS,
 } from './herdr-model-contract.ts'
@@ -55,6 +59,7 @@ export const herdrRpcContract = defineRoutedRpcContract<HerdrRoutingPolicy>()({
   methods: {
     ...HERDR_CORE_METHODS,
     ...HERDR_TRANSCRIPT_METHODS,
+    ...HERDR_INTERACTION_METHODS,
     ...HERDR_MODEL_METHODS,
     ...HERDR_OPS_REWIND_METHODS,
     ...HERDR_SEARCH_PERM_METHODS,
@@ -65,6 +70,7 @@ export const herdrRpcContract = defineRoutedRpcContract<HerdrRoutingPolicy>()({
   models: {
     ...HERDR_CORE_MODELS,
     ...HERDR_TRANSCRIPT_MODELS,
+    ...HERDR_INTERACTION_MODELS,
     ...HERDR_MODEL_MODELS,
     ...HERDR_OPS_REWIND_MODELS,
     ...HERDR_SEARCH_PERM_MODELS,

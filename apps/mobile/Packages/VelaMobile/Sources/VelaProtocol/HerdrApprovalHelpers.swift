@@ -1,14 +1,13 @@
 import Foundation
 
-// MARK: - Thin Approval UI Bindings & Host-Projected ChatBusy Arbitration
-// Scroll-window merging, promptKey/askIdentityKey encoding, command row measurement,
-// write-in placeholder detection, and transcript ChatBusy deadline calculation all run
-// once on Desktop Host (`apps/desktop/src/shared/herdr-approval-scroll.ts` & `approval-service.ts`).
+// MARK: - Thin Approval UI Bindings & Host-Pushed Interaction Arbitration
+// Live screen polling, scroll-window merging, G1 false-blocked arbitration,
+// post-resolve [150, 350, 700, 1500]ms follow-ups, promptKey/askIdentityKey
+// encoding, command row measurement, and write-in placeholder detection all
+// run once on Desktop Host (`HerdrLiveInteractionService` & `herdr-approval-scroll.ts`).
 
 public enum HerdrApprovalHelpers {
     public static let commandFoldLineThreshold = 12
-    public static let followUpPollDelaysMs: [Int] = [150, 350, 700, 1500]
-    public static let inPlaceFollowUpPollDelaysMs: [Int] = [150, 350]
 
     /// Uses Host-projected `isFreeTextPlaceholder` (falling back gracefully on legacy hosts).
     public static func isFreeTextPlaceholder(_ option: HerdrApprovalOption) -> Bool {
@@ -52,7 +51,8 @@ public enum HerdrApprovalHelpers {
             && (lhs.parsed.context?.queue ?? "") == (rhs.parsed.context?.queue ?? "")
     }
 
-    /// O(1) `ChatBusy` check consuming Host-projected `chatBusyUntilMs` deadline + local optimistic sends.
+    /// O(1) `ChatBusy` check consuming Host-projected `chatBusyUntilMs` deadline + local optimistic sends
+    /// (retained for legacy-Host graceful fallback and projection benchmarks).
     public static func isChatBusy(
         chatBusyUntilMs: Int64?,
         optimisticMessages: [ChatMessage] = [],
@@ -63,65 +63,73 @@ public enum HerdrApprovalHelpers {
         return Int64(now.timeIntervalSince1970 * 1000) <= untilMs
     }
 
-    public static func blockedObservationKey(for terminal: HerdrTerminal) -> String {
-        "\(terminal.address)::\(terminal.turn)::\(terminal.statusMs ?? 0)::\(terminal.status?.state ?? "")"
-    }
-
     public static func isBlockedSendRefusal(_ errorText: String) -> Bool {
         errorText.range(of: #"\bis blocked\b"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
-    private static func isBlockedBoxSuppressed(
+    /// Resolves the active approval/unreported card snapshot from Host-pushed `HerdrInteractionState`
+    /// (falling back gracefully to a legacy one-shot snapshot when connected to an older Host).
+    public static func activeApprovalSnapshot(
         terminal: HerdrTerminal,
-        approvalSnapshot: HerdrApprovalSnapshot?,
-        approvalCheckedKey: String?,
-        approvalError: String?
-    ) -> Bool {
-        approvalCheckedKey == blockedObservationKey(for: terminal)
-            && approvalSnapshot == nil
-            && (approvalError?.isEmpty ?? true)
+        interaction: HerdrInteractionState?,
+        legacySnapshot: HerdrApprovalSnapshot? = nil
+    ) -> HerdrApprovalSnapshot? {
+        if let interaction, interaction.terminal == terminal.address {
+            return terminal.isBlocked
+                ? (interaction.approvalSnapshot ?? interaction.unreportedSnapshot)
+                : interaction.unreportedSnapshot
+        }
+        return legacySnapshot
     }
 
-    /// Arbitrated blocked state (`G1`): suppresses false `isBlocked` locks when `getApproval`
-    /// confirmed `boxShows` (`nil` snapshot) or Host-projected `ChatBusy` is active.
+    /// Authoritative G1 blocked check consuming Host-pushed `HerdrInteractionState.arbitratedState`,
+    /// preserving graceful fallback when older Host frames omit interaction push.
     public static func isEffectivelyBlocked(
         terminal: HerdrTerminal,
-        approvalSnapshot: HerdrApprovalSnapshot?,
-        approvalCheckedKey: String?,
-        approvalError: String? = nil,
+        interaction: HerdrInteractionState?,
         sendRefusedBlocked: Bool = false,
-        chatBusyUntilMs: Int64? = nil,
-        optimisticMessages: [ChatMessage] = [],
-        now: Date = Date()
+        legacySnapshot: HerdrApprovalSnapshot? = nil
     ) -> Bool {
         guard terminal.isLive else { return false }
-        if !terminal.isBlocked { return approvalSnapshot != nil }
-        if sendRefusedBlocked || approvalSnapshot != nil { return true }
-        if isBlockedBoxSuppressed(terminal: terminal, approvalSnapshot: approvalSnapshot, approvalCheckedKey: approvalCheckedKey, approvalError: approvalError) {
-            return false
+        if let interaction, interaction.terminal == terminal.address {
+            if !terminal.isBlocked {
+                return interaction.unreportedSnapshot != nil
+            }
+            if sendRefusedBlocked || interaction.approvalSnapshot != nil {
+                return true
+            }
+            if let arbitrated = interaction.arbitratedState {
+                return arbitrated == .blocked
+            }
+            return true
         }
-        return !isChatBusy(chatBusyUntilMs: chatBusyUntilMs, optimisticMessages: optimisticMessages, now: now)
+        if !terminal.isBlocked { return legacySnapshot != nil }
+        return true
     }
 
-    /// Arbitrated working state (`G1`): treats raw `blocked` terminals whose transcript is
-    /// actively `ChatBusy` (with no recognized `screenAsk` dialog or send refusal) as working.
+    /// Authoritative G1 working check consuming Host-pushed `HerdrInteractionState.arbitratedState`,
+    /// preserving graceful fallback when older Host frames omit interaction push.
     public static func isEffectivelyWorking(
         terminal: HerdrTerminal,
-        approvalSnapshot: HerdrApprovalSnapshot?,
-        approvalCheckedKey: String?,
-        approvalError: String? = nil,
+        interaction: HerdrInteractionState?,
         sendRefusedBlocked: Bool = false,
-        chatBusyUntilMs: Int64? = nil,
+        legacyChatBusyUntilMs: Int64? = nil,
         optimisticMessages: [ChatMessage] = [],
         now: Date = Date()
     ) -> Bool {
         guard terminal.isLive else { return false }
         if terminal.status?.state == "working" { return true }
+        if let interaction, interaction.terminal == terminal.address {
+            guard terminal.isBlocked, !sendRefusedBlocked else { return false }
+            return interaction.arbitratedState == .working
+        }
         return terminal.isBlocked
             && !sendRefusedBlocked
-            && approvalSnapshot == nil
-            && !isBlockedBoxSuppressed(terminal: terminal, approvalSnapshot: approvalSnapshot, approvalCheckedKey: approvalCheckedKey, approvalError: approvalError)
-            && isChatBusy(chatBusyUntilMs: chatBusyUntilMs, optimisticMessages: optimisticMessages, now: now)
+            && isChatBusy(
+                chatBusyUntilMs: legacyChatBusyUntilMs,
+                optimisticMessages: optimisticMessages,
+                now: now
+            )
     }
 
     public static func optionStableKey(_ option: HerdrApprovalOption, index: Int) -> String {

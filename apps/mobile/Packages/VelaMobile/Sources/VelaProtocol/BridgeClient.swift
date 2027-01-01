@@ -21,6 +21,7 @@ public enum BridgePushEvent: Sendable, Equatable {
     case livePreview(HerdrLivePreview)
     case replySuggestions(HerdrReplySuggestionsState)
     case stepSummary(HerdrStepSummaryUpdate)
+    case interaction(HerdrInteractionState)
     case attachEvent(streamId: String, event: HerdrAttachEvent)
     case project(ProjectBridgeEvent)
     case ptyFrame(PTYFrame)
@@ -39,6 +40,13 @@ public enum BridgeClientError: Error, LocalizedError, Sendable, Equatable {
     public var isApprovalConflict: Bool {
         if case .rpcError(_, _, let detail) = self {
             return detail?.isConflict == true
+        }
+        return false
+    }
+
+    public var isUnsupportedMethodError: Bool {
+        if case .rpcError(let code, let message, _) = self {
+            return code == "invalid_request" && message.localizedCaseInsensitiveContains("Unsupported")
         }
         return false
     }

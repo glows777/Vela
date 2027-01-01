@@ -24,7 +24,6 @@ import {
   useRef,
   useState,
 } from 'react'
-import type { Message } from '../../shared/bridge.ts'
 import type {
   HerdrApprovalAction,
   HerdrApprovalKind,
@@ -50,8 +49,6 @@ import {
 import { TerminalPane } from './terminal-pane.tsx'
 import {
   type ApprovalResolutionTracker,
-  isResolvingApprovalAction,
-  useHerdrApprovalFollowUpPoll,
   useHerdrApprovalKeyboardShortcuts,
   useHerdrApprovalSlotState,
 } from './use-herdr-approval-poll.ts'
@@ -66,11 +63,9 @@ type HerdrApprovalCardProps = {
   blockedLoading?: boolean
   blockedError?: string | null
   unreportedSnapshot?: HerdrApprovalSnapshot | null
+  updatedAtMs?: number
   forceInlineTerminal?: boolean
-  onRefreshBlocked?: () => void
-  onApplyBlockedSnapshot?: (next: HerdrApprovalSnapshot | null) => void
-  onRefreshUnreported?: () => void
-  onApplyUnreportedSnapshot?: (next: HerdrApprovalSnapshot | null) => void
+  onRefresh?: () => void
   /** Switches the main stage to interactive `Terminal` mode (present in Tier 1 Chat mode). */
   onExpandTerminal?: () => void
   /** Focuses the Herdr Composer when choosing `"Chat about this"` / `"No, and tell..."`. */
@@ -95,11 +90,9 @@ function HerdrApprovalCard({
   blockedLoading = false,
   blockedError = null,
   unreportedSnapshot = null,
+  updatedAtMs = 0,
   forceInlineTerminal = false,
-  onRefreshBlocked,
-  onApplyBlockedSnapshot,
-  onRefreshUnreported,
-  onApplyUnreportedSnapshot,
+  onRefresh,
   onExpandTerminal,
   onFocusComposer,
   approvalAttempt,
@@ -130,17 +123,9 @@ function HerdrApprovalCard({
   const shownAtRef = useRef(Date.now())
   const lastPromptSigRef = useRef('')
   const lastSnapshotRef = useRef<HerdrApprovalSnapshot | null>(null)
+  const lastUpdatedAtRef = useRef(updatedAtMs)
   const submittingRef = useRef(false)
   submittingRef.current = submitting
-  const blockedRef = useRef(blocked)
-  blockedRef.current = blocked
-  const { cancelFollowUpPoll, scheduleFollowUpRefresh } =
-    useHerdrApprovalFollowUpPoll({
-      address,
-      blockedRef,
-      onApplyBlockedSnapshot,
-      onApplyUnreportedSnapshot,
-    })
 
   if (trackedAddress !== address) {
     setTrackedAddress(address)
@@ -156,6 +141,7 @@ function HerdrApprovalCard({
     shownAtRef.current = Date.now()
     lastPromptSigRef.current = ''
     lastSnapshotRef.current = null
+    lastUpdatedAtRef.current = updatedAtMs
   }
 
   const currentSnapshot =
@@ -169,20 +155,21 @@ function HerdrApprovalCard({
   const error = actionError ?? (blocked ? blockedError : null)
 
   useEffect(() => {
-    if (currentSnapshot && currentSnapshot !== lastSnapshotRef.current) {
+    const snapChanged =
+      currentSnapshot !== null && currentSnapshot !== lastSnapshotRef.current
+    const updatedChanged =
+      updatedAtMs > 0 && updatedAtMs !== lastUpdatedAtRef.current
+    if (snapChanged || updatedChanged) {
       lastSnapshotRef.current = currentSnapshot
+      lastUpdatedAtRef.current = updatedAtMs
       if (!submittingRef.current) setPendingChecks({})
     }
-  }, [currentSnapshot])
+  }, [currentSnapshot, updatedAtMs])
 
   const refresh = useCallback(() => {
     setActionError(null)
-    if (blockedRef.current) {
-      onRefreshBlocked?.()
-    } else {
-      onRefreshUnreported?.()
-    }
-  }, [onRefreshBlocked, onRefreshUnreported])
+    onRefresh?.()
+  }, [onRefresh])
 
   const promptSig = parsed
     ? `${address}:${parsed.title}:${parsed.options?.map((o) => `${o.number ?? ''}:${o.label}`).join('|') ?? ''}:${parsed.context?.queue ?? ''}`
@@ -210,11 +197,7 @@ function HerdrApprovalCard({
       },
     ): Promise<boolean> => {
       if (!currentSnapshot || submittingRef.current) return false
-      const answeredParsed = currentSnapshot.parsed
       const wasUnreported = Boolean(!blocked || currentSnapshot.unreported)
-      const resolving =
-        isResolvingApprovalAction(action) || action.kind === 'cancel'
-      cancelFollowUpPoll()
       submittingRef.current = true
       setSubmitting(true)
       setActionError(null)
@@ -269,7 +252,6 @@ function HerdrApprovalCard({
         opts?.onSuccess?.()
         submittingRef.current = false
         setSubmitting(false)
-        scheduleFollowUpRefresh(answeredParsed, resolving, wasUnreported)
         return true
       } catch (cause) {
         approvalAttempt?.finish(attemptToken, false)
@@ -280,15 +262,7 @@ function HerdrApprovalCard({
         return false
       }
     },
-    [
-      currentSnapshot,
-      blocked,
-      t,
-      cancelFollowUpPoll,
-      refresh,
-      scheduleFollowUpRefresh,
-      approvalAttempt,
-    ],
+    [currentSnapshot, blocked, t, refresh, approvalAttempt],
   )
 
   const handleChooseOption = useCallback(
@@ -639,8 +613,6 @@ export function useHerdrApprovalSlot(input: {
   isAgent: boolean
   isGuiChat: boolean
   isTerminalMode: boolean
-  boundMessages?: readonly Message[]
-  optimisticMessages?: readonly Message[]
   queue?: { paused?: boolean; pausedReason?: string | null }
   setNotice: (next: string | null) => void
   onExpandTerminal: () => void
@@ -679,20 +651,12 @@ export function useHerdrApprovalSlot(input: {
     setSendRefusedBlocked(false)
     onJumpToBottom?.()
   }, [onJumpToBottom])
-  const messages = useMemo(
-    () =>
-      input.optimisticMessages && input.optimisticMessages.length > 0
-        ? [...(input.boundMessages ?? []), ...input.optimisticMessages]
-        : input.boundMessages,
-    [input.boundMessages, input.optimisticMessages],
-  )
   const slot = useHerdrApprovalSlotState({
     terminal: input.terminal,
     enabled: input.approvalSlot === undefined,
     isLive,
     isAgent: input.isAgent,
     isTerminalMode: input.isTerminalMode,
-    messages,
     sendRefusedBlocked,
     queuePausedBlocked:
       input.queue?.paused === true && input.queue.pausedReason === 'blocked',
@@ -730,11 +694,9 @@ export function useHerdrApprovalSlot(input: {
         blockedLoading={slot.blockedLoading}
         blockedError={slot.blockedError}
         unreportedSnapshot={slot.unreportedSnapshot}
+        updatedAtMs={slot.updatedAtMs}
         forceInlineTerminal={sendRefusedBlocked}
-        onRefreshBlocked={slot.refreshBlocked}
-        onApplyBlockedSnapshot={slot.applyBlockedSnapshot}
-        onRefreshUnreported={slot.refreshUnreported}
-        onApplyUnreportedSnapshot={slot.applyUnreportedSnapshot}
+        onRefresh={slot.refresh}
         onExpandTerminal={input.isGuiChat ? input.onExpandTerminal : undefined}
         onFocusComposer={input.onFocusComposer}
         approvalAttempt={slot.approvalAttempt}

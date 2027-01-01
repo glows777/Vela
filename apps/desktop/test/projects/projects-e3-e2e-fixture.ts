@@ -478,6 +478,26 @@ export function installProjectsE3Bridge(seed: E3FixtureSeed): void {
     unwatchTranscript: noopAsync,
     onTranscriptUpdate: noopUnsub,
     onLivePreview: noopUnsub,
+    onInteractionState: noopUnsub,
+    watchInteraction: async (terminal: string) => ({
+      terminal,
+      arbitratedState: null,
+      approvalChecked: false,
+      approvalSnapshot: null,
+      approvalLoading: false,
+      approvalError: null,
+      unreportedSnapshot: null,
+      updatedAtMs: 0,
+    }),
+    unwatchInteraction: noopAsync,
+    refreshInteraction: async (terminal: string) =>
+      herdrBridge.watchInteraction(terminal),
+    watchSubagent: async (input: { terminal: string; subagentId: string }) => ({
+      ...input,
+      loading: false,
+      updatedAtMs: 0,
+    }),
+    unwatchSubagent: noopAsync,
     getTranscript: async (addr: string) =>
       structuredClone(
         transcripts.get(addr) ?? {

@@ -11,30 +11,28 @@
 
 import type { Message } from '../../shared/bridge-messages.ts'
 import type {
-  HerdrAttachOptions,
+  HerdrInteractionState,
   HerdrLivePreview,
   HerdrReplySuggestionsState,
   HerdrSnapshot,
   HerdrStepSummaryUpdate,
+  HerdrSubagentDetailState,
   HerdrTranscriptState,
+  HerdrWatchSubagentInput,
 } from '../../shared/herdr.ts'
 import { PROJECT_LABEL_KEY } from '../../shared/projects.ts'
-import {
-  type HerdrCustomRoutingMethod,
-  herdrRpcContract,
-} from '../../shared/protocol/herdr-contract.ts'
+import { herdrRpcContract } from '../../shared/protocol/herdr-contract.ts'
 import { workspaceRpcContract } from '../../shared/protocol/workspace-contract.ts'
 import type { RemoteHostId } from '../../shared/remote-hosts.ts'
 import type { HerdrIpcSender } from '../herdr/ipc-dispatch.ts'
-import { isRecord } from '../herdr/model.ts'
 import type { HerdrRuntime } from '../herdr/runtime.ts'
 import { RemoteAttachRegistry } from './attach-proxy.ts'
 import {
   dispatchTerminalContractRequest,
   requireConnectedRemoteHost,
   resolveBridgeAddressTarget,
-  type TerminalCustomHandler,
 } from './contract-router.ts'
+import { createRemoteHerdrCustomHandlers } from './herdr-proxy-handlers.ts'
 import { RemoteHerdrSenderState } from './herdr-sender-state.ts'
 import type { RemoteHostRegistry } from './registry.ts'
 import {
@@ -43,6 +41,7 @@ import {
   overlayRemoteProjectSnapshot,
   prefixRemoteTerminalAddress,
   type RemoteHostSnapshotEntry,
+  rewriteRemoteHerdrInteractionState,
 } from './snapshot-overlay.ts'
 
 export type RemoteHerdrProxyOptions = {
@@ -59,6 +58,7 @@ export type RemoteHerdrProxy = Pick<
   | 'subscribeLivePreview'
   | 'subscribeReplySuggestions'
   | 'subscribeStepSummary'
+  | 'subscribeInteraction'
 > & {
   readonly attachRegistry: RemoteAttachRegistry
   overlaySnapshot(localSnapshot: HerdrSnapshot): HerdrSnapshot
@@ -79,6 +79,8 @@ export type RemoteHerdrProxy = Pick<
 
 type PendingHostReplay = {
   watched: Set<string>
+  interactions: Map<string, boolean>
+  subagents: Map<string, HerdrWatchSubagentInput>
   drafts: boolean
   active: boolean
   inFlight: boolean
@@ -134,6 +136,7 @@ export function createRemoteHerdrProxy(
     livePreview: new Set<(preview: HerdrLivePreview) => void>(),
     replySuggestions: new Set<(state: HerdrReplySuggestionsState) => void>(),
     stepSummary: new Set<(update: HerdrStepSummaryUpdate) => void>(),
+    interaction: new Set<(state: HerdrInteractionState<Message>) => void>(),
   }
 
   let disposed = false
@@ -218,13 +221,34 @@ export function createRemoteHerdrProxy(
   const resetHostReplay = (replay: PendingHostReplay): void => {
     clearHostReplayTimer(replay)
     replay.watched.clear()
+    replay.interactions.clear()
+    replay.subagents.clear()
     replay.drafts = false
     replay.active = false
     replay.attempts = 0
   }
 
   const hasPendingReplay = (replay: PendingHostReplay): boolean =>
-    replay.watched.size > 0 || replay.drafts || replay.active
+    replay.watched.size > 0 ||
+    replay.interactions.size > 0 ||
+    replay.subagents.size > 0 ||
+    replay.drafts ||
+    replay.active
+
+  const emitPrefixedInteraction = (
+    hostId: RemoteHostId,
+    state: HerdrInteractionState<Message>,
+  ): void => {
+    if (disposed) return
+    const rewritten = rewriteRemoteHerdrInteractionState(state, hostId)
+    for (const listener of [...listeners.interaction]) {
+      try {
+        listener(rewritten)
+      } catch (error) {
+        emitError('herdr-proxy:interaction', error)
+      }
+    }
+  }
 
   const emitPrefixedTranscript = (
     hostId: RemoteHostId,
@@ -250,8 +274,59 @@ export function createRemoteHerdrProxy(
       for (const addr of [...replay.watched]) {
         if (!currentWatched.has(addr)) replay.watched.delete(addr)
       }
+      const currentInteractions = new Map(
+        senderState
+          .getInteractionWatchedForHost(hostId)
+          .map((item) => [item.remoteAddress, item.probeUnreported]),
+      )
+      for (const addr of [...replay.interactions.keys()]) {
+        if (!currentInteractions.has(addr)) replay.interactions.delete(addr)
+        else replay.interactions.set(addr, currentInteractions.get(addr)!)
+      }
+      const currentSubagents = new Map(
+        senderState
+          .getSubagentWatchedForHost(hostId)
+          .map((item) => [`${item.terminal}\0${item.subagentId}`, item]),
+      )
+      for (const key of [...replay.subagents.keys()]) {
+        const latest = currentSubagents.get(key)
+        if (!latest) replay.subagents.delete(key)
+        else replay.subagents.set(key, latest)
+      }
+
+      // Replay watched subagents first so subsequent watchInteraction replies
+      // carry complete subagentDetails without racing against approvals.
+      const replayedDetailsByTerminal = new Map<
+        string,
+        Record<string, HerdrSubagentDetailState<Message>>
+      >()
+      const subagentTasks: Promise<void>[] = []
+      for (const [key, subInput] of [...replay.subagents]) {
+        subagentTasks.push(
+          client
+            .request<HerdrSubagentDetailState<Message>>('herdr', {
+              method: 'watchSubagent',
+              input: subInput,
+            })
+            .then((detail) => {
+              if (disposed || hostEntries.get(hostId) !== entry) return
+              replay.subagents.delete(key)
+              if (detail && typeof detail === 'object') {
+                const map =
+                  replayedDetailsByTerminal.get(subInput.terminal) ?? {}
+                map[detail.subagentId] = detail
+                replayedDetailsByTerminal.set(subInput.terminal, map)
+              }
+            })
+            .catch((error) => {
+              emitError(`herdr-proxy:rewatch-subagent:${hostId}`, error)
+            }),
+        )
+      }
+      if (subagentTasks.length > 0) await Promise.all(subagentTasks)
 
       const tasks: Promise<void>[] = []
+      const replayedInteractions = new Set<string>()
 
       for (const remoteAddr of [...replay.watched]) {
         tasks.push(
@@ -270,6 +345,28 @@ export function createRemoteHerdrProxy(
             })
             .catch((error) => {
               emitError(`herdr-proxy:rewatch:${hostId}`, error)
+            }),
+        )
+      }
+
+      for (const [remoteAddr, probeUnreported] of [...replay.interactions]) {
+        tasks.push(
+          client
+            .request<HerdrInteractionState<Message>>('herdr', {
+              method: 'watchInteraction',
+              terminal: remoteAddr,
+              ...(probeUnreported ? { probeUnreported: true } : {}),
+            })
+            .then((state) => {
+              if (disposed || hostEntries.get(hostId) !== entry) return
+              replay.interactions.delete(remoteAddr)
+              replayedInteractions.add(remoteAddr)
+              if (state && typeof state === 'object') {
+                emitPrefixedInteraction(hostId, state)
+              }
+            })
+            .catch((error) => {
+              emitError(`herdr-proxy:rewatch-interaction:${hostId}`, error)
             }),
         )
       }
@@ -317,6 +414,31 @@ export function createRemoteHerdrProxy(
       }
 
       await Promise.all(tasks)
+
+      for (const [remoteAddr, details] of replayedDetailsByTerminal) {
+        if (
+          disposed ||
+          hostEntries.get(hostId) !== entry ||
+          replayedInteractions.has(remoteAddr)
+        ) {
+          continue
+        }
+        let maxUpdatedAtMs = 0
+        for (const d of Object.values(details)) {
+          if (d.updatedAtMs > maxUpdatedAtMs) maxUpdatedAtMs = d.updatedAtMs
+        }
+        emitPrefixedInteraction(hostId, {
+          terminal: remoteAddr,
+          arbitratedState: null,
+          approvalChecked: false,
+          approvalSnapshot: null,
+          approvalLoading: false,
+          approvalError: null,
+          unreportedSnapshot: null,
+          subagentDetails: details,
+          updatedAtMs: maxUpdatedAtMs || Date.now(),
+        })
+      }
     } finally {
       replay.inFlight = false
     }
@@ -351,6 +473,12 @@ export function createRemoteHerdrProxy(
     for (const remoteAddr of senderState.getWatchedForHost(hostId)) {
       replay.watched.add(remoteAddr)
     }
+    for (const item of senderState.getInteractionWatchedForHost(hostId)) {
+      replay.interactions.set(item.remoteAddress, item.probeUnreported)
+    }
+    for (const item of senderState.getSubagentWatchedForHost(hostId)) {
+      replay.subagents.set(`${item.terminal}\0${item.subagentId}`, item)
+    }
     replay.drafts = senderState.getDraftsForHost(hostId).length > 0
     replay.active = senderState.getLatestActiveForHost(hostId) !== null
     void flushHostReplay(hostId)
@@ -365,6 +493,8 @@ export function createRemoteHerdrProxy(
         unsubs: [],
         replay: {
           watched: new Set(),
+          interactions: new Map(),
+          subagents: new Map(),
           drafts: false,
           active: false,
           inFlight: false,
@@ -426,6 +556,12 @@ export function createRemoteHerdrProxy(
           'stepSummary',
           bindPrefixed(hostId, 'stepSummary', listeners.stepSummary),
         ),
+        client.on('interaction', (state) => {
+          emitPrefixedInteraction(
+            hostId,
+            state as HerdrInteractionState<Message>,
+          )
+        }),
       )
 
       if (entry.hadProjectTerminals) notifyOverlayChanged()
@@ -453,24 +589,6 @@ export function createRemoteHerdrProxy(
     return overlayRemoteProjectSnapshot(localSnapshot, remoteEntries)
   }
 
-  const forwardTrackedSideChat = async (
-    map: Map<string, RemoteHostId>,
-    keyField: 'requestId' | 'thread',
-    request: Record<string, unknown>,
-    dispatchLocal: (req: unknown) => Promise<unknown>,
-  ): Promise<unknown> => {
-    const key =
-      isRecord(request.input) && typeof request.input[keyField] === 'string'
-        ? (request.input[keyField] as string)
-        : null
-    const hostId = key ? map.get(key) : undefined
-    if (!hostId) return await dispatchLocal(request)
-    map.delete(key!)
-    const client = registry.getClient(hostId)
-    if (client?.isConnected()) await client.request('herdr', request)
-    return undefined
-  }
-
   const resolveConnectedTarget = (rawAddress: unknown) => {
     const target = resolveBridgeAddressTarget(registry, rawAddress)
     if (!target) return null
@@ -482,154 +600,85 @@ export function createRemoteHerdrProxy(
     return { ...target, client }
   }
 
-  const customHandlers: Readonly<
-    Record<HerdrCustomRoutingMethod, TerminalCustomHandler<HerdrIpcSender>>
-  > = {
-    getSnapshot: async (req, local) =>
-      overlaySnapshot((await local(req)) as HerdrSnapshot),
-
-    attach: async (req, local, sender) => {
-      if (typeof req.streamId !== 'string' || !isRecord(req.opts))
-        return await local(req)
-      const resolved = resolveConnectedTarget(req.opts.terminal)
-      if (!resolved) return await local(req)
-      return await attachRegistry.open(
-        resolved.hostId,
-        resolved.client,
-        sender,
-        req.streamId,
-        {
-          ...(req.opts as unknown as HerdrAttachOptions),
-          terminal: resolved.remoteAddress,
-        },
-      )
+  const customHandlers = createRemoteHerdrCustomHandlers({
+    registry,
+    attachRegistry,
+    senderState,
+    overlaySnapshot,
+    resolveConnectedTarget,
+    sendBestEffort,
+    syncHostActive,
+    dropReplayWatch: (hostId, remoteAddr) => {
+      hostEntries.get(hostId)?.replay.watched.delete(remoteAddr)
     },
-
-    detach: async (req, local, sender) => {
-      if (
-        typeof req.streamId === 'string' &&
-        attachRegistry.hasStream(sender.id, req.streamId)
-      ) {
-        await attachRegistry.close(sender.id, req.streamId)
-        return undefined
+    dropReplayInteraction: (hostId, remoteAddr) => {
+      hostEntries.get(hostId)?.replay.interactions.delete(remoteAddr)
+    },
+    dropReplaySubagent: (hostId, remoteAddr, subagentId) => {
+      const subs = hostEntries.get(hostId)?.replay.subagents
+      if (!subs) return
+      if (subagentId !== undefined) {
+        subs.delete(`${remoteAddr}\0${subagentId}`)
+        return
       }
-      return await local(req)
-    },
-
-    setActiveTerminal: async (req, local, sender) => {
-      const target = resolveBridgeAddressTarget(registry, req.terminal)
-      const prevHost = senderState.setActive(sender.id, target)
-      if (target) {
-        await local({ method: 'setActiveTerminal', terminal: null })
-        if (prevHost && prevHost !== target.hostId) syncHostActive(prevHost)
-        await sendBestEffort(target.hostId, {
-          method: 'setActiveTerminal',
-          terminal: target.remoteAddress,
-        })
-        return undefined
-      }
-      if (prevHost) syncHostActive(prevHost)
-      return await local(req)
-    },
-
-    setDraftTerminals: async (req, local, sender) => {
-      if (!Array.isArray(req.terminals)) return await local(req)
-      const { localTerminals, affectedHosts } = senderState.updateDrafts(
-        sender.id,
-        req.terminals,
-        (hostId) => registry.hasHost(hostId),
-      )
-      await Promise.all([
-        local({ method: 'setDraftTerminals', terminals: localTerminals }),
-        ...affectedHosts.map((hostId) =>
-          sendBestEffort(hostId, {
-            method: 'setDraftTerminals',
-            terminals: senderState.getDraftsForHost(hostId),
-          }),
-        ),
-      ])
-      return undefined
-    },
-
-    getTranscript: async (req, local, sender) => {
-      const resolved = resolveConnectedTarget(req.terminal)
-      if (!resolved) return await local(req)
-      const isWatch = req.watch === true
-      const { hostId, remoteAddress, client } = resolved
-      if (isWatch) senderState.trackWatch(sender.id, hostId, remoteAddress)
-      try {
-        const res = await client.request('herdr', {
-          ...req,
-          terminal: remoteAddress,
-        })
-        return applyHerdrResponseRewrite('terminal-field', res, hostId)
-      } catch (error) {
-        if (isWatch) senderState.untrackWatch(sender.id, hostId, remoteAddress)
-        throw error
+      const prefix = `${remoteAddr}\0`
+      for (const k of [...subs.keys()]) {
+        if (k.startsWith(prefix)) subs.delete(k)
       }
     },
-
-    unwatchTranscript: async (req, local, sender) => {
-      const target = resolveBridgeAddressTarget(registry, req.terminal)
-      if (!target) return await local(req)
-      const { hostId, remoteAddress } = target
-      if (!senderState.untrackWatch(sender.id, hostId, remoteAddress)) {
-        hostEntries.get(hostId)?.replay.watched.delete(remoteAddress)
-        await sendBestEffort(hostId, { ...req, terminal: remoteAddress })
-      }
-      return undefined
-    },
-
-    askSideChat: async (req, local) => {
-      if (!isRecord(req.input)) return await local(req)
-      const resolved = resolveConnectedTarget(req.input.terminal)
-      if (!resolved) return await local(req)
-      const reqId =
-        typeof req.input.requestId === 'string' ? req.input.requestId : null
-      if (reqId) senderState.sideChatByRequestId.set(reqId, resolved.hostId)
-      try {
-        const result = await resolved.client.request('herdr', {
-          ...req,
-          input: { ...req.input, terminal: resolved.remoteAddress },
-        })
-        if (
-          isRecord(result) &&
-          result.ok === true &&
-          typeof result.thread === 'string'
-        ) {
-          senderState.sideChatByThread.set(result.thread, resolved.hostId)
-        }
-        return result
-      } finally {
-        if (reqId) senderState.sideChatByRequestId.delete(reqId)
-      }
-    },
-
-    cancelSideChat: (req, local) =>
-      forwardTrackedSideChat(
-        senderState.sideChatByRequestId,
-        'requestId',
-        req,
-        local,
-      ),
-
-    closeSideChat: (req, local) =>
-      forwardTrackedSideChat(
-        senderState.sideChatByThread,
-        'thread',
-        req,
-        local,
-      ),
-  }
+  })
 
   const closeSender = (senderId: number): void => {
     attachRegistry.closeSender(senderId)
-    const { unwatchTargets, affectedActiveHost, affectedDraftHosts } =
-      senderState.closeSender(senderId)
+    const {
+      unwatchTargets,
+      unwatchInteractionTargets,
+      updateInteractionTargets,
+      unwatchSubagentTargets,
+      affectedActiveHost,
+      affectedDraftHosts,
+    } = senderState.closeSender(senderId)
     for (const { hostId, remoteAddress } of unwatchTargets) {
+      hostEntries.get(hostId)?.replay.watched.delete(remoteAddress)
       void sendBestEffort(hostId, {
         method: 'unwatchTranscript',
         terminal: remoteAddress,
+      })
+    }
+    for (const { hostId, remoteAddress } of unwatchInteractionTargets) {
+      hostEntries.get(hostId)?.replay.interactions.delete(remoteAddress)
+      void sendBestEffort(hostId, {
+        method: 'unwatchInteraction',
+        terminal: remoteAddress,
+      })
+    }
+    for (const {
+      hostId,
+      remoteAddress,
+      probeUnreported,
+    } of updateInteractionTargets) {
+      const replay = hostEntries.get(hostId)?.replay
+      if (replay?.interactions.has(remoteAddress)) {
+        replay.interactions.set(remoteAddress, probeUnreported)
+      }
+      void sendBestEffort(hostId, {
+        method: 'watchInteraction',
+        terminal: remoteAddress,
+        probeUnreported,
+      })
+    }
+    for (const {
+      hostId,
+      remoteAddress,
+      subagentId,
+    } of unwatchSubagentTargets) {
+      hostEntries
+        .get(hostId)
+        ?.replay.subagents.delete(`${remoteAddress}\0${subagentId}`)
+      void sendBestEffort(hostId, {
+        method: 'unwatchSubagent',
+        terminal: remoteAddress,
+        subagentId,
       })
     }
     if (affectedActiveHost) syncHostActive(affectedActiveHost)
@@ -679,6 +728,7 @@ export function createRemoteHerdrProxy(
     subscribeReplySuggestions: (fn) =>
       subscribeSet(listeners.replySuggestions, fn),
     subscribeStepSummary: (fn) => subscribeSet(listeners.stepSummary, fn),
+    subscribeInteraction: (fn) => subscribeSet(listeners.interaction, fn),
     dispose() {
       if (disposed) return
       disposed = true

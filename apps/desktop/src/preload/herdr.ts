@@ -3,6 +3,7 @@ import type { Message } from '../shared/bridge.ts'
 import {
   HERDR_ATTACH_CONTROL,
   HERDR_ATTACH_EVENT,
+  HERDR_INTERACTION_STATE,
   HERDR_LIVE_PREVIEW,
   HERDR_NAVIGATE_TERMINAL,
   HERDR_REPLY_SUGGESTIONS,
@@ -15,6 +16,7 @@ import {
   type HerdrAttachEvent,
   type HerdrAttachInfo,
   type HerdrBridge,
+  type HerdrInteractionState,
   type HerdrLivePreview,
   type HerdrReplySuggestionsState,
   type HerdrRequest,
@@ -47,6 +49,7 @@ type HerdrCustomBridgeKey =
   | 'onLivePreview'
   | 'onReplySuggestions'
   | 'onStepSummary'
+  | 'onInteractionState'
   | 'onNavigateTerminal'
 
 type HerdrProxiedBridge = Required<
@@ -187,6 +190,9 @@ export function createHerdrBridge(): HerdrBridge<Message> {
       ipcRenderer,
       HERDR_STEP_SUMMARY,
     ),
+    onInteractionState: createIpcEventSubscriber<
+      HerdrInteractionState<Message>
+    >(ipcRenderer, HERDR_INTERACTION_STATE),
     onNavigateTerminal: createIpcEventSubscriber<string>(
       ipcRenderer,
       HERDR_NAVIGATE_TERMINAL,
