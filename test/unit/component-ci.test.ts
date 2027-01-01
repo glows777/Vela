@@ -209,26 +209,15 @@ test('PR workflows are Linux-first, skip heavy tests on draft PRs, and avoid red
   expect(macos.jobs['macos-desktop']['runs-on']).toStartWith('macos-')
   expect(macos.jobs['macos-core-cli']['runs-on']).toStartWith('macos-')
 
-  // Retired wake-route workflow is gone; ci-required.yml is reduced to a minimal
-  // zero-Docker `integrations` placeholder until removed from Ruleset #27524316.
-  expect(
-    existsSync(
-      resolve(import.meta.dir, '../../.github/workflows/wake-route.yml'),
-    ),
-  ).toBe(false)
-  const requiredWf = parse(
-    await Bun.file(
-      new URL('../../.github/workflows/ci-required.yml', import.meta.url),
-    ).text(),
-  )
-  expect(Object.keys(requiredWf.jobs)).toEqual(['integrations'])
-  expect(requiredWf.jobs.integrations['runs-on']).toBe('ubuntu-24.04')
-  expect(requiredWf.jobs.integrations['timeout-minutes']).toBe(5)
-  expect(requiredWf.jobs.integrations.steps).toHaveLength(1)
-  expect(requiredWf.jobs.integrations.steps[0].uses).toBeUndefined()
-  expect(requiredWf.jobs.integrations.steps[0].run).toContain(
-    'Ruleset #27524316',
-  )
+  // Retired wake-route and ci-required workflows are gone (Ruleset #27524316
+  // switched its required status check from `integrations` to `changelog`).
+  for (const retired of ['wake-route.yml', 'ci-required.yml']) {
+    expect(
+      existsSync(
+        resolve(import.meta.dir, `../../.github/workflows/${retired}`),
+      ),
+    ).toBe(false)
+  }
 })
 
 test('offline accounting includes launch skew, nested cases, skipped tests, and 6-shard validation', () => {
