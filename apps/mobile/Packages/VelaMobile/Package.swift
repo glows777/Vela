@@ -28,6 +28,8 @@ let package = Package(
         // Pin patched Textual fork (MIT) fixing LazyVStack multi-pass sizing overlaps,
         // cache key invalidation, attachment cancellation, and selection layout faults.
         .package(url: "https://github.com/glows777/textual.git", exact: "0.5.1-vela.2"),
+        // BSD-licensed native WebRTC.xcframework for hardware-decoded iOS Remote Screen Control (0 WKWebView).
+        .package(url: "https://github.com/stasel/WebRTC", from: "153.0.0"),
     ],
     targets: [
         .target(
@@ -42,6 +44,7 @@ let package = Package(
                 "VelaProtocol",
                 .product(name: "SwiftTerm", package: "SwiftTerm", condition: .when(platforms: [.iOS])),
                 .product(name: "Textual", package: "textual", condition: .when(platforms: [.iOS])),
+                .product(name: "WebRTC", package: "WebRTC", condition: .when(platforms: [.iOS])),
             ],
             resources: [
                 .process("Resources"),

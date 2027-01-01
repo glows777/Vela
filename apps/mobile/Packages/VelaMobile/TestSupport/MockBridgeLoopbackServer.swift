@@ -54,6 +54,8 @@ public final class MockBridgeLoopbackServer: @unchecked Sendable {
 
     public typealias RequestHandler = @Sendable (RPCRequest, Connection) -> RPCResponse?
     public typealias BinaryHandler = @Sendable (Data, Connection) -> Void
+    public typealias ScreenConnectHandler = @Sendable (String, Connection) -> Void
+    public typealias ScreenMessageHandler = @Sendable (Data, Connection) -> Void
 
     public static let defaultSnapshotJSON =
         #"{"type":"event","event":"snapshot","data":{"connection":"connected","features":[],"terminals":[],"machines":[],"docs":{},"templates":[],"herdrAppAvailable":true,"sessionTitles":{}}}"#
@@ -68,6 +70,8 @@ public final class MockBridgeLoopbackServer: @unchecked Sendable {
     private let initialSnapshotJSON: String
     private let onRequest: RequestHandler?
     private let onBinaryFrame: BinaryHandler?
+    private let onScreenConnect: ScreenConnectHandler?
+    private let onScreenMessage: ScreenMessageHandler?
 
     private struct ServerState: @unchecked Sendable {
         var methods: [String] = []
@@ -84,13 +88,17 @@ public final class MockBridgeLoopbackServer: @unchecked Sendable {
         serverName: String = "Workstation",
         initialSnapshotJSON: String? = nil,
         onRequest: RequestHandler? = nil,
-        onBinaryFrame: BinaryHandler? = nil
+        onBinaryFrame: BinaryHandler? = nil,
+        onScreenConnect: ScreenConnectHandler? = nil,
+        onScreenMessage: ScreenMessageHandler? = nil
     ) throws {
         self.healthBody =
             #"{"ok":true,"bridgeVersion":"0.14.0","serverId":"\#(serverId)","serverName":"\#(serverName)","coreVersion":"0.1.23","coreName":"herdr-core","connection":"connected"}"#
         self.initialSnapshotJSON = initialSnapshotJSON ?? Self.defaultSnapshotJSON
         self.onRequest = onRequest
         self.onBinaryFrame = onBinaryFrame
+        self.onScreenConnect = onScreenConnect
+        self.onScreenMessage = onScreenMessage
 
         let params = NWParameters.tcp
         params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: .any)
@@ -277,6 +285,23 @@ public final class MockBridgeLoopbackServer: @unchecked Sendable {
             let request = data.flatMap { String(data: $0, encoding: .utf8) } ?? ""
             let authorized = request.localizedCaseInsensitiveContains("authorization: bearer \(expectedToken)")
 
+            let requestLine = request.components(separatedBy: "\r\n").first ?? ""
+            let queryTokenPresent = requestLine.lowercased().contains("token=")
+                || requestLine.lowercased().contains("auth=")
+
+            if authorized && !queryTokenPresent && requestLine.contains("GET /v1/screen/ws"),
+                let key = Self.headerValue(named: "sec-websocket-key", in: request)
+            {
+                let accept = Self.webSocketAccept(for: key)
+                let upgrade =
+                    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: \(accept)\r\n\r\n"
+                connection.send(content: Data(upgrade.utf8), completion: .idempotent)
+                let wrapped = Connection(connection)
+                self.onScreenConnect?(requestLine, wrapped)
+                self.readWebSocketLoop(connection: connection, buffer: Data(), isScreenSocket: true)
+                return
+            }
+
             if authorized && request.contains("GET /v1/ws"),
                 let key = Self.headerValue(named: "sec-websocket-key", in: request)
             {
@@ -288,7 +313,7 @@ public final class MockBridgeLoopbackServer: @unchecked Sendable {
                     packet.append(Self.encodeFrame(opcode: 0x1, payload: Data(self.initialSnapshotJSON.utf8)))
                 }
                 connection.send(content: packet, completion: .idempotent)
-                self.readWebSocketLoop(connection: connection, buffer: Data())
+                self.readWebSocketLoop(connection: connection, buffer: Data(), isScreenSocket: false)
                 return
             }
 
@@ -307,7 +332,7 @@ public final class MockBridgeLoopbackServer: @unchecked Sendable {
         }
     }
 
-    private func readWebSocketLoop(connection: NWConnection, buffer: Data) {
+    private func readWebSocketLoop(connection: NWConnection, buffer: Data, isScreenSocket: Bool) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
             guard let self, let data, !data.isEmpty, error == nil else { return }
             var next = buffer
@@ -317,7 +342,11 @@ public final class MockBridgeLoopbackServer: @unchecked Sendable {
                 next.removeFirst(consumed)
                 switch opcode {
                 case 0x1:
-                    self.handleTextFrame(payload, on: connection)
+                    if isScreenSocket {
+                        self.onScreenMessage?(payload, Connection(connection))
+                    } else {
+                        self.handleTextFrame(payload, on: connection)
+                    }
                 case 0x2:
                     self.onBinaryFrame?(payload, Connection(connection))
                 case 0x9:
@@ -331,7 +360,7 @@ public final class MockBridgeLoopbackServer: @unchecked Sendable {
             }
 
             if !isComplete {
-                self.readWebSocketLoop(connection: connection, buffer: next)
+                self.readWebSocketLoop(connection: connection, buffer: next, isScreenSocket: isScreenSocket)
             }
         }
     }

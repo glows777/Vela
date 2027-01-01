@@ -58,6 +58,7 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
     public internal(set) var cachedIntelligentUiRuntime: String?
     public let intelligentUiHandoff = IntelligentUISandboxHandoff()
     public let projects = ProjectsSessionModel()
+    public let remoteScreen = ScreenLiveModel()
 
     public var pendingTerminalAddress: String?
     public var pendingPairingPayload: VelaPairingPayload?
@@ -196,6 +197,7 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
         self.snapshot = nil
         self.recentlyCreatedTerminals.removeAll()
         self.projects.reset()
+        self.remoteScreen.disconnectAndDismiss()
         self.cachedIntelligentUiRuntime = nil
         self.intelligentUiHandoff.disposeAll()
         self.connectionStatus = .connecting
@@ -232,7 +234,13 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
     }
 
     public func handleScenePhase(_ phase: ScenePhase) {
-        guard phase == .active, credentials != nil else { return }
+        if phase == .background {
+            remoteScreen.handleScenePhase(isBackground: true)
+            return
+        }
+        guard phase == .active else { return }
+        remoteScreen.handleScenePhase(isBackground: false)
+        guard credentials != nil else { return }
         let client = self.client
         let task = Task { [weak self] in
             await client.handleForegroundResume()
@@ -277,6 +285,7 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
         recentlyCreatedTerminals.removeAll()
         optimisticScheduledSends.removeAll()
         projects.reset()
+        remoteScreen.disconnectAndDismiss()
         cachedIntelligentUiRuntime = nil
         intelligentUiHandoff.disposeAll()
         lastHealth = nil
@@ -302,6 +311,11 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
 
     public func clearCredentialStoreError() {
         credentialStoreError = nil
+    }
+
+    public func openRemoteScreen() {
+        guard let credentials else { return }
+        remoteScreen.open(credentials: credentials)
     }
 
     // MARK: - Herdr Scope RPC Actions (Slice 4)
