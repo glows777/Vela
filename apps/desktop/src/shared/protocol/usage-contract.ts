@@ -8,7 +8,7 @@
  */
 
 import { z } from 'zod'
-import { PROTOCOL_CONTROL_CHARS_RE } from './common.ts'
+import { PROTOCOL_CONTROL_CHARS_RE, timestampMs } from './common.ts'
 import { defineRpcContract, type InferContractParamsUnion } from './contract.ts'
 import { USAGE_REQUEST } from './methods.ts'
 
@@ -188,14 +188,14 @@ const UsageRemoteHostMetaSchema = z
   .object({
     host: z.string(),
     status: UsageRemoteSyncStatusSchema,
-    syncedAtMs: z.number().int().nullable(),
+    syncedAtMs: timestampMs().nullable(),
     error: z.string().optional(),
   })
   .meta({ id: 'UsageRemoteHostMeta' })
 
 const UsageSyncMetaSchema = z
   .object({
-    lastSyncMs: z.number().int().nullable(),
+    lastSyncMs: timestampMs().nullable(),
     scanning: z.boolean(),
     scannedFiles: z.number().int(),
     totalEvents: z.number().int(),
@@ -239,21 +239,21 @@ const UsageQuotaCardSchema = z
     label: z.string(),
     planLabel: z.string().optional(),
     source: UsageQuotaSourceSchema,
-    fetchedAtMs: z.number().int(),
+    fetchedAtMs: timestampMs(),
     windows: z.array(UsageQuotaWindowSchema),
   })
   .meta({ id: 'UsageQuotaCard' })
 
 const UsageQuotasResponseSchema = z
   .object({
-    fetchedAtMs: z.number().int(),
+    fetchedAtMs: timestampMs(),
     cards: z.array(UsageQuotaCardSchema),
   })
   .meta({ id: 'UsageQuotasResponse' })
 
 const UsageRefreshResultSchema = z
   .object({
-    syncedAtMs: z.number().int(),
+    syncedAtMs: timestampMs(),
     scannedFiles: z.number().int(),
     addedEvents: z.number().int(),
     velaAddedEvents: z.number().int(),
@@ -286,18 +286,27 @@ export const usageRpcContract = defineRpcContract({
   methods: {
     getStats: {
       exposure: 'bridge' as const,
+      preload: 'forward-object' as const,
+      swift: { timeoutSeconds: 30 },
       params: z.object({
         method: z.literal('getStats'),
         period: UsagePeriodSchema.optional(),
-        date: IsoDayFilterSchema.optional(),
+        date: IsoDayFilterSchema.optional().meta({
+          'x-swift-omit-empty': 'trimmed',
+        }),
         engine: UsageEngineSchema.optional(),
-        host: SafeFilterTextSchema('host', 128).optional(),
-        model: SafeFilterTextSchema('model', 256).optional(),
+        host: SafeFilterTextSchema('host', 128)
+          .optional()
+          .meta({ 'x-swift-omit-empty': 'trimmed' }),
+        model: SafeFilterTextSchema('model', 256)
+          .optional()
+          .meta({ 'x-swift-omit-empty': 'trimmed' }),
       }),
       result: UsageStatsResponseSchema,
     },
     getQuotas: {
       exposure: 'bridge' as const,
+      preload: 'forward-object' as const,
       params: z.object({
         method: z.literal('getQuotas'),
         force: z.boolean().optional(),
@@ -306,6 +315,8 @@ export const usageRpcContract = defineRpcContract({
     },
     refresh: {
       exposure: 'bridge' as const,
+      preload: 'forward-object' as const,
+      swift: { timeoutSeconds: 45 },
       params: z.object({
         method: z.literal('refresh'),
         includeRemote: z.boolean().optional(),
@@ -322,6 +333,7 @@ export const usageRpcContract = defineRpcContract({
     },
     setIncludedEngines: {
       exposure: 'bridge' as const,
+      swift: { unlabeledFirstParam: true },
       params: z.object({
         method: z.literal('setIncludedEngines'),
         includedEngines: IncludedEnginesInputSchema,

@@ -5708,10 +5708,6 @@ public extension BridgeRPCClientHost {
         try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.rename(terminal: address, title: title), as: HerdrTerminal.self)
     }
 
-    func setPinned(_ address: String, pinned: Bool) async throws -> HerdrTerminal {
-        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.setPinned(terminal: address, pinned: pinned), as: HerdrTerminal.self)
-    }
-
     func markSeen(_ address: String, again: Bool? = nil) async throws {
         try await rpcClient.sendVoidRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.markSeen(terminal: address, again: again))
     }
@@ -5720,12 +5716,8 @@ public extension BridgeRPCClientHost {
         try await rpcClient.sendVoidRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.markUnread(terminal: address))
     }
 
-    func interruptTerminal(_ address: String, timeout: Double? = nil) async throws -> HerdrInterruptResult {
-        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.interrupt(terminal: address, timeout: timeout), as: HerdrInterruptResult.self)
-    }
-
-    func attachTerminal(streamId: String, options: HerdrAttachOptions) async throws -> HerdrAttachInfo {
-        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.attach(streamId: streamId, opts: options), as: HerdrAttachInfo.self)
+    func setPinned(_ address: String, pinned: Bool) async throws -> HerdrTerminal {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.setPinned(terminal: address, pinned: pinned), as: HerdrTerminal.self)
     }
 
     func sendMessage(
@@ -5734,6 +5726,50 @@ public extension BridgeRPCClientHost {
         opts: HerdrSendOptions? = nil
     ) async throws -> HerdrSendResult {
         try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.send(terminal: terminal, text: text, opts: opts), as: HerdrSendResult.self, waitForReconnect: true)
+    }
+
+    func interruptTerminal(_ address: String, timeout: Double? = nil) async throws -> HerdrInterruptResult {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.interrupt(terminal: address, timeout: timeout), as: HerdrInterruptResult.self)
+    }
+
+    func readAttachmentImage(
+        terminal: String,
+        path: String,
+        thumbnail: Bool = false
+    ) async throws -> String? {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.readAttachmentImage(terminal: terminal, path: path, thumbnail: thumbnail ? true : nil), as: String?.self)
+    }
+
+    func readScreen(terminal: String, styled: Bool? = nil) async throws -> HerdrReadResult {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.readScreen(terminal: terminal, styled: styled), as: HerdrReadResult.self)
+    }
+
+    func machineConnect(_ machine: String) async throws {
+        try await rpcClient.sendVoidRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.machineConnect(machine: machine), timeoutSeconds: 30)
+    }
+
+    func machineAdd(_ input: HerdrMachineAddInput) async throws {
+        try await rpcClient.sendVoidRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.machineAdd(input: input), timeoutSeconds: 30)
+    }
+
+    func machineRename(_ input: HerdrMachineRenameInput) async throws {
+        try await rpcClient.sendVoidRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.machineRename(input: input))
+    }
+
+    func machineRm(_ machine: String) async throws {
+        try await rpcClient.sendVoidRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.machineRm(machine: machine))
+    }
+
+    func attachTerminal(streamId: String, options: HerdrAttachOptions) async throws -> HerdrAttachInfo {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.attach(streamId: streamId, opts: options), as: HerdrAttachInfo.self)
+    }
+
+    func getHerdrSettings() async throws -> HerdrSettings {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.getSettings, as: HerdrSettings.self)
+    }
+
+    func saveHerdrSettings(_ patch: HerdrSettingsPatch) async throws -> HerdrSettings {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.saveSettings(patch: patch), as: HerdrSettings.self)
     }
 
     func loadEarlierTranscript(terminal: String) async throws -> HerdrTranscriptState<ChatMessage> {
@@ -5760,6 +5796,22 @@ public extension BridgeRPCClientHost {
         try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.resolveApproval(input: input), as: HerdrResolveApprovalResult.self)
     }
 
+    func askSideChat(_ input: HerdrSideChatAskInput, timeoutSeconds: Double = 160) async throws -> HerdrSideChatAskResult {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.askSideChat(input: input), as: HerdrSideChatAskResult.self, timeoutSeconds: timeoutSeconds)
+    }
+
+    func listCommands(terminal: String) async throws -> [HerdrSlashCommand] {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.listCommands(terminal: terminal), as: [HerdrSlashCommand].self)
+    }
+
+    func getReplySuggestions(terminal: String) async throws -> HerdrReplySuggestionsState {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.getReplySuggestions(terminal: terminal), as: HerdrReplySuggestionsState.self)
+    }
+
+    func getStepSummaries(terminal: String, keys: [String]) async throws -> HerdrStepSummariesResult {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.getStepSummaries(terminal: terminal, keys: keys), as: HerdrStepSummariesResult.self)
+    }
+
     func getModelControl(terminal: String, refresh: Bool = false) async throws -> HerdrModelState? {
         try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.getModelControl(terminal: terminal, refresh: refresh), as: HerdrModelState?.self)
     }
@@ -5768,12 +5820,12 @@ public extension BridgeRPCClientHost {
         try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.applyModelChange(input: input), as: HerdrModelChangeResult.self)
     }
 
-    func listCommands(terminal: String) async throws -> [HerdrSlashCommand] {
-        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.listCommands(terminal: terminal), as: [HerdrSlashCommand].self)
+    func resumeTerminal(_ terminal: String) async throws -> HerdrResumeTerminalResult {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.resumeTerminal(terminal: terminal), as: HerdrResumeTerminalResult.self, timeoutSeconds: 30)
     }
 
-    func askSideChat(_ input: HerdrSideChatAskInput, timeoutSeconds: Double = 160) async throws -> HerdrSideChatAskResult {
-        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.askSideChat(input: input), as: HerdrSideChatAskResult.self, timeoutSeconds: timeoutSeconds)
+    func sleepTerminal(_ terminal: String) async throws -> HerdrSleepTerminalResult {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.sleepTerminal(terminal: terminal), as: HerdrSleepTerminalResult.self, timeoutSeconds: 30)
     }
 
     func enqueueMessage(_ input: HerdrEnqueueMessageInput) async throws -> HerdrQueuedItemSummary {
@@ -5801,62 +5853,12 @@ public extension BridgeRPCClientHost {
         try await rpcClient.sendVoidRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.clearQueue(terminal: terminal))
     }
 
-    func getSubagentTranscript(
-        terminal: String,
-        toolUseId: String,
-        limit: Int? = nil
-    ) async throws -> HerdrSubagentTranscriptResult {
-        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.getSubagentTranscript(input: HerdrSubagentTranscriptInput(terminal: terminal, toolUseId: toolUseId, limit: limit)), as: HerdrSubagentTranscriptResult.self)
-    }
-
-    func readScreen(terminal: String, styled: Bool? = nil) async throws -> HerdrReadResult {
-        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.readScreen(terminal: terminal, styled: styled), as: HerdrReadResult.self)
-    }
-
-    func readAttachmentImage(
-        terminal: String,
-        path: String,
-        thumbnail: Bool = false
-    ) async throws -> String? {
-        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.readAttachmentImage(terminal: terminal, path: path, thumbnail: thumbnail ? true : nil), as: String?.self)
-    }
-
-    func getReplySuggestions(terminal: String) async throws -> HerdrReplySuggestionsState {
-        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.getReplySuggestions(terminal: terminal), as: HerdrReplySuggestionsState.self)
-    }
-
-    func getStepSummaries(terminal: String, keys: [String]) async throws -> HerdrStepSummariesResult {
-        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.getStepSummaries(terminal: terminal, keys: keys), as: HerdrStepSummariesResult.self)
-    }
-
-    func resumeTerminal(_ terminal: String) async throws -> HerdrResumeTerminalResult {
-        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.resumeTerminal(terminal: terminal), as: HerdrResumeTerminalResult.self, timeoutSeconds: 30)
-    }
-
-    func sleepTerminal(_ terminal: String) async throws -> HerdrSleepTerminalResult {
-        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.sleepTerminal(terminal: terminal), as: HerdrSleepTerminalResult.self, timeoutSeconds: 30)
-    }
-
     func listRewindPoints(terminal: String) async throws -> HerdrRewindInfo {
         try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.listRewindPoints(terminal: terminal), as: HerdrRewindInfo.self)
     }
 
     func previewRewind(terminal: String, messageId: String) async throws -> HerdrRewindPreview {
         try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.previewRewind(terminal: terminal, messageId: messageId), as: HerdrRewindPreview.self, timeoutSeconds: 45)
-    }
-
-    func snoozeTerminal(_ input: HerdrSnoozeTerminalInput) async throws -> HerdrSnoozeState {
-        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.snoozeTerminal(input: input), as: HerdrSnoozeState.self)
-    }
-
-    @discardableResult
-    func resumeSnoozedNow(terminal: String) async throws -> Bool {
-        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.resumeSnoozedNow(terminal: terminal), as: Bool.self, timeoutSeconds: 30)
-    }
-
-    @discardableResult
-    func cancelSnooze(terminal: String) async throws -> Bool {
-        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.cancelSnooze(terminal: terminal), as: Bool.self)
     }
 
     func archiveTerminal(_ terminal: String) async throws -> HerdrArchivedChat {
@@ -5888,28 +5890,26 @@ public extension BridgeRPCClientHost {
         try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.searchTranscripts(input: HerdrTranscriptSearchInput(query: query, limit: limit, includeFinished: includeFinished)), as: HerdrTranscriptSearchResult.self)
     }
 
-    func machineConnect(_ machine: String) async throws {
-        try await rpcClient.sendVoidRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.machineConnect(machine: machine), timeoutSeconds: 30)
+    func snoozeTerminal(_ input: HerdrSnoozeTerminalInput) async throws -> HerdrSnoozeState {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.snoozeTerminal(input: input), as: HerdrSnoozeState.self)
     }
 
-    func machineAdd(_ input: HerdrMachineAddInput) async throws {
-        try await rpcClient.sendVoidRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.machineAdd(input: input), timeoutSeconds: 30)
+    @discardableResult
+    func resumeSnoozedNow(terminal: String) async throws -> Bool {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.resumeSnoozedNow(terminal: terminal), as: Bool.self, timeoutSeconds: 30)
     }
 
-    func machineRename(_ input: HerdrMachineRenameInput) async throws {
-        try await rpcClient.sendVoidRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.machineRename(input: input))
+    @discardableResult
+    func cancelSnooze(terminal: String) async throws -> Bool {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.cancelSnooze(terminal: terminal), as: Bool.self)
     }
 
-    func machineRm(_ machine: String) async throws {
-        try await rpcClient.sendVoidRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.machineRm(machine: machine))
-    }
-
-    func getHerdrSettings() async throws -> HerdrSettings {
-        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.getSettings, as: HerdrSettings.self)
-    }
-
-    func saveHerdrSettings(_ patch: HerdrSettingsPatch) async throws -> HerdrSettings {
-        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.saveSettings(patch: patch), as: HerdrSettings.self)
+    func getSubagentTranscript(
+        terminal: String,
+        toolUseId: String,
+        limit: Int? = nil
+    ) async throws -> HerdrSubagentTranscriptResult {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.getSubagentTranscript(input: HerdrSubagentTranscriptInput(terminal: terminal, toolUseId: toolUseId, limit: limit)), as: HerdrSubagentTranscriptResult.self)
     }
 
     func getWorktreePrStatus(

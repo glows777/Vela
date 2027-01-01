@@ -451,13 +451,86 @@ interface XcstringsFile {
 }
 
 const SWIFT_FORMAT_SPECIFIER_RE =
-  /%(?:\d+\$)?(?:[-+# 0])*(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|q|L|z|t|j)?[@dDuUxXoOfeEgGcCsSpaAF]/g
+  /%(?:(\d+)\$)?((?:[-+# 0])*(?:\d+|\*)?(?:\.(?:\d+|\*))?(?:hh|h|ll|l|q|L|z|t|j)?[@dDuUxXoOfeEgGcCsSpaAF])/g
 
-function extractSwiftSpecifiers(text: string): string[] {
+interface ParsedSwiftSpecifiers {
+  readonly slots: readonly string[]
+  readonly error?: string
+}
+
+function parseSwiftSpecifiers(text: string): ParsedSwiftSpecifiers {
   const withoutEscaped = text.replaceAll('%%', '')
-  return [...withoutEscaped.matchAll(SWIFT_FORMAT_SPECIFIER_RE)]
-    .map((m) => m[0]!)
-    .sort()
+  const matches = [...withoutEscaped.matchAll(SWIFT_FORMAT_SPECIFIER_RE)]
+  if (matches.length === 0) return { slots: [] }
+
+  const hasPositional = matches.some((m) => m[1] !== undefined)
+  const hasSequential = matches.some((m) => m[1] === undefined)
+  if (hasPositional && hasSequential) {
+    return {
+      slots: [],
+      error: `mixed positional and sequential specifiers (${matches.map((m) => m[0]).join(', ')})`,
+    }
+  }
+
+  const slotMap = new Map<number, string>()
+  let maxPos = 0
+  for (let i = 0; i < matches.length; i++) {
+    const posStr = matches[i]![1]
+    const specBody = matches[i]![2]!
+    const pos = posStr !== undefined ? Number(posStr) : i + 1
+    if (!Number.isInteger(pos) || pos <= 0) {
+      return {
+        slots: [],
+        error: `invalid positional specifier ${matches[i]![0]}`,
+      }
+    }
+    const spec = `%${specBody}`
+    const prev = slotMap.get(pos)
+    if (prev !== undefined && prev !== spec) {
+      return {
+        slots: [],
+        error: `conflicting specifiers for argument %${pos}$ (${prev} vs ${spec})`,
+      }
+    }
+    slotMap.set(pos, spec)
+    if (pos > maxPos) maxPos = pos
+  }
+
+  if (hasPositional) {
+    for (let pos = 1; pos <= maxPos; pos++) {
+      if (!slotMap.has(pos)) {
+        return {
+          slots: [],
+          error: `missing positional argument %${pos}$ in [${matches.map((m) => m[0]).join(', ')}]`,
+        }
+      }
+    }
+  }
+
+  const slots = [...slotMap.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([pos, spec]) => `%${pos}$${spec.slice(1)}`)
+  return { slots }
+}
+
+function compareSwiftSpecifiers(
+  enParsed: ParsedSwiftSpecifiers,
+  targetText: string,
+): string | null {
+  if (enParsed.error) {
+    return `invalid English format specifiers: ${enParsed.error}`
+  }
+  const targetParsed = parseSwiftSpecifiers(targetText)
+  if (targetParsed.error) {
+    return `invalid format specifiers: ${targetParsed.error}`
+  }
+  if (
+    enParsed.slots.length !== targetParsed.slots.length ||
+    enParsed.slots.some((slot, idx) => slot !== targetParsed.slots[idx])
+  ) {
+    return `expected [${enParsed.slots.join(', ')}], got [${targetParsed.slots.join(', ')}]`
+  }
+  return null
 }
 
 function requiredPluralCategoriesFor(locale: string): readonly string[] {
@@ -525,8 +598,8 @@ export async function scanIosI18n(
       const enText = enLoc?.stringUnit?.value ?? key
       const enPlural = enLoc?.variations?.plural
       const enSpecs = enPlural
-        ? extractSwiftSpecifiers(enPlural.other?.stringUnit?.value ?? key)
-        : extractSwiftSpecifiers(enText)
+        ? parseSwiftSpecifiers(enPlural.other?.stringUnit?.value ?? key)
+        : parseSwiftSpecifiers(enText)
 
       for (const locale of targetLocales) {
         const acc = localeAcc[locale]!
@@ -556,13 +629,12 @@ export async function scanIosI18n(
           if (hasNeedsReview) acc.needsReview.push(ref)
           if (allTranslated && !hasNeedsReview) {
             acc.translated += 1
-            const otherSpecs = extractSwiftSpecifiers(
+            const pluralMismatch = compareSwiftSpecifiers(
+              enSpecs,
               plural.other?.stringUnit?.value ?? '',
             )
-            if (JSON.stringify(otherSpecs) !== JSON.stringify(enSpecs)) {
-              acc.placeholderMismatches.push(
-                `${ref}: expected [${enSpecs.join(', ')}], got [${otherSpecs.join(', ')}]`,
-              )
+            if (pluralMismatch) {
+              acc.placeholderMismatches.push(`${ref}: ${pluralMismatch}`)
             }
           } else {
             acc.missing.push(ref)
@@ -582,11 +654,9 @@ export async function scanIosI18n(
         }
         if (unit.state === 'translated') {
           acc.translated += 1
-          const targetSpecs = extractSwiftSpecifiers(unit.value)
-          if (JSON.stringify(targetSpecs) !== JSON.stringify(enSpecs)) {
-            acc.placeholderMismatches.push(
-              `${ref}: expected [${enSpecs.join(', ')}], got [${targetSpecs.join(', ')}]`,
-            )
+          const mismatch = compareSwiftSpecifiers(enSpecs, unit.value)
+          if (mismatch) {
+            acc.placeholderMismatches.push(`${ref}: ${mismatch}`)
           }
         } else {
           acc.missing.push(ref)

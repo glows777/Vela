@@ -6,6 +6,7 @@ import {
   type IntelligentUiRequest,
   type VelaUiEvent,
 } from '../shared/intelligent-ui/types.ts'
+import { UI_PRELOAD_METHOD_SPECS } from '../shared/protocol/preload-specs.ts'
 import {
   createContractMethodProxy,
   createIpcEventSubscriber,
@@ -21,12 +22,7 @@ export function createIntelligentUiBridge(): IntelligentUiBridge {
     ...createContractMethodProxy<
       Omit<IntelligentUiBridge, 'onEvent'>,
       IntelligentUiRequest
-    >(ask, {
-      render: ['input'],
-      dispatch: ['input'],
-      dispose: ['instanceId'],
-      disposeScope: ['scope'],
-    }),
+    >(ask, UI_PRELOAD_METHOD_SPECS),
     onEvent: createIpcEventSubscriber<VelaUiEvent>(
       ipcRenderer,
       INTELLIGENT_UI_EVENT,

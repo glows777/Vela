@@ -8,6 +8,7 @@ import {
   HerdrConnectionStateSchema,
   isPlainRecord,
   PROTOCOL_CONTROL_CHARS_RE,
+  timestampMs,
 } from './common.ts'
 import { defineRpcContract, type InferContractParamsUnion } from './contract.ts'
 import {
@@ -69,7 +70,7 @@ const BridgeInfoSchema = z
     connection: HerdrConnectionStateSchema,
     velaDaemonConnected: z.boolean(),
     connectedClients: z.number().int(),
-    uptimeMs: z.number().int(),
+    uptimeMs: timestampMs(),
   })
   .meta({ id: 'BridgeInfo' })
 
@@ -456,24 +457,32 @@ export const bridgeRpcContract = defineRpcContract({
     },
     saveNotificationSettings: {
       exposure: 'bridge' as const,
+      swift: { unlabeledFirstParam: true },
       params: z.object({
         method: z.literal('saveNotificationSettings'),
-        patch: z.unknown().transform((val, ctx) => {
-          try {
-            return validateBridgeNotificationSettingsPatch(val)
-          } catch (error) {
-            ctx.addIssue({
-              code: 'custom',
-              message: error instanceof Error ? error.message : String(error),
-            })
-            return z.NEVER
-          }
-        }),
+        patch: z
+          .unknown()
+          .transform((val, ctx) => {
+            try {
+              return validateBridgeNotificationSettingsPatch(val)
+            } catch (error) {
+              ctx.addIssue({
+                code: 'custom',
+                message: error instanceof Error ? error.message : String(error),
+              })
+              return z.NEVER
+            }
+          })
+          .meta({
+            'x-swift-type': 'VelaProtocol.BridgeNotificationSettingsPatch',
+            'x-swift-optional': false,
+          }),
       }),
       result: BridgeNotificationSettingsSchema,
     },
     testNotification: {
       exposure: 'bridge' as const,
+      swift: { timeoutSeconds: 30 },
       params: z.object({
         method: z.literal('testNotification'),
         channel: z
@@ -489,6 +498,11 @@ export const bridgeRpcContract = defineRpcContract({
               })
               return z.NEVER
             }
+          })
+          .meta({
+            'x-swift-type': 'VelaProtocol.BridgeNotificationChannel?',
+            'x-swift-optional': true,
+            'x-swift-default': 'nil',
           }),
       }),
       result: BridgeTestNotificationResultSchema,

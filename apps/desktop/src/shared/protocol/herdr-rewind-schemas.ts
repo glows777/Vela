@@ -5,6 +5,7 @@
  */
 
 import { z } from 'zod'
+import { OK_ERROR_SWIFT_CASES } from './common.ts'
 import {
   boundedString,
   identifierString,
@@ -162,7 +163,7 @@ export const HerdrRewindResultSchema = z
       message: z.string(),
     }),
   ])
-  .meta({ id: 'HerdrRewindResult' })
+  .meta({ id: 'HerdrRewindResult', 'x-swift-cases': OK_ERROR_SWIFT_CASES })
 
 export const HerdrRewindForResendInputSchema = z
   .object({
@@ -200,7 +201,10 @@ export const HerdrRewindForResendResultSchema = z
       message: z.string(),
     }),
   ])
-  .meta({ id: 'HerdrRewindForResendResult' })
+  .meta({
+    id: 'HerdrRewindForResendResult',
+    'x-swift-cases': OK_ERROR_SWIFT_CASES,
+  })
 
 export const HerdrBranchInputSchema = z
   .object({
@@ -224,7 +228,7 @@ export const HerdrBranchResultSchema = z
       message: z.string(),
     }),
   ])
-  .meta({ id: 'HerdrBranchResult' })
+  .meta({ id: 'HerdrBranchResult', 'x-swift-cases': OK_ERROR_SWIFT_CASES })
 
 export const rewindMessageIdSchema = identifierString(
   'messageId',

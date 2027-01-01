@@ -73,6 +73,7 @@ export const modelsRpcContract = defineRpcContract({
     },
     saveModel: {
       exposure: 'bridge' as const,
+      preload: { pickFromLast: ['verify'] },
       params: z.object({
         method: z.literal('saveModel'),
         input: ModelSetupInputSchema,
@@ -82,6 +83,7 @@ export const modelsRpcContract = defineRpcContract({
     },
     removeProvider: {
       exposure: 'bridge' as const,
+      preload: { pickFromLast: ['removeCredential'] },
       params: z.object({
         method: z.literal('removeProvider'),
         provider: z.string({ error: 'provider must be a string' }),

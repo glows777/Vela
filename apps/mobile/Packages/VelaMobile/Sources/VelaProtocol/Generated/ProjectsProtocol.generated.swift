@@ -3921,12 +3921,12 @@ public extension GeneratedProtocol {
 }
 
 public extension BridgeRPCClientHost {
-    func listProjects(includeArchived: Bool? = nil) async throws -> [ProjectRecord] {
-        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.listProjects(includeArchived: includeArchived), as: [ProjectRecord].self)
-    }
-
     func projectInfo(slug: String, includeOverview: Bool? = nil) async throws -> ProjectInfoResult {
         try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.info(projectSlug: slug, includeOverview: includeOverview), as: ProjectInfoResult.self)
+    }
+
+    func listProjects(includeArchived: Bool? = nil) async throws -> [ProjectRecord] {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.listProjects(includeArchived: includeArchived), as: [ProjectRecord].self)
     }
 
     func createProject(
@@ -4023,14 +4023,6 @@ public extension BridgeRPCClientHost {
         try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.sleepThread(projectSlug: slug, threadId: threadId, manual: manual, reclaimZeroPty: reclaimZeroPty), as: ProjectSleepThreadResult.self, timeoutSeconds: 45)
     }
 
-    func readProjectInstructions(slug: String) async throws -> ProjectInstructionsReadResult {
-        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.instructionsRead(projectSlug: slug), as: ProjectInstructionsReadResult.self)
-    }
-
-    func writeProjectInstructions(slug: String, content: String) async throws -> ProjectInstructionsWriteResult {
-        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.instructionsWrite(projectSlug: slug, content: content), as: ProjectInstructionsWriteResult.self)
-    }
-
     func listProjectMemory(
         slug: String,
         layer: ProjectMemoryLayer? = nil,
@@ -4050,6 +4042,10 @@ public extension BridgeRPCClientHost {
         try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.libraryListTree(projectSlug: slug, type: type, sortBy: sortBy, sortDir: sortDir, includeLinkedContents: includeLinkedContents, maxDepth: maxDepth), as: ProjectLibraryTreeResult.self)
     }
 
+    func createProjectLibraryFolder(slug: String, relativePath: String) async throws -> ProjectLibraryNode {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.libraryCreateFolder(projectSlug: slug, relativePath: relativePath), as: ProjectLibraryNode.self)
+    }
+
     func readProjectLibraryFile(
         slug: String,
         targetPath: String,
@@ -4058,10 +4054,6 @@ public extension BridgeRPCClientHost {
         linkedFolderId: String? = nil
     ) async throws -> ProjectLibraryReadFileResult {
         try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.libraryReadFile(projectSlug: slug, targetPath: targetPath, offset: offset, maxBytes: maxBytes, linkedFolderId: linkedFolderId), as: ProjectLibraryReadFileResult.self)
-    }
-
-    func createProjectLibraryFolder(slug: String, relativePath: String) async throws -> ProjectLibraryNode {
-        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.libraryCreateFolder(projectSlug: slug, relativePath: relativePath), as: ProjectLibraryNode.self)
     }
 
     func removeProjectLibraryEntry(slug: String, targetPath: String) async throws -> ProjectRemovedResult {
@@ -4115,6 +4107,14 @@ public extension BridgeRPCClientHost {
 
     func runProjectRoutineNow(slug: String, routineId: String) async throws -> ProjectRoutineRunRecord {
         try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.routinesRunNow(projectSlug: slug, routineId: routineId), as: ProjectRoutineRunRecord.self, timeoutSeconds: 60)
+    }
+
+    func readProjectInstructions(slug: String) async throws -> ProjectInstructionsReadResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.instructionsRead(projectSlug: slug), as: ProjectInstructionsReadResult.self)
+    }
+
+    func writeProjectInstructions(slug: String, content: String) async throws -> ProjectInstructionsWriteResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.instructionsWrite(projectSlug: slug, content: content), as: ProjectInstructionsWriteResult.self)
     }
 
     func listProjectMessages(

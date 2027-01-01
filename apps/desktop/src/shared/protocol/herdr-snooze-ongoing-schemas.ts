@@ -4,6 +4,7 @@
  */
 
 import { z } from 'zod'
+import { timestampMs } from './common.ts'
 import type { RoutedRpcMethodMap } from './contract.ts'
 import {
   boundedString,
@@ -23,8 +24,8 @@ const HerdrUsageLimitWindowSchema = z
 export const HerdrSnoozeStateSchema = z
   .object({
     terminal: z.string(),
-    resumeAtMs: z.number().int(),
-    snoozedAtMs: z.number().int(),
+    resumeAtMs: timestampMs(),
+    snoozedAtMs: timestampMs(),
     reason: HerdrSnoozeReasonSchema,
     auto: z.boolean(),
     prompt: z.string().optional(),
@@ -39,10 +40,11 @@ export const HerdrSnoozeStateSchema = z
 const HerdrSnoozeTerminalInputSchema = z
   .object({
     terminal: terminalSchema,
-    untilMs: z
-      .number({ error: 'untilMs must be an integer timestamp' })
-      .int({ error: 'untilMs must be an integer timestamp' })
-      .min(0, { error: 'untilMs must be >= 0' }),
+    untilMs: timestampMs({
+      error: 'untilMs must be an integer timestamp',
+      min: 0,
+      minError: 'untilMs must be >= 0',
+    }),
     prompt: boundedString('prompt', MAX_TEXT_LENGTH).optional(),
   })
   .meta({ id: 'HerdrSnoozeTerminalInput' })
@@ -62,7 +64,7 @@ const HerdrOngoingGoalStatusSchema = z
 
 const HerdrOngoingGoalCheckSchema = z
   .object({
-    atMs: z.number().int(),
+    atMs: timestampMs(),
     met: z.boolean(),
     reason: z.string(),
   })
@@ -72,8 +74,8 @@ const HerdrOngoingGoalSchema = z
   .object({
     objective: z.string(),
     status: HerdrOngoingGoalStatusSchema,
-    sinceMs: z.number().int(),
-    updatedAtMs: z.number().int(),
+    sinceMs: timestampMs(),
+    updatedAtMs: timestampMs(),
     checks: z.number().int().optional(),
     lastCheck: HerdrOngoingGoalCheckSchema.optional(),
     tokenBudget: z.number().int().optional(),
@@ -87,10 +89,10 @@ const HerdrOngoingLoopSchema = z
     prompt: z.string(),
     everySeconds: z.number().int().optional(),
     cron: z.string().optional(),
-    nextAtMs: z.number().int().optional(),
+    nextAtMs: timestampMs().optional(),
     runs: z.number().int().optional(),
-    sinceMs: z.number().int(),
-    lastAtMs: z.number().int().optional(),
+    sinceMs: timestampMs(),
+    lastAtMs: timestampMs().optional(),
   })
   .meta({ id: 'HerdrOngoingLoop' })
 
@@ -106,6 +108,7 @@ export const HERDR_SNOOZE_METHODS = {
   snoozeTerminal: {
     exposure: 'bridge' as const,
     routing: routeByTerminal('input.terminal', 'terminal-field'),
+    swift: { unlabeledFirstParam: true },
     params: z.object({
       method: z.literal('snoozeTerminal'),
       input: HerdrSnoozeTerminalInputSchema,
@@ -115,6 +118,7 @@ export const HERDR_SNOOZE_METHODS = {
   resumeSnoozedNow: {
     exposure: 'bridge' as const,
     routing: routeByTerminal('terminal'),
+    swift: { discardableResult: true, timeoutSeconds: 30 },
     params: z.object({
       method: z.literal('resumeSnoozedNow'),
       terminal: terminalSchema,
@@ -124,6 +128,7 @@ export const HERDR_SNOOZE_METHODS = {
   cancelSnooze: {
     exposure: 'bridge' as const,
     routing: routeByTerminal('terminal'),
+    swift: { discardableResult: true },
     params: z.object({
       method: z.literal('cancelSnooze'),
       terminal: terminalSchema,

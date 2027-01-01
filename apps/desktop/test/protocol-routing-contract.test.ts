@@ -20,14 +20,22 @@ import {
   type HerdrCustomRoutingMethod,
   herdrRpcContract,
 } from '../src/shared/protocol/herdr-contract.ts'
+import { HOST_PROTOCOL_CONTRACTS } from '../src/shared/protocol/index.ts'
 import {
   HERDR_METHODS,
   PROJECTS_METHODS,
   WORKSPACE_INSPECTOR_METHODS,
 } from '../src/shared/protocol/methods.ts'
 import {
+  ARTIFACTS_PRELOAD_METHOD_SPECS,
   type ContractMethodSpec,
   HERDR_PRELOAD_METHOD_SPECS,
+  INTEGRATIONS_PRELOAD_METHOD_SPECS,
+  MODELS_CONFIG_PRELOAD_METHOD_SPECS,
+  OPEN_ARTIFACTS_PRELOAD_METHOD_SPECS,
+  PROJECTS_PRELOAD_METHOD_SPECS,
+  UI_PRELOAD_METHOD_SPECS,
+  USAGE_PRELOAD_METHOD_SPECS,
   WORKSPACE_PRELOAD_METHOD_SPECS,
 } from '../src/shared/protocol/preload-specs.ts'
 import {
@@ -363,6 +371,65 @@ describe('Declarative RPC contract routing metadata and compile-time exhaustiven
     expect(sentWs).toEqual([
       { method: 'commit', target, message: 'feat: test' },
       { method: 'commit', target, message: 'feat: all', stageAll: true },
+    ])
+
+    // Auto-derived specs cover all remaining contract-backed preload domains too.
+    expect(Object.keys(PROJECTS_PRELOAD_METHOD_SPECS).sort()).toEqual(
+      Object.keys(HOST_PROTOCOL_CONTRACTS.projects.methods).sort(),
+    )
+    expect(Object.keys(USAGE_PRELOAD_METHOD_SPECS).sort()).toEqual(
+      Object.keys(HOST_PROTOCOL_CONTRACTS.usage.methods).sort(),
+    )
+    expect(Object.keys(MODELS_CONFIG_PRELOAD_METHOD_SPECS).sort()).toEqual(
+      Object.keys(HOST_PROTOCOL_CONTRACTS.models.methods).sort(),
+    )
+    expect(Object.keys(ARTIFACTS_PRELOAD_METHOD_SPECS).sort()).toEqual(
+      Object.keys(HOST_PROTOCOL_CONTRACTS.artifacts.methods).sort(),
+    )
+    expect(Object.keys(OPEN_ARTIFACTS_PRELOAD_METHOD_SPECS).sort()).toEqual(
+      Object.keys(HOST_PROTOCOL_CONTRACTS.openArtifacts.methods).sort(),
+    )
+    expect(Object.keys(INTEGRATIONS_PRELOAD_METHOD_SPECS).sort()).toEqual(
+      Object.keys(HOST_PROTOCOL_CONTRACTS.integrations.methods).sort(),
+    )
+    expect(Object.keys(UI_PRELOAD_METHOD_SPECS).sort()).toEqual([
+      'dispatch',
+      'dispose',
+      'disposeScope',
+      'render',
+    ])
+
+    const sentUsage: Array<Record<string, unknown>> = []
+    const usageProxy = createContractMethodProxy<
+      {
+        getStats(params?: { period?: string }): Promise<unknown>
+        getPreferences(): Promise<unknown>
+        setIncludedEngines(
+          includedEngines: Record<string, boolean>,
+        ): Promise<unknown>
+      },
+      { method: string }
+    >(
+      async (req) => {
+        sentUsage.push(req as Record<string, unknown>)
+        return undefined
+      },
+      {
+        getStats: USAGE_PRELOAD_METHOD_SPECS.getStats,
+        getPreferences: USAGE_PRELOAD_METHOD_SPECS.getPreferences,
+        setIncludedEngines: USAGE_PRELOAD_METHOD_SPECS.setIncludedEngines,
+      },
+    )
+
+    await usageProxy.getStats({ period: 'week' })
+    await usageProxy.getStats()
+    await usageProxy.getPreferences()
+    await usageProxy.setIncludedEngines({ claude: true })
+    expect(sentUsage).toEqual([
+      { method: 'getStats', period: 'week' },
+      { method: 'getStats' },
+      { method: 'getPreferences' },
+      { method: 'setIncludedEngines', includedEngines: { claude: true } },
     ])
   })
 })

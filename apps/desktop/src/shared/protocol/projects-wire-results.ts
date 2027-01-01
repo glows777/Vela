@@ -287,7 +287,10 @@ const ProjectSleepThreadResultSchema = z
       reason: z.string(),
     }),
   ])
-  .meta({ id: 'ProjectSleepThreadResult' })
+  .meta({
+    id: 'ProjectSleepThreadResult',
+    'x-swift-cases': { true: 'slept', false: 'skipped' },
+  })
 
 const ProjectWakeThreadModeSchema = z
   .enum(['already_live', 'sleep_service', 'zero_pty_resume'])
@@ -306,7 +309,10 @@ const ProjectWakeThreadResultSchema = z
       reason: z.string(),
     }),
   ])
-  .meta({ id: 'ProjectWakeThreadResult' })
+  .meta({
+    id: 'ProjectWakeThreadResult',
+    'x-swift-cases': { true: 'woken', false: 'failed' },
+  })
 
 const ProjectInstructionsReadResultSchema = z
   .object({

@@ -4,6 +4,7 @@
  */
 
 import { z } from 'zod'
+import { timestampMs } from './common.ts'
 
 export const HerdrDisconnectedInfoSchema = z
   .object({
@@ -11,7 +12,7 @@ export const HerdrDisconnectedInfoSchema = z
     sessionId: z.string().optional(),
     command: z.string().optional(),
     reason: z.string(),
-    detectedAtMs: z.number().int().optional(),
+    detectedAtMs: timestampMs().optional(),
   })
   .meta({ id: 'HerdrDisconnectedInfo' })
 

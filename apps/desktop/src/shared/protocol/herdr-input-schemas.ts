@@ -380,7 +380,7 @@ export const HerdrResolveApprovalInputSchema = z
             "action.kind must be 'keys', 'text', 'select', 'toggle', 'inline-text', 'cycle', 'scroll', 'submit', or 'cancel'",
         },
       )
-      .meta({ id: 'HerdrApprovalAction' }),
+      .meta({ id: 'HerdrApprovalAction', 'x-swift-unlabeled': true }),
   })
   .meta({ id: 'HerdrResolveApprovalInput' })
 
@@ -544,6 +544,7 @@ function optionalTrimmedString(name: string, maxLen: number) {
       return trimmed
     })
     .optional()
+    .meta({ 'x-swift-type': 'String?', 'x-swift-optional': true })
 }
 
 export const HerdrMachineAddInputSchema = z
@@ -667,7 +668,7 @@ export const HerdrModelChangeSchema = z
     ],
     { error: "change.kind must be 'model', 'effort', or 'mode'" },
   )
-  .meta({ id: 'HerdrModelChange' })
+  .meta({ id: 'HerdrModelChange', 'x-swift-unlabeled': true })
 
 export const HerdrModelChangeInputSchema = z
   .object({

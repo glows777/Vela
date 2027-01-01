@@ -72,22 +72,30 @@ const optionalRelativeDirSchema = z
     return trimmed
   })
   .optional()
+  .meta({
+    'x-swift-type': 'String?',
+    'x-swift-optional': true,
+    'x-swift-default': 'nil',
+    'x-swift-omit-empty': 'raw',
+  })
 
 const gitShaSchema = z
   .string({ error: 'Invalid Git commit SHA' })
   .regex(GIT_SHA_RE, { error: 'Invalid Git commit SHA' })
 
-const pathsOrAllSchema = z.union([
-  z.literal('all'),
-  z
-    .array(relativePathSchema('paths'))
-    .min(1, {
-      error: `paths must be 'all' or a non-empty array of at most ${MAX_STAGE_PATHS} relative paths`,
-    })
-    .max(MAX_STAGE_PATHS, {
-      error: `paths must be 'all' or a non-empty array of at most ${MAX_STAGE_PATHS} relative paths`,
-    }),
-])
+const pathsOrAllSchema = z
+  .union([
+    z.literal('all'),
+    z
+      .array(relativePathSchema('paths'))
+      .min(1, {
+        error: `paths must be 'all' or a non-empty array of at most ${MAX_STAGE_PATHS} relative paths`,
+      })
+      .max(MAX_STAGE_PATHS, {
+        error: `paths must be 'all' or a non-empty array of at most ${MAX_STAGE_PATHS} relative paths`,
+      }),
+  ])
+  .meta({ 'x-swift-type': 'WorkspaceStagePaths', 'x-swift-optional': false })
 
 const commitMessageSchema = z
   .string({ error: 'message must be a string' })
@@ -382,6 +390,8 @@ export const workspaceRpcContract =
       commit: {
         exposure: 'bridge' as const,
         routing: WORKSPACE_TERMINAL_ROUTING,
+        preload: { pickFromLast: ['stageAll'] },
+        swift: { timeoutSeconds: 60 },
         params: z.object({
           method: z.literal('commit'),
           target: WorkspaceInspectorTargetSchema,
@@ -395,6 +405,7 @@ export const workspaceRpcContract =
       push: {
         exposure: 'bridge' as const,
         routing: WORKSPACE_TERMINAL_ROUTING,
+        swift: { timeoutSeconds: 60 },
         params: z.object({
           method: z.literal('push'),
           target: WorkspaceInspectorTargetSchema,
@@ -404,6 +415,7 @@ export const workspaceRpcContract =
       gitLog: {
         exposure: 'bridge' as const,
         routing: WORKSPACE_TERMINAL_ROUTING,
+        swift: { paramDefaults: { limit: '50' } },
         params: z.object({
           method: z.literal('gitLog'),
           target: WorkspaceInspectorTargetSchema,
@@ -425,6 +437,7 @@ export const workspaceRpcContract =
       gitCommitDetail: {
         exposure: 'bridge' as const,
         routing: WORKSPACE_TERMINAL_ROUTING,
+        swift: { name: 'workspaceCommitDetail' },
         params: z.object({
           method: z.literal('gitCommitDetail'),
           target: WorkspaceInspectorTargetSchema,
@@ -435,6 +448,7 @@ export const workspaceRpcContract =
       gitCommitDiff: {
         exposure: 'bridge' as const,
         routing: WORKSPACE_TERMINAL_ROUTING,
+        swift: { name: 'workspaceCommitDiff' },
         params: z.object({
           method: z.literal('gitCommitDiff'),
           target: WorkspaceInspectorTargetSchema,

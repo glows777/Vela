@@ -1,22 +1,18 @@
 /**
  * Typed Swift RPC request enum & `BridgeRPCClientHost` method-binding generator
- * driven directly from Zod v4 `HOST_PROTOCOL_CONTRACTS`.
+ * driven directly from self-describing Zod v4 `HOST_PROTOCOL_CONTRACTS`.
  */
 
 import { z } from 'zod'
+import type {
+  SwiftClientBindingMeta,
+  SwiftMethodMeta,
+} from '../apps/desktop/src/shared/protocol/contract.ts'
 import { isBridgeExposed } from '../apps/desktop/src/shared/protocol/methods.ts'
-import {
-  BRIDGE_EXCLUDED_FIELDS,
-  BRIDGE_EXCLUDED_SUBACTIONS,
-  CLIENT_METHOD_BINDINGS,
-  type ClientMethodBindingSpec,
-  RPC_FIELD_OVERRIDES,
-  type RpcFieldEncodingRule,
-  SWIFT_EXCLUDED_METHODS,
-} from './host-protocol-swift-config.ts'
 
 export type JsonSchema = {
   type?: string | string[]
+  format?: string
   enum?: unknown[]
   const?: unknown
   properties?: Record<string, JsonSchema>
@@ -28,6 +24,25 @@ export type JsonSchema = {
   oneOf?: JsonSchema[]
   $ref?: string
   $defs?: Record<string, JsonSchema>
+  'x-swift-type'?: string
+  'x-swift-optional'?: boolean
+  'x-swift-default'?: string
+  'x-swift-omit-empty'?: 'raw' | 'trimmed'
+  'x-swift-omit-when'?: string
+  'x-swift-cases'?: Readonly<Record<string, string>>
+  'x-swift-unlabeled'?: boolean
+  'x-swift-exclude'?: boolean
+  'x-swift-binding'?: SwiftClientBindingMeta | false
+}
+
+export interface SwiftFieldLike {
+  jsonName: string
+  swiftName: string
+  swiftType: string
+  isOptional: boolean
+  isNullable: boolean
+  isRequired: boolean
+  defaultExpr?: string
 }
 
 export interface RpcTypeResolverHelpers {
@@ -37,6 +52,7 @@ export interface RpcTypeResolverHelpers {
     schema: JsonSchema,
     jsonFieldName?: string,
   ) => { swiftType: string; isNullable: boolean }
+  buildFields: (typeName: string, schema: JsonSchema) => SwiftFieldLike[]
 }
 
 interface RpcCaseField {
@@ -47,7 +63,8 @@ interface RpcCaseField {
   isRequired: boolean
   isNullable: boolean
   defaultExpr?: string
-  rule?: RpcFieldEncodingRule
+  omitEmpty?: 'raw' | 'trimmed'
+  omitWhen?: string
 }
 
 export interface ParsedRpcCase {
@@ -56,23 +73,34 @@ export interface ParsedRpcCase {
   actionName?: string
   fields: RpcCaseField[]
   resultSchema?: z.ZodType
+  swiftBinding: SwiftClientBindingMeta | false | undefined
 }
+
+type ClientHostScope = 'bridge' | 'workspace' | 'usage' | 'herdr' | 'projects'
 
 function capitalize(raw: string): string {
   return raw.length > 0 ? raw[0]!.toUpperCase() + raw.slice(1) : raw
 }
 
+function readMetaField<K extends keyof JsonSchema>(
+  schema: JsonSchema,
+  key: K,
+): JsonSchema[K] {
+  if (schema[key] !== undefined) return schema[key]
+  if (Array.isArray(schema.anyOf)) {
+    const nonNull = schema.anyOf.find((entry) => entry.type !== 'null')
+    if (nonNull?.[key] !== undefined) return nonNull[key]
+  }
+  return undefined
+}
+
 function parseVariantFields(
-  requestTypeName: string,
-  scopeKey: string,
-  caseName: string,
   variantSchema: JsonSchema,
   helpers: RpcTypeResolverHelpers,
   skipActionDiscriminator: boolean,
 ): RpcCaseField[] {
   const properties = variantSchema.properties ?? {}
   const required = new Set(variantSchema.required ?? [])
-  const excludedFields = BRIDGE_EXCLUDED_FIELDS[scopeKey]
   const fields: RpcCaseField[] = []
 
   for (const [jsonName, propSchema] of Object.entries(properties)) {
@@ -82,28 +110,31 @@ function parseVariantFields(
     ) {
       continue
     }
-    if (excludedFields?.has(`${caseName}.${jsonName}`)) continue
+    if (readMetaField(propSchema, 'x-swift-exclude') === true) continue
 
-    const rule =
-      RPC_FIELD_OVERRIDES[`${requestTypeName}.${caseName}.${jsonName}`]
+    const swiftTypeMeta = readMetaField(propSchema, 'x-swift-type')
+    const swiftOptionalMeta = readMetaField(propSchema, 'x-swift-optional')
+    const swiftDefaultMeta = readMetaField(propSchema, 'x-swift-default')
+    const omitEmpty = readMetaField(propSchema, 'x-swift-omit-empty')
+    const omitWhen = readMetaField(propSchema, 'x-swift-omit-when')
     const isRequiredRaw = required.has(jsonName)
 
     let swiftType: string
     let isNullable = false
     let isOptional: boolean
 
-    if (rule?.swiftType) {
-      swiftType = rule.swiftType
+    if (swiftTypeMeta) {
+      swiftType = swiftTypeMeta
       isOptional =
-        rule.isOptional !== undefined
-          ? rule.isOptional
+        swiftOptionalMeta !== undefined
+          ? swiftOptionalMeta
           : swiftType.endsWith('?')
     } else {
       const resolved = helpers.resolveSwiftType(propSchema, jsonName)
       isNullable = resolved.isNullable
       isOptional =
-        rule?.isOptional !== undefined
-          ? rule.isOptional
+        swiftOptionalMeta !== undefined
+          ? swiftOptionalMeta
           : !isRequiredRaw || resolved.isNullable
       swiftType =
         isOptional && !resolved.swiftType.endsWith('?')
@@ -112,8 +143,8 @@ function parseVariantFields(
     }
 
     const defaultExpr =
-      rule?.defaultExpr !== undefined
-        ? rule.defaultExpr
+      swiftDefaultMeta !== undefined
+        ? swiftDefaultMeta
         : isOptional
           ? 'nil'
           : undefined
@@ -126,7 +157,8 @@ function parseVariantFields(
       isRequired: isRequiredRaw,
       isNullable,
       defaultExpr,
-      rule,
+      omitEmpty,
+      omitWhen,
     })
   }
   return fields
@@ -134,22 +166,20 @@ function parseVariantFields(
 
 export function extractScopeRpcCases(
   scopeKey: string,
-  requestTypeName: string,
   methods: Record<
     string,
     {
       readonly exposure: Parameters<typeof isBridgeExposed>[0]
       readonly params: z.ZodType
       readonly result: z.ZodType
+      readonly swift?: SwiftMethodMeta
     }
   >,
   sharedModels: Record<string, z.ZodType>,
   helpers: RpcTypeResolverHelpers,
 ): ParsedRpcCase[] {
-  const excludedMethods = SWIFT_EXCLUDED_METHODS[scopeKey]
   const exposedEntries = Object.entries(methods).filter(
-    ([name, spec]) =>
-      isBridgeExposed(spec.exposure) && !excludedMethods?.has(name),
+    ([, spec]) => isBridgeExposed(spec.exposure) && spec.swift !== false,
   )
   const reqShape: Record<string, z.ZodType> = {}
   for (const [name, spec] of exposedEntries) {
@@ -165,7 +195,6 @@ export function extractScopeRpcCases(
   ) as JsonSchema
 
   const rpcProps = root.properties?.__rpcParams?.properties ?? {}
-  const excludedSubactions = BRIDGE_EXCLUDED_SUBACTIONS[scopeKey]
   const cases: ParsedRpcCase[] = []
 
   for (const [methodName, spec] of exposedEntries) {
@@ -178,45 +207,35 @@ export function extractScopeRpcCases(
 
     if (Array.isArray(schema.oneOf)) {
       for (const variant of schema.oneOf) {
+        if (variant['x-swift-exclude'] === true) continue
         const actionConst = variant.properties?.action?.const
         if (typeof actionConst !== 'string') {
           throw new Error(
             `Unsupported non-action oneOf variant in ${scopeKey}.${methodName}`,
           )
         }
-        if (excludedSubactions?.has(`${methodName}.${actionConst}`)) continue
         const caseName = `${helpers.toCamelCase(methodName)}${capitalize(actionConst)}`
         cases.push({
           caseName,
           methodName,
           actionName: actionConst,
-          fields: parseVariantFields(
-            requestTypeName,
-            scopeKey,
-            caseName,
-            variant,
-            helpers,
-            true,
-          ),
+          fields: parseVariantFields(variant, helpers, true),
           resultSchema: spec.result,
+          swiftBinding: variant['x-swift-binding'],
         })
       }
       continue
     }
 
     const caseName = helpers.toCamelCase(methodName)
+    const swiftBinding: SwiftClientBindingMeta | false | undefined =
+      spec.swift === 'scope-only' || spec.swift === false ? false : spec.swift
     cases.push({
       caseName,
       methodName,
-      fields: parseVariantFields(
-        requestTypeName,
-        scopeKey,
-        caseName,
-        schema,
-        helpers,
-        false,
-      ),
+      fields: parseVariantFields(schema, helpers, false),
       resultSchema: spec.result,
+      swiftBinding,
     })
   }
 
@@ -305,7 +324,7 @@ export function renderScopeRequestEnum(
     for (const f of c.fields) {
       const ident = helpers.escapeSwiftIdent(f.swiftName)
       const key = `.${ident}`
-      if (f.rule?.omitEmptyTrimmedString) {
+      if (f.omitEmpty === 'trimmed') {
         lines.push(
           `            if let trimmed = ${ident}?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {`,
         )
@@ -313,14 +332,14 @@ export function renderScopeRequestEnum(
           `                try container.encode(trimmed, forKey: ${key})`,
         )
         lines.push('            }')
-      } else if (f.rule?.omitEmptyString) {
+      } else if (f.omitEmpty === 'raw') {
         lines.push(`            if let ${ident}, !${ident}.isEmpty {`)
         lines.push(
           `                try container.encode(${ident}, forKey: ${key})`,
         )
         lines.push('            }')
-      } else if (f.rule?.omitWhenEqualTo !== undefined) {
-        lines.push(`            if ${ident} != ${f.rule.omitWhenEqualTo} {`)
+      } else if (f.omitWhen !== undefined) {
+        lines.push(`            if ${ident} != ${f.omitWhen} {`)
         lines.push(
           `                try container.encode(${ident}, forKey: ${key})`,
         )
@@ -389,7 +408,7 @@ function resolveContractReturnType(
 ): string {
   if (!resultSchema) {
     throw new Error(
-      `Missing result schema for ${scopeKey}.${methodName}; specify returnType in CLIENT_METHOD_BINDINGS`,
+      `Missing result schema for ${scopeKey}.${methodName}; declare returnType on swift metadata`,
     )
   }
   if (resultSchema instanceof z.ZodVoid) {
@@ -420,23 +439,74 @@ function normalizeTopLevelSwiftType(swiftType: string): string {
   return swiftType.replaceAll('VelaProtocol.', '')
 }
 
+function deriveDefaultSwiftName(
+  scopeKey: ClientHostScope,
+  caseName: string,
+): string {
+  if (scopeKey === 'workspace') return `workspace${capitalize(caseName)}`
+  if (scopeKey === 'usage') return `usage${capitalize(caseName)}`
+  return caseName
+}
+
+function applyProjectsSlugConvention(
+  field: RpcCaseField,
+  meta: SwiftClientBindingMeta | undefined,
+): { paramName: string; swiftType: string; defaultExpr: string | undefined } {
+  const baseType = normalizeTopLevelSwiftType(field.swiftType)
+  if (field.swiftName === 'projectSlug') {
+    if (meta?.optionalSlug) {
+      return {
+        paramName: 'slug',
+        swiftType: baseType,
+        defaultExpr: field.defaultExpr,
+      }
+    }
+    return { paramName: 'slug', swiftType: 'String', defaultExpr: undefined }
+  }
+  if (field.swiftName === 'fromProjectSlug') {
+    return {
+      paramName: 'fromSlug',
+      swiftType: 'String',
+      defaultExpr: undefined,
+    }
+  }
+  if (field.swiftName === 'toProjectSlug') {
+    return { paramName: 'toSlug', swiftType: 'String', defaultExpr: undefined }
+  }
+  if (field.swiftName === 'projectSlugA') {
+    return {
+      paramName: 'slugA',
+      swiftType: baseType,
+      defaultExpr: field.defaultExpr,
+    }
+  }
+  if (field.swiftName === 'projectSlugB') {
+    return {
+      paramName: 'slugB',
+      swiftType: baseType,
+      defaultExpr: field.defaultExpr,
+    }
+  }
+  return {
+    paramName: field.swiftName,
+    swiftType: baseType,
+    defaultExpr: field.defaultExpr,
+  }
+}
+
 function renderClientBindingMethod(
-  scopeKey: 'bridge' | 'workspace' | 'usage' | 'herdr' | 'projects',
+  scopeKey: ClientHostScope,
   requestTypeName: string,
-  spec: ClientMethodBindingSpec,
-  caseMap: Map<string, ParsedRpcCase>,
+  rpcCase: ParsedRpcCase,
   sharedModels: Record<string, z.ZodType>,
+  defs: Record<string, JsonSchema>,
   helpers: RpcTypeResolverHelpers,
 ): string {
-  const rpcCase = caseMap.get(spec.requestCase)
-  if (!rpcCase) {
-    throw new Error(
-      `CLIENT_METHOD_BINDINGS.${scopeKey} references unknown requestCase '${spec.requestCase}'`,
-    )
-  }
-  const fieldMap = new Map(rpcCase.fields.map((f) => [f.swiftName, f]))
+  const meta = rpcCase.swiftBinding === false ? undefined : rpcCase.swiftBinding
+  const swiftName =
+    meta?.name ?? deriveDefaultSwiftName(scopeKey, rpcCase.caseName)
   const returnType =
-    spec.returnType ??
+    meta?.returnType ??
     resolveContractReturnType(
       scopeKey,
       rpcCase.methodName,
@@ -448,108 +518,116 @@ function renderClientBindingMethod(
   const sigParams: string[] = []
   const payloadArgs: string[] = []
 
-  if (spec.wrapInputStruct) {
-    if (!fieldMap.has('input')) {
+  if (meta?.unwrapInput) {
+    const inputField = rpcCase.fields.find((f) => f.swiftName === 'input')
+    if (!inputField) {
       throw new Error(
-        `CLIENT_METHOD_BINDINGS.${scopeKey}.${spec.swiftName} sets wrapInputStruct but case '${spec.requestCase}' has no 'input' field`,
+        `swift.unwrapInput on ${scopeKey}.${rpcCase.caseName} requires an 'input' field`,
       )
     }
+    const structName = normalizeTopLevelSwiftType(inputField.swiftType).replace(
+      /\?$/,
+      '',
+    )
+    const structSchema = defs[structName]
+    if (!structSchema) {
+      throw new Error(
+        `swift.unwrapInput on ${scopeKey}.${rpcCase.caseName} could not find $def '${structName}'`,
+      )
+    }
+    const structFields = helpers.buildFields(structName, structSchema)
     const structArgs: string[] = []
-    for (const p of spec.params ?? []) {
-      const paramIdent = helpers.escapeSwiftIdent(p.name)
-      const labelPrefix =
-        p.label === '_'
-          ? `_ ${paramIdent}`
-          : p.label && p.label !== p.name
-            ? `${p.label} ${paramIdent}`
-            : paramIdent
-      const swiftType = p.swiftType
-      if (!swiftType) {
-        throw new Error(
-          `wrapInputStruct param '${p.name}' on ${spec.swiftName} requires swiftType`,
-        )
-      }
-      const def =
-        p.defaultExpr !== undefined && p.defaultExpr !== null
-          ? ` = ${p.defaultExpr}`
-          : ''
-      sigParams.push(`${labelPrefix}: ${swiftType}${def}`)
-      const targetField = p.caseField ?? p.name
-      structArgs.push(`${targetField}: ${p.forwardExpr ?? paramIdent}`)
-    }
-    payloadArgs.push(`input: ${spec.wrapInputStruct}(${structArgs.join(', ')})`)
-  } else if (spec.params) {
-    const provided = new Map<string, string>()
-    for (const p of spec.params) {
-      const targetField = p.caseField ?? p.name
-      const caseField = fieldMap.get(targetField)
-      if (!caseField) {
-        throw new Error(
-          `CLIENT_METHOD_BINDINGS.${scopeKey}.${spec.swiftName} references unknown field '${targetField}' on ${requestTypeName}.${spec.requestCase}`,
-        )
-      }
-      const paramIdent = helpers.escapeSwiftIdent(p.name)
-      const labelPrefix =
-        p.label === '_'
-          ? `_ ${paramIdent}`
-          : p.label && p.label !== p.name
-            ? `${p.label} ${paramIdent}`
-            : paramIdent
+    for (const f of structFields) {
+      const paramIdent = helpers.escapeSwiftIdent(f.swiftName)
       const swiftType = normalizeTopLevelSwiftType(
-        p.swiftType ?? caseField.swiftType,
+        meta.paramTypes?.[f.swiftName] ?? f.swiftType,
       )
+      const overrideDefault = meta.paramDefaults?.[f.swiftName]
       const def =
-        p.defaultExpr === null
+        overrideDefault === null
           ? ''
-          : p.defaultExpr !== undefined
-            ? ` = ${p.defaultExpr}`
-            : caseField.defaultExpr !== undefined
-              ? ` = ${caseField.defaultExpr}`
+          : overrideDefault !== undefined
+            ? ` = ${overrideDefault}`
+            : f.defaultExpr !== undefined
+              ? ` = ${f.defaultExpr}`
+              : ''
+      sigParams.push(`${paramIdent}: ${swiftType}${def}`)
+      structArgs.push(
+        `${f.swiftName}: ${meta.paramForwards?.[f.swiftName] ?? paramIdent}`,
+      )
+    }
+    payloadArgs.push(`input: ${structName}(${structArgs.join(', ')})`)
+  } else {
+    const fixedArgs = meta?.fixedArgs ?? {}
+    const excluded = new Set(meta?.excludeParams ?? [])
+    const fieldNames = new Set(rpcCase.fields.map((f) => f.swiftName))
+    for (const fixedKey of Object.keys(fixedArgs)) {
+      if (!fieldNames.has(fixedKey)) {
+        throw new Error(
+          `swift.fixedArgs on ${scopeKey}.${rpcCase.caseName} references unknown field '${fixedKey}'`,
+        )
+      }
+    }
+    let exposedIdx = 0
+    for (const f of rpcCase.fields) {
+      if (Object.hasOwn(fixedArgs, f.swiftName)) {
+        payloadArgs.push(
+          `${helpers.escapeSwiftIdent(f.swiftName)}: ${fixedArgs[f.swiftName]!}`,
+        )
+        continue
+      }
+      if (excluded.has(f.swiftName)) continue
+
+      const base =
+        scopeKey === 'projects'
+          ? applyProjectsSlugConvention(f, meta)
+          : {
+              paramName: f.swiftName,
+              swiftType: normalizeTopLevelSwiftType(f.swiftType),
+              defaultExpr: f.defaultExpr,
+            }
+      const paramName = meta?.paramRenames?.[f.swiftName] ?? base.paramName
+      const paramIdent = helpers.escapeSwiftIdent(paramName)
+      const labelPrefix =
+        exposedIdx === 0 && meta?.unlabeledFirstParam
+          ? `_ ${paramIdent}`
+          : paramIdent
+      const swiftType = normalizeTopLevelSwiftType(
+        meta?.paramTypes?.[f.swiftName] ?? base.swiftType,
+      )
+      const overrideDefault = meta?.paramDefaults?.[f.swiftName]
+      const def =
+        overrideDefault === null
+          ? ''
+          : overrideDefault !== undefined
+            ? ` = ${overrideDefault}`
+            : base.defaultExpr !== undefined
+              ? ` = ${base.defaultExpr}`
               : ''
       sigParams.push(`${labelPrefix}: ${swiftType}${def}`)
-      provided.set(targetField, p.forwardExpr ?? paramIdent)
-    }
-    if (spec.fixedCaseArgs) {
-      for (const [k, expr] of Object.entries(spec.fixedCaseArgs)) {
-        if (!fieldMap.has(k)) {
-          throw new Error(
-            `CLIENT_METHOD_BINDINGS.${scopeKey}.${spec.swiftName} fixedCaseArgs references unknown field '${k}'`,
-          )
-        }
-        provided.set(k, expr)
-      }
-    }
-    for (const f of rpcCase.fields) {
-      const expr = provided.get(f.swiftName)
-      if (expr !== undefined) {
-        payloadArgs.push(`${helpers.escapeSwiftIdent(f.swiftName)}: ${expr}`)
-      }
-    }
-  } else {
-    for (const f of rpcCase.fields) {
-      const ident = helpers.escapeSwiftIdent(f.swiftName)
-      const swiftType = normalizeTopLevelSwiftType(f.swiftType)
-      const def = f.defaultExpr !== undefined ? ` = ${f.defaultExpr}` : ''
-      sigParams.push(`${ident}: ${swiftType}${def}`)
-      payloadArgs.push(`${ident}: ${ident}`)
+      const forwardExpr = meta?.paramForwards?.[f.swiftName] ?? paramIdent
+      payloadArgs.push(
+        `${helpers.escapeSwiftIdent(f.swiftName)}: ${forwardExpr}`,
+      )
+      exposedIdx += 1
     }
   }
 
-  if (spec.timeoutParamDefault !== undefined) {
-    sigParams.push(`timeoutSeconds: Double = ${spec.timeoutParamDefault}`)
+  if (meta?.timeoutParamDefault !== undefined) {
+    sigParams.push(`timeoutSeconds: Double = ${meta.timeoutParamDefault}`)
   }
 
   const lines: string[] = []
-  if (spec.discardableResult) {
+  if (meta?.discardableResult) {
     lines.push('    @discardableResult')
   }
   const returnClause = returnType === 'Void' ? '' : ` -> ${returnType}`
   if (sigParams.length <= 2) {
     lines.push(
-      `    func ${spec.swiftName}(${sigParams.join(', ')}) async throws${returnClause} {`,
+      `    func ${swiftName}(${sigParams.join(', ')}) async throws${returnClause} {`,
     )
   } else {
-    lines.push(`    func ${spec.swiftName}(`)
+    lines.push(`    func ${swiftName}(`)
     sigParams.forEach((param, idx) => {
       lines.push(`        ${param}${idx < sigParams.length - 1 ? ',' : ''}`)
     })
@@ -562,12 +640,12 @@ function renderClientBindingMethod(
       : `GeneratedProtocol.${requestTypeName}.${helpers.escapeSwiftIdent(rpcCase.caseName)}(${payloadArgs.join(', ')})`
 
   const timeoutArg =
-    spec.timeoutParamDefault !== undefined
+    meta?.timeoutParamDefault !== undefined
       ? ', timeoutSeconds: timeoutSeconds'
-      : spec.timeoutSeconds !== undefined
-        ? `, timeoutSeconds: ${spec.timeoutSeconds}`
+      : meta?.timeoutSeconds !== undefined
+        ? `, timeoutSeconds: ${meta.timeoutSeconds}`
         : ''
-  const waitArg = spec.waitForReconnect ? ', waitForReconnect: true' : ''
+  const waitArg = meta?.waitForReconnect ? ', waitForReconnect: true' : ''
 
   if (returnType === 'Void') {
     lines.push(
@@ -583,23 +661,24 @@ function renderClientBindingMethod(
 }
 
 export function renderClientHostExtension(
-  scopeKey: 'bridge' | 'workspace' | 'usage' | 'herdr' | 'projects',
+  scopeKey: ClientHostScope,
   requestTypeName: string,
   cases: readonly ParsedRpcCase[],
   sharedModels: Record<string, z.ZodType>,
+  defs: Record<string, JsonSchema>,
   helpers: RpcTypeResolverHelpers,
 ): string {
-  const bindings = CLIENT_METHOD_BINDINGS[scopeKey]
-  const caseMap = new Map(cases.map((c) => [c.caseName, c]))
-  const methods = bindings.map((spec) =>
-    renderClientBindingMethod(
-      scopeKey,
-      requestTypeName,
-      spec,
-      caseMap,
-      sharedModels,
-      helpers,
-    ),
-  )
+  const methods = cases
+    .filter((rpcCase) => rpcCase.swiftBinding !== false)
+    .map((rpcCase) =>
+      renderClientBindingMethod(
+        scopeKey,
+        requestTypeName,
+        rpcCase,
+        sharedModels,
+        defs,
+        helpers,
+      ),
+    )
   return `public extension BridgeRPCClientHost {\n${methods.join('\n\n')}\n}`
 }

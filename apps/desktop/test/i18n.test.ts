@@ -1,10 +1,25 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { Glob } from 'bun'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import {
+  checkSharedIosCatalog,
+  compileSharedIosCatalog,
+  syncSharedIosCatalog,
+} from '../../../scripts/i18n-ios-sync.ts'
+import {
+  analyzeI18n,
+  writeGeneratedFiles,
+} from '../../../scripts/i18n-status.ts'
 import { applyDesktopPreferences } from '../src/main/desktop-maintenance.ts'
 import { loadPreferences, savePreferences } from '../src/main/preferences.ts'
 import {
@@ -756,5 +771,260 @@ describe('Slice 5 Projects & Settings localization (Glossary 4A)', () => {
     expect(machinesZh).not.toContain('>disabled<')
     expect(machinesZh).toContain('离线')
     expect(machinesZh).not.toContain('>disconnected<')
+  })
+})
+
+describe('shared domain i18n single-source iOS .xcstrings compiler', () => {
+  function setupSharedIosFixture(opts: {
+    enCommon: Record<string, unknown>
+    zhCommon: Record<string, unknown>
+    manifestEntries: readonly unknown[]
+    existingXcstrings: Record<string, unknown>
+  }): { root: string; xcPath: string } {
+    const root = mkdtempSync(join(tmpdir(), 'vela-i18n-shared-ios-'))
+    dirs.push(root)
+    const i18nDir = join(root, 'apps/desktop/src/shared/i18n')
+    const enDir = join(i18nDir, 'locales/en')
+    const zhDir = join(i18nDir, 'locales/zh-Hans')
+    const iosResDir = join(
+      root,
+      'apps/mobile/Packages/VelaMobile/Sources/VelaUI/Resources',
+    )
+    mkdirSync(enDir, { recursive: true })
+    mkdirSync(zhDir, { recursive: true })
+    mkdirSync(iosResDir, { recursive: true })
+
+    for (const domain of I18N_DOMAINS) {
+      writeFileSync(
+        join(enDir, `${domain}.json`),
+        JSON.stringify(domain === 'common' ? opts.enCommon : {}, null, 2),
+      )
+      writeFileSync(
+        join(zhDir, `${domain}.json`),
+        JSON.stringify(domain === 'common' ? opts.zhCommon : {}, null, 2),
+      )
+    }
+
+    writeFileSync(
+      join(i18nDir, 'shared-ios-manifest.json'),
+      JSON.stringify(
+        {
+          target:
+            'apps/mobile/Packages/VelaMobile/Sources/VelaUI/Resources/Localizable.xcstrings',
+          entries: opts.manifestEntries,
+        },
+        null,
+        2,
+      ),
+    )
+
+    const xcPath = join(iosResDir, 'Localizable.xcstrings')
+    writeFileSync(
+      xcPath,
+      `${JSON.stringify(
+        {
+          sourceLanguage: 'en',
+          strings: opts.existingXcstrings,
+          version: '1.0',
+        },
+        null,
+        2,
+      )}\n`,
+    )
+    return { root, xcPath }
+  }
+
+  test('compiles plain, parameterized, reordered multi-placeholder, and plural shared keys while preserving iOS-native entries', async () => {
+    const { root, xcPath } = setupSharedIosFixture({
+      enCommon: {
+        'common.status.working': 'Working',
+        'common.copy.moved': 'Moved {file} to {dest}',
+        'common.copy.summary': 'Moved {file} ({count} files)',
+        'common.count.items': { one: '{count} item', other: '{count} items' },
+      },
+      zhCommon: {
+        'common.status.working': '工作中',
+        'common.copy.moved': '已移至 {dest}：{file}',
+        'common.copy.summary': '已移动 {count} 个文件：{file}',
+        'common.count.items': { other: '{count} 项' },
+      },
+      manifestEntries: [
+        'common.status.working',
+        {
+          desktopKey: 'common.copy.moved',
+          placeholders: { file: '%@', dest: '%@' },
+        },
+        {
+          desktopKey: 'common.copy.summary',
+          placeholders: { file: '%@', count: '%lld' },
+        },
+        {
+          desktopKey: 'common.count.items',
+          placeholders: { count: '%lld' },
+        },
+      ],
+      existingXcstrings: {
+        'iOS Native Only': {
+          localizations: {
+            en: {
+              stringUnit: { state: 'translated', value: 'iOS Native Only' },
+            },
+            'zh-Hans': {
+              stringUnit: { state: 'translated', value: '仅限 iOS 原生' },
+            },
+          },
+        },
+        Working: {
+          comment: 'Preserved entry comment',
+          localizations: {
+            en: { stringUnit: { state: 'translated', value: 'Working' } },
+            'zh-Hans': { stringUnit: { state: 'translated', value: '旧文案' } },
+          },
+        },
+      },
+    })
+
+    // Drift detected before sync.
+    const before = checkSharedIosCatalog(root)
+    expect(before.errors.length).toBe(1)
+    expect(before.errors[0]).toContain('out of date')
+
+    const synced = syncSharedIosCatalog(root)
+    expect(synced.errors).toEqual([])
+    expect(synced.changed).toBe(true)
+    expect(synced.compiledCount).toBe(4)
+    expect(synced.nativePreservedCount).toBe(1)
+
+    const written = JSON.parse(readFileSync(xcPath, 'utf8')) as {
+      strings: Record<string, Record<string, unknown>>
+    }
+    expect(Object.keys(written.strings)).toEqual([
+      '%lld items',
+      'Moved %@ (%lld files)',
+      'Moved %@ to %@',
+      'Working',
+      'iOS Native Only',
+    ])
+    expect(written.strings.Working).toEqual({
+      comment: 'Preserved entry comment',
+      localizations: {
+        en: { stringUnit: { state: 'translated', value: 'Working' } },
+        'zh-Hans': { stringUnit: { state: 'translated', value: '工作中' } },
+      },
+    })
+    expect(written.strings['Moved %@ to %@']).toEqual({
+      localizations: {
+        en: {
+          stringUnit: { state: 'translated', value: 'Moved %@ to %@' },
+        },
+        'zh-Hans': {
+          stringUnit: { state: 'translated', value: '已移至 %2$@：%1$@' },
+        },
+      },
+    })
+    expect(written.strings['Moved %@ (%lld files)']).toEqual({
+      localizations: {
+        en: {
+          stringUnit: { state: 'translated', value: 'Moved %@ (%lld files)' },
+        },
+        'zh-Hans': {
+          stringUnit: {
+            state: 'translated',
+            value: '已移动 %2$lld 个文件：%1$@',
+          },
+        },
+      },
+    })
+    expect(written.strings['%lld items']).toEqual({
+      localizations: {
+        en: {
+          variations: {
+            plural: {
+              one: { stringUnit: { state: 'translated', value: '%lld item' } },
+              other: {
+                stringUnit: { state: 'translated', value: '%lld items' },
+              },
+            },
+          },
+        },
+        'zh-Hans': {
+          variations: {
+            plural: {
+              other: { stringUnit: { state: 'translated', value: '%lld 项' } },
+            },
+          },
+        },
+      },
+    })
+    // iOS-native key preserved untouched.
+    expect(written.strings['iOS Native Only']).toBeDefined()
+
+    // Integrated check: writeGeneratedFiles + analyzeI18n(checkGenerated: true)
+    // must pass end-to-end with positional specifiers (%2$@, %1$@ and %2$lld, %1$@).
+    const initial = await analyzeI18n(root)
+    writeGeneratedFiles(initial, root)
+    const checked = await analyzeI18n(root, { checkGenerated: true })
+    expect(checked.errors).toEqual([])
+    expect(checked.ios.pending).toBe(false)
+    expect(checked.ios.locales['zh-Hans']?.placeholderMismatches).toEqual([])
+
+    // Check passes with zero errors and second sync is a no-op.
+    expect(checkSharedIosCatalog(root).errors).toEqual([])
+    expect(syncSharedIosCatalog(root).changed).toBe(false)
+  })
+
+  test('fails loudly on missing manifest when invoked directly or required by analyzeI18n', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'vela-i18n-no-manifest-'))
+    dirs.push(root)
+    const localesDir = join(root, 'apps/desktop/src/shared/i18n/locales')
+    for (const locale of ['en', 'zh-Hans']) {
+      for (const domain of I18N_DOMAINS) {
+        mkdirSync(join(localesDir, locale), { recursive: true })
+        writeFileSync(join(localesDir, locale, `${domain}.json`), '{}\n')
+      }
+    }
+
+    expect(compileSharedIosCatalog(root).errors[0]).toContain(
+      'Missing shared iOS i18n manifest',
+    )
+    const initial = await analyzeI18n(root)
+    writeGeneratedFiles(initial, root)
+    const strictCheck = await analyzeI18n(root, {
+      checkGenerated: true,
+      requireSharedIosManifest: true,
+    })
+    expect(
+      strictCheck.errors.some((e) =>
+        e.includes('Missing shared iOS i18n manifest'),
+      ),
+    ).toBe(true)
+  })
+
+  test('fails loudly on missing desktop keys, unmapped or unused placeholders, and duplicate iOS keys', () => {
+    const { root } = setupSharedIosFixture({
+      enCommon: {
+        'common.dupA': 'Close',
+        'common.dupB': 'Close',
+        'common.needsParam': 'Open {name}',
+      },
+      zhCommon: {
+        'common.dupA': '关闭',
+        'common.dupB': '关闭',
+        'common.needsParam': '打开 {name}',
+      },
+      manifestEntries: [
+        'common.missingKey',
+        'common.dupA',
+        'common.dupB',
+        { desktopKey: 'common.needsParam', placeholders: { extra: '%@' } },
+      ],
+      existingXcstrings: {},
+    })
+
+    const compiled = compileSharedIosCatalog(root)
+    expect(compiled.errors.join('\n')).toContain('common.missingKey')
+    expect(compiled.errors.join('\n')).toContain('duplicate target iOS key')
+    expect(compiled.errors.join('\n')).toContain('missing Swift placeholder')
+    expect(compiled.errors.join('\n')).toContain('unused placeholder')
   })
 })

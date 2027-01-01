@@ -4,6 +4,7 @@
  */
 
 import { z } from 'zod'
+import { timestampMs } from './common.ts'
 import {
   boundedString,
   identifierString,
@@ -23,7 +24,7 @@ export const HerdrScheduledSendSchema = z
     terminal: z.string(),
     text: z.string(),
     sendAt: z.number().int(),
-    createdAt: z.number().int(),
+    createdAt: timestampMs(),
     lastError: z.string().optional(),
   })
   .meta({ id: 'HerdrScheduledSend' })
@@ -58,7 +59,7 @@ export const HerdrArchivedChatSchema = z
     sessionId: z.string().optional(),
     transcriptPath: z.string().optional(),
     terminalAddress: z.string(),
-    archivedAt: z.number().int(),
+    archivedAt: timestampMs(),
     canReopen: z.boolean(),
     source: HerdrArchivedChatSourceSchema.optional(),
   })

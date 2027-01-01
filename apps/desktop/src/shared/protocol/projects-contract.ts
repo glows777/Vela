@@ -65,16 +65,18 @@ export const projectsRpcContract =
     scope: 'projects',
     channel: PROJECTS_REQUEST,
     label: 'Projects RPC',
+    preloadDefault: 'forward-object',
     methods: {
       info: {
         exposure: LOCAL_AND_BRIDGE,
         routing: routeByProjectKey('project-info'),
+        swift: { name: 'projectInfo' },
         params: z.object({
           method: z.literal('info'),
           projectSlug: ProjectSlugSchema.optional(),
           includeOverview: z.boolean().optional(),
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectInfoResult,
       },
       listProjects: {
         exposure: LOCAL_AND_BRIDGE,
@@ -86,7 +88,7 @@ export const projectsRpcContract =
           method: z.literal('listProjects'),
           includeArchived: z.boolean().optional(),
         }),
-        result: z.unknown(),
+        result: z.array(PROJECTS_PROTOCOL_MODELS.ProjectRecord),
       },
       createProject: {
         exposure: LOCAL_AND_BRIDGE,
@@ -97,7 +99,7 @@ export const projectsRpcContract =
           slug: ProjectSlugSchema.optional(),
           ...PROJECT_MUTABLE_FIELDS,
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectRecord,
       },
       updateProject: {
         exposure: LOCAL_AND_BRIDGE,
@@ -107,7 +109,7 @@ export const projectsRpcContract =
           projectSlug: ProjectSlugSchema,
           patch: ProjectUpdatePatchSchema,
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectRecord,
       },
       archiveProject: {
         exposure: LOCAL_AND_BRIDGE,
@@ -116,7 +118,7 @@ export const projectsRpcContract =
           method: z.literal('archiveProject'),
           projectSlug: ProjectSlugSchema,
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectRecord,
       },
       unarchiveProject: {
         exposure: LOCAL_AND_BRIDGE,
@@ -125,7 +127,7 @@ export const projectsRpcContract =
           method: z.literal('unarchiveProject'),
           projectSlug: ProjectSlugSchema,
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectRecord,
       },
       deleteProject: {
         exposure: LOCAL_ONLY,
@@ -138,11 +140,12 @@ export const projectsRpcContract =
           projectSlug: ProjectSlugSchema,
           cleanupWorktrees: z.boolean().optional(),
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectDeletedResult,
       },
       launchMain: {
         exposure: LOCAL_AND_BRIDGE,
         routing: routeByProjectKey('launch-like'),
+        swift: 'scope-only' as const,
         params: z.object({
           method: z.literal('launchMain'),
           projectSlug: ProjectSlugSchema,
@@ -151,21 +154,26 @@ export const projectsRpcContract =
           initialPrompt: SafeTextSchema('initialPrompt', 64_000).optional(),
           bypassPermissions: z.boolean().optional(),
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectLaunchMainResult,
       },
       threads: {
         exposure: LOCAL_AND_BRIDGE,
         routing: routeByProjectKey('threads'),
+        swift: {
+          name: 'listProjectThreadsWithProposals',
+          fixedArgs: { includeProposals: 'true' },
+        },
         params: z.object({
           method: z.literal('threads'),
           projectSlug: ProjectSlugSchema.optional(),
           includeProposals: z.boolean().optional(),
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectThreadsWithProposalsResult,
       },
       startProposedThread: {
         exposure: LOCAL_AND_BRIDGE,
         routing: routeByProjectKey('start-proposed'),
+        swift: 'scope-only' as const,
         params: z.object({
           method: z.literal('startProposedThread'),
           projectSlug: ProjectSlugSchema,
@@ -173,7 +181,7 @@ export const projectsRpcContract =
           itemId: NonEmptyIdentifierSchema,
           overrides: StartProposedOverridesSchema.optional(),
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectStartProposedThreadResult,
       },
       dismissProposedThread: {
         exposure: LOCAL_AND_BRIDGE,
@@ -184,22 +192,24 @@ export const projectsRpcContract =
           proposalId: NonEmptyIdentifierSchema,
           itemId: NonEmptyIdentifierSchema.optional(),
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectThreadProposal,
       },
       startAllProposedThreads: {
         exposure: LOCAL_AND_BRIDGE,
         routing: routeByProjectKey('start-all-proposed'),
+        swift: 'scope-only' as const,
         params: z.object({
           method: z.literal('startAllProposedThreads'),
           projectSlug: ProjectSlugSchema,
           proposalId: NonEmptyIdentifierSchema,
           overrides: StartProposedOverridesSchema.optional(),
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectStartAllProposedThreadsResult,
       },
       spawn: {
         exposure: LOCAL_AND_BRIDGE,
         routing: routeByProjectKey('launch-like'),
+        swift: 'scope-only' as const,
         params: z.object({
           method: z.literal('spawn'),
           projectSlug: ProjectSlugSchema.optional(),
@@ -215,11 +225,12 @@ export const projectsRpcContract =
           runSetupScript: z.boolean().optional(),
           bypassPermissions: z.boolean().optional(),
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectLaunchWorkerThreadResult,
       },
       read: {
         exposure: LOCAL_AND_BRIDGE,
         routing: routeByProjectKey('thread-read'),
+        swift: { name: 'readProjectThread' },
         params: z.object({
           method: z.literal('read'),
           projectSlug: ProjectSlugSchema.optional(),
@@ -228,11 +239,16 @@ export const projectsRpcContract =
           includeScreen: z.boolean().optional(),
           fresh: z.boolean().optional(),
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectReadThreadResult,
       },
       steer: {
         exposure: LOCAL_AND_BRIDGE,
         routing: routeByProjectKey('terminal-address-field'),
+        swift: {
+          name: 'steerProjectThread',
+          timeoutSeconds: 45,
+          paramDefaults: { wakeIfSleeping: 'true' },
+        },
         params: z.object({
           method: z.literal('steer'),
           projectSlug: ProjectSlugSchema.optional(),
@@ -241,31 +257,34 @@ export const projectsRpcContract =
           force: z.boolean().optional(),
           wakeIfSleeping: z.boolean().optional(),
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectSteerThreadResult,
       },
       resolve: {
         exposure: LOCAL_AND_BRIDGE,
         routing: routeByProjectKey('thread'),
+        swift: { name: 'resolveProjectThread' },
         params: z.object({
           method: z.literal('resolve'),
           projectSlug: ProjectSlugSchema.optional(),
           threadId: NonEmptyIdentifierSchema,
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectThreadRef,
       },
       reopen: {
         exposure: LOCAL_AND_BRIDGE,
         routing: routeByProjectKey('thread'),
+        swift: 'scope-only' as const,
         params: z.object({
           method: z.literal('reopen'),
           projectSlug: ProjectSlugSchema.optional(),
           threadId: NonEmptyIdentifierSchema,
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectThreadRef,
       },
       cleanupWorktree: {
         exposure: LOCAL_AND_BRIDGE,
         routing: routeByProjectKey('cleanup-worktree'),
+        swift: 'scope-only' as const,
         params: z.object({
           method: z.literal('cleanupWorktree'),
           projectSlug: ProjectSlugSchema,
@@ -273,22 +292,24 @@ export const projectsRpcContract =
           force: z.boolean().optional(),
           deleteBranch: z.boolean().optional(),
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectCleanupWorktreeResult,
       },
       getApproval: {
         exposure: LOCAL_AND_BRIDGE,
         routing: routeByProjectKey('project-approval'),
+        swift: { name: 'getProjectThreadApproval' },
         params: z.object({
           method: z.literal('getApproval'),
           projectSlug: ProjectSlugSchema.optional(),
           threadId: NonEmptyIdentifierSchema,
           probeUnreported: z.boolean().optional(),
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectThreadApproval.nullable(),
       },
       resolveApproval: {
         exposure: LOCAL_AND_BRIDGE,
         routing: routeByProjectKey(),
+        swift: { name: 'resolveProjectThreadApproval' },
         params: z.object({
           method: z.literal('resolveApproval'),
           projectSlug: ProjectSlugSchema,
@@ -304,7 +325,7 @@ export const projectsRpcContract =
           ).optional(),
           allowUnreported: z.boolean().optional(),
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectResolveApprovalResult,
       },
       adoptTerminal: {
         exposure: LOCAL_AND_BRIDGE,
@@ -312,6 +333,7 @@ export const projectsRpcContract =
           'enforces same-host terminal adoption and strips bridge prefix',
           'launch-like',
         ),
+        swift: 'scope-only' as const,
         params: z.object({
           method: z.literal('adoptTerminal'),
           projectSlug: ProjectSlugSchema,
@@ -319,11 +341,16 @@ export const projectsRpcContract =
           title: NonEmptyTextSchema('title', 256).optional(),
           repoId: NonEmptyIdentifierSchema.optional(),
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectAdoptTerminalResult,
       },
       sleepThread: {
         exposure: LOCAL_AND_BRIDGE,
         routing: routeByProjectKey('terminal-address-field'),
+        swift: {
+          name: 'sleepProjectThread',
+          timeoutSeconds: 45,
+          paramDefaults: { manual: 'true' },
+        },
         params: z.object({
           method: z.literal('sleepThread'),
           projectSlug: ProjectSlugSchema.optional(),
@@ -331,17 +358,18 @@ export const projectsRpcContract =
           manual: z.boolean().optional(),
           reclaimZeroPty: z.boolean().optional(),
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectSleepThreadResult,
       },
       wakeThread: {
         exposure: LOCAL_AND_BRIDGE,
         routing: routeByProjectKey('wake-thread'),
+        swift: 'scope-only' as const,
         params: z.object({
           method: z.literal('wakeThread'),
           projectSlug: ProjectSlugSchema.optional(),
           threadId: NonEmptyIdentifierSchema,
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectWakeThreadResult,
       },
       memory: {
         exposure: LOCAL_AND_BRIDGE,
@@ -370,6 +398,7 @@ export const projectsRpcContract =
       handoff: {
         exposure: LOCAL_AND_BRIDGE,
         routing: routeByProjectKey('handoff'),
+        swift: 'scope-only' as const,
         params: z.object({
           method: z.literal('handoff'),
           projectSlug: ProjectSlugSchema.optional(),
@@ -378,9 +407,12 @@ export const projectsRpcContract =
           effort: NonEmptyIdentifierSchema.optional(),
           reason: SafeTextSchema('handoff reason', 2_000).optional(),
           title: NonEmptyTextSchema('title', 256).optional(),
-          deliveryMode: z.enum(['initial_prompt', 'send']).optional(),
+          deliveryMode: z
+            .enum(['initial_prompt', 'send'])
+            .optional()
+            .meta({ 'x-swift-type': 'String?', 'x-swift-optional': true }),
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectHandoffMainResult,
       },
       instructions: {
         exposure: LOCAL_AND_BRIDGE,
@@ -391,6 +423,7 @@ export const projectsRpcContract =
       listMessages: {
         exposure: LOCAL_AND_BRIDGE,
         routing: routeByProjectKey(),
+        swift: { name: 'listProjectMessages' },
         params: z.object({
           method: z.literal('listMessages'),
           projectSlug: ProjectSlugSchema,
@@ -399,11 +432,16 @@ export const projectsRpcContract =
           beforeMessageId: NonEmptyIdentifierSchema.optional(),
           aroundMessageId: NonEmptyIdentifierSchema.optional(),
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectMessagesPageResult,
       },
       sendMessage: {
         exposure: LOCAL_AND_BRIDGE,
         routing: routeByProjectKey(),
+        swift: {
+          name: 'sendProjectMessage',
+          timeoutSeconds: 45,
+          waitForReconnect: true,
+        },
         params: z
           .object({
             method: z.literal('sendMessage'),
@@ -430,24 +468,26 @@ export const projectsRpcContract =
               })
             }
           }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectSendMessageResult,
       },
       ...PROJECTS_TURN_CONTROL_METHODS,
       listSubscriptions: {
         exposure: LOCAL_AND_BRIDGE,
         routing: routeByProjectKey(),
+        swift: { name: 'listProjectSubscriptions' },
         params: z.object({
           method: z.literal('listSubscriptions'),
           projectSlug: ProjectSlugSchema,
           threadId: NonEmptyIdentifierSchema.optional(),
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectSubscriptionsListResult,
       },
       setPresenceView: {
         exposure: LOCAL_AND_BRIDGE,
         routing: routeCustom(
           'tracks active remote channel for desktop HUD alert suppression',
         ),
+        swift: { name: 'setProjectPresenceView' },
         params: z.object({
           method: z.literal('setPresenceView'),
           projectSlug: ProjectSlugSchema,
@@ -455,7 +495,7 @@ export const projectsRpcContract =
           threadId: NonEmptyIdentifierSchema.nullable().optional(),
           hasMainDraft: z.boolean().optional(),
         }),
-        result: z.unknown(),
+        result: PROJECTS_PROTOCOL_MODELS.ProjectPresenceViewResult,
       },
     },
     models: {

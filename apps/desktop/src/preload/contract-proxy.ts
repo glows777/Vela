@@ -10,7 +10,9 @@ import type { ContractMethodSpec } from '../shared/protocol/preload-specs.ts'
 export type { ContractMethodSpec }
 
 /** Forwards a single plain-object parameter argument directly onto the IPC request payload. */
-export const forwardParamsObject: ContractMethodSpec = (params) =>
+export const forwardParamsObject = (
+  params?: unknown,
+): Record<string, unknown> =>
   params && typeof params === 'object' && !Array.isArray(params)
     ? (params as Record<string, unknown>)
     : {}
@@ -58,6 +60,9 @@ export function createContractMethodProxy<
     if (typeof spec === 'function') {
       proxy[method] = (...args: unknown[]) =>
         invoke({ method, ...spec(...args) } as TRequest)
+    } else if (!Array.isArray(spec) && 'forwardObject' in spec) {
+      proxy[method] = (...args: unknown[]) =>
+        invoke({ method, ...forwardParamsObject(args[0]) } as TRequest)
     } else if (Array.isArray(spec)) {
       proxy[method] = (...args: unknown[]) => {
         const payload: Record<string, unknown> = { method }
