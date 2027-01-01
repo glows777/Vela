@@ -1,0 +1,360 @@
+import CoreGraphics
+import Foundation
+import XCTest
+@testable import ScreenControlCore
+
+private final class MockControlBackend: ControlBackend {
+    var pointerCalls: [(PointerAction, Double, Double, UInt32?, UInt32?, Bool)] = []
+    var scrollCalls: [(Double, Double, Double?, Double?, UInt32?, UInt32?)] = []
+    var scrollToCalls: [(Double, String?, Double?, Double?)] = []
+    var keyCalls: [(String, String, [String])] = []
+    var textCalls: [(String, UInt32?)] = []
+    var focusedWindowIds: [UInt32] = []
+    var closedWindowIds: [UInt32] = []
+    var lockNowCount = 0
+    var clipboardSnap = ClipboardSnapshot(changeCount: 7, transient: false, text: "hello-mac")
+    var nextClipboardChangeCount = 8
+    var locked = false
+    var unlockResult = UnlockOutcomeDTO(status: .notLocked)
+    var unlockEchoesSecret = false
+    var windows: [WindowSummaryDTO] = [
+        WindowSummaryDTO(
+            id: 101,
+            pid: 500,
+            app: "Terminal",
+            bundleId: "com.apple.Terminal",
+            title: "zsh",
+            bounds: RectDTO(x: 100, y: 80, width: 900, height: 600),
+            displayId: 1,
+            focused: true
+        ),
+        WindowSummaryDTO(
+            id: 202,
+            pid: 600,
+            app: "Notes",
+            bundleId: "com.apple.Notes",
+            title: "Ideas",
+            bounds: RectDTO(x: 200, y: 120, width: 800, height: 500),
+            displayId: 1,
+            focused: false
+        ),
+    ]
+
+    func pointer(action: PointerAction, fx: Double, fy: Double, displayId: UInt32?, windowId: UInt32?, fresh: Bool) throws {
+        pointerCalls.append((action, fx, fy, displayId, windowId, fresh))
+    }
+
+    func scroll(dx: Double, dy: Double, fx: Double?, fy: Double?, displayId: UInt32?, windowId: UInt32?) throws {
+        scrollCalls.append((dx, dy, fx, fy, displayId, windowId))
+    }
+
+    func scrollTo(value: Double, axis: String?, fx: Double?, fy: Double?, displayId: UInt32?, windowId: UInt32?) throws -> ScrollInfoDTO? {
+        scrollToCalls.append((value, axis, fx, fy))
+        return ScrollInfoDTO(value: CoordinateMapper.clampUnit(value), visible: 0.25)
+    }
+
+    func key(rawKey: String, action: String, modifiers: [String]) throws {
+        _ = try KeyParser.parse(key: rawKey, modifiers: modifiers)
+        keyCalls.append((rawKey, action, modifiers))
+    }
+
+    func text(_ input: String, windowId: UInt32?) throws {
+        textCalls.append((input, windowId))
+    }
+
+    func windowsList() -> [WindowSummaryDTO] {
+        windows
+    }
+
+    func focusWindow(_ windowId: UInt32) throws -> WindowSummaryDTO {
+        guard let w = windows.first(where: { $0.id == windowId }) else {
+            throw ScreenControlError.notFound("window_not_found")
+        }
+        focusedWindowIds.append(windowId)
+        return w
+    }
+
+    func closeWindow(_ windowId: UInt32) throws {
+        closedWindowIds.append(windowId)
+    }
+
+    func focusPrevious() -> WindowSummaryDTO? {
+        windows.last
+    }
+
+    func clipboardGet() -> ClipboardSnapshot {
+        clipboardSnap
+    }
+
+    func clipboardSet(_ text: String) throws -> Int {
+        try ClipboardFilter.validateWritePayload(text)
+        clipboardSnap = ClipboardSnapshot(changeCount: nextClipboardChangeCount, transient: false, text: text)
+        nextClipboardChangeCount += 1
+        return clipboardSnap.changeCount
+    }
+
+    func lockStatus() -> Bool {
+        locked
+    }
+
+    func lockCapture(displayId: UInt32?, maxWidth: Int, quality: Double) throws -> LockCaptureDTO {
+        LockCaptureDTO(width: maxWidth, height: 720, jpegBase64: Data([0xFF, 0xD8, 0xFF, 0xD9]).base64EncodedString())
+    }
+
+    func lockNow() throws {
+        lockNowCount += 1
+        locked = true
+    }
+
+    func unlock(password: String) -> UnlockOutcomeDTO {
+        if unlockEchoesSecret {
+            return UnlockOutcomeDTO(status: .stillLocked, message: "bad_secret=\(password)")
+        }
+        return unlockResult
+    }
+}
+
+final class ScreenControlTests: XCTestCase {
+    func testVersionMetadataAndSentinelConstant() {
+        XCTAssertEqual(velaSyntheticEventSentinel, 0x56454C415343524E)
+        let meta = VersionMetadata()
+        XCTAssertEqual(meta.platform, "darwin")
+        XCTAssertFalse(meta.version.isEmpty)
+        XCTAssertEqual(meta.sentinel, "0x56454c415343524e")
+        XCTAssertTrue(meta.capabilities.contains("pointer"))
+        XCTAssertTrue(meta.capabilities.contains("windows"))
+        XCTAssertTrue(meta.capabilities.contains("clipboard"))
+        XCTAssertTrue(meta.capabilities.contains("lock_screen"))
+        XCTAssertTrue(meta.capabilities.contains("synthetic_sentinel"))
+    }
+
+    func testCoordinateMappingClampingAndZeroDisplayFallback() {
+        let mainBounds = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let leftMonitor = CGRect(x: -1440, y: 100, width: 1440, height: 900)
+        let windowBounds = CGRect(x: 200, y: 150, width: 800, height: 600)
+
+        // Window bounds take precedence over display bounds.
+        let winTarget = CoordinateMapper.resolveBounds(
+            windowBounds: windowBounds,
+            requestedDisplayId: 2,
+            displayBoundsLookup: { _ in leftMonitor },
+            mainDisplayId: 1,
+            mainDisplayBounds: mainBounds
+        )
+        XCTAssertTrue(winTarget.isWindow)
+        XCTAssertEqual(winTarget.bounds, windowBounds)
+        XCTAssertEqual(CoordinateMapper.mapNormalized(fx: 0.5, fy: 0.25, into: winTarget.bounds), CGPoint(x: 600, y: 300))
+
+        // Valid secondary monitor with negative X origin maps accurately.
+        let extTarget = CoordinateMapper.resolveBounds(
+            windowBounds: nil,
+            requestedDisplayId: 2,
+            displayBoundsLookup: { $0 == 2 ? leftMonitor : .zero },
+            mainDisplayId: 1,
+            mainDisplayBounds: mainBounds
+        )
+        XCTAssertFalse(extTarget.isWindow)
+        XCTAssertEqual(extTarget.displayId, 2)
+        XCTAssertEqual(CoordinateMapper.mapNormalized(fx: 0.5, fy: 0.5, into: extTarget.bounds), CGPoint(x: -720, y: 550))
+
+        // Unplugged / removed display reporting CGRect.zero falls back to main display.
+        let fallbackTarget = CoordinateMapper.resolveBounds(
+            windowBounds: nil,
+            requestedDisplayId: 99,
+            displayBoundsLookup: { _ in .zero },
+            mainDisplayId: 1,
+            mainDisplayBounds: mainBounds
+        )
+        XCTAssertEqual(fallbackTarget.displayId, 1)
+        XCTAssertEqual(fallbackTarget.bounds, mainBounds)
+
+        // Zero-size window bounds also fall back cleanly.
+        let zeroWinFallback = CoordinateMapper.resolveBounds(
+            windowBounds: CGRect(x: 10, y: 10, width: 0, height: 100),
+            requestedDisplayId: 2,
+            displayBoundsLookup: { _ in leftMonitor },
+            mainDisplayId: 1,
+            mainDisplayBounds: mainBounds
+        )
+        XCTAssertFalse(zeroWinFallback.isWindow)
+        XCTAssertEqual(zeroWinFallback.bounds, leftMonitor)
+
+        // Clamping out-of-range and non-finite coordinates.
+        XCTAssertEqual(CoordinateMapper.mapNormalized(fx: -0.5, fy: 1.8, into: mainBounds), CGPoint(x: 0, y: 1080))
+        XCTAssertEqual(CoordinateMapper.mapNormalized(fx: .nan, fy: .infinity, into: mainBounds), CGPoint(x: 0, y: 0))
+    }
+
+    func testKeyParserCombosModifiersAndMediaKeys() throws {
+        let p1 = try KeyParser.parse(key: "c", modifiers: ["cmd"])
+        XCTAssertEqual(p1.keyCode, 0x08)
+        XCTAssertEqual(p1.flags, .maskCommand)
+
+        let p2 = try KeyParser.parse(key: "ctrl+alt+shift+fn+Escape")
+        XCTAssertEqual(p2.keyCode, 0x35)
+        XCTAssertEqual(p2.flags, [.maskControl, .maskAlternate, .maskShift, .maskSecondaryFn])
+
+        let p3 = try KeyParser.parse(key: "ArrowLeft", modifiers: ["shift"])
+        XCTAssertEqual(p3.keyCode, 0x7B)
+        XCTAssertEqual(p3.flags, .maskShift)
+
+        let p4 = try KeyParser.parse(key: "+", modifiers: ["cmd"])
+        XCTAssertEqual(p4.keyCode, 0x18)
+        XCTAssertEqual(p4.flags, [.maskCommand, .maskShift])
+
+        XCTAssertEqual(KeyParser.mediaKeyCode(for: "soundUp"), 0)
+        XCTAssertEqual(KeyParser.mediaKeyCode(for: "mute"), 7)
+        XCTAssertEqual(KeyParser.mediaKeyCode(for: "play"), 16)
+        XCTAssertNotNil(KeyParser.systemAppPaths(for: "missionControl"))
+
+        XCTAssertThrowsError(try KeyParser.parse(key: ""))
+        XCTAssertThrowsError(try KeyParser.parse(key: "not_a_real_key"))
+        XCTAssertThrowsError(try KeyParser.parse(key: "a", modifiers: ["hyper"]))
+    }
+
+    func testClickStateTrackerEscalationFreshResetAndStaleHeldButton() {
+        var tracker = ClickStateTracker()
+        let pt = CGPoint(x: 300, y: 400)
+
+        // Rapid clicks at same spot escalate 1 -> 2 -> 3 and cap at 3.
+        XCTAssertEqual(tracker.registerPress(at: pt, now: 10.0, doubleClickInterval: 0.5), 1)
+        XCTAssertEqual(tracker.registerPress(at: CGPoint(x: 301, y: 401), now: 10.1, doubleClickInterval: 0.5), 2)
+        XCTAssertEqual(tracker.registerPress(at: pt, now: 10.2, doubleClickInterval: 0.5), 3)
+        XCTAssertEqual(tracker.registerPress(at: pt, now: 10.25, doubleClickInterval: 0.5), 3)
+
+        // `fresh: true` forces clickState back to 1 even within the double-click window.
+        XCTAssertEqual(tracker.registerPress(at: pt, now: 10.3, doubleClickInterval: 0.5, fresh: true), 1)
+
+        // Moving beyond maxDistance or exceeding double-click interval resets to 1.
+        XCTAssertEqual(tracker.registerPress(at: pt, now: 10.35, doubleClickInterval: 0.5), 2)
+        XCTAssertEqual(tracker.registerPress(at: CGPoint(x: 350, y: 400), now: 10.4, doubleClickInterval: 0.5), 1)
+        XCTAssertEqual(tracker.registerPress(at: CGPoint(x: 350, y: 400), now: 12.0, doubleClickInterval: 0.5), 1)
+
+        // Stale held button cleanup on dropped drag / EOF.
+        tracker.updateLastPoint(CGPoint(x: 500, y: 600))
+        tracker.setHeldButton(.left)
+        let stale = tracker.takeStaleHeldButton()
+        XCTAssertEqual(stale?.button, .left)
+        XCTAssertEqual(stale?.point, CGPoint(x: 500, y: 600))
+        XCTAssertNil(tracker.heldButton)
+        XCTAssertNil(tracker.takeStaleHeldButton())
+    }
+
+    func testClipboardFilterBlocksTransientConcealedAndAutoGeneratedTypes() {
+        XCTAssertTrue(ClipboardFilter.shouldSkip(typeIdentifiers: ["public.utf8-plain-text", "org.nspasteboard.TransientType"]))
+        XCTAssertTrue(ClipboardFilter.shouldSkip(typeIdentifiers: ["org.nspasteboard.ConcealedType"]))
+        XCTAssertTrue(ClipboardFilter.shouldSkip(typeIdentifiers: ["org.nspasteboard.AutoGeneratedType"]))
+        XCTAssertFalse(ClipboardFilter.shouldSkip(typeIdentifiers: ["public.utf8-plain-text", "NSStringPboardType"]))
+        XCTAssertFalse(ClipboardFilter.shouldSkip(typeIdentifiers: []))
+
+        XCTAssertNoThrow(try ClipboardFilter.validateWritePayload("safe text"))
+        let oversized = String(repeating: "a", count: ClipboardFilter.maxWriteBytes + 1)
+        XCTAssertThrowsError(try ClipboardFilter.validateWritePayload(oversized))
+    }
+
+    func testPreviousWindowTrackerAndLockTransitions() {
+        let w1 = WindowSummaryDTO(id: 1, pid: 10, app: "A", bundleId: nil, title: "A1", bounds: RectDTO(x: 0, y: 0, width: 500, height: 400), displayId: 1, focused: true)
+        let w2 = WindowSummaryDTO(id: 2, pid: 20, app: "B", bundleId: nil, title: "B1", bounds: RectDTO(x: 0, y: 0, width: 500, height: 400), displayId: 1, focused: false)
+        let w3 = WindowSummaryDTO(id: 3, pid: 30, app: "C", bundleId: nil, title: "C1", bounds: RectDTO(x: 0, y: 0, width: 500, height: 400), displayId: 1, focused: false)
+
+        var tracker = PreviousWindowTracker()
+        tracker.observeActive(1)
+        tracker.observeActive(3)
+        // Focused is 3, previous is 1 -> focus_previous returns 1 and swaps history.
+        let list3Front = [
+            WindowSummaryDTO(id: 3, pid: 30, app: "C", bundleId: nil, title: "C1", bounds: w3.bounds, displayId: 1, focused: true),
+            WindowSummaryDTO(id: 1, pid: 10, app: "A", bundleId: nil, title: "A1", bounds: w1.bounds, displayId: 1, focused: false),
+            w2,
+        ]
+        XCTAssertEqual(tracker.resolvePreviousTarget(from: list3Front)?.id, 1)
+
+        // Calling again after 1 became focused switches back to 3.
+        let list1Front = [w1, w3, w2]
+        XCTAssertEqual(tracker.resolvePreviousTarget(from: list1Front)?.id, 3)
+
+        // Lock transition classification.
+        XCTAssertEqual(LockTransition.classify(wasLocked: false, isLocked: false), .unchanged)
+        XCTAssertEqual(LockTransition.classify(wasLocked: true, isLocked: true), .unchanged)
+        XCTAssertEqual(LockTransition.classify(wasLocked: false, isLocked: true), .enteredLocked)
+        XCTAssertEqual(LockTransition.classify(wasLocked: true, isLocked: false), .exitedLocked)
+    }
+
+    func testBridgeRouterOperationsAndPasswordCanaryZeroLeak() throws {
+        let backend = MockControlBackend()
+        let router = BridgeRouter(backend: backend)
+
+        func send(_ json: String) throws -> [String: Any] {
+            let resData = router.handleLineData(Data(json.utf8))
+            let obj = try JSONSerialization.jsonObject(with: resData) as? [String: Any]
+            return try XCTUnwrap(obj)
+        }
+
+        // Pointer + Scroll + Key + Text
+        let ptrRes = try send(#"{"id":1,"op":"pointer","action":"click","x":0.5,"y":0.5,"windowId":101,"fresh":true}"#)
+        XCTAssertEqual(ptrRes["ok"] as? Bool, true)
+        XCTAssertEqual(backend.pointerCalls.count, 1)
+        XCTAssertEqual(backend.pointerCalls[0].4, 101)
+        XCTAssertEqual(backend.pointerCalls[0].5, true)
+
+        let scrRes = try send(#"{"id":2,"op":"scroll","dx":0,"dy":-120,"x":0.4,"y":0.6}"#)
+        XCTAssertEqual(scrRes["ok"] as? Bool, true)
+        XCTAssertEqual(backend.scrollCalls.count, 1)
+
+        let keyRes = try send(#"{"id":3,"op":"key","key":"c","action":"press","modifiers":["cmd"]}"#)
+        XCTAssertEqual(keyRes["ok"] as? Bool, true)
+        XCTAssertEqual(backend.keyCalls.count, 1)
+
+        let txtRes = try send(#"{"id":4,"op":"text","text":"你好Vela"}"#)
+        XCTAssertEqual(txtRes["ok"] as? Bool, true)
+        XCTAssertEqual(backend.textCalls.first?.0, "你好Vela")
+
+        // Windows list + focus + close
+        let winRes = try send(#"{"id":5,"op":"windows_list"}"#)
+        XCTAssertEqual(winRes["ok"] as? Bool, true)
+        let winData = try XCTUnwrap(winRes["data"] as? [String: Any])
+        let winArr = try XCTUnwrap(winData["windows"] as? [[String: Any]])
+        XCTAssertEqual(winArr.count, 2)
+
+        _ = try send(#"{"id":6,"op":"focus_window","windowId":202}"#)
+        XCTAssertEqual(backend.focusedWindowIds, [202])
+        _ = try send(#"{"id":7,"op":"close_window","windowId":202}"#)
+        XCTAssertEqual(backend.closedWindowIds, [202])
+
+        // Clipboard normal vs transient suppression
+        let clipNormal = try send(#"{"id":8,"op":"clipboard_get"}"#)
+        let clipNormalData = try XCTUnwrap(clipNormal["data"] as? [String: Any])
+        XCTAssertEqual(clipNormalData["transient"] as? Bool, false)
+        XCTAssertEqual(clipNormalData["text"] as? String, "hello-mac")
+
+        backend.clipboardSnap = ClipboardSnapshot(changeCount: 9, transient: true, text: "1Password-Secret-Leak")
+        let clipTransient = try send(#"{"id":9,"op":"clipboard_get"}"#)
+        let clipTransientRaw = String(data: router.handleLineData(Data(#"{"id":9,"op":"clipboard_get"}"#.utf8)), encoding: .utf8) ?? ""
+        XCTAssertFalse(clipTransientRaw.contains("1Password-Secret-Leak"))
+        let clipTransientData = try XCTUnwrap(clipTransient["data"] as? [String: Any])
+        XCTAssertEqual(clipTransientData["transient"] as? Bool, true)
+        XCTAssertNil(clipTransientData["text"])
+
+        // Unlock password canary MUST NEVER leak in responses or malformed JSON errors.
+        let canary = "VelaCanaryUnlock#2027$NoLeak!"
+        backend.unlockEchoesSecret = true
+        let unlockRaw = String(
+            data: router.handleLineData(Data("{\"id\":10,\"op\":\"unlock\",\"password\":\"\(canary)\"}".utf8)),
+            encoding: .utf8
+        ) ?? ""
+        XCTAssertFalse(unlockRaw.contains(canary))
+        XCTAssertTrue(unlockRaw.contains("[REDACTED]"))
+
+        let malformedRaw = String(
+            data: router.handleLineData(Data("{\"id\":11,\"op\":\"unlock\",\"password\":\"\(canary)".utf8)),
+            encoding: .utf8
+        ) ?? ""
+        XCTAssertFalse(malformedRaw.contains(canary))
+        XCTAssertTrue(malformedRaw.contains("malformed_request_json"))
+
+        // Oversize NDJSON line rejected safely without OOM.
+        let oversizeResp = String(
+            data: router.handleLineData(Data(repeating: 0x41, count: bridgeMaxLineBytes + 16)),
+            encoding: .utf8
+        ) ?? ""
+        XCTAssertTrue(oversizeResp.contains("request_line_too_large"))
+    }
+}

@@ -316,6 +316,22 @@ async function startTestBridge(
   return { bridge, dir }
 }
 
+async function connectUnlockedClient(
+  fakeHost: FakeNativeScreenHost,
+): Promise<ScreenWsClient> {
+  fakeHost.locked = false
+  const { bridge } = await startTestBridge(fakeHost)
+  const client = await connectScreenWs(bridge.baseUrl, '/v1/screen/ws', {
+    Authorization: `Bearer ${bridge.getToken()}`,
+  })
+  await waitFor(
+    () => client.jsonMessages.some((m) => m.type === 'status'),
+    2_000,
+    'initial status message',
+  )
+  return client
+}
+
 describe('Host Bridge /v1/screen/ws & /v1/screen/diag live integration', () => {
   test('enforces Bearer auth, rejects missing/wrong/query-only tokens with 401 and Origin with 403, preserving /v1/health', async () => {
     const fakeHost = new FakeNativeScreenHost()
@@ -521,18 +537,7 @@ describe('Host Bridge /v1/screen/ws & /v1/screen/diag live integration', () => {
 
   test('enforces 128 KiB inbound maxPayload (WS 1009) while allowing >128 KiB outbound JPEG binary frames', async () => {
     const fakeHost = new FakeNativeScreenHost()
-    fakeHost.locked = false
-    const { bridge } = await startTestBridge(fakeHost)
-    const token = bridge.getToken()
-
-    const client = await connectScreenWs(bridge.baseUrl, '/v1/screen/ws', {
-      Authorization: `Bearer ${token}`,
-    })
-    await waitFor(
-      () => client.jsonMessages.some((m) => m.type === 'status'),
-      2_000,
-      'status before oversized check',
-    )
+    const client = await connectUnlockedClient(fakeHost)
 
     // Outbound >128 KiB JPEG frame streams cleanly
     const bigJpeg = new Uint8Array(200 * 1024)
@@ -716,5 +721,69 @@ describe('Host Bridge /v1/screen/ws & /v1/screen/diag live integration', () => {
       fakeHost.commands.filter((c) => c.message.type === 'lock').length,
     ).toBe(lockCountBeforeDispose + 1)
     expect(bridge.screenSupervisor.getActiveViewerCount()).toBe(0)
+  })
+
+  test('routes Slice 3 window controls, windows broadcasts, and bidirectional clipboard messages cleanly', async () => {
+    const fakeHost = new FakeNativeScreenHost()
+    const client = await connectUnlockedClient(fakeHost)
+
+    // Host -> Viewer windows list & clipboard broadcast pass schema validation
+    fakeHost.callbacks!.onMessage({
+      type: 'windows',
+      windows: [
+        {
+          id: 404,
+          pid: 999,
+          app: 'Vela Test',
+          bundleId: 'dev.vela.test',
+          title: 'Harness',
+          bounds: { x: 100, y: 100, width: 640, height: 480 },
+          displayId: 2,
+          focused: true,
+        },
+      ],
+    })
+    fakeHost.callbacks!.onMessage({
+      type: 'clipboard',
+      text: 'from-mac-clipboard',
+    })
+
+    await waitFor(
+      () =>
+        client.jsonMessages.some((m) => m.type === 'windows') &&
+        client.jsonMessages.some(
+          (m) => m.type === 'clipboard' && m.text === 'from-mac-clipboard',
+        ),
+      2_000,
+      'windows and clipboard host messages received',
+    )
+
+    // Viewer -> Host window & clipboard & scroll_to & text & key commands reach host
+    client.send({ type: 'focus_window', windowId: 404 })
+    client.send({ type: 'close_window', windowId: 404 })
+    client.send({ type: 'focus_previous' })
+    client.send({ type: 'clipboard', text: 'from-viewer-clipboard' })
+    client.send({ type: 'scroll_to', value: 0.4, axis: 'vertical' })
+    client.send({ type: 'text', text: '你好Vela' })
+    client.send({ type: 'key', key: 'k', action: 'press', modifiers: ['cmd'] })
+
+    await waitFor(
+      () =>
+        fakeHost.commands.some((c) => c.message.type === 'key') &&
+        fakeHost.commands.some((c) => c.message.type === 'focus_previous'),
+      2_000,
+      'Slice 3 commands forwarded to host',
+    )
+
+    const types = fakeHost.commands.map((c) => c.message.type)
+    expect(types).toContain('focus_window')
+    expect(types).toContain('close_window')
+    expect(types).toContain('focus_previous')
+    expect(types).toContain('clipboard')
+    expect(types).toContain('scroll_to')
+    expect(types).toContain('text')
+    expect(types).toContain('key')
+
+    await client.close()
   })
 })

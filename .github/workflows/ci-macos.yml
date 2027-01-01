@@ -51,6 +51,9 @@ jobs:
         env:
           CGO_ENABLED: '1'
         run: go test -race ./...
+      - name: Run vela-screen-control Swift unit tests
+        working-directory: apps/desktop/native/screen-control
+        run: swift test
       - run: bun run desktop:check ./test/macos-update.test.ts ./test/remote-screen/native-host-adapter.test.ts
         env:
           VELA_TEST_SKIP_STATIC: '1'

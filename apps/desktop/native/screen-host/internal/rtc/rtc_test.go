@@ -36,32 +36,42 @@ func TestChannelTrackerFiltersStaleMotionAndEchoesPing(t *testing.T) {
 	var tr ChannelTracker
 
 	// Monotonic motion seq accepted; stale/duplicate dropped.
-	if _, ok := tr.HandleMotion([]byte(`{"type":"pointer","action":"move","x":0.5,"y":0.5,"seq":10}`)); ok {
-		t.Fatal("pointer move should not produce reply")
+	if _, isPing, accepted := tr.HandleMotion([]byte(`{"type":"pointer","action":"move","x":0.5,"y":0.5,"seq":10}`)); isPing || !accepted {
+		t.Fatalf("pointer move should be accepted without ping reply (isPing=%v accepted=%v)", isPing, accepted)
 	}
-	tr.HandleMotion([]byte(`{"type":"pointer","action":"move","x":0.5,"y":0.5,"seq":9}`))  // stale
-	tr.HandleMotion([]byte(`{"type":"pointer","action":"move","x":0.5,"y":0.5,"seq":10}`)) // duplicate
-	tr.HandleMotion([]byte(`{"type":"pointer","action":"move","x":0.6,"y":0.6,"seq":11}`)) // newer
+	if _, _, accepted := tr.HandleMotion([]byte(`{"type":"pointer","action":"move","x":0.5,"y":0.5,"seq":9}`)); accepted {
+		t.Fatal("stale seq 9 should be dropped")
+	}
+	if _, _, accepted := tr.HandleMotion([]byte(`{"type":"pointer","action":"move","x":0.5,"y":0.5,"seq":10}`)); accepted {
+		t.Fatal("duplicate seq 10 should be dropped")
+	}
+	if _, _, accepted := tr.HandleMotion([]byte(`{"type":"pointer","action":"move","x":0.6,"y":0.6,"seq":11}`)); !accepted {
+		t.Fatal("newer seq 11 should be accepted")
+	}
 
-	reply, ok := tr.HandleMotion([]byte(`{"type":"ping","id":"m1"}`))
-	if !ok {
-		t.Fatal("expected pong reply for motion ping")
+	reply, ok, accepted := tr.HandleMotion([]byte(`{"type":"ping","id":"m1"}`))
+	if !ok || accepted {
+		t.Fatal("expected pong reply for motion ping without dispatch")
 	}
 	var pong map[string]any
 	if err := json.Unmarshal(reply, &pong); err != nil || pong["type"] != "pong" || pong["channel"] != "motion" {
 		t.Fatalf("unexpected motion pong: %s", string(reply))
 	}
 
-	inReply, ok := tr.HandleInput([]byte(`{"type":"ping","id":42}`))
-	if !ok {
-		t.Fatal("expected pong reply for input ping")
+	inReply, ok, inAccepted := tr.HandleInput([]byte(`{"type":"ping","id":42}`))
+	if !ok || inAccepted {
+		t.Fatal("expected pong reply for input ping without dispatch")
 	}
 	if !strings.Contains(string(inReply), `"channel":"input"`) {
 		t.Fatalf("unexpected input pong: %s", string(inReply))
 	}
 
-	tr.HandleInput([]byte(`{"type":"pointer","action":"click","x":0.2,"y":0.3}`))
-	tr.HandleInput([]byte(`not-json`))
+	if _, _, acc := tr.HandleInput([]byte(`{"type":"pointer","action":"click","x":0.2,"y":0.3}`)); !acc {
+		t.Fatal("expected valid input click to be accepted")
+	}
+	if _, _, acc := tr.HandleInput([]byte(`not-json`)); acc {
+		t.Fatal("expected malformed json to be rejected")
+	}
 
 	snap := tr.Snapshot()
 	if snap.MotionAccepted != 2 || snap.MotionDroppedStale != 2 || snap.InputAccepted != 1 || snap.PingsResponded != 2 || snap.InvalidDropped != 1 {

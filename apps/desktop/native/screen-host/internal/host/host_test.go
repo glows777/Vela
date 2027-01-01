@@ -292,7 +292,7 @@ func TestHostHandshakeStatusFallbackJPEGUnlockAndWindowFallback(t *testing.T) {
 		t.Fatalf("expected both JPEG (%v) and pulse (%v)", gotJPEG, gotPulse)
 	}
 
-	// 4. Send unlock command -> must return unlock_not_implemented_yet without echoing secret.
+	// 4. Send unlock command without Controller -> must return control_helper_unavailable without echoing secret.
 	canary := "SuperSecretCanary!99"
 	if err := wr.WriteJSON(ipc.AdapterEnvelope{
 		Type:     "cmd",
@@ -314,7 +314,7 @@ func TestHostHandshakeStatusFallbackJPEGUnlockAndWindowFallback(t *testing.T) {
 			if strings.Contains(text, canary) {
 				t.Fatalf("unlock password leaked in IPC payload: %s", text)
 			}
-			if strings.Contains(text, `"type":"unlock_result"`) && strings.Contains(text, `"unlock_not_implemented_yet"`) {
+			if strings.Contains(text, `"type":"unlock_result"`) && strings.Contains(text, `"control_helper_unavailable"`) {
 				gotUnlock = true
 			}
 		}

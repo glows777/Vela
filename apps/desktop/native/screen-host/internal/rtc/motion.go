@@ -17,7 +17,7 @@ type ChannelCounters struct {
 // ChannelTracker parses incoming JSON messages on the `motion` (unordered,
 // id=100) and `input` (ordered) DataChannels, filters out-of-order stale
 // `motion` packets by `seq`, echoes `ping` probes for RTT verification, and
-// safely no-ops HID input payloads until Slice 3.
+// reports accepted payloads for HID control dispatch.
 type ChannelTracker struct {
 	mu           sync.Mutex
 	hasMotionSeq bool
@@ -38,14 +38,14 @@ type dcPong struct {
 }
 
 // HandleMotion processes one message received on the unordered `motion` DataChannel.
-// If the message is a `ping`, it returns a JSON `pong` reply to send back.
-func (t *ChannelTracker) HandleMotion(raw []byte) ([]byte, bool) {
+// Returns (reply, isPing, acceptedForDispatch).
+func (t *ChannelTracker) HandleMotion(raw []byte) ([]byte, bool, bool) {
 	var msg dcEnvelope
 	if err := json.Unmarshal(raw, &msg); err != nil || msg.Type == "" {
 		t.mu.Lock()
 		t.counters.InvalidDropped++
 		t.mu.Unlock()
-		return nil, false
+		return nil, false, false
 	}
 
 	t.mu.Lock()
@@ -54,31 +54,31 @@ func (t *ChannelTracker) HandleMotion(raw []byte) ([]byte, bool) {
 	if msg.Type == "ping" {
 		t.counters.PingsResponded++
 		reply, _ := json.Marshal(dcPong{Type: "pong", Channel: "motion", ID: msg.ID})
-		return reply, true
+		return reply, true, false
 	}
 
 	if msg.Seq != nil {
 		seq := *msg.Seq
 		if t.hasMotionSeq && int32(seq-t.lastMotion) <= 0 {
 			t.counters.MotionDroppedStale++
-			return nil, false
+			return nil, false, false
 		}
 		t.hasMotionSeq = true
 		t.lastMotion = seq
 	}
 	t.counters.MotionAccepted++
-	return nil, false
+	return nil, false, true
 }
 
 // HandleInput processes one message received on the ordered `input` DataChannel.
-// If the message is a `ping`, it returns a JSON `pong` reply to send back.
-func (t *ChannelTracker) HandleInput(raw []byte) ([]byte, bool) {
+// Returns (reply, isPing, acceptedForDispatch).
+func (t *ChannelTracker) HandleInput(raw []byte) ([]byte, bool, bool) {
 	var msg dcEnvelope
 	if err := json.Unmarshal(raw, &msg); err != nil || msg.Type == "" {
 		t.mu.Lock()
 		t.counters.InvalidDropped++
 		t.mu.Unlock()
-		return nil, false
+		return nil, false, false
 	}
 
 	t.mu.Lock()
@@ -87,11 +87,11 @@ func (t *ChannelTracker) HandleInput(raw []byte) ([]byte, bool) {
 	if msg.Type == "ping" {
 		t.counters.PingsResponded++
 		reply, _ := json.Marshal(dcPong{Type: "pong", Channel: "input", ID: msg.ID})
-		return reply, true
+		return reply, true, false
 	}
 
 	t.counters.InputAccepted++
-	return nil, false
+	return nil, false, true
 }
 
 // Snapshot returns a copy of the current DataChannel counters.

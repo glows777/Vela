@@ -54,5 +54,7 @@ packages/vela/examples/
 # Electron Forge intermediate builds
 apps/desktop/.vite/
 
-# Native macOS screen-host compiled binaries
+# Native macOS screen-host & screen-control compiled binaries and SwiftPM build cache
 apps/desktop/native/screen-host/bin/
+apps/desktop/native/screen-control/bin/
+apps/desktop/native/screen-control/.build/

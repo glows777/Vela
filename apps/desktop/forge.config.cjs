@@ -64,14 +64,20 @@ module.exports = {
             !relative(oaCliDir, src).split(sep).includes('node_modules'),
         })
         if (platform === 'darwin') {
-          const screenHostSrc = join(
-            __dirname,
-            'native/screen-host/bin/vela-screen-host',
-          )
-          const screenHostDest = join(resourcesRoot, 'bin/vela-screen-host')
-          await mkdir(dirname(screenHostDest), { recursive: true })
-          await copyFile(screenHostSrc, screenHostDest)
-          await chmod(screenHostDest, 0o755)
+          const binDir = join(resourcesRoot, 'bin')
+          await mkdir(binDir, { recursive: true })
+          for (const [relSrc, name] of [
+            ['native/screen-host/bin/vela-screen-host', 'vela-screen-host'],
+            [
+              'native/screen-control/bin/vela-screen-control',
+              'vela-screen-control',
+            ],
+          ]) {
+            const src = join(__dirname, relSrc)
+            const dest = join(binDir, name)
+            await copyFile(src, dest)
+            await chmod(dest, 0o755)
+          }
         }
       },
     ],

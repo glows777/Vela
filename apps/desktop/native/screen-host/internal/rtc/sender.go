@@ -48,6 +48,8 @@ type Handlers struct {
 	OnCodecBound    func(mode encoder.CodecMode, mimeType, fmtp string)
 	OnTargetBitrate func(bps int)
 	OnPLI           func()
+	OnMotion        func(raw []byte)
+	OnInput         func(raw []byte)
 }
 
 // Stats summarizes live sender metrics for 2-second rtc_stats reporting.
@@ -351,8 +353,14 @@ func NewSender(opts Options, handlers Handlers) (*Sender, error) {
 		return fail(fmt.Errorf("create input datachannel: %w", err))
 	}
 	inputDC.OnMessage(func(msg webrtc.DataChannelMessage) {
-		if reply, ok := s.dcTracker.HandleInput(msg.Data); ok {
+		reply, isPing, accepted := s.dcTracker.HandleInput(msg.Data)
+		if isPing {
 			_ = inputDC.SendText(string(reply))
+			return
+		}
+		if accepted && handlers.OnInput != nil {
+			payload := append([]byte(nil), msg.Data...)
+			handlers.OnInput(payload)
 		}
 	})
 
@@ -367,8 +375,14 @@ func NewSender(opts Options, handlers Handlers) (*Sender, error) {
 		return fail(fmt.Errorf("create motion datachannel: %w", err))
 	}
 	motionDC.OnMessage(func(msg webrtc.DataChannelMessage) {
-		if reply, ok := s.dcTracker.HandleMotion(msg.Data); ok {
+		reply, isPing, accepted := s.dcTracker.HandleMotion(msg.Data)
+		if isPing {
 			_ = motionDC.SendText(string(reply))
+			return
+		}
+		if accepted && handlers.OnMotion != nil {
+			payload := append([]byte(nil), msg.Data...)
+			handlers.OnMotion(payload)
 		}
 	})
 
