@@ -422,4 +422,57 @@ setInterval(() => {}, 10_000)
     }
     expect(alive).toBe(false)
   })
+
+  test('clears child reference after unsolicited host exit so the same adapter can restart cleanly', async () => {
+    const dir = makeTrackedTempDir(trackedDirs, 'vela-sh-restart-', {
+      realpath: true,
+    })
+    const stub = writeStubScript(
+      dir,
+      'self-exit-stub.mjs',
+      `
+${STUB_HELPER_PREAMBLE}
+const token = process.env.VELA_SCREEN_IPC_TOKEN || ''
+const sock = connectArgv()
+sock.on('connect', () => {
+  sock.write(packJson({ type: 'hello', token, version: '0.18.0', pid: process.pid }))
+  setTimeout(() => {
+    sock.end(() => process.exit(0))
+  }, 40)
+})
+`,
+    )
+
+    const adapter = createNativeScreenHostAdapter({
+      binaryPath: process.execPath,
+      extraArgs: ['run', stub],
+      waitForInitialStatus: false,
+    })
+    trackedStops.push(() => adapter.stop())
+
+    const exits: Array<{ code: number | null; signal: string | null }> = []
+    const ipc1 = allocateScreenHostIpcConfig('unix', dir)
+    trackedIpcs.push(ipc1)
+    await adapter.start(ipc1, {
+      onMessage: () => {},
+      onBinaryFrame: () => {},
+      onError: () => {},
+      onExit: (code, signal) => exits.push({ code, signal }),
+    })
+
+    await waitFor(() => exits.length === 1, 2_000, 'first unsolicited exit')
+    expect(exits[0]).toEqual({ code: 0, signal: null })
+
+    // Restarting the same adapter instance must succeed without throwing "already running".
+    const ipc2 = allocateScreenHostIpcConfig('unix', dir)
+    trackedIpcs.push(ipc2)
+    await adapter.start(ipc2, {
+      onMessage: () => {},
+      onBinaryFrame: () => {},
+      onError: () => {},
+      onExit: (code, signal) => exits.push({ code, signal }),
+    })
+    await waitFor(() => exits.length === 2, 2_000, 'second unsolicited exit')
+    expect(exits[1]).toEqual({ code: 0, signal: null })
+  })
 })

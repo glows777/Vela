@@ -654,6 +654,7 @@ export function createNativeScreenHostAdapter(
       proc.on('exit', (code, signal) => {
         childExited = true
         resolveExit()
+        if (child === proc) child = null
         if (!startSettled) {
           const detail = stderrTail.trim()
           rejectStart(
@@ -665,6 +666,9 @@ export function createNativeScreenHostAdapter(
         }
         if (!stopping) {
           const cbs = activeCallbacks
+          authenticated = false
+          activeCallbacks = null
+          activeToken = ''
           void cleanupResources().finally(() => {
             cbs?.onExit(code, signal)
           })

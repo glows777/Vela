@@ -268,3 +268,107 @@ func TestHostHandshakeStatusFallbackJPEGUnlockAndWindowFallback(t *testing.T) {
 		t.Fatal("Host.Run did not shut down within 500ms")
 	}
 }
+
+func TestHostMultipleViewersIsolatedRTCSessions(t *testing.T) {
+	serverConn, clientConn := newLoopbackPair(t)
+	defer serverConn.Close()
+	defer clientConn.Close()
+
+	backend := &fakeBackend{}
+	h := New(clientConn, Config{
+		Token:         "multi-viewer-token",
+		Version:       "0.18.0-test",
+		Backend:       backend,
+		PulseInterval: 500 * time.Millisecond,
+		StatsInterval: 500 * time.Millisecond,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- h.Run(ctx)
+	}()
+
+	rd := ipc.NewReader(serverConn)
+	wr := ipc.NewWriter(serverConn)
+
+	// Drain hello + initial status.
+	for i := 0; i < 2; i++ {
+		if _, err := rd.ReadFrame(); err != nil {
+			t.Fatalf("drain frame %d: %v", i, err)
+		}
+	}
+
+	// Viewer A starts RTC, then Viewer B starts RTC.
+	for _, vid := range []string{"viewer-a", "viewer-b"} {
+		if err := wr.WriteJSON(ipc.AdapterEnvelope{
+			Type:     "cmd",
+			ViewerID: vid,
+			Message:  json.RawMessage(`{"type":"rtc_start","audio":false,"codecs":["h264_high"]}`),
+		}); err != nil {
+			t.Fatalf("send rtc_start for %s: %v", vid, err)
+		}
+	}
+
+	offers := map[string]bool{}
+	deadline := time.Now().Add(3 * time.Second)
+	for len(offers) < 2 && time.Now().Before(deadline) {
+		fr, err := rd.ReadFrame()
+		if err != nil {
+			t.Fatalf("ReadFrame waiting offers: %v", err)
+		}
+		if fr.Kind != ipc.FrameKindJSON {
+			continue
+		}
+		var env struct {
+			TargetViewerID string `json:"targetViewerId"`
+			Message        struct {
+				Type string `json:"type"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(fr.Payload, &env) == nil && env.Message.Type == "rtc_offer" {
+			offers[env.TargetViewerID] = true
+		}
+	}
+	if !offers["viewer-a"] || !offers["viewer-b"] {
+		t.Fatalf("expected isolated rtc_offer for both viewer-a and viewer-b, got %+v", offers)
+	}
+
+	// Both sessions must coexist.
+	if h.getSession("viewer-a") == nil || h.getSession("viewer-b") == nil {
+		t.Fatal("expected both viewer-a and viewer-b RTC sessions to remain active")
+	}
+
+	// Stopping viewer-b must NOT close viewer-a's session.
+	if err := wr.WriteJSON(ipc.AdapterEnvelope{
+		Type:     "cmd",
+		ViewerID: "viewer-b",
+		Message:  json.RawMessage(`{"type":"rtc_stop"}`),
+	}); err != nil {
+		t.Fatalf("send rtc_stop for viewer-b: %v", err)
+	}
+
+	stopDeadline := time.Now().Add(2 * time.Second)
+	for h.getSession("viewer-b") != nil && time.Now().Before(stopDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if h.getSession("viewer-b") != nil {
+		t.Fatal("expected viewer-b session to be removed after rtc_stop")
+	}
+	if h.getSession("viewer-a") == nil {
+		t.Fatal("viewer-a session was erroneously closed when viewer-b sent rtc_stop")
+	}
+
+	if err := wr.WriteJSON(ipc.AdapterEnvelope{Type: "shutdown"}); err != nil {
+		t.Fatalf("send shutdown: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Host.Run error: %v", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("Host.Run did not exit within 500ms")
+	}
+}
