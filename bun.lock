@@ -28,7 +28,7 @@
     },
     "apps/desktop": {
       "name": "@vela/desktop",
-      "version": "0.17.6",
+      "version": "0.18.0",
       "dependencies": {
         "@glows777/vela": "workspace:*",
         "@jitl/quickjs-ng-wasmfile-release-sync": "0.32.0",
