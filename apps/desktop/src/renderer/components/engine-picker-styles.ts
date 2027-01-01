@@ -13,7 +13,7 @@ export const styles = {
     'flex-none transition-transform duration-[180ms] ease-vela-spring [button[aria-expanded=true]>&]:rotate-180',
   popover: 'vela-engine-popover vela-popover',
   above: 'vela-engine-popover-above vela-popover-up',
-  quick: 'vela-thinking-quick',
+  quick: 'vela-intrinsic-popover vela-thinking-quick',
   heading:
     'flex items-center justify-between mt-1.5 mb-[3px] px-0.5 text-[11px] font-medium tracking-[0.01em] text-subtle',
   headingCount: 'text-[10.5px] tabular-nums opacity-80',

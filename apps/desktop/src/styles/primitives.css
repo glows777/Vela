@@ -483,6 +483,85 @@
     }
   }
 
+  /* Container-responsive action row: horizontal when wide (> 520px),
+   * auto-stacked vertical column with right-aligned actions when narrow (<= 520px). */
+  .vela-adaptive-row-scope {
+    container-type: inline-size;
+    container-name: vela-action-row;
+    min-width: 0;
+  }
+
+  .vela-adaptive-row {
+    --vela-adaptive-row-stack-gap: 10px;
+    --vela-adaptive-row-main-gap: 2px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    column-gap: var(--vela-space-4);
+    row-gap: var(--vela-adaptive-row-stack-gap);
+    min-width: 0;
+  }
+
+  .vela-adaptive-row[data-density="comfortable"] {
+    --vela-adaptive-row-stack-gap: 14px;
+    --vela-adaptive-row-main-gap: 6px;
+  }
+
+  .vela-adaptive-row-main {
+    flex: 1 1 min(100%, 240px);
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--vela-adaptive-row-main-gap);
+  }
+
+  .vela-adaptive-row-actions {
+    flex: 0 0 auto;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+
+  .vela-adaptive-row > .vela-collapsible {
+    flex: 1 0 100%;
+    min-width: 0;
+  }
+
+  @container vela-action-row (width <= 520px) {
+    .vela-adaptive-row {
+      flex-direction: column;
+      align-items: stretch;
+      row-gap: 0;
+    }
+
+    .vela-adaptive-row-main {
+      flex: 0 0 auto;
+      width: 100%;
+    }
+
+    .vela-adaptive-row-actions {
+      width: 100%;
+      margin-top: var(--vela-adaptive-row-stack-gap);
+      justify-content: flex-end;
+      gap: 8px;
+    }
+  }
+
+  /* Reusable intrinsic-width popover sizing primitive (clamped inside viewport edges). */
+  .vela-intrinsic-popover {
+    --vela-picker-min-width: 160px;
+    --vela-picker-size: 240px;
+    --vela-picker-width: min(
+      max(var(--vela-picker-min-width), var(--vela-picker-size)),
+      calc(100dvw - 20px)
+    );
+    --vela-picker-caret-x: 50%;
+    width: var(--vela-picker-width);
+  }
+
   .vela-select-menu {
     position-area: block-end span-inline-end;
     position-try-fallbacks:
@@ -1033,9 +1112,10 @@
   }
 
   .vela-thinking-quick {
+    --vela-picker-min-width: 160px;
     --vela-picker-size: 240px;
     --vela-picker-width: min(
-      max(160px, var(--vela-picker-size)),
+      max(var(--vela-picker-min-width), var(--vela-picker-size)),
       calc(100dvw - 20px)
     );
     --vela-picker-caret-x: 50%;

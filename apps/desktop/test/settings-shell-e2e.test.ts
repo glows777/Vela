@@ -9,6 +9,7 @@
 
 import { describe, expect, test } from 'bun:test'
 import type { Page } from 'playwright'
+import { assertSurfaceLayoutInvariants } from '../scripts/verify-layout-invariants.ts'
 import type { DesktopBridge, SettingsState } from '../src/shared/bridge.ts'
 import type { HerdrSettings, HerdrSnapshot } from '../src/shared/herdr.ts'
 import type { MobileBridgeState } from '../src/shared/mobile-bridge.ts'
@@ -845,6 +846,11 @@ describe('Global Settings Shell E2E', () => {
         availableMetrics.installBottom + 8,
       )
       expect(availableMetrics.panelBg).not.toBe(availableMetrics.dialogBg)
+      await assertSurfaceLayoutInvariants(page, {
+        surface: 'update-dialog-available',
+        locale: 'en',
+        viewport: '1280x860',
+      })
 
       // Trigger blocked draft warning via a temporary unsaved-editor sentinel and verify styled alert strip.
       await page.evaluate(() => {
@@ -1091,6 +1097,11 @@ describe('Global Settings Shell E2E', () => {
         narrowInline.descBottom - 1,
       )
       expect(narrowInline.overflow).toBeLessThanOrEqual(2)
+      await assertSurfaceLayoutInvariants(page, {
+        surface: 'settings-about-narrow-updates',
+        locale: 'en',
+        viewport: '620x860',
+      })
     } finally {
       await initUpdates.dispose()
       await initShell.dispose()

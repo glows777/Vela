@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { Page } from 'playwright'
+import { assertSurfaceLayoutInvariants } from '../../scripts/verify-layout-invariants.ts'
 import { setupRendererHarness } from '../renderer-test-harness.ts'
 import { waitUntil } from '../support/fixtures.ts'
 import { installProjectsE2EBridge } from './projects-e2e-fixture.ts'
@@ -1062,6 +1063,11 @@ test('zh-Hans visually clamped proposal summary (<96 chars) exposes 展开/收�
       '[data-propose-threads-card="prop-zh-89"][data-proposal-settled-compact="true"]',
     )
     await settledCard.waitFor()
+    await assertSurfaceLayoutInvariants(page, {
+      surface: 'projects-proposal-settled-zh',
+      locale: 'zh-Hans',
+      viewport: '1280x860',
+    })
     const chips = settledCard.locator('[data-proposal-open]')
     expect(await chips.count()).toBe(2)
     const firstThreadId = await chips.nth(0).getAttribute('data-proposal-open')
