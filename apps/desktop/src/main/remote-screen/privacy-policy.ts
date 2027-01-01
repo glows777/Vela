@@ -49,6 +49,7 @@ export type ScreenPrivacyPolicy = {
   onHostLocked(): void
   onHostUnlocked(): void
   onLocalEscapeOverride(): void
+  syncHostStatus(hostStatus: ScreenPrivacyStatus): ScreenPrivacyStatus
   markUnsupported(reason?: string): void
   requestDisable(reason?: ScreenPrivacyLowerReason): void
   getStatus(): ScreenPrivacyStatus
@@ -182,6 +183,59 @@ export function createScreenPrivacyPolicy(
 
     onLocalEscapeOverride(): void {
       lowerIfActive('local_escape')
+    },
+
+    syncHostStatus(hostStatus: ScreenPrivacyStatus): ScreenPrivacyStatus {
+      if (disposed) return { state, supported: state !== 'unsupported', ttlMs }
+      if (!hostStatus.supported || hostStatus.state === 'unsupported') {
+        clearTtlTimer()
+        state = 'unsupported'
+        reason = hostStatus.reason ?? 'host_unsupported'
+        return { state, supported: false, ttlMs, reason }
+      }
+      if (hostStatus.state === 'on') {
+        if (!locked) {
+          state = 'on'
+          reason = undefined
+          armTtlTimer()
+        }
+        return {
+          state,
+          supported: true,
+          ttlMs,
+          ...(reason ? { reason } : {}),
+        }
+      }
+      if (hostStatus.state === 'proving') {
+        if (!locked && state !== 'unsupported') {
+          clearTtlTimer()
+          state = 'proving'
+          reason = hostStatus.reason
+        }
+        return {
+          state,
+          supported: state !== 'unsupported',
+          ttlMs,
+          ...(reason ? { reason } : {}),
+        }
+      }
+      // Host reported `off`: always lower from `on`, or lower from `proving` when host
+      // gives an explicit reason (e.g. local_escape / ttl_expired / screen_locked / viewer_requested).
+      if (
+        state === 'on' ||
+        (state === 'proving' && Boolean(hostStatus.reason)) ||
+        (state === 'off' && hostStatus.reason !== undefined)
+      ) {
+        clearTtlTimer()
+        state = 'off'
+        reason = hostStatus.reason
+      }
+      return {
+        state,
+        supported: state !== 'unsupported',
+        ttlMs,
+        ...(reason ? { reason } : {}),
+      }
     },
 
     markUnsupported(unsupportedReason?: string): void {

@@ -56,20 +56,23 @@ type Frame interface {
 
 // Options configures a capture stream.
 type Options struct {
-	DisplayID   uint32
-	WindowID    uint32
-	Width       int
-	Height      int
-	FPS         int
-	PixelFormat uint32 // 0 defaults to Pix420v; use PixBGRA for HEVC 4:4:4
-	HideCursor  bool
-	Audio       bool
-	OnFrame     func(Frame)
+	DisplayID              uint32
+	WindowID               uint32
+	Width                  int
+	Height                 int
+	FPS                    int
+	PixelFormat            uint32 // 0 defaults to Pix420v; use PixBGRA for HEVC 4:4:4
+	HideCursor             bool
+	Audio                  bool
+	SourceRect             *CGRect
+	ColorSpaceSRGB         bool
+	IgnoreGlobalExclusions bool
+	OnFrame                func(Frame)
 	// OnAlive fires on every SCStream video callback (including SCFrameStatusIdle)
 	// so the stall watchdog treats idle/static desktops as live instead of rebuilding.
-	OnAlive     func()
-	OnAudioPCM  func([]float32)
-	OnStop      func(error)
+	OnAlive    func()
+	OnAudioPCM func([]float32)
+	OnStop     func(error)
 }
 
 // Stream is a live capture stream that delivers video (and optionally audio) frames.

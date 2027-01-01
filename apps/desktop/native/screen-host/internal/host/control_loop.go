@@ -573,6 +573,9 @@ func (h *Host) enterLockedStateLocked(parentCtx context.Context) {
 	if oldStream != nil {
 		oldStream.Stop()
 	}
+	if h.privMgr != nil {
+		_, _ = h.privMgr.OnHostLocked()
+	}
 
 	_ = h.sendStatus("")
 	h.startLockCaptureLoopLocked(parentCtx)

@@ -237,6 +237,13 @@ func pool(fn func()) {
 	fn()
 }
 
+func nsString(s string) objc.ID {
+	b := append([]byte(s), 0)
+	id := objc.ID(objc.GetClass("NSString")).Send(objc.RegisterName("stringWithUTF8String:"), unsafe.Pointer(&b[0]))
+	runtime.KeepAlive(b)
+	return id
+}
+
 func goString(id objc.ID) string {
 	if id == 0 {
 		return ""
@@ -488,6 +495,192 @@ func (f *sckFrame) EncodeJPEG(maxWidth int, quality int) ([]byte, int, int, erro
 	}
 }
 
+func (f *sckFrame) copyBGRA(wantW, wantH int) ([]byte, error) {
+	if f.w < wantW || f.h < wantH || wantW < 1 || wantH < 1 {
+		return nil, fmt.Errorf("frame %dx%d smaller than requested %dx%d", f.w, f.h, wantW, wantH)
+	}
+	const readOnly = 1
+	if sckLib.pbLock(f.pb, readOnly) != 0 {
+		return nil, errors.New("CVPixelBufferLockBaseAddress failed")
+	}
+	defer sckLib.pbUnlock(f.pb, readOnly)
+	if pix := sckLib.pbFormat(f.pb); pix != PixBGRA {
+		return nil, fmt.Errorf("unexpected pixel format 0x%08x (want BGRA)", pix)
+	}
+	base := sckLib.pbBase(f.pb)
+	row := int(sckLib.pbRow(f.pb))
+	if base == 0 || row < wantW*4 {
+		return nil, errors.New("CVPixelBuffer missing BGRA base")
+	}
+	out := make([]byte, wantW*wantH*4)
+	for y := 0; y < wantH; y++ {
+		src := unsafe.Slice((*byte)(cptr(base+uintptr(y)*uintptr(row))), wantW*4)
+		copy(out[y*wantW*4:(y+1)*wantW*4], src)
+	}
+	return out, nil
+}
+
+func buildDisplayFilter(content, display objc.ID, excludeIDs []uint32) (objc.ID, int) {
+	sel := sckLib.sel
+	arr := objc.ID(objc.GetClass("NSMutableArray")).Send(sel("array"))
+	found := 0
+	if len(excludeIDs) > 0 {
+		want := make(map[uint32]bool, len(excludeIDs))
+		for _, id := range excludeIDs {
+			want[id] = true
+		}
+		for _, w := range nsArray(content.Send(sel("windows"))) {
+			wid := objc.Send[uint32](w, sel("windowID"))
+			if want[wid] {
+				arr.Send(sel("addObject:"), w)
+				found++
+			}
+		}
+	}
+	filter := objc.ID(objc.GetClass("SCContentFilter")).Send(sckLib.sAlloc).Send(sel("initWithDisplay:excludingWindows:"), display, arr)
+	return filter, len(excludeIDs) - found
+}
+
+func applyExcludedWindowsLocked(ids []uint32) error {
+	if err := Load(); err != nil {
+		return err
+	}
+	var content objc.ID
+	for try := 0; ; try++ {
+		sc, err := shareableContent(true)
+		if err != nil {
+			if len(ids) == 0 {
+				return nil
+			}
+			return err
+		}
+		missing := 0
+		pool(func() {
+			ds := nsArray(sc.Send(sckLib.sel("displays")))
+			if len(ds) == 0 {
+				missing = -1
+				return
+			}
+			f, miss := buildDisplayFilter(sc, ds[0], ids)
+			if f != 0 {
+				f.Send(sckLib.sRelease)
+			}
+			missing = miss
+		})
+		if missing == 0 {
+			content = sc
+			break
+		}
+		pool(func() { sc.Send(sckLib.sRelease) })
+		if missing < 0 {
+			if len(ids) == 0 {
+				return nil
+			}
+			return errors.New("ScreenCaptureKit lists no displays")
+		}
+		if try >= 20 {
+			return fmt.Errorf("ScreenCaptureKit missing %d of excluded windows %v", missing, ids)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	defer pool(func() { content.Send(sckLib.sRelease) })
+
+	var errs []error
+	sckLib.live.Range(func(_, v any) bool {
+		st := v.(*sckStream)
+		if st.opts.DisplayID == 0 || st.opts.IgnoreGlobalExclusions || st.stopped.Load() {
+			return true
+		}
+		if err := st.updateFilter(content, ids); err != nil {
+			errs = append(errs, fmt.Errorf("display %d: %w", st.opts.DisplayID, err))
+		}
+		return true
+	})
+	return errors.Join(errs...)
+}
+
+func (c *sckStream) updateFilter(content objc.ID, excludeIDs []uint32) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stopped.Load() || c.stream == 0 {
+		return nil
+	}
+	var filter objc.ID
+	pool(func() {
+		for _, d := range nsArray(content.Send(sckLib.sel("displays"))) {
+			if objc.Send[uint32](d, sckLib.sel("displayID")) == c.opts.DisplayID {
+				filter, _ = buildDisplayFilter(content, d, excludeIDs)
+				break
+			}
+		}
+	})
+	if filter == 0 {
+		return ErrSourceNotFound
+	}
+	defer pool(func() { filter.Send(sckLib.sRelease) })
+	if !responds(c.stream, "updateContentFilter:completionHandler:") {
+		return errors.New("SCStream does not support updateContentFilter")
+	}
+	ch := make(chan error, 1)
+	block := objc.NewBlock(func(_ objc.Block, nserr objc.ID) { ch <- nsError(nserr) })
+	defer block.Release()
+	pool(func() {
+		c.stream.Send(sckLib.sel("updateContentFilter:completionHandler:"), filter, block)
+	})
+	select {
+	case err := <-ch:
+		return err
+	case <-time.After(10 * time.Second):
+		return errors.New("SCStream updateContentFilter timed out")
+	}
+}
+
+// ProbeDisplayPatch captures a single outW x outH sRGB BGRA patch from displayID
+// at display-local rect (top-left origin), optionally applying the global
+// privacy curtain exclusion list.
+func ProbeDisplayPatch(displayID uint32, rect CGRect, outW, outH int, useExclusions bool) ([]byte, error) {
+	if displayID == 0 || rect.W <= 0 || rect.H <= 0 || outW < 1 || outH < 1 {
+		return nil, errors.New("invalid display probe patch arguments")
+	}
+	got := make(chan []byte, 1)
+	r := rect
+	st, err := Start(Options{
+		DisplayID:              displayID,
+		Width:                  outW,
+		Height:                 outH,
+		FPS:                    30,
+		PixelFormat:            PixBGRA,
+		HideCursor:             true,
+		SourceRect:             &r,
+		ColorSpaceSRGB:         true,
+		IgnoreGlobalExclusions: !useExclusions,
+		OnFrame: func(f Frame) {
+			sf, ok := f.(*sckFrame)
+			if !ok {
+				return
+			}
+			px, err := sf.copyBGRA(outW, outH)
+			if err == nil {
+				select {
+				case got <- px:
+				default:
+				}
+			}
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer st.Stop()
+
+	select {
+	case px := <-got:
+		return px, nil
+	case <-time.After(3 * time.Second):
+		return nil, errors.New("ScreenCaptureKit probe timed out waiting for frame")
+	}
+}
+
 type sckStream struct {
 	opts     Options
 	stream   objc.ID
@@ -536,6 +729,11 @@ func Start(opts Options) (Stream, error) {
 	}
 	defer pool(func() { content.Send(sckLib.sRelease) })
 
+	var excludeIDs []uint32
+	if !opts.IgnoreGlobalExclusions && opts.WindowID == 0 {
+		excludeIDs = GetExcludedWindows()
+	}
+
 	c := &sckStream{opts: opts}
 	var startErr error
 	pool(func() {
@@ -551,8 +749,7 @@ func Start(opts Options) (Stream, error) {
 		} else {
 			for _, d := range nsArray(content.Send(sel("displays"))) {
 				if objc.Send[uint32](d, sel("displayID")) == opts.DisplayID {
-					empty := objc.ID(objc.GetClass("NSMutableArray")).Send(sel("array"))
-					filter = objc.ID(objc.GetClass("SCContentFilter")).Send(sckLib.sAlloc).Send(sel("initWithDisplay:excludingWindows:"), d, empty)
+					filter, _ = buildDisplayFilter(content, d, excludeIDs)
 					break
 				}
 			}
@@ -631,6 +828,12 @@ func (c *sckStream) makeConfig(w, h, fps int) objc.ID {
 	}
 	if responds(cfg, "setPreservesAspectRatio:") {
 		cfg.Send(sel("setPreservesAspectRatio:"), true)
+	}
+	if c.opts.SourceRect != nil && responds(cfg, "setSourceRect:") {
+		cfg.Send(sel("setSourceRect:"), *c.opts.SourceRect)
+	}
+	if c.opts.ColorSpaceSRGB && responds(cfg, "setColorSpaceName:") {
+		cfg.Send(sel("setColorSpaceName:"), nsString("kCGColorSpaceSRGB"))
 	}
 	if c.audioOn && responds(cfg, "setCapturesAudio:") {
 		cfg.Send(sel("setCapturesAudio:"), true)

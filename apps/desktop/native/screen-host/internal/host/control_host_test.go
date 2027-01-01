@@ -27,6 +27,11 @@ type mockController struct {
 	windows        []ipc.WindowSummary
 	focusedIDs     []uint32
 	closedIDs      []uint32
+	movedWindows   []struct {
+		pid    int32
+		wid    uint32
+		bounds ipc.Rect
+	}
 	closeErr       error
 	focusPrevCalls int
 
@@ -130,6 +135,22 @@ func (m *mockController) CloseWindow(_ context.Context, windowID uint32) error {
 		}
 	}
 	m.windows = filtered
+	return nil
+}
+
+func (m *mockController) MoveWindow(_ context.Context, pid int32, windowID uint32, bounds ipc.Rect) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.movedWindows = append(m.movedWindows, struct {
+		pid    int32
+		wid    uint32
+		bounds ipc.Rect
+	}{pid: pid, wid: windowID, bounds: bounds})
+	for i := range m.windows {
+		if m.windows[i].ID == windowID {
+			m.windows[i].Bounds = bounds
+		}
+	}
 	return nil
 }
 

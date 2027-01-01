@@ -27,9 +27,10 @@ type AdapterEnvelope struct {
 
 // CommandMeta mirrors ScreenHostCommandMeta from host-ipc.ts.
 type CommandMeta struct {
-	Limits    *VideoLimits         `json:"limits,omitempty"`
-	CodecPlan *CodecNegotiation    `json:"codecPlan,omitempty"`
-	Channel   string               `json:"channel,omitempty"`
+	Limits           *VideoLimits      `json:"limits,omitempty"`
+	CodecPlan        *CodecNegotiation `json:"codecPlan,omitempty"`
+	Channel          string            `json:"channel,omitempty"`
+	PrivacyHeartbeat bool              `json:"privacyHeartbeat,omitempty"`
 }
 
 // VideoLimits mirrors ScreenVideoLimits from video-limits.ts.
@@ -321,4 +322,19 @@ type SelectDisplayCommand struct {
 type SelectWindowCommand struct {
 	Type     string  `json:"type"`
 	WindowID *uint32 `json:"windowId"`
+}
+
+// PhoneDisplayCommand mirrors Viewer -> Host phone_display.
+type PhoneDisplayCommand struct {
+	Type    string  `json:"type"`
+	Enabled bool    `json:"enabled"`
+	Width   int     `json:"width,omitempty"`
+	Height  int     `json:"height,omitempty"`
+	Scale   float64 `json:"scale,omitempty"`
+}
+
+// PrivacyScreenCommand mirrors Viewer -> Host privacy_screen.
+type PrivacyScreenCommand struct {
+	Type string `json:"type"`
+	On   bool   `json:"on"`
 }

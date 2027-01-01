@@ -149,7 +149,16 @@ export function createScreenHostSupervisor(
     privacyHeartbeatTimer = setInterval(() => {
       if (disposed || viewers.size === 0 || !privacyPolicy.recordHeartbeat()) {
         stopPrivacyHeartbeatLoop()
+        return
       }
+      if (hostState !== 'running' && hostState !== 'degraded') return
+      void Promise.resolve(
+        adapter.sendCommand(
+          'supervisor',
+          { type: 'privacy_screen', on: true },
+          { privacyHeartbeat: true },
+        ),
+      ).catch((error) => reportSafeError('privacy:heartbeat', error))
     }, intervalMs)
     privacyHeartbeatTimer.unref?.()
   }
@@ -345,12 +354,6 @@ export function createScreenHostSupervisor(
         }
         const wasLocked = metrics.locked
         metrics.locked = message.locked
-        if (
-          !message.privacyScreen.supported ||
-          message.privacyScreen.state === 'unsupported'
-        ) {
-          privacyPolicy.markUnsupported(message.privacyScreen.reason)
-        }
         if (metrics.locked && !wasLocked) {
           privacyPolicy.onHostLocked()
           relockPolicy.onHostLocked()
@@ -358,15 +361,20 @@ export function createScreenHostSupervisor(
         } else if (!metrics.locked && wasLocked) {
           privacyPolicy.onHostUnlocked()
         }
+        const syncedPrivacy = privacyPolicy.syncHostStatus(
+          message.privacyScreen,
+        )
+        if (syncedPrivacy.state === 'on' && viewers.size > 0) {
+          if (privacyHeartbeatTimer === null) startPrivacyHeartbeatLoop()
+        } else {
+          stopPrivacyHeartbeatLoop()
+        }
         if (message.error) {
           message = { ...message, error: scrubText(message.error, ipcToken) }
           metrics.lastError = message.error
           if (hostState === 'running') hostState = 'degraded'
         }
-        message = {
-          ...message,
-          privacyScreen: privacyPolicy.getStatus(),
-        }
+        message = { ...message, privacyScreen: syncedPrivacy }
         metrics.lastStatus = message
         break
       }
@@ -503,11 +511,8 @@ export function createScreenHostSupervisor(
             }
           },
         })
-        if (
-          !disposed &&
-          seq === startSeq &&
-          (hostState === 'starting' || hostState === 'degraded')
-        ) {
+        const ok = !disposed && seq === startSeq
+        if (ok && (hostState === 'starting' || hostState === 'degraded')) {
           if (hostState === 'starting') hostState = 'running'
           startPulseWatchdog()
         }
@@ -592,6 +597,10 @@ export function createScreenHostSupervisor(
       record.releaseUnlockSecret = null
       record.backpressure.clear()
       viewers.delete(viewerId)
+      if (viewers.size === 0) {
+        stopPrivacyHeartbeatLoop()
+        privacyPolicy.requestDisable('all_viewers_left')
+      }
       relockPolicy.onViewerLeft()
 
       if (pendingRelockPromise) {

@@ -294,6 +294,18 @@ public enum WindowManager {
         try ProcessFocus.pressCloseButton(pid: target.pid, windowId: target.id)
     }
 
+    public static func moveWindow(pid: pid_t?, windowId: UInt32, bounds: RectDTO) throws {
+        let resolvedPid: pid_t
+        if let p = pid, p > 0 {
+            resolvedPid = p
+        } else if let target = find(windowId, includeOffscreen: true) {
+            resolvedPid = target.pid
+        } else {
+            throw ScreenControlError.notFound("window_\(windowId)_not_found")
+        }
+        try ProcessFocus.setWindowBounds(pid: resolvedPid, windowId: windowId, bounds: bounds.cgRect)
+    }
+
     public static func focusPrevious() -> WindowSummaryDTO? {
         let windows = list()
         stateLock.lock()
