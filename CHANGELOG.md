@@ -4,6 +4,8 @@ All notable changes to `@glows777/vela` are listed here. While Vela is on 0.x, a
 
 ## [Unreleased]
 
+## [0.15.0] - 2027-01-01
+
 ### Breaking Changes
 
 - Retire the multi-client Unix-socket `daemon/` IPC server/client and Desktop `daemon.mjs`, ship fast single-process `pi`-style `vela` CLI/TUI, standalone foreground `vela lark`, and simplified single-app self-updates (`v0.15.0` Wave 2 · Slice 2.4, authorized under option `1A` by Liam in `msg_855a8d99914a` + `msg_35f20223c435`):
