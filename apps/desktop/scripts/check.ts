@@ -325,6 +325,7 @@ async function checkDesktopBoundaries(desktopRoot: string): Promise<void> {
     'src/main/projects/p2p-gateway.ts',
     'src/main/usage/service.ts',
     'src/main/usage/router-domain.ts',
+    'src/main/remote-screen/supervisor.ts',
   ]
   const electronFreeCheck = collectTransitiveElectronAndLegacyRuntimeImports(
     desktopRoot,

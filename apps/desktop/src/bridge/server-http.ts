@@ -27,6 +27,7 @@ import type { ProjectRuntime } from '../main/projects/runtime.ts'
 import { listLocalVelaModelsDirect } from '../main/settings/models-direct.ts'
 import { verifyBearerHeader } from './auth.ts'
 import type { BridgeHealthResponse } from './protocol.ts'
+import type { BridgeScreenMount } from './screen-ws.ts'
 import type { BridgeRouterSession } from './server-router.ts'
 import {
   bindBridgeClientSocket,
@@ -96,6 +97,7 @@ export async function bootstrapBridgeRuntime(options: {
 
 export function createBridgeHttpServer(params: {
   wss: WebSocketServer
+  screenMount?: BridgeScreenMount
   runtime: HerdrRuntime
   projectRuntime?: ProjectRuntime
   projectMcpPorts?: ProjectMcpRuntimePorts
@@ -112,6 +114,7 @@ export function createBridgeHttpServer(params: {
 }): Server {
   const {
     wss,
+    screenMount,
     runtime,
     projectRuntime,
     projectMcpPorts,
@@ -156,6 +159,22 @@ export function createBridgeHttpServer(params: {
         sendJsonResponse(res, 400, UPGRADE_FAILED_BODY)
         return
       }
+      if (
+        req.method === 'GET' &&
+        pathname === '/v1/screen/diag' &&
+        screenMount
+      ) {
+        syncConfigFromDisk()
+        if (!screenMount.authorizeHttpRequest(req, res, getToken())) return
+        screenMount.handleDiagHttpRequest(req, res)
+        return
+      }
+      if (req.method === 'GET' && pathname === '/v1/screen/ws' && screenMount) {
+        syncConfigFromDisk()
+        if (!screenMount.authorizeHttpRequest(req, res, getToken())) return
+        sendJsonResponse(res, 400, UPGRADE_FAILED_BODY)
+        return
+      }
       if (pathname === '/v1/projects/mcp') {
         void handleProjectsMcpBridgeHttpRequest({
           req,
@@ -189,6 +208,11 @@ export function createBridgeHttpServer(params: {
     'upgrade',
     (req: IncomingMessage, socket: Duplex, head: Buffer) => {
       const pathname = parseHttpPathname(req.url)
+      if (req.method === 'GET' && pathname === '/v1/screen/ws' && screenMount) {
+        syncConfigFromDisk()
+        screenMount.handleUpgrade(req, socket, head, getToken())
+        return
+      }
       if (req.method !== 'GET' || pathname !== '/v1/ws') {
         rejectUpgradeResponse(socket, 404, 'Not Found', NOT_FOUND_BODY)
         return
