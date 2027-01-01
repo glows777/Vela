@@ -239,6 +239,14 @@ const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     keywords:
       'remote hosts remote projects host bridge cross-machine pair uri vela://pair hc import token reconnect 远程主机 远程项目 远端主机 跨机 配对 桥接',
   },
+  {
+    rowId: 'row-remote-screen-host',
+    section: 'devices',
+    titleKey: 'settings.remoteScreenHost.group',
+    descKey: 'settings.remoteScreenHost.autoRelockSub',
+    keywords:
+      'remote screen host permissions screen recording accessibility auto relock disconnect macos tcc 远程屏幕 控屏 权限 屏幕录制 辅助功能 自动锁屏 离席重锁',
+  },
 
   // Integrations
   {

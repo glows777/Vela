@@ -18,6 +18,11 @@ function isInsideTerminal(target: EventTarget | null): boolean {
   )
 }
 
+function isInsideRemoteScreen(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false
+  return Boolean(target.closest('[data-remote-screen-stage="true"]'))
+}
+
 function dispatchFindInActiveSession(): boolean {
   const active =
     document.activeElement instanceof Element
@@ -144,7 +149,8 @@ export function useAppShortcuts({
         event.isComposing ||
         event.key === 'Process' ||
         event.keyCode === 229 ||
-        event.repeat
+        event.repeat ||
+        isInsideRemoteScreen(event.target)
       ) {
         return
       }

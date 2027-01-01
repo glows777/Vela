@@ -39,7 +39,7 @@ const PERSISTABLE_DRAFT_PREFIXES = [
 ] as const
 
 export type PersistedViewState = {
-  view: Exclude<View, { name: 'archived-agent' }>
+  view: Exclude<View, { name: 'archived-agent' } | { name: 'remote-screen' }>
   folder?: string
 }
 
@@ -66,7 +66,9 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 export function parsePersistedView(
   raw: unknown,
-): Exclude<View, { name: 'archived-agent' }> | undefined {
+):
+  | Exclude<View, { name: 'archived-agent' } | { name: 'remote-screen' }>
+  | undefined {
   if (!isPlainRecord(raw) || typeof raw.name !== 'string') return undefined
   switch (raw.name) {
     case 'home':
@@ -128,7 +130,7 @@ export function loadLastView(): PersistedViewState | undefined {
 }
 
 export function saveLastView(view: View, folder?: string): void {
-  if (view.name === 'archived-agent') return
+  if (view.name === 'archived-agent' || view.name === 'remote-screen') return
   if (view.name === 'agent' && isPendingLaunchAddress(view.address)) return
   const storage = getStorage()
   if (!storage) return

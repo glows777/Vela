@@ -225,6 +225,7 @@ function readPreferences(filePath: string): {
     notificationsMuted?: unknown
     notificationStyle?: unknown
     mobileBridgeEnabled?: unknown
+    remoteScreenAutoRelock?: unknown
     keepAwakeWhileAgentsWork?: unknown
     keepAwakeForMobile?: unknown
     defaultDriver?: unknown
@@ -289,6 +290,7 @@ function readPreferences(filePath: string): {
       notificationsMuted: parsed.notificationsMuted === true,
       notificationStyle,
       mobileBridgeEnabled: parsed.mobileBridgeEnabled === true,
+      remoteScreenAutoRelockFalse: parsed.remoteScreenAutoRelock === false,
       keepAwakeWhileAgentsWorkFalse: parsed.keepAwakeWhileAgentsWork === false,
       keepAwakeForMobile: parsed.keepAwakeForMobile === true,
       defaultDriver,
@@ -324,6 +326,7 @@ function buildSharedPreferenceFields(opts: {
   notificationsMuted: boolean
   notificationStyle?: DesktopPreferences['notificationStyle']
   mobileBridgeEnabled: boolean
+  remoteScreenAutoRelockFalse: boolean
   keepAwakeWhileAgentsWorkFalse: boolean
   keepAwakeForMobile: boolean
   defaultDriver?: DesktopPreferences['defaultDriver']
@@ -351,6 +354,9 @@ function buildSharedPreferenceFields(opts: {
       ? { notificationStyle: opts.notificationStyle }
       : {}),
     ...(opts.mobileBridgeEnabled ? { mobileBridgeEnabled: true } : {}),
+    ...(opts.remoteScreenAutoRelockFalse
+      ? { remoteScreenAutoRelock: false }
+      : {}),
     ...(opts.keepAwakeWhileAgentsWorkFalse
       ? { keepAwakeWhileAgentsWork: false }
       : {}),
@@ -439,6 +445,10 @@ export function savePreferences(
     typeof patch.mobileBridgeEnabled === 'boolean'
       ? patch.mobileBridgeEnabled
       : current.mobileBridgeEnabled
+  const remoteScreenAutoRelock =
+    typeof patch.remoteScreenAutoRelock === 'boolean'
+      ? patch.remoteScreenAutoRelock
+      : current.remoteScreenAutoRelock
   const keepAwakeWhileAgentsWork =
     typeof patch.keepAwakeWhileAgentsWork === 'boolean'
       ? patch.keepAwakeWhileAgentsWork
@@ -521,6 +531,7 @@ export function savePreferences(
     notificationsMuted: notificationsMuted === true,
     notificationStyle,
     mobileBridgeEnabled: mobileBridgeEnabled === true,
+    remoteScreenAutoRelockFalse: remoteScreenAutoRelock === false,
     keepAwakeWhileAgentsWorkFalse: keepAwakeWhileAgentsWork === false,
     keepAwakeForMobile: keepAwakeForMobile === true,
     defaultDriver,

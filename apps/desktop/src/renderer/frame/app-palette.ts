@@ -12,7 +12,10 @@ import type {
 } from '../../shared/herdr.ts'
 import { hasResumableHerdrSession } from '../../shared/herdr-resume.ts'
 import type { SupportedLocale } from '../../shared/i18n/index.ts'
-import { isBridgeTerminalAddress } from '../../shared/remote-hosts.ts'
+import {
+  isBridgeTerminalAddress,
+  type RemoteHostSummary,
+} from '../../shared/remote-hosts.ts'
 import { agentDisplayName } from '../components/agent-icon.tsx'
 import { errorMessage } from '../errors.ts'
 import {
@@ -85,6 +88,8 @@ function agentPaletteTone(
 export function buildAppPaletteItems({
   locale = getLocaleState().locale,
   projects,
+  remoteHosts,
+  openRemoteScreen,
   herdrSnapshot,
   archivedChats,
   activeAgent,
@@ -123,6 +128,8 @@ export function buildAppPaletteItems({
 }: {
   locale?: SupportedLocale
   projects?: ProjectsPaletteContext
+  remoteHosts?: readonly RemoteHostSummary[]
+  openRemoteScreen?: (hostId: string) => void
   herdrSnapshot?: HerdrSnapshot
   archivedChats?: readonly HerdrArchivedChat[]
   activeAgent?: HerdrTerminal
@@ -304,9 +311,29 @@ export function buildAppPaletteItems({
     ? 'nav.palette.cmd.showSidebar'
     : 'nav.palette.cmd.hideSidebar'
 
+  const remoteScreenCommands: CommandPaletteItem[] =
+    openRemoteScreen && remoteHosts && remoteHosts.length > 0
+      ? remoteHosts
+          .filter((host) => host.status.state === 'connected')
+          .map((host) => ({
+            id: `cmd:remote-screen:${host.id}`,
+            group: 'Commands' as const,
+            label: t('nav.palette.cmd.remoteScreenHost', { host: host.name }),
+            detail: host.baseUrl,
+            iconKind: 'monitor' as const,
+            keywords: `${bi(
+              tEn('nav.palette.cmd.remoteScreenHost', { host: host.name }),
+              tEn('nav.palette.cmd.remoteScreenKeywords'),
+              t('nav.palette.cmd.remoteScreenKeywords'),
+            )} ${host.name} ${host.id}`,
+            onSelect: () => openRemoteScreen(host.id),
+          }))
+      : []
+
   const commands: CommandPaletteItem[] = [
     ...projectPalette.contextualCommands,
     ...agentContextualCommands,
+    ...remoteScreenCommands,
     ...(openPastArchived &&
     (herdrSnapshot?.connection !== 'disabled' ||
       (archivedChats && archivedChats.length > 0))

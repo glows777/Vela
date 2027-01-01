@@ -10,6 +10,7 @@ import {
   House,
   MessageCircle,
   MessageSquare,
+  Monitor,
   PanelRight,
   Plus,
   Search,
@@ -117,6 +118,8 @@ function itemIcon(kind: CommandPaletteIconKind, agentEngine?: string) {
       return <SquarePen size={15} aria-hidden="true" />
     case 'panel':
       return <PanelRight size={15} aria-hidden="true" />
+    case 'monitor':
+      return <Monitor size={15} aria-hidden="true" />
     case 'theme':
       return <SunMoon size={15} aria-hidden="true" />
     case 'pr':

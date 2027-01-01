@@ -8,7 +8,7 @@
  * - Right-click menu honestly gates local-only `Delete…` on remote projects.
  */
 
-import { ChevronRight, Folder, Pin, Plus } from 'lucide-react'
+import { ChevronRight, Folder, Monitor, Pin, Plus } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import type { HerdrTerminal } from '../../shared/herdr.ts'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
@@ -116,6 +116,7 @@ export function SidebarProjects({
   herdrContext,
   onSelectProject,
   onNewProject,
+  onOpenRemoteScreen,
   onOpenProjectSettings,
   onProjectRemoved,
 }: {
@@ -125,6 +126,7 @@ export function SidebarProjects({
   herdrContext?: ProjectHerdrStatusContext
   onSelectProject: (projectKey: ProjectKey) => void
   onNewProject: (hostId?: string) => void
+  onOpenRemoteScreen?: (hostId: string) => void
   onOpenProjectSettings?: (projectKey: ProjectKey) => void
   onProjectRemoved?: (projectKey: ProjectKey) => void
 }) {
@@ -521,6 +523,22 @@ export function SidebarProjects({
                           />
                         ) : null}
                       </button>
+                      {isConnected && onOpenRemoteScreen ? (
+                        <button
+                          type="button"
+                          className="grid flex-none place-items-center size-[20px] p-0 border-0 rounded-[5px] bg-transparent text-subtle opacity-0 group-hover/host:opacity-100 focus-visible:opacity-100 hover:bg-sidebar-selected hover:text-ink cursor-default [transition:opacity_120ms_var(--vela-ease-standard),background-color_120ms_var(--vela-ease-standard)]"
+                          aria-label={t('projects.remote.openScreenAria', {
+                            host: host.name,
+                          })}
+                          title={t('projects.remote.openScreenAria', {
+                            host: host.name,
+                          })}
+                          data-sidebar-remote-screen={host.id}
+                          onClick={() => onOpenRemoteScreen(host.id)}
+                        >
+                          <Monitor size={12} aria-hidden="true" />
+                        </button>
+                      ) : null}
                       <button
                         type="button"
                         className="grid flex-none place-items-center size-[20px] p-0 border-0 rounded-[5px] bg-transparent text-subtle opacity-0 group-hover/host:opacity-100 focus-visible:opacity-100 hover:bg-sidebar-selected hover:text-ink disabled:opacity-35 cursor-default [transition:opacity_120ms_var(--vela-ease-standard),background-color_120ms_var(--vela-ease-standard)]"

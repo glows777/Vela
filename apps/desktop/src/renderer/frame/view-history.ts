@@ -7,6 +7,7 @@ export type View =
   | { name: 'project'; slug: string }
   | { name: 'agent'; address: string }
   | { name: 'archived-agent'; archiveId: string }
+  | { name: 'remote-screen'; hostId: string }
 
 export type HistoryEntry = {
   view: View
@@ -29,6 +30,9 @@ export function sameView(a: View, b: View): boolean {
   }
   if (a.name === 'archived-agent' && b.name === 'archived-agent') {
     return a.archiveId === b.archiveId
+  }
+  if (a.name === 'remote-screen' && b.name === 'remote-screen') {
+    return a.hostId === b.hostId
   }
   return true
 }

@@ -23,6 +23,7 @@ export type CommandPaletteIconKind =
   | 'theme'
   | 'pr'
   | 'worktree'
+  | 'monitor'
 
 type CommandPaletteInlineControl =
   | { kind: 'toggle'; checked: boolean; valueLabel?: string }

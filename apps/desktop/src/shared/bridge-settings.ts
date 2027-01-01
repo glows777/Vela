@@ -50,6 +50,8 @@ export type DesktopPreferences = ThemeAppearance & {
   notificationsMuted?: boolean
   notificationStyle?: NotificationStyle
   mobileBridgeEnabled?: boolean
+  /** Auto-relock this Mac when the last remote screen viewer disconnects after remote unlock (default `true`). */
+  remoteScreenAutoRelock?: boolean
   /** Prevent idle system sleep while local Herdr/Project agents work (default `true`). */
   keepAwakeWhileAgentsWork?: boolean
   /** Prevent idle system sleep while Mobile Bridge is running (default `false`). */
@@ -99,6 +101,7 @@ export type SettingsState = ThemeAppearance & {
   notificationStyle?: NotificationStyle
   keepAwakeWhileAgentsWork?: boolean
   keepAwakeForMobile?: boolean
+  remoteScreenAutoRelock?: boolean
   thinkingLevel?: ThinkingLevel | 'max'
   chatTextSize: ChatTextSize
   reducedMotion?: boolean
