@@ -27,6 +27,7 @@ extension ScreenLiveModel {
         motionFlushTask = nil
         pendingMotionMessage = nil
         cancelUnlockTimeout()
+        cancelRTCRetry(resetAttempts: true)
         closeRTC()
         phoneFitPlanner.resetForReconnect()
         rtcStartedForConnection = false
@@ -58,6 +59,7 @@ extension ScreenLiveModel {
         fitDebounceTask?.cancel()
         fitDebounceTask = nil
         cancelUnlockTimeout()
+        cancelRTCRetry(resetAttempts: true)
         pendingSendTask?.cancel()
         pendingSendTask = nil
         motionFlushTask?.cancel()
@@ -200,14 +202,17 @@ extension ScreenLiveModel {
                     startRTCNegotiation()
                 }
             } else if case .failed(let message) = status {
+                cancelRTCRetry(resetAttempts: true)
                 lastError = message
                 failPendingUnlockIfNeeded(message)
             } else if case .reconnecting(_, _, let reason) = status {
+                cancelRTCRetry(resetAttempts: true)
                 closeRTC()
                 rtcStartedForConnection = false
                 phoneFitPlanner.resetForReconnect()
                 failPendingUnlockIfNeeded(reason ?? "Connection interrupted while unlocking.")
             } else if case .disconnected = status {
+                cancelRTCRetry(resetAttempts: true)
                 failPendingUnlockIfNeeded("Disconnected before unlock completed.")
             }
 
@@ -226,6 +231,7 @@ extension ScreenLiveModel {
             applyHostMessage(msg)
 
         case .pulseStalled:
+            cancelRTCRetry(resetAttempts: true)
             rtcState = .stalled
             closeRTC()
             rtcStartedForConnection = false
@@ -249,10 +255,17 @@ extension ScreenLiveModel {
             availableCodecs = payload.codecs
             if let err = payload.error, !err.isEmpty {
                 lastError = err
+            } else {
+                lastError = nil
             }
             let wasLocked = isLocked
             isLocked = payload.locked
             if payload.locked {
+                if rtcRetryTask != nil {
+                    rtcRetryAttempts = max(0, rtcRetryAttempts - 1)
+                    cancelRTCRetry(resetAttempts: false)
+                    rtcRecoveryPendingAfterUnlock = true
+                }
                 awaitingPostUnlockVideoFrame = true
                 if !wasLocked {
                     isUnlockPromptPresented = true
@@ -263,6 +276,9 @@ extension ScreenLiveModel {
                 isUnlockPromptPresented = false
                 cancelUnlockTimeout()
                 unlockState = .idle
+                if wasLocked {
+                    resumeDeferredRTCRecoveryAfterUnlock()
+                }
             }
             if fitToPhoneEnabled && payload.phoneDisplay.supported {
                 schedulePhoneFitEvaluation(immediate: false)
@@ -280,7 +296,9 @@ extension ScreenLiveModel {
 
         case .rtc(let state, _, let reason):
             rtcState = state
-            if state == .fallbackJpeg || state == .failed || state == .closed {
+            if state == .connected {
+                cancelRTCRetry(resetAttempts: true)
+            } else if state == .fallbackJpeg || state == .failed || state == .closed {
                 isVideoReady = false
             }
             if let reason, !reason.isEmpty, state == .failed {
@@ -307,9 +325,13 @@ extension ScreenLiveModel {
             cancelUnlockTimeout()
             switch status {
             case .unlocked, .notLocked:
+                let wasLocked = isLocked
                 isLocked = false
                 unlockState = .idle
                 isUnlockPromptPresented = false
+                if wasLocked {
+                    resumeDeferredRTCRecoveryAfterUnlock()
+                }
             case .stillLocked:
                 unlockState = .failed(message ?? "Incorrect password.")
             case .error:
@@ -340,6 +362,8 @@ extension ScreenLiveModel {
     }
 
     func handleRTCOffer(sdp: String, motionChannelId: UInt16?) {
+        rtcRecoveryPendingAfterUnlock = false
+        cancelRTCRetry(resetAttempts: false)
         #if os(iOS)
         closeRTC()
         rtcState = .connecting
@@ -355,6 +379,82 @@ extension ScreenLiveModel {
         #endif
     }
 
+    func handleRTCConnectionStateChange(_ state: ScreenRtcConnectionState) {
+        switch state {
+        case .connected:
+            rtcState = .connected
+            cancelRTCRetry(resetAttempts: true)
+        case .failed:
+            closeRTC()
+            rtcState = .fallbackJpeg
+            if transportStatus.isConnected {
+                sendMessage(.rtcStop(reason: "rtc_failed"), surfaceErrors: false)
+                if isLocked {
+                    if !didAutoDisconnectInBackground,
+                       rtcRetryAttempts < rtcRetryDelaysSeconds.count
+                    {
+                        rtcRecoveryPendingAfterUnlock = true
+                    }
+                } else {
+                    scheduleRTCRetryIfEligible()
+                }
+            }
+        case .closed:
+            isVideoReady = false
+            rtcState = .fallbackJpeg
+        default:
+            rtcState = state
+        }
+    }
+
+    func scheduleRTCRetryIfEligible() {
+        guard rtcRetryTask == nil,
+              transportStatus.isConnected,
+              !isLocked,
+              !didAutoDisconnectInBackground,
+              !isInBackground,
+              rtcRetryAttempts < rtcRetryDelaysSeconds.count
+        else {
+            return
+        }
+        let delay = max(0.01, rtcRetryDelaysSeconds[rtcRetryAttempts])
+        rtcRetryAttempts += 1
+        let gen = sessionGeneration
+        rtcRetryTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .seconds(delay))
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self, self.sessionGeneration == gen else { return }
+            self.rtcRetryTask = nil
+            guard self.transportStatus.isConnected,
+                  !self.isLocked,
+                  !self.didAutoDisconnectInBackground,
+                  !self.isInBackground
+            else {
+                return
+            }
+            self.rtcStartedForConnection = true
+            self.startRTCNegotiation()
+        }
+    }
+
+    func resumeDeferredRTCRecoveryAfterUnlock() {
+        guard rtcRecoveryPendingAfterUnlock else { return }
+        rtcRecoveryPendingAfterUnlock = false
+        scheduleRTCRetryIfEligible()
+    }
+
+    func cancelRTCRetry(resetAttempts: Bool) {
+        rtcRetryTask?.cancel()
+        rtcRetryTask = nil
+        if resetAttempts {
+            rtcRetryAttempts = 0
+            rtcRecoveryPendingAfterUnlock = false
+        }
+    }
+
     #if os(iOS)
     func handleRTCEvent(_ event: ScreenRTCClient.Event) {
         switch event {
@@ -363,11 +463,7 @@ extension ScreenLiveModel {
         case .ice(let candidate, let sdpMid, let sdpMLineIndex):
             sendMessage(.rtcIce(candidate: candidate, sdpMid: sdpMid, sdpMLineIndex: sdpMLineIndex))
         case .connectionState(let state):
-            rtcState = state
-            if state == .failed || state == .closed {
-                isVideoReady = false
-                rtcState = .fallbackJpeg
-            }
+            handleRTCConnectionStateChange(state)
         case .videoTrack(let track):
             videoTrack = track
             hasActiveVideoTrack = true

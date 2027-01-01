@@ -155,12 +155,15 @@ struct ScreenTouchStageView: View {
 // MARK: - UIKit Multi-Touch Gesture Overlay
 
 /// Dedicated UIKit gesture view supporting Trackpad and Direct Touch interactions:
-/// - Trackpad: 1-finger pan moves cursor relatively, 1-finger tap left-clicks, 2-finger tap right-clicks,
-///   2-finger pan scrolls continuously, long-press + slide drags (`down(fresh: true)` -> `move` -> `up`),
-///   pinch zooms & pans viewport.
-/// - Direct: 1-finger tap left-clicks at mapped point, double-tap double-clicks, long-press right-clicks,
-///   1-finger pan scrolls (or pans when zoomed), pinch zooms & pans viewport.
-private struct ScreenGestureCaptureView: UIViewRepresentable {
+/// - Trackpad: 1-finger pan moves cursor relatively, 1-finger tap left-clicks immediately (rapid
+///   consecutive taps send immediate `.click` events so macOS `ClickStateTracker` synthesizes native
+///   double- and triple-click with zero UIKit delay), 2-finger tap right-clicks, 2-finger pan scrolls
+///   continuously, long-press + slide drags (`down(fresh: true)` -> `move` -> `up`), pinch zooms &
+///   pans viewport.
+/// - Direct: 1-finger tap left-clicks immediately at mapped point (rapid consecutive taps synthesize
+///   native macOS double- and triple-click), 2-finger tap or long-press right-clicks, 1-finger pan
+///   scrolls (or pans when zoomed), pinch zooms & pans viewport.
+struct ScreenGestureCaptureView: UIViewRepresentable {
     let stageSize: CGSize
     let contentSize: CGSize
     let touchMode: ScreenTouchMode
@@ -221,14 +224,12 @@ private struct ScreenGestureCaptureView: UIViewRepresentable {
             singleTap.numberOfTapsRequired = 1
             singleTap.numberOfTouchesRequired = 1
 
-            let doubleTap = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
-            doubleTap.numberOfTapsRequired = 2
-            doubleTap.numberOfTouchesRequired = 1
-            singleTap.require(toFail: doubleTap)
-
             let twoFingerTap = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerTap(_:)))
             twoFingerTap.numberOfTapsRequired = 1
             twoFingerTap.numberOfTouchesRequired = 2
+            // Keep two-finger right-click isolated from single-finger tap without adding single-tap wait:
+            // UIKit fails `twoFingerTap` immediately on touch-up when only one touch was present.
+            singleTap.require(toFail: twoFingerTap)
 
             let oneFingerPan = UIPanGestureRecognizer(target: self, action: #selector(handleOneFingerPan(_:)))
             oneFingerPan.minimumNumberOfTouches = 1
@@ -251,7 +252,7 @@ private struct ScreenGestureCaptureView: UIViewRepresentable {
             self.twoFingerPanRecognizer = twoFingerPan
             self.pinchRecognizer = pinch
 
-            for gesture in [singleTap, doubleTap, twoFingerTap, oneFingerPan, twoFingerPan, pinch, longPress] {
+            for gesture in [singleTap, twoFingerTap, oneFingerPan, twoFingerPan, pinch, longPress] {
                 view.addGestureRecognizer(gesture)
             }
         }
@@ -273,7 +274,7 @@ private struct ScreenGestureCaptureView: UIViewRepresentable {
             )
         }
 
-        @objc private func handleSingleTap(_ g: UITapGestureRecognizer) {
+        @objc func handleSingleTap(_ g: UITapGestureRecognizer) {
             guard g.state == .ended else { return }
             if parent.touchMode == .trackpad {
                 parent.onPointer(.click, nil, nil)
@@ -282,16 +283,7 @@ private struct ScreenGestureCaptureView: UIViewRepresentable {
             }
         }
 
-        @objc private func handleDoubleTap(_ g: UITapGestureRecognizer) {
-            guard g.state == .ended else { return }
-            if parent.touchMode == .trackpad {
-                parent.onPointer(.double, nil, nil)
-            } else if let norm = mapPoint(g.location(in: g.view)) {
-                parent.onPointer(.double, norm, nil)
-            }
-        }
-
-        @objc private func handleTwoFingerTap(_ g: UITapGestureRecognizer) {
+        @objc func handleTwoFingerTap(_ g: UITapGestureRecognizer) {
             guard g.state == .ended else { return }
             if parent.touchMode == .trackpad {
                 parent.onPointer(.right, nil, nil)

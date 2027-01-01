@@ -149,4 +149,101 @@ final class RemoteScreenRuntimeTests: XCTestCase {
         host.detach()
         XCTAssertFalse(host.renderer.hasCachedSample)
     }
+
+    func testScreenTouchStageRemovesDoubleTapDelayAndEmitsImmediateClicks() throws {
+        var pointerEvents: [(action: ScreenPointerAction, point: CGPoint?, fresh: Bool?)] = []
+        let captureView = ScreenGestureCaptureView(
+            stageSize: CGSize(width: 400, height: 800),
+            contentSize: CGSize(width: 1920, height: 1080),
+            touchMode: .trackpad,
+            viewport: .identity,
+            onViewportChange: { _ in },
+            onTrackpadMove: { _ in },
+            onPointer: { action, point, fresh in
+                pointerEvents.append((action, point, fresh))
+            },
+            onScroll: { _, _, _ in }
+        )
+
+        let hostView = UIView(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
+        let coordinator = captureView.makeCoordinator()
+        coordinator.attach(to: hostView)
+
+        let tapRecognizers = (hostView.gestureRecognizers ?? []).compactMap { $0 as? UITapGestureRecognizer }
+        // Must have NO 2-tap recognizer that forces UIKit's ~300ms single-tap failure wait.
+        XCTAssertTrue(tapRecognizers.allSatisfy { $0.numberOfTapsRequired == 1 })
+        XCTAssertEqual(tapRecognizers.filter { $0.numberOfTouchesRequired == 1 }.count, 1)
+        XCTAssertEqual(tapRecognizers.filter { $0.numberOfTouchesRequired == 2 }.count, 1)
+
+        // Trackpad mode: single, rapid double, and rapid triple taps all emit immediate `.click` synchronously.
+        let syntheticTap = SyntheticTapGestureRecognizer(location: CGPoint(x: 200, y: 400))
+        hostView.addGestureRecognizer(syntheticTap)
+        syntheticTap.forcedState = .ended
+
+        coordinator.handleSingleTap(syntheticTap)
+        coordinator.handleSingleTap(syntheticTap)
+        coordinator.handleSingleTap(syntheticTap)
+
+        XCTAssertEqual(pointerEvents.map(\.action), [.click, .click, .click])
+        XCTAssertTrue(pointerEvents.allSatisfy { $0.point == nil })
+
+        // Two-finger tap still emits `.right`.
+        coordinator.handleTwoFingerTap(syntheticTap)
+        XCTAssertEqual(pointerEvents.last?.action, .right)
+
+        // Direct touch mode: consecutive taps emit immediate `.click` with normalized coordinates (never `.double`).
+        pointerEvents.removeAll()
+        coordinator.parent = ScreenGestureCaptureView(
+            stageSize: CGSize(width: 400, height: 800),
+            contentSize: CGSize(width: 1920, height: 1080),
+            touchMode: .direct,
+            viewport: .identity,
+            onViewportChange: { _ in },
+            onTrackpadMove: { _ in },
+            onPointer: { action, point, fresh in
+                pointerEvents.append((action, point, fresh))
+            },
+            onScroll: { _, _, _ in }
+        )
+
+        coordinator.handleSingleTap(syntheticTap)
+        coordinator.handleSingleTap(syntheticTap)
+        XCTAssertEqual(pointerEvents.map(\.action), [.click, .click])
+        let firstPoint = try XCTUnwrap(pointerEvents.first?.point)
+        XCTAssertEqual(firstPoint.x, 0.5, accuracy: 0.001)
+        XCTAssertEqual(firstPoint.y, 0.5, accuracy: 0.001)
+    }
+
+    func testScreenWindowOrbHighContrastSurfaceTokensAndHosting() {
+        XCTAssertGreaterThan(ScreenGlassTokens.highContrastBackdropOpacity, ScreenGlassTokens.backdropOpacity)
+        XCTAssertGreaterThan(ScreenGlassTokens.orbHairlineOpacity, ScreenGlassTokens.hairlineOpacity)
+        XCTAssertGreaterThanOrEqual(ScreenGlassTokens.orbIdleOpacity, 0.65)
+
+        let model = ScreenLiveModel()
+        let orbHost = UIHostingController(
+            rootView: ScreenWindowOrb(model: model, bounds: CGRect(x: 0, y: 0, width: 393, height: 852))
+        )
+        orbHost.view.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
+        orbHost.view.layoutIfNeeded()
+        XCTAssertEqual(orbHost.view.bounds.size, CGSize(width: 393, height: 852))
+    }
+}
+
+private final class SyntheticTapGestureRecognizer: UITapGestureRecognizer {
+    var forcedState: UIGestureRecognizer.State = .possible
+    private let syntheticLocation: CGPoint
+
+    init(location: CGPoint) {
+        self.syntheticLocation = location
+        super.init(target: nil, action: nil)
+    }
+
+    override var state: UIGestureRecognizer.State {
+        get { forcedState }
+        set { forcedState = newValue }
+    }
+
+    override func location(in view: UIView?) -> CGPoint {
+        syntheticLocation
+    }
 }

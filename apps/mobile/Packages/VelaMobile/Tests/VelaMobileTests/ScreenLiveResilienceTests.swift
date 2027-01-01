@@ -359,4 +359,201 @@ struct ScreenLiveResilienceTests {
         #expect(!model.isLocked)
         #expect(!model.phoneDisplay.active)
     }
+
+    // MARK: - Clean Status Recovery: Clears Stale lastError
+
+    @MainActor
+    @Test("Clean host status clears stale lastError while non-empty status error still surfaces")
+    func cleanStatusClearsStaleLastError() async throws {
+        let (defaults, suite) = try Self.makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let transport = StubScreenTransport()
+        let model = ScreenLiveModel(transport: transport, defaults: defaults, fitDebounceEnabled: false)
+        model.open(credentials: Self.testCredentials)
+        #expect(await screenTestWaitUntil { model.transportStatus.isConnected })
+
+        // Host reports transient error in status payload -> surfaced in lastError.
+        await transport.emit(.hostMessage(.status(ScreenTestFixtures.makeStatus(
+            error: "Screen Recording permission required"
+        ))))
+        #expect(await screenTestWaitUntil { model.lastError == "Screen Recording permission required" })
+
+        // Subsequent clean status (error == nil) clears stale lastError.
+        await transport.emit(.hostMessage(.status(ScreenTestFixtures.makeStatus(error: nil))))
+        #expect(await screenTestWaitUntil { model.lastError == nil })
+
+        // Wire/RTC error also clears when host sends a clean status (error == "").
+        await transport.emit(.wireError("Transient wire frame decode warning"))
+        #expect(await screenTestWaitUntil { model.lastError == "Transient wire frame decode warning" })
+        await transport.emit(.hostMessage(.status(ScreenTestFixtures.makeStatus(error: ""))))
+        #expect(await screenTestWaitUntil { model.lastError == nil })
+
+        model.disconnectAndDismiss()
+    }
+
+    // MARK: - WebRTC .failed Recovery: rtc_stop + Bounded Backoff Retry + Reset & Cancellation
+
+    @MainActor
+    @Test("WebRTC .failed sends rtc_stop(rtc_failed), retries rtc_start up to cap, resets on .connected, and cancels on disconnect or lock")
+    func rtcFailedTriggersBoundedRetryResetAndCancel() async throws {
+        let (defaults, suite) = try Self.makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        #expect(ScreenLiveModel.defaultRTCRetryDelaysSeconds == [1.5, 4.0, 10.0])
+
+        let transport = StubScreenTransport()
+        let model = ScreenLiveModel(
+            transport: transport,
+            defaults: defaults,
+            fitDebounceEnabled: false,
+            rtcRetryDelaysSeconds: [0.02, 0.03, 0.04]
+        )
+        model.open(credentials: Self.testCredentials)
+        #expect(await screenTestWaitUntil {
+            await transport.sentMessages.contains(where: { if case .rtcStart = $0 { return true }; return false })
+        })
+
+        // 1. Three consecutive `.failed` events each emit `rtc_stop(reason: "rtc_failed")` followed by `rtc_start`.
+        for attempt in 1...3 {
+            await transport.clearSent()
+            model.setVideoTrackActive(true)
+            model.noteVideoFrameRendered(size: CGSize(width: 1920, height: 1080))
+            model.handleRTCConnectionStateChange(.failed)
+
+            #expect(model.rtcState == .fallbackJpeg)
+            #expect(!model.isVideoReady)
+            #expect(!model.hasActiveVideoTrack)
+
+            let recovered = await screenTestWaitUntil(timeoutSeconds: 1.5) {
+                let msgs = await transport.sentMessages
+                return msgs.contains(.rtcStop(reason: "rtc_failed"))
+                    && msgs.contains(where: { if case .rtcStart = $0 { return true }; return false })
+            }
+            #expect(recovered, "Expected retry attempt #\(attempt) to emit rtc_stop and rtc_start")
+
+            let msgs = await transport.sentMessages
+            let stopIndex = msgs.firstIndex(of: .rtcStop(reason: "rtc_failed"))
+            let startIndex = msgs.firstIndex(where: { if case .rtcStart = $0 { return true }; return false })
+            #expect(stopIndex != nil && startIndex != nil && stopIndex! < startIndex!)
+        }
+
+        // 2. A 4th `.failed` exceeds the 3-attempt cap: sends `rtc_stop` but schedules zero further `rtc_start`.
+        await transport.clearSent()
+        model.handleRTCConnectionStateChange(.failed)
+        #expect(await screenTestWaitUntil {
+            await transport.sentMessages.contains(.rtcStop(reason: "rtc_failed"))
+        })
+        try? await Task.sleep(for: .milliseconds(100))
+        let cappedMsgs = await transport.sentMessages
+        #expect(!cappedMsgs.contains(where: { if case .rtcStart = $0 { return true }; return false }))
+
+        // 3. Re-establishing `.connected` resets the retry budget so a later `.failed` retries again.
+        model.handleRTCConnectionStateChange(.connected)
+        #expect(model.rtcState == .connected)
+        await transport.clearSent()
+        model.handleRTCConnectionStateChange(.failed)
+        #expect(await screenTestWaitUntil(timeoutSeconds: 1.5) {
+            await transport.sentMessages.contains(where: { if case .rtcStart = $0 { return true }; return false })
+        })
+
+        // 4. Locking the remote Mac suppresses RTC retries while locked and resumes deferred recovery on unlock.
+        model.handleRTCConnectionStateChange(.connected)
+        await transport.emit(.hostMessage(.status(ScreenTestFixtures.makeStatus(locked: true))))
+        #expect(await screenTestWaitUntil { model.isLocked })
+        await transport.clearSent()
+        model.handleRTCConnectionStateChange(.failed)
+        #expect(await screenTestWaitUntil {
+            await transport.sentMessages.contains(.rtcStop(reason: "rtc_failed"))
+        })
+        try? await Task.sleep(for: .milliseconds(80))
+        let lockedMsgs = await transport.sentMessages
+        #expect(!lockedMsgs.contains(where: { if case .rtcStart = $0 { return true }; return false }))
+
+        // Unlocking via clean status resumes the deferred RTC recovery automatically.
+        await transport.emit(.hostMessage(.status(ScreenTestFixtures.makeStatus(locked: false))))
+        #expect(await screenTestWaitUntil { !model.isLocked })
+        #expect(await screenTestWaitUntil(timeoutSeconds: 1.5) {
+            await transport.sentMessages.contains(where: { if case .rtcStart = $0 { return true }; return false })
+        })
+
+        // 5. Locking mid-backoff cancels the pending timer and unlockResult(.unlocked) resumes recovery
+        //    without burning extra attempts or bypassing the retry cap.
+        model.handleRTCConnectionStateChange(.connected)
+        let lockMidBackoffTransport = StubScreenTransport()
+        let lockMidBackoffModel = ScreenLiveModel(
+            transport: lockMidBackoffTransport,
+            defaults: defaults,
+            fitDebounceEnabled: false,
+            rtcRetryDelaysSeconds: [0.06, 0.06]
+        )
+        lockMidBackoffModel.open(credentials: Self.testCredentials)
+        #expect(await screenTestWaitUntil {
+            await lockMidBackoffTransport.sentMessages.contains(where: {
+                if case .rtcStart = $0 { return true }; return false
+            })
+        })
+        await lockMidBackoffTransport.clearSent()
+        lockMidBackoffModel.handleRTCConnectionStateChange(.failed)
+        // Lock before the 60ms retry timer fires -> timer canceled, zero rtc_start while locked.
+        await lockMidBackoffTransport.emit(.hostMessage(.status(ScreenTestFixtures.makeStatus(locked: true))))
+        #expect(await screenTestWaitUntil { lockMidBackoffModel.isLocked })
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(await !lockMidBackoffTransport.sentMessages.contains(where: {
+            if case .rtcStart = $0 { return true }; return false
+        }))
+
+        // Unlock via unlockResult(.unlocked) -> resumes retry #1 cleanly.
+        await lockMidBackoffTransport.emit(.hostMessage(.unlockResult(status: .unlocked, message: nil)))
+        #expect(await screenTestWaitUntil { !lockMidBackoffModel.isLocked })
+        #expect(await screenTestWaitUntil(timeoutSeconds: 1.5) {
+            await lockMidBackoffTransport.sentMessages.contains(where: {
+                if case .rtcStart = $0 { return true }; return false
+            })
+        })
+
+        // Retry #2 runs, then retry #3 is still capped at 2 attempts even across another lock/unlock cycle.
+        await lockMidBackoffTransport.clearSent()
+        lockMidBackoffModel.handleRTCConnectionStateChange(.failed)
+        #expect(await screenTestWaitUntil(timeoutSeconds: 1.5) {
+            await lockMidBackoffTransport.sentMessages.contains(where: {
+                if case .rtcStart = $0 { return true }; return false
+            })
+        })
+        await lockMidBackoffTransport.clearSent()
+        lockMidBackoffModel.handleRTCConnectionStateChange(.failed)
+        #expect(await screenTestWaitUntil {
+            await lockMidBackoffTransport.sentMessages.contains(.rtcStop(reason: "rtc_failed"))
+        })
+        await lockMidBackoffTransport.emit(.hostMessage(.status(ScreenTestFixtures.makeStatus(locked: true))))
+        #expect(await screenTestWaitUntil { lockMidBackoffModel.isLocked })
+        await lockMidBackoffTransport.emit(.hostMessage(.status(ScreenTestFixtures.makeStatus(locked: false))))
+        #expect(await screenTestWaitUntil { !lockMidBackoffModel.isLocked })
+        try? await Task.sleep(for: .milliseconds(100))
+        #expect(await !lockMidBackoffTransport.sentMessages.contains(where: {
+            if case .rtcStart = $0 { return true }; return false
+        }))
+        lockMidBackoffModel.disconnectAndDismiss()
+
+        // 6. Disconnecting cancels an in-flight retry timer before `rtc_start` fires.
+        let slowTransport = StubScreenTransport()
+        let cancelModel = ScreenLiveModel(
+            transport: slowTransport,
+            defaults: defaults,
+            fitDebounceEnabled: false,
+            rtcRetryDelaysSeconds: [0.08, 0.16, 0.32]
+        )
+        cancelModel.open(credentials: Self.testCredentials)
+        #expect(await screenTestWaitUntil {
+            await slowTransport.sentMessages.contains(where: { if case .rtcStart = $0 { return true }; return false })
+        })
+        await slowTransport.clearSent()
+        cancelModel.handleRTCConnectionStateChange(.failed)
+        cancelModel.disconnectAndDismiss()
+        try? await Task.sleep(for: .milliseconds(150))
+        let postDisconnectMsgs = await slowTransport.sentMessages
+        #expect(!postDisconnectMsgs.contains(where: { if case .rtcStart = $0 { return true }; return false }))
+
+        model.disconnectAndDismiss()
+    }
 }

@@ -27,17 +27,22 @@ public final class ScreenLiveModel {
     public static let maxUnlockPasswordCharacters = 1_024
     public static let maxClipboardCharacters = 65_536
     public static let defaultUnlockTimeoutSeconds: Double = 25.0
+    public static let defaultRTCRetryDelaysSeconds: [Double] = [1.5, 4.0, 10.0]
 
     @ObservationIgnored let transport: any ScreenTransport
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored let backgroundDisconnectSeconds: Double
     @ObservationIgnored let unlockTimeoutSeconds: Double
     @ObservationIgnored let fitDebounceEnabled: Bool
+    @ObservationIgnored let rtcRetryDelaysSeconds: [Double]
     @ObservationIgnored var eventTask: Task<Void, Never>?
     @ObservationIgnored var fitDebounceTask: Task<Void, Never>?
     @ObservationIgnored var backgroundTimerTask: Task<Void, Never>?
     @ObservationIgnored var unlockTimeoutTask: Task<Void, Never>?
     @ObservationIgnored var clipboardNoticeTask: Task<Void, Never>?
+    @ObservationIgnored var rtcRetryTask: Task<Void, Never>?
+    @ObservationIgnored var rtcRetryAttempts = 0
+    @ObservationIgnored var rtcRecoveryPendingAfterUnlock = false
     @ObservationIgnored var pendingSendTask: Task<Void, Never>?
     @ObservationIgnored var motionFlushTask: Task<Void, Never>?
     @ObservationIgnored var pendingMotionMessage: ScreenViewerMessage?
@@ -199,13 +204,15 @@ public final class ScreenLiveModel {
         defaults: UserDefaults = .standard,
         backgroundDisconnectSeconds: Double = ScreenBackgroundPolicy.autoDisconnectSeconds,
         unlockTimeoutSeconds: Double = ScreenLiveModel.defaultUnlockTimeoutSeconds,
-        fitDebounceEnabled: Bool = true
+        fitDebounceEnabled: Bool = true,
+        rtcRetryDelaysSeconds: [Double] = ScreenLiveModel.defaultRTCRetryDelaysSeconds
     ) {
         self.transport = transport
         self.defaults = defaults
         self.backgroundDisconnectSeconds = max(0.05, backgroundDisconnectSeconds)
         self.unlockTimeoutSeconds = max(0.05, unlockTimeoutSeconds)
         self.fitDebounceEnabled = fitDebounceEnabled
+        self.rtcRetryDelaysSeconds = rtcRetryDelaysSeconds
 
         self.touchMode = defaults.string(forKey: Self.touchModeKey)
             .flatMap(ScreenTouchMode.init(rawValue:)) ?? .trackpad
@@ -225,6 +232,7 @@ public final class ScreenLiveModel {
         backgroundTimerTask?.cancel()
         unlockTimeoutTask?.cancel()
         clipboardNoticeTask?.cancel()
+        rtcRetryTask?.cancel()
         pendingSendTask?.cancel()
         motionFlushTask?.cancel()
     }
@@ -282,6 +290,7 @@ public final class ScreenLiveModel {
         if isBackground {
             guard !isInBackground else { return }
             isInBackground = true
+            cancelRTCRetry(resetAttempts: false)
             #if os(iOS)
             beginBackgroundDisconnectTask()
             #endif
@@ -309,6 +318,11 @@ public final class ScreenLiveModel {
                 }
             } else if wasBackground, transportStatus.isConnected {
                 sendCurrentQuality(background: false)
+                if rtcState == .fallbackJpeg && !isLocked && !hasActiveVideoTrack {
+                    cancelRTCRetry(resetAttempts: true)
+                    rtcStartedForConnection = true
+                    startRTCNegotiation()
+                }
             }
         }
     }

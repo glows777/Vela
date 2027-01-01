@@ -7,6 +7,11 @@ import VelaProtocol
 /// controls stay crisp over both light and dark remote macOS desktops without code duplication.
 enum ScreenGlassTokens {
     static let backdrop = Color(red: 0.08, green: 0.08, blue: 0.095)
+    static let backdropOpacity: Double = 0.78
+    static let highContrastBackdropOpacity: Double = 0.90
+    static let hairlineOpacity: Double = 0.14
+    static let orbHairlineOpacity: Double = 0.26
+    static let orbIdleOpacity: Double = 0.72
     static let colors = VelaMonoColors.palette(for: .dark)
     static let barHeight: CGFloat = 40
     static let keyWidth: CGFloat = 34
@@ -14,10 +19,19 @@ enum ScreenGlassTokens {
 
 extension View {
     /// Applies Vela's dark-backed iOS 26 Liquid Glass surface for floating remote-screen controls.
-    func screenGlassSurface<S: Shape>(_ shape: S, interactive: Bool = false) -> some View {
+    func screenGlassSurface<S: InsettableShape>(
+        _ shape: S,
+        interactive: Bool = false,
+        backdropOpacity: Double = ScreenGlassTokens.backdropOpacity,
+        hairlineOpacity: Double = ScreenGlassTokens.hairlineOpacity
+    ) -> some View {
         self
-            .background(ScreenGlassTokens.backdrop.opacity(0.78), in: shape)
+            .background(ScreenGlassTokens.backdrop.opacity(backdropOpacity), in: shape)
             .glassEffect(interactive ? .regular.interactive() : .regular, in: shape)
+            .overlay(
+                shape.strokeBorder(Color.white.opacity(hairlineOpacity), lineWidth: 0.75)
+                    .allowsHitTesting(false)
+            )
             .environment(\.colorScheme, .dark)
     }
 

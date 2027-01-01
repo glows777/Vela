@@ -98,7 +98,8 @@ enum ScreenTestFixtures {
         phoneSupported: Bool = true,
         phoneActive: Bool = false,
         privacyState: ScreenPrivacyState = .off,
-        privacySupported: Bool = true
+        privacySupported: Bool = true,
+        error: String? = nil
     ) -> ScreenHostStatusPayload {
         ScreenHostStatusPayload(
             displayId: 1,
@@ -116,7 +117,8 @@ enum ScreenTestFixtures {
             phoneDisplay: ScreenPhoneDisplayState(active: phoneActive, supported: phoneSupported),
             privacyScreen: ScreenPrivacyStatus(state: privacyState, supported: privacySupported),
             audio: true,
-            codecs: [.h264Conhigh, .h264High, .h264Main, .h264Baseline, .jpeg]
+            codecs: [.h264Conhigh, .h264High, .h264Main, .h264Baseline, .jpeg],
+            error: error
         )
     }
 }
