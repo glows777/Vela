@@ -597,9 +597,15 @@ describe('Host Bridge /v1/screen/ws & /v1/screen/diag live integration', () => {
     const viewer1 = await connectScreenWs(bridge.baseUrl, '/v1/screen/ws', {
       Authorization: `Bearer ${token}`,
     })
+    // Second viewer joining active host receives current status immediately
     const viewer2 = await connectScreenWs(bridge.baseUrl, '/v1/screen/ws', {
       Authorization: `Bearer ${token}`,
     })
+    await waitFor(
+      () => viewer2.jsonMessages.some((m) => m.type === 'status'),
+      2_000,
+      'viewer2 initial cached status',
+    )
 
     const socketDir = fakeHost.ipc!.socketDir!
     expect(existsSync(socketDir)).toBe(true)
@@ -645,7 +651,28 @@ describe('Host Bridge /v1/screen/ws & /v1/screen/diag live integration', () => {
     const closeInfo = await viewer3.closed
     expect(closeInfo.code).toBe(4001)
 
+    // Remote unlock + bridge.dispose() while viewer is still connected preserves auto-relock
+    const rotatedToken = bridge.getToken()
+    const viewer4 = await connectScreenWs(bridge.baseUrl, '/v1/screen/ws', {
+      Authorization: `Bearer ${rotatedToken}`,
+    })
+    const lockCountBeforeDispose = fakeHost.commands.filter(
+      (c) => c.message.type === 'lock',
+    ).length
+    viewer4.send({ type: 'unlock', password: 'valid-unlock-password' })
+    await waitFor(
+      () =>
+        viewer4.jsonMessages.some(
+          (m) => m.type === 'unlock_result' && m.status === 'unlocked',
+        ),
+      2_000,
+      'viewer4 remote unlock succeeded',
+    )
+
     await bridge.dispose()
+    expect(
+      fakeHost.commands.filter((c) => c.message.type === 'lock').length,
+    ).toBe(lockCountBeforeDispose + 1)
     expect(bridge.screenSupervisor.getActiveViewerCount()).toBe(0)
   })
 })

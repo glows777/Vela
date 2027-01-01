@@ -10,13 +10,27 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   redactScreenSecrets,
+  type ScreenDiagSnapshot,
   type ScreenHostMessage,
   type ScreenPermissionsStatus,
+  type ScreenQualityPreset,
   type ScreenViewerMessage,
+  type ScreenViewSize,
+  type ScreenWsConnectParams,
 } from '../../shared/screen-protocol.ts'
-import type {
-  ScreenCodecNegotiationPlan,
-  ScreenVideoLimits,
+import {
+  createFrameBackpressureQueue,
+  type FrameBackpressureQueue,
+} from './frame-backpressure.ts'
+import type { ScreenPrivacySelfProofResult } from './privacy-policy.ts'
+import {
+  buildRegisteredVideoCodecProfiles,
+  type CodecFallbackTracker,
+  computeScreenVideoLimits,
+  HEVC_444_FALLBACK_TIMEOUT_MS,
+  type ScreenCodecNegotiationPlan,
+  type ScreenCodecProfile,
+  type ScreenVideoLimits,
 } from './video-limits.ts'
 
 const EPHEMERAL_TOKEN_BYTES = 32
@@ -55,6 +69,130 @@ export type ScreenHostAdapter = {
   ): Promise<void> | void
   probePermissions?(): Promise<ScreenPermissionsStatus>
   stop(): Promise<void>
+}
+
+export type ScreenViewerTransport = {
+  readonly id: string
+  readonly connectParams: ScreenWsConnectParams
+  sendJson(message: ScreenHostMessage): void
+  sendBinary(bytes: Uint8Array): void
+  close(code?: number, reason?: string): void
+}
+
+type ScreenPermissionProbe = () => Promise<ScreenPermissionsStatus>
+
+export type ScreenHostSupervisorOptions = {
+  adapter?: ScreenHostAdapter
+  permissionProbe?: ScreenPermissionProbe
+  ipcTransport?: 'unix' | 'loopback'
+  runtimeDir?: string
+  hostSupportsHevc?: boolean
+  hostSupportsHevc444?: boolean
+  relockEnabled?: boolean
+  relockSettings?: unknown
+  relockGraceMs?: number
+  privacyTtlMs?: number
+  pulseIntervalMs?: number
+  stallTimeoutMs?: number
+  nowFn?: () => number
+  onError?: (context: string, error: Error) => void
+}
+
+export type ScreenHostSupervisor = {
+  attachViewer(viewer: ScreenViewerTransport): Promise<void>
+  detachViewer(viewerId: string): Promise<void>
+  handleViewerMessage(
+    viewerId: string,
+    message: ScreenViewerMessage,
+  ): Promise<void>
+  completePrivacySelfProof(proof: ScreenPrivacySelfProofResult): {
+    passed: boolean
+    reason?: string
+  }
+  recordPrivacyHeartbeat(): boolean
+  handleLocalPrivacyEscape(): void
+  setRelockEnabled(enabled: boolean): void
+  probePermissions(): Promise<ScreenPermissionsStatus>
+  getActiveViewerCount(): number
+  getActiveIpcConfig(): ScreenHostIpcConfig | null
+  getDiagSnapshot(): ScreenDiagSnapshot
+  dispose(): Promise<void>
+}
+
+export type ViewerRecord = {
+  transport: ScreenViewerTransport
+  backpressure: FrameBackpressureQueue
+  view?: ScreenViewSize
+  quality?: ScreenQualityPreset
+  background: boolean
+  codecTracker: CodecFallbackTracker | null
+  releaseUnlockSecret: (() => void) | null
+  sentStatus: boolean
+  ready: boolean
+  readyPromise: Promise<boolean>
+  resolveReady: (ok: boolean) => void
+}
+
+export function createViewerRecord(
+  transport: ScreenViewerTransport,
+): ViewerRecord {
+  let resolveReady!: (ok: boolean) => void
+  const readyPromise = new Promise<boolean>((resolve) => {
+    resolveReady = resolve
+  })
+  return {
+    transport,
+    backpressure: createFrameBackpressureQueue({
+      ackRequired: transport.connectParams.ack,
+    }),
+    view: transport.connectParams.fit,
+    background: false,
+    codecTracker: null,
+    releaseUnlockSecret: null,
+    sentStatus: false,
+    ready: false,
+    readyPromise,
+    resolveReady,
+  }
+}
+
+export function buildCodecFallbackDispatch(params: {
+  record: ViewerRecord
+  nextProfile: ScreenCodecProfile
+  srcWidth: number
+  srcHeight: number
+  hostSupportsHevc: boolean
+  hostSupportsHevc444: boolean
+}): {
+  message: Extract<ScreenViewerMessage, { type: 'rtc_start' }>
+  meta: ScreenHostCommandMeta
+} {
+  const limits = computeScreenVideoLimits(
+    params.srcWidth,
+    params.srcHeight,
+    params.record.view,
+    params.record.quality,
+    params.record.background,
+  )
+  const codecPlan: ScreenCodecNegotiationPlan = {
+    selected: params.nextProfile,
+    fallbacks: [],
+    hevc444FallbackTimeoutMs: HEVC_444_FALLBACK_TIMEOUT_MS,
+    registeredProfiles: buildRegisteredVideoCodecProfiles({
+      hostSupportsHevc: params.hostSupportsHevc,
+      hostSupportsHevc444: params.hostSupportsHevc444,
+    }),
+  }
+  return {
+    message: {
+      type: 'rtc_start',
+      view: params.record.view,
+      quality: params.record.quality,
+      codecs: [params.nextProfile.codec],
+      hevc444: false,
+    },
+    meta: { limits, codecPlan },
+  }
 }
 
 export type TransientSecretScrubber = {

@@ -22,22 +22,20 @@ import {
   type ScreenHostState,
   type ScreenMode,
   type ScreenPermissionsStatus,
-  type ScreenQualityPreset,
   type ScreenViewerMessage,
-  type ScreenViewSize,
-  type ScreenWsConnectParams,
 } from '../../shared/screen-protocol.ts'
 import {
-  createFrameBackpressureQueue,
-  type FrameBackpressureQueue,
-} from './frame-backpressure.ts'
-import {
   allocateScreenHostIpcConfig,
+  buildCodecFallbackDispatch,
   cleanupScreenHostIpcConfig,
   createTransientSecretScrubber,
   createUnavailableScreenHostAdapter,
-  type ScreenHostAdapter,
+  createViewerRecord,
   type ScreenHostIpcConfig,
+  type ScreenHostSupervisor,
+  type ScreenHostSupervisorOptions,
+  type ScreenViewerTransport,
+  type ViewerRecord,
 } from './host-ipc.ts'
 import {
   createScreenPrivacyPolicy,
@@ -50,71 +48,15 @@ import {
   relockWhenViewerLeaves,
 } from './relock-policy.ts'
 import {
-  buildRegisteredVideoCodecProfiles,
-  type CodecFallbackTracker,
   computeScreenVideoLimits,
   createCodecFallbackTracker,
-  HEVC_444_FALLBACK_TIMEOUT_MS,
   negotiateVideoCodecPlan,
-  type ScreenCodecNegotiationPlan,
 } from './video-limits.ts'
 
-export type ScreenViewerTransport = {
-  readonly id: string
-  readonly connectParams: ScreenWsConnectParams
-  sendJson(message: ScreenHostMessage): void
-  sendBinary(bytes: Uint8Array): void
-  close(code?: number, reason?: string): void
-}
-
-type ScreenPermissionProbe = () => Promise<ScreenPermissionsStatus>
-
-export type ScreenHostSupervisorOptions = {
-  adapter?: ScreenHostAdapter
-  permissionProbe?: ScreenPermissionProbe
-  ipcTransport?: 'unix' | 'loopback'
-  runtimeDir?: string
-  hostSupportsHevc?: boolean
-  hostSupportsHevc444?: boolean
-  relockEnabled?: boolean
-  relockSettings?: unknown
-  relockGraceMs?: number
-  privacyTtlMs?: number
-  pulseIntervalMs?: number
-  stallTimeoutMs?: number
-  nowFn?: () => number
-  onError?: (context: string, error: Error) => void
-}
-
-export type ScreenHostSupervisor = {
-  attachViewer(viewer: ScreenViewerTransport): Promise<void>
-  detachViewer(viewerId: string): Promise<void>
-  handleViewerMessage(
-    viewerId: string,
-    message: ScreenViewerMessage,
-  ): Promise<void>
-  completePrivacySelfProof(proof: ScreenPrivacySelfProofResult): {
-    passed: boolean
-    reason?: string
-  }
-  recordPrivacyHeartbeat(): boolean
-  handleLocalPrivacyEscape(): void
-  setRelockEnabled(enabled: boolean): void
-  probePermissions(): Promise<ScreenPermissionsStatus>
-  getActiveViewerCount(): number
-  getActiveIpcConfig(): ScreenHostIpcConfig | null
-  getDiagSnapshot(): ScreenDiagSnapshot
-  dispose(): Promise<void>
-}
-
-type ViewerRecord = {
-  transport: ScreenViewerTransport
-  backpressure: FrameBackpressureQueue
-  view?: ScreenViewSize
-  quality?: ScreenQualityPreset
-  background: boolean
-  codecTracker: CodecFallbackTracker | null
-  releaseUnlockSecret: (() => void) | null
+export type {
+  ScreenHostSupervisor,
+  ScreenHostSupervisorOptions,
+  ScreenViewerTransport,
 }
 
 export function createScreenHostSupervisor(
@@ -139,6 +81,9 @@ export function createScreenHostSupervisor(
   let hostState: ScreenHostState = 'idle'
   let activeIpc: ScreenHostIpcConfig | null = null
   let startPromise: Promise<void> | null = null
+  let startSeq = 0
+  let stopPromise: Promise<void> | null = null
+  let stopSeq = 0
   let pendingRelockPromise: Promise<void> | null = null
   let pendingRelockSeq = 0
   let pulseTimer: ReturnType<typeof setInterval> | null = null
@@ -177,14 +122,20 @@ export function createScreenHostSupervisor(
     options.onError?.(context, new Error(safeMsg))
   }
 
-  const broadcastJson = (message: ScreenHostMessage): void => {
-    for (const record of viewers.values()) {
-      try {
-        record.transport.sendJson(message)
-      } catch (error) {
-        reportSafeError('viewer:sendJson', error)
-      }
+  const deliverJsonToViewer = (
+    record: ViewerRecord,
+    message: ScreenHostMessage,
+  ): void => {
+    if (message.type === 'status') record.sentStatus = true
+    try {
+      record.transport.sendJson(message)
+    } catch (error) {
+      reportSafeError('viewer:sendJson', error)
     }
+  }
+
+  const broadcastJson = (message: ScreenHostMessage): void => {
+    for (const record of viewers.values()) deliverJsonToViewer(record, message)
   }
 
   const stopPrivacyHeartbeatLoop = (): void => {
@@ -231,24 +182,41 @@ export function createScreenHostSupervisor(
   }
 
   const stopHostInternal = async (): Promise<void> => {
-    stopPulseWatchdog()
-    stopPrivacyHeartbeatLoop()
-    privacyPolicy.requestDisable('all_viewers_left')
-    startPromise = null
-    const ipcToClean = activeIpc
-    activeIpc = null
-    if (hostState !== 'idle' && hostState !== 'stopped') {
+    if (stopPromise) return stopPromise
+    if (startPromise) {
+      await startPromise.catch(() => {})
+      if (viewers.size > 0 && !disposed) return
+    }
+    if (hostState === 'idle' || hostState === 'stopped') {
+      cleanupScreenHostIpcConfig(activeIpc)
+      activeIpc = null
+      lastStatus = null
+      return
+    }
+    const seq = ++stopSeq
+    stopPromise = (async () => {
+      stopPulseWatchdog()
+      stopPrivacyHeartbeatLoop()
+      privacyPolicy.requestDisable('all_viewers_left')
+      startPromise = null
+      const ipcToClean = activeIpc
+      activeIpc = null
+      hostState = 'stopped'
       try {
         await adapter.stop()
       } catch (error) {
         reportSafeError('host:stop', error)
+      } finally {
+        cleanupScreenHostIpcConfig(ipcToClean)
+        hostState = disposed ? 'stopped' : 'idle'
+        stalled = false
+        lastFrameAtMs = null
+        sessionStartedAtMs = null
+        lastStatus = null
+        if (stopSeq === seq) stopPromise = null
       }
-    }
-    cleanupScreenHostIpcConfig(ipcToClean)
-    hostState = disposed ? 'stopped' : 'idle'
-    stalled = false
-    lastFrameAtMs = null
-    sessionStartedAtMs = null
+    })()
+    return stopPromise
   }
 
   const relockPolicy = createScreenRelockPolicy({
@@ -280,40 +248,22 @@ export function createScreenHostSupervisor(
       const nextProfile = record.codecTracker?.evaluate(nowMs)
       if (!nextProfile) continue
       activeCodec = nextProfile.codec
-      const limits = computeScreenVideoLimits(
+      const { message, meta } = buildCodecFallbackDispatch({
+        record,
+        nextProfile,
         srcWidth,
         srcHeight,
-        record.view,
-        record.quality,
-        record.background,
-      )
-      const codecPlan: ScreenCodecNegotiationPlan = {
-        selected: nextProfile,
-        fallbacks: [],
-        hevc444FallbackTimeoutMs: HEVC_444_FALLBACK_TIMEOUT_MS,
-        registeredProfiles: buildRegisteredVideoCodecProfiles({
-          hostSupportsHevc,
-          hostSupportsHevc444,
-        }),
-      }
-      record.transport.sendJson({
+        hostSupportsHevc,
+        hostSupportsHevc444,
+      })
+      deliverJsonToViewer(record, {
         type: 'rtc',
         state: 'reconnecting',
         codec: nextProfile.codec,
         reason: 'hevc444_decode_timeout',
       })
       void Promise.resolve(
-        adapter.sendCommand(
-          record.transport.id,
-          {
-            type: 'rtc_start',
-            view: record.view,
-            quality: record.quality,
-            codecs: [nextProfile.codec],
-            hevc444: false,
-          },
-          { limits, codecPlan },
-        ),
+        adapter.sendCommand(record.transport.id, message, meta),
       ).catch((error) => reportSafeError('codec:fallback', error))
     }
   }
@@ -442,12 +392,7 @@ export function createScreenHostSupervisor(
 
     if (targetViewerId) {
       const target = viewers.get(targetViewerId)
-      if (!target) return
-      try {
-        target.transport.sendJson(message)
-      } catch (error) {
-        reportSafeError('viewer:sendJson', error)
-      }
+      if (target) deliverJsonToViewer(target, message)
       return
     }
     broadcastJson(message)
@@ -484,13 +429,24 @@ export function createScreenHostSupervisor(
   }
 
   const ensureHostStarted = async (): Promise<void> => {
-    if (disposed) throw new Error('ScreenHostSupervisor is disposed')
-    if (hostState === 'running' || hostState === 'degraded') return
-    if (startPromise) return startPromise
+    for (;;) {
+      if (disposed) throw new Error('ScreenHostSupervisor is disposed')
+      if (stopPromise) {
+        await stopPromise
+        continue
+      }
+      if (startPromise) {
+        await startPromise
+        if (hostState === 'running' || hostState === 'degraded') return
+        continue
+      }
+      if (hostState === 'running' || hostState === 'degraded') return
+      break
+    }
 
     hostState = 'starting'
     activeIpc = allocateScreenHostIpcConfig(ipcTransport, options.runtimeDir)
-
+    const seq = ++startSeq
     startPromise = (async () => {
       try {
         await adapter.start(activeIpc!, {
@@ -507,26 +463,29 @@ export function createScreenHostSupervisor(
             privacyPolicy.requestDisable('all_viewers_left')
             cleanupScreenHostIpcConfig(activeIpc)
             activeIpc = null
-            startPromise = null
+            lastStatus = null
+            if (startSeq === seq) startPromise = null
             hostState = code === 0 ? 'stopped' : 'error'
             if (code !== 0) {
               lastError = `vela-screen-host exited unexpectedly (code=${String(code)}, signal=${String(signal)})`
             }
           },
         })
-        if (disposed) {
-          await stopHostInternal()
-          return
+        if (
+          !disposed &&
+          (hostState === 'starting' || hostState === 'degraded')
+        ) {
+          if (hostState === 'starting') hostState = 'running'
+          startPulseWatchdog()
         }
-        if (hostState === 'starting') hostState = 'running'
-        startPulseWatchdog()
       } catch (error) {
         hostState = 'error'
         cleanupScreenHostIpcConfig(activeIpc)
         activeIpc = null
-        startPromise = null
         reportSafeError('host:start', error)
         throw error
+      } finally {
+        if (startSeq === seq) startPromise = null
       }
     })()
 
@@ -539,33 +498,41 @@ export function createScreenHostSupervisor(
         viewer.close(1001, 'Screen host supervisor shutting down')
         return
       }
-      viewers.set(viewer.id, {
-        transport: viewer,
-        backpressure: createFrameBackpressureQueue({
-          ackRequired: viewer.connectParams.ack,
-        }),
-        view: viewer.connectParams.fit,
-        background: false,
-        codecTracker: null,
-        releaseUnlockSecret: null,
-      })
+      const record = createViewerRecord(viewer)
+      viewers.set(viewer.id, record)
       relockPolicy.onViewerJoined()
 
       try {
         await ensureHostStarted()
       } catch {
-        viewers.delete(viewer.id)
-        relockPolicy.onViewerLeft()
+        record.resolveReady(false)
+        if (viewers.get(viewer.id) === record) {
+          viewers.delete(viewer.id)
+          relockPolicy.onViewerLeft()
+        }
         viewer.close(1011, 'Failed to start screen host')
         return
       }
 
-      if (!viewers.has(viewer.id)) return
+      if (disposed || viewers.get(viewer.id) !== record) {
+        record.resolveReady(false)
+        return
+      }
+      if (!record.sentStatus && lastStatus !== null) {
+        deliverJsonToViewer(record, {
+          ...lastStatus,
+          privacyScreen: privacyPolicy.getStatus(),
+        })
+      }
       if (viewer.connectParams.displayId !== undefined) {
         await adapter.sendCommand(viewer.id, {
           type: 'select_display',
           displayId: viewer.connectParams.displayId,
         })
+      }
+      if (disposed || viewers.get(viewer.id) !== record) {
+        record.resolveReady(false)
+        return
       }
       if (viewer.connectParams.windowId !== undefined) {
         await adapter.sendCommand(viewer.id, {
@@ -573,11 +540,18 @@ export function createScreenHostSupervisor(
           windowId: viewer.connectParams.windowId,
         })
       }
+      if (disposed || viewers.get(viewer.id) !== record) {
+        record.resolveReady(false)
+        return
+      }
+      record.ready = true
+      record.resolveReady(true)
     },
 
     async detachViewer(viewerId: string): Promise<void> {
       const record = viewers.get(viewerId)
       if (!record) return
+      record.resolveReady(false)
       record.releaseUnlockSecret?.()
       record.releaseUnlockSecret = null
       record.backpressure.clear()
@@ -600,6 +574,10 @@ export function createScreenHostSupervisor(
     ): Promise<void> {
       const record = viewers.get(viewerId)
       if (!record || disposed) return
+      if (!record.ready) {
+        const ok = await record.readyPromise
+        if (!ok || disposed || viewers.get(viewerId) !== record) return
+      }
 
       switch (message.type) {
         case 'frame_ack': {
@@ -662,7 +640,7 @@ export function createScreenHostSupervisor(
             const decision = privacyPolicy.requestEnable()
             if (!decision.allowed) {
               if (lastStatus) {
-                record.transport.sendJson({
+                deliverJsonToViewer(record, {
                   ...lastStatus,
                   privacyScreen: privacyPolicy.getStatus(),
                 })
@@ -683,7 +661,7 @@ export function createScreenHostSupervisor(
             await adapter.sendCommand(viewerId, message)
           } catch (error) {
             reportSafeError('host:unlock', error)
-            record.transport.sendJson({
+            deliverJsonToViewer(record, {
               type: 'unlock_result',
               status: 'error',
               message: 'unlock_failed',
@@ -763,10 +741,14 @@ export function createScreenHostSupervisor(
       disposed = true
       stopPulseWatchdog()
       stopPrivacyHeartbeatLoop()
+      const relockSnap = relockPolicy.getSnapshot()
+      const shouldRelock = relockSnap.armed || relockSnap.pendingRelock
       relockPolicy.dispose()
       privacyPolicy.dispose()
-      scrubber.dispose()
       for (const record of [...viewers.values()]) {
+        record.resolveReady(false)
+        record.releaseUnlockSecret?.()
+        record.releaseUnlockSecret = null
         record.backpressure.clear()
         try {
           record.transport.close(1001, 'Bridge shutting down')
@@ -775,6 +757,20 @@ export function createScreenHostSupervisor(
         }
       }
       viewers.clear()
+      if (startPromise) await startPromise.catch(() => {})
+      if (pendingRelockPromise) {
+        await pendingRelockPromise.catch(() => {})
+      } else if (
+        shouldRelock &&
+        (hostState === 'running' || hostState === 'degraded')
+      ) {
+        try {
+          await adapter.sendCommand('supervisor', { type: 'lock' })
+        } catch (error) {
+          reportSafeError('relock:dispose', error)
+        }
+      }
+      scrubber.dispose()
       await stopHostInternal()
     },
   }

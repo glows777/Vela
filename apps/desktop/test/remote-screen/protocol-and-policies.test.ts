@@ -687,4 +687,136 @@ describe('ScreenHostSupervisor IPC hygiene, permissions, stall watchdog, and HEV
     expect(existsSync(dirPath)).toBe(false)
     expect(supervisor.getDiagSnapshot().hostState).toBe('idle')
   })
+
+  test('serializes viewer attach across deferred stop, gates early commands until start finishes, replays status to late viewers, and relocks on dispose', async () => {
+    const runtimeDir = makeTrackedTempDir(tempDirs, 'vela-screen-race-')
+    let startCount = 0
+    let stopCount = 0
+    let releaseStart!: () => void
+    let releaseStop!: () => void
+    let deferStart = false
+    let deferStop = false
+    const events: string[] = []
+    let activeCbs: ScreenHostAdapterCallbacks | null = null
+
+    const racingAdapter: ScreenHostAdapter = {
+      async start(ipc, callbacks) {
+        startCount += 1
+        const id = startCount
+        events.push(`start:${id}:begin`)
+        activeCbs = callbacks
+        if (deferStart) {
+          await new Promise<void>((r) => {
+            releaseStart = r
+          })
+        }
+        callbacks.onMessage({
+          type: 'status',
+          displayId: 1,
+          width: 1920,
+          height: 1080,
+          scale: 2,
+          mode: 'display',
+          locked: false,
+          displays: [],
+          windows: false,
+          phoneDisplay: { active: false, supported: false },
+          privacyScreen: { state: 'off', supported: true },
+          audio: false,
+          codecs: ['h264_high'],
+        })
+        events.push(`start:${id}:end:${ipc.transport}`)
+      },
+      sendCommand(viewerId, message) {
+        events.push(`cmd:${viewerId}:${message.type}`)
+        if (message.type === 'unlock') {
+          activeCbs?.onMessage(
+            { type: 'unlock_result', status: 'unlocked' },
+            viewerId,
+          )
+        }
+      },
+      async stop() {
+        stopCount += 1
+        const id = stopCount
+        events.push(`stop:${id}:begin`)
+        if (deferStop) {
+          await new Promise<void>((r) => {
+            releaseStop = r
+          })
+        }
+        activeCbs = null
+        events.push(`stop:${id}:end`)
+      },
+    }
+
+    const supervisor = createScreenHostSupervisor({
+      adapter: racingAdapter,
+      runtimeDir,
+      relockEnabled: true,
+      relockGraceMs: 0,
+    })
+    activeSupervisors.push(supervisor)
+
+    const makeViewer = (id: string) => {
+      const received: ScreenHostMessage[] = []
+      const transport: ScreenViewerTransport = {
+        id,
+        connectParams: { binary: true, ack: true },
+        sendJson: (msg) => received.push(msg),
+        sendBinary: () => {},
+        close: () => {},
+      }
+      return { transport, received }
+    }
+
+    // 1. Early command waits for deferred adapter.start() before reaching sendCommand
+    deferStart = true
+    const v1 = makeViewer('v1')
+    const attachV1 = supervisor.attachViewer(v1.transport)
+    const earlyRtcStart = supervisor.handleViewerMessage('v1', {
+      type: 'rtc_start',
+      codecs: ['h264_high'],
+    })
+    expect(events).toEqual(['start:1:begin'])
+    releaseStart()
+    await Promise.all([attachV1, earlyRtcStart])
+    expect(events.indexOf('start:1:end:unix')).toBeLessThan(
+      events.indexOf('cmd:v1:rtc_start'),
+    )
+    expect(v1.received.filter((m) => m.type === 'status')).toHaveLength(1)
+
+    // 2. Second viewer joining an already-running host receives cached status immediately
+    const v2 = makeViewer('v2')
+    await supervisor.attachViewer(v2.transport)
+    expect(v2.received.filter((m) => m.type === 'status')).toHaveLength(1)
+
+    // 3. New viewer attaching during deferred adapter.stop() waits for stop and starts fresh host
+    deferStart = false
+    deferStop = true
+    await supervisor.detachViewer('v1')
+    const detachV2 = supervisor.detachViewer('v2')
+    expect(events).toContain('stop:1:begin')
+    const v3 = makeViewer('v3')
+    const attachV3 = supervisor.attachViewer(v3.transport)
+    releaseStop()
+    await Promise.all([detachV2, attachV3])
+    expect(startCount).toBe(2)
+    expect(supervisor.getDiagSnapshot().hostState).toBe('running')
+    expect(supervisor.getActiveIpcConfig()).not.toBeNull()
+    expect(v3.received.filter((m) => m.type === 'status')).toHaveLength(1)
+
+    // 4. Remote unlock while viewer stays connected -> dispose() still sends { type: 'lock' } before stopping
+    deferStop = false
+    await supervisor.handleViewerMessage('v3', {
+      type: 'unlock',
+      password: 'ok',
+    })
+    expect(supervisor.getDiagSnapshot().relockArmed).toBe(true)
+    await supervisor.dispose()
+    expect(events.indexOf('cmd:supervisor:lock')).toBeGreaterThan(-1)
+    expect(events.indexOf('cmd:supervisor:lock')).toBeLessThan(
+      events.indexOf('stop:2:begin'),
+    )
+  })
 })
