@@ -119,8 +119,6 @@ export class IntegrationsService implements IntegrationsBridge {
   private readonly homeDir: string
   private readonly velaAgentDir: string
   private readonly queue = new KeyedSerialQueue()
-  private lastOpenArtifactsSnapshot: OpenArtifactsAgentIntegrationsSnapshot | null =
-    null
 
   constructor(private readonly options: IntegrationsServiceOptions = {}) {
     this.env = options.env ?? process.env
@@ -218,9 +216,6 @@ export class IntegrationsService implements IntegrationsBridge {
       (this.options.openArtifactsAgents
         ? await this.options.openArtifactsAgents.listAgentIntegrations()
         : { ...EMPTY_OPEN_ARTIFACTS_SNAPSHOT, agents: [] })
-    if (this.options.openArtifactsAgents || preloadedOpenArtifacts) {
-      this.lastOpenArtifactsSnapshot = openArtifacts
-    }
     const { cliLauncher, cliLauncherError } = this.readCliLauncherState()
     const managedScripts = inspectManagedScripts({
       velaAgentDir: this.velaAgentDir,
@@ -455,7 +450,6 @@ export class IntegrationsService implements IntegrationsBridge {
       openArtifactsHome: this.options.openArtifactsHome,
       openArtifactsRuntimeVersion:
         this.options.openArtifactsRuntimeVersion ?? null,
-      openArtifactsSnapshot: this.lastOpenArtifactsSnapshot,
     })
   }
 

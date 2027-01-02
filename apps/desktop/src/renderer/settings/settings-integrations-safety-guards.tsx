@@ -12,6 +12,7 @@ import { useEffect, useState } from 'react'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
 import type {
   SafetyGuardAction,
+  SafetyGuardEngineId,
   SafetyGuardEngineStatus,
   SafetyGuardSnapshot,
   SafetyGuardTarget,
@@ -139,6 +140,7 @@ export function SafetyGuardsSection({
   busyKey,
   anyBusy,
   onAction,
+  onInstallMissing,
   onSetRepoTrust,
   onPickDirectory,
   highlighted = false,
@@ -150,6 +152,7 @@ export function SafetyGuardsSection({
   busyKey: string | null
   anyBusy: boolean
   onAction: (target: SafetyGuardTarget, action: SafetyGuardAction) => void
+  onInstallMissing: (targets: SafetyGuardEngineId[]) => void
   onSetRepoTrust: (
     repoPath: string,
     trusted: boolean,
@@ -338,9 +341,13 @@ export function SafetyGuardsSection({
                     'settings.integrations.safetyGuards.installMissing',
                     { count: missingInstallable.length },
                   )}
-                  loading={busyKey === 'safety-guard:all:install'}
+                  loading={busyKey === 'safety-guard:install-missing'}
                   disabled={anyBusy}
-                  onAction={() => onAction('all', 'install')}
+                  onAction={() =>
+                    onInstallMissing(
+                      missingInstallable.map((engine) => engine.id),
+                    )
+                  }
                 />
               ) : null}
 

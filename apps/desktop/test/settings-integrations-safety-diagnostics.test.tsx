@@ -264,6 +264,7 @@ describe('Settings › Integrations Safety Guards & Read-Only Diagnostics UI', (
             busyKey: null,
             anyBusy: false,
             onAction: noop,
+            onInstallMissing: noop,
             onSetRepoTrust: async () => ({ ok: true }),
             onPickDirectory: async () => undefined,
             defaultOpen: true,

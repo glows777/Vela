@@ -650,6 +650,33 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
   await safetyClaudeRow.locator('[data-safety-guard-switch="claude"]').click()
   await safetyClaudeRow.locator('[data-safety-guard-state="absent"]').waitFor()
 
+  // Seed Codex with invalid JSON and verify Install missing installs ONLY the 4 absent installable engines
+  // without failing on Codex or modifying Codex's broken file.
+  const brokenCodexPath = join(fakeHome, '.codex', 'hooks.json')
+  mkdirSync(join(fakeHome, '.codex'), { recursive: true })
+  writeFileSync(brokenCodexPath, '{ broken', 'utf8')
+  await panel.locator('[data-integrations-refresh="true"]').click()
+  await safetyCard
+    .locator(
+      '[data-safety-guard-engine="codex"] [data-safety-guard-state="invalid_json"]',
+    )
+    .waitFor()
+  const installMissingBtn = safetyCard.locator(
+    '[data-safety-guard-install-missing="true"]',
+  )
+  expect(await installMissingBtn.innerText()).toContain('(4)')
+  await installMissingBtn.click()
+  await safetyCard
+    .locator(
+      '[data-safety-guard-engine="vela"] [data-safety-guard-state="installed"]',
+    )
+    .waitFor()
+  expect(readFileSync(brokenCodexPath, 'utf8')).toBe('{ broken')
+  expect(await panel.locator('[data-integrations-toast="error"]').count()).toBe(
+    0,
+  )
+  writeFileSync(brokenCodexPath, '{}\n', 'utf8')
+
   // 8c. Read-only Cross-Engine Diagnostics card starts collapsed, scans on expand, re-scans, and copies report.
   const diagCard = panel.locator('#row-harness-diagnostics')
   await diagCard.waitFor()

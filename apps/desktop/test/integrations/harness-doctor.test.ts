@@ -511,4 +511,77 @@ describe('integrations-domain & service: local-electron-only enforcement and saf
     expect(diagRes.counts.error).toBe(0)
     expect(existsSync(join(home, '.agents'))).toBe(false)
   })
+
+  it('reinspects Open Artifacts filesystem state freshly on getHarnessDiagnostics() even after getSnapshot() loaded an earlier snapshot', async () => {
+    const home = makeTempDir('vela-int-oa-rescan-')
+    const claudePluginDir = join(home, '.claude', 'oa-plugin')
+    const installsDir = join(home, '.agents', 'open-artifacts', 'agent-plugins')
+    mkdirSync(claudePluginDir, { recursive: true })
+    mkdirSync(installsDir, { recursive: true })
+    const installsPath = join(installsDir, 'installs.json')
+    writeFileSync(
+      installsPath,
+      JSON.stringify({
+        version: 1,
+        apps: {
+          'claude-code': { version: '0.31.0', path: claudePluginDir },
+        },
+      }),
+    )
+
+    const staleOaBridge = {
+      listAgentIntegrations: async () => ({
+        runtimeVersion: '0.32.1',
+        available: true,
+        agents: [
+          {
+            id: 'claude-code' as const,
+            title: 'Claude Code',
+            found: true,
+            state: 'outdated' as const,
+            version: '0.31.0',
+            actions: ['update' as const, 'uninstall' as const],
+          },
+        ],
+      }),
+      manageAgentIntegration: async () => {
+        throw new Error('not expected')
+      },
+    }
+
+    const service = new IntegrationsService({
+      home,
+      env: { HOME: home },
+      platform: 'darwin',
+      openArtifactsRuntimeVersion: '0.32.1',
+      openArtifactsAgents: staleOaBridge,
+    })
+
+    // Populate Settings snapshot first, then verify diagnostics sees outdated OA on disk.
+    await service.getSnapshot()
+    const before = await service.getHarnessDiagnostics()
+    expect(
+      before.findings.some(
+        (f) => f.code === 'integration_open_artifacts_outdated',
+      ),
+    ).toBe(true)
+
+    // External repair/upgrade updates installs.json on disk while Settings stays open.
+    writeFileSync(
+      installsPath,
+      JSON.stringify({
+        version: 1,
+        apps: {
+          'claude-code': { version: '0.32.1', path: claudePluginDir },
+        },
+      }),
+    )
+
+    const after = await service.getHarnessDiagnostics()
+    expect(
+      after.findings.some(
+        (f) => f.code === 'integration_open_artifacts_outdated',
+      ),
+    ).toBe(false)
+  })
 })

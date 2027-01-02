@@ -21,6 +21,7 @@ import type {
   IntelligentUiSkillTarget,
   ManagedSkillId,
   SafetyGuardAction,
+  SafetyGuardEngineId,
   SafetyGuardTarget,
 } from '../../shared/integrations.ts'
 import type {
@@ -341,6 +342,57 @@ export function SettingsIntegrations({
       )
     },
     [runAction, t],
+  )
+
+  const handleInstallMissingSafetyGuards = useCallback(
+    (targets: SafetyGuardEngineId[]) => {
+      const api = vela?.integrations
+      if (
+        !api ||
+        typeof api.manageSafetyGuard !== 'function' ||
+        targets.length === 0
+      ) {
+        return
+      }
+      void runMutation('safety-guard:install-missing', async () => {
+        let latest = snapshot
+        const failures: string[] = []
+        let installedCount = 0
+        for (const engineId of targets) {
+          const result = await api.manageSafetyGuard(engineId, 'install')
+          latest = result.snapshot
+          if (result.ok) {
+            installedCount++
+          } else {
+            const label =
+              result.snapshot.safetyGuards?.engines.find(
+                (item) => item.id === engineId,
+              )?.title ?? engineId
+            failures.push(result.error ? `${label}: ${result.error}` : label)
+          }
+        }
+        const finalSnapshot = latest ?? (await api.getSnapshot())
+        if (failures.length > 0) {
+          const details = failures.join('; ')
+          return {
+            snapshot: finalSnapshot,
+            error:
+              installedCount > 0
+                ? t('settings.integrations.updateAllPartialError', {
+                    updated: installedCount,
+                    failed: failures.length,
+                    details,
+                  })
+                : t('settings.integrations.updateAllError', { details }),
+          }
+        }
+        return {
+          snapshot: finalSnapshot,
+          notice: t('settings.integrations.actionDone'),
+        }
+      })
+    },
+    [runMutation, snapshot, t],
   )
 
   const handleSetSafetyGuardRepoTrust = useCallback(
@@ -668,6 +720,7 @@ export function SettingsIntegrations({
               busyKey={busyKey}
               anyBusy={anyBusy}
               onAction={handleSafetyGuardAction}
+              onInstallMissing={handleInstallMissingSafetyGuards}
               onSetRepoTrust={handleSetSafetyGuardRepoTrust}
               highlighted={highlightRowId === 'row-safety-guards'}
               t={t}
