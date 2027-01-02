@@ -38,6 +38,8 @@ import type {
 const LAST_SYNC_MS_KEY = 'last_sync_ms'
 const REMOTE_CATCHUP_DELAY_MS = 500
 const REMOTE_CATCHUP_MAX_ROUNDS = 60
+const BACKFILL_BATCH_UPDATES = 200
+const BACKFILL_MAX_BATCHES_PER_REFRESH = 25
 
 export type UsageServiceOptions = {
   dbPath?: string
@@ -378,15 +380,21 @@ export class UsageService {
 
     if (this.disposed) return this.disposedRefreshResult(startedMs, local)
 
-    this.store.backfillLocalAttribution({
-      resolveAgyWorkspaces: (convId) =>
-        this.agyWorkspaceResolver.resolveWorkspaces(convId),
-      hasAgyWorkspaces: () => this.agyWorkspaceResolver.hasEntries(),
-      resolveProjectMatch: (cwd, host) =>
-        this.projectRoots.resolveMatch(cwd, host),
-      hasProjectRoots: () => this.projectRoots.hasAttributionSource(),
-      isDisposed,
-    })
+    for (let batch = 0; batch < BACKFILL_MAX_BATCHES_PER_REFRESH; batch++) {
+      if (this.disposed) return this.disposedRefreshResult(startedMs, local)
+      const bf = this.store.backfillLocalAttribution({
+        resolveAgyWorkspaces: (convId) =>
+          this.agyWorkspaceResolver.resolveWorkspaces(convId),
+        hasAgyWorkspaces: () => this.agyWorkspaceResolver.hasEntries(),
+        resolveProjectMatch: (cwd, host) =>
+          this.projectRoots.resolveMatch(cwd, host),
+        hasProjectRoots: () => this.projectRoots.hasAttributionSource(),
+        maxUpdatesPerPhase: BACKFILL_BATCH_UPDATES,
+        isDisposed,
+      })
+      if (!bf.hasMore) break
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
 
     if (this.disposed) return this.disposedRefreshResult(startedMs, local)
 

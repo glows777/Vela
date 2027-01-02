@@ -75,6 +75,7 @@ export const INIT_EVENTS_AND_WATERMARKS_SQL = `
   CREATE INDEX IF NOT EXISTS idx_usage_events_host_ts ON usage_events (host, ts_ms);
   CREATE INDEX IF NOT EXISTS idx_usage_events_file ON usage_events (host, engine, file_path);
   CREATE INDEX IF NOT EXISTS idx_usage_events_host_engine_session ON usage_events (host, engine, session_id);
+  CREATE INDEX IF NOT EXISTS idx_usage_events_host_cwd ON usage_events (host, cwd);
 `
 
 const PREFER_NEW_EXPR = `excluded.output_tokens > usage_events.output_tokens OR (excluded.output_tokens = usage_events.output_tokens AND (excluded.input_tokens + excluded.output_tokens + excluded.cache_read_tokens + excluded.cache_write_tokens) >= (usage_events.input_tokens + usage_events.output_tokens + usage_events.cache_read_tokens + usage_events.cache_write_tokens))`

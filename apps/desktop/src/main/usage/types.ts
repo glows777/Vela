@@ -110,6 +110,7 @@ export type ProjectSlugResolver = (
 export type ProjectRootMatch = {
   slug: string
   matchedRootLength: number
+  priority?: number
 }
 
 export type ProjectRootMatcher = (

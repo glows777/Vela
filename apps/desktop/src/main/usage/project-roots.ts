@@ -4,10 +4,14 @@ import type { ProjectRootMatch, ProjectSlugResolver } from './types.ts'
 
 const PROJECT_ROOTS_TTL_MS = 10_000
 
+const ROOT_PRIORITY_REPO = 1
+const ROOT_PRIORITY_EXCLUSIVE = 2
+
 type CachedProjectRoot = {
   slug: string
   host: string
   rootPath: string
+  priority: number
 }
 
 function normalizePosixRoot(raw: string): string {
@@ -25,6 +29,7 @@ function matchProjectRoot(
   const norm = normalizePosixRoot(cwd)
   if (!norm) return null
   let bestSlug: string | null = null
+  let bestPriority = -1
   let bestLen = -1
   for (const item of roots) {
     if (item.host !== host) continue
@@ -32,14 +37,18 @@ function matchProjectRoot(
       norm === item.rootPath ||
       (item.rootPath !== '/' && norm.startsWith(`${item.rootPath}/`))
     ) {
-      if (item.rootPath.length > bestLen) {
+      if (
+        item.priority > bestPriority ||
+        (item.priority === bestPriority && item.rootPath.length > bestLen)
+      ) {
+        bestPriority = item.priority
         bestLen = item.rootPath.length
         bestSlug = item.slug
       }
     }
   }
   return bestSlug !== null
-    ? { slug: bestSlug, matchedRootLength: bestLen }
+    ? { slug: bestSlug, matchedRootLength: bestLen, priority: bestPriority }
     : null
 }
 
@@ -98,7 +107,9 @@ export class ProjectRootsCache {
     if (!norm) return null
     if (this.explicitResolver) {
       const slug = this.explicitResolver(cwd, host)
-      return slug ? { slug, matchedRootLength: norm.length } : null
+      return slug
+        ? { slug, matchedRootLength: norm.length, priority: ROOT_PRIORITY_REPO }
+        : null
     }
     return matchProjectRoot(cwd, host, this.roots)
   }
@@ -112,19 +123,34 @@ export class ProjectRootsCache {
     try {
       const projects = await runtime.listProjects({ includeArchived: true })
       const next: CachedProjectRoot[] = []
-      const seen = new Set<string>()
-      const addRoot = (slug: string, host: string, rawPath: string): void => {
+      const byKey = new Map<string, CachedProjectRoot>()
+      const addRoot = (
+        slug: string,
+        host: string,
+        rawPath: string,
+        priority: number,
+      ): void => {
         const rootPath = normalizePosixRoot(rawPath)
         if (!rootPath) return
         const key = `${host}\0${rootPath}\0${slug}`
-        if (seen.has(key)) return
-        seen.add(key)
-        next.push({ slug, host, rootPath })
+        const existing = byKey.get(key)
+        if (existing) {
+          if (priority > existing.priority) existing.priority = priority
+          return
+        }
+        const entry: CachedProjectRoot = { slug, host, rootPath, priority }
+        byKey.set(key, entry)
+        next.push(entry)
       }
 
       for (const proj of projects) {
         for (const repo of proj.repos) {
-          addRoot(proj.slug, repo.machine ?? 'local', repo.path)
+          addRoot(
+            proj.slug,
+            repo.machine ?? 'local',
+            repo.path,
+            ROOT_PRIORITY_REPO,
+          )
         }
 
         const workspaceDir = resolveProjectWorkspaceDir(
@@ -133,7 +159,7 @@ export class ProjectRootsCache {
           this.fallbackAgentDir,
         )
         if (workspaceDir) {
-          addRoot(proj.slug, 'local', workspaceDir)
+          addRoot(proj.slug, 'local', workspaceDir, ROOT_PRIORITY_EXCLUSIVE)
         }
 
         if (typeof runtime.listThreads === 'function') {
@@ -141,7 +167,12 @@ export class ProjectRootsCache {
             const threads = await runtime.listThreads(proj.slug)
             for (const thread of threads) {
               if (!thread.worktreePath) continue
-              addRoot(proj.slug, thread.machine ?? 'local', thread.worktreePath)
+              addRoot(
+                proj.slug,
+                thread.machine ?? 'local',
+                thread.worktreePath,
+                ROOT_PRIORITY_EXCLUSIVE,
+              )
             }
           } catch {
             // Best-effort per-project thread indexing; never block other projects.

@@ -45,8 +45,15 @@ export function safeRealpath(targetPath: string): string {
   }
 }
 
+function stripTrailingSlashes(targetPath: string): string {
+  if (targetPath === '/' || /^[A-Za-z]:[/\\]$/.test(targetPath)) {
+    return targetPath
+  }
+  return targetPath.replace(/[/\\]+$/, '') || '/'
+}
+
 export function isSafeDir(dirPath: string): boolean {
-  const st = safeLstat(dirPath)
+  const st = safeLstat(stripTrailingSlashes(dirPath))
   return Boolean(st && !st.isSymbolicLink() && st.isDirectory())
 }
 
@@ -87,15 +94,23 @@ function decodeWorkspaceUri(raw: string): string | null {
 
   if (/^file:\/\//i.test(trimmed)) {
     try {
-      return normalizeDecodedWorkspacePath(fileURLToPath(trimmed))
+      const converted = fileURLToPath(trimmed)
+      if (converted) {
+        return normalizeDecodedWorkspacePath(converted)
+      }
     } catch {
-      // Malformed percent-encoding or unescaped characters: accept only local
-      // `file:///` or `file://localhost/` URIs and decode valid UTF-8 runs.
-      const match = /^file:\/\/(?:localhost)?(\/.*)$/i.exec(trimmed)
-      if (!match?.[1]) return null
-      const withoutQuery = match[1].replace(/[?#].*$/, '')
-      return normalizeDecodedWorkspacePath(safeDecodePercentRuns(withoutQuery))
+      // Fall through to safe local file:// fallback below.
     }
+    // Malformed percent-encoding or unescaped characters: accept only local
+    // `file:///` or `file://localhost/` URIs and decode valid UTF-8 runs.
+    const match = /^file:\/\/(?:localhost)?(\/.*)$/i.exec(trimmed)
+    if (!match?.[1]) return null
+    const withoutQuery = match[1].replace(/[?#].*$/, '')
+    const decoded = safeDecodePercentRuns(withoutQuery)
+    const normalized = /^\/[A-Za-z]:[/\\]/.test(decoded)
+      ? decoded.slice(1)
+      : decoded
+    return normalizeDecodedWorkspacePath(normalized)
   }
 
   if (trimmed.startsWith('/') || /^[A-Za-z]:[/\\]/.test(trimmed)) {
@@ -149,10 +164,17 @@ export function selectBestAgyWorkspace(
   if (matchProjectRoot) {
     let bestCwd: string | null = null
     let bestSlug: string | null = null
+    let bestPriority = -1
     let bestLen = -1
     for (const candidate of candidates) {
       const match = matchProjectRoot(candidate, host)
-      if (match && match.matchedRootLength > bestLen) {
+      if (!match) continue
+      const priority = match.priority ?? 1
+      if (
+        priority > bestPriority ||
+        (priority === bestPriority && match.matchedRootLength > bestLen)
+      ) {
+        bestPriority = priority
         bestLen = match.matchedRootLength
         bestCwd = candidate
         bestSlug = match.slug

@@ -65,6 +65,7 @@ type LocalAttributionBackfillOptions = {
 type LocalAttributionBackfillResult = {
   updatedAgyCwdRows: number
   updatedProjectSlugRows: number
+  hasMore: boolean
 }
 
 export function resolveUsageDbPath(userDataDir: string): string {
@@ -332,15 +333,17 @@ export class UsageStore {
     isDisposed?: () => boolean
     resolveUpdate: (key: string) => T | null
     toParams: (item: T) => readonly SQLInputValue[]
-  }): number {
-    if (input.isDisposed?.()) return 0
+  }): { updatedRows: number; hasMore: boolean } {
+    if (input.isDisposed?.()) return { updatedRows: 0, hasMore: false }
 
     const prevCursor = this.getMeta(input.cursorKey) ?? ''
     const selectStmt = this.db.prepare(input.selectSql)
+    let wrapped = false
     let rows = selectStmt.all(prevCursor, input.maxScanKeys) as Array<{
       key: string
     }>
     if (rows.length === 0 && prevCursor !== '') {
+      wrapped = true
       rows = selectStmt.all('', input.maxScanKeys) as Array<{ key: string }>
     }
 
@@ -359,7 +362,7 @@ export class UsageStore {
       }
     }
 
-    if (input.isDisposed?.()) return 0
+    if (input.isDisposed?.()) return { updatedRows: 0, hasMore: false }
 
     let updatedRows = 0
     if (updates.length > 0) {
@@ -374,17 +377,15 @@ export class UsageStore {
       })
     }
 
-    if (input.isDisposed?.()) return updatedRows
+    if (input.isDisposed?.()) return { updatedRows, hasMore: false }
 
-    const nextCursor =
-      stoppedAtUpdateCap || rows.length >= input.maxScanKeys
-        ? lastExaminedKey
-        : ''
+    const reachedLimit = stoppedAtUpdateCap || rows.length >= input.maxScanKeys
+    const nextCursor = reachedLimit ? lastExaminedKey : ''
     if (nextCursor !== prevCursor) {
       this.setMeta(input.cursorKey, nextCursor)
     }
 
-    return updatedRows
+    return { updatedRows, hasMore: reachedLimit && !wrapped }
   }
 
   /**
@@ -401,7 +402,11 @@ export class UsageStore {
   ): LocalAttributionBackfillResult {
     this.assertOpen()
     if (options.isDisposed?.()) {
-      return { updatedAgyCwdRows: 0, updatedProjectSlugRows: 0 }
+      return {
+        updatedAgyCwdRows: 0,
+        updatedProjectSlugRows: 0,
+        hasMore: false,
+      }
     }
 
     const maxUpdates = Math.max(
@@ -415,6 +420,7 @@ export class UsageStore {
 
     let updatedAgyCwdRows = 0
     let updatedProjectSlugRows = 0
+    let hasMore = false
 
     const canResolveAgy =
       Boolean(options.resolveAgyWorkspaces) &&
@@ -438,7 +444,7 @@ export class UsageStore {
     }
 
     if (canResolveAgy && !options.isDisposed?.()) {
-      updatedAgyCwdRows += this.runPaginatedBackfillPhase({
+      const res = this.runPaginatedBackfillPhase({
         selectSql: SELECT_LOCAL_AGY_MISSING_CWD_SESSIONS_SQL,
         updateSql: BACKFILL_LOCAL_AGY_CWD_SQL,
         cursorKey: BACKFILL_CURSOR_AGY_CWD_KEY,
@@ -448,10 +454,12 @@ export class UsageStore {
         resolveUpdate: (sessionId) => resolveAgySessionUpdate(sessionId, false),
         toParams: (item) => [item.cwd, item.projectSlug, item.sessionId],
       })
+      updatedAgyCwdRows += res.updatedRows
+      hasMore = hasMore || res.hasMore
     }
 
     if (canResolveProject && !options.isDisposed?.()) {
-      updatedProjectSlugRows += this.runPaginatedBackfillPhase({
+      const cwdRes = this.runPaginatedBackfillPhase({
         selectSql: SELECT_LOCAL_MISSING_PROJECT_CWDS_SQL,
         updateSql: BACKFILL_LOCAL_PROJECT_BY_CWD_SQL,
         cursorKey: BACKFILL_CURSOR_LOCAL_CWD_KEY,
@@ -464,9 +472,11 @@ export class UsageStore {
         },
         toParams: (item) => [item.projectSlug, item.cwd],
       })
+      updatedProjectSlugRows += cwdRes.updatedRows
+      hasMore = hasMore || cwdRes.hasMore
 
       if (canResolveAgy && !options.isDisposed?.()) {
-        updatedProjectSlugRows += this.runPaginatedBackfillPhase({
+        const agyRes = this.runPaginatedBackfillPhase({
           selectSql: SELECT_LOCAL_AGY_MISSING_PROJECT_SESSIONS_SQL,
           updateSql: BACKFILL_LOCAL_AGY_WORKSPACE_PROJECT_SQL,
           cursorKey: BACKFILL_CURSOR_AGY_PROJECT_KEY,
@@ -477,10 +487,12 @@ export class UsageStore {
             resolveAgySessionUpdate(sessionId, true),
           toParams: (item) => [item.cwd, item.projectSlug, item.sessionId],
         })
+        updatedProjectSlugRows += agyRes.updatedRows
+        hasMore = hasMore || agyRes.hasMore
       }
     }
 
-    return { updatedAgyCwdRows, updatedProjectSlugRows }
+    return { updatedAgyCwdRows, updatedProjectSlugRows, hasMore }
   }
 
   recordAuxUsage(input: AuxUsageInput): string {

@@ -39,6 +39,26 @@ function trackService(service: UsageService): UsageService {
   return service
 }
 
+function openTrackedUsageService(input: {
+  home: string
+  userDataDir: string
+  agyDir: string
+  runtime: ProjectRuntime
+  nowMs: number
+}): UsageService {
+  return trackService(
+    createUsageService({
+      userDataDir: input.userDataDir,
+      homeDir: input.home,
+      agyDataDir: input.agyDir,
+      velaAgentDir: join(input.home, '.vela'),
+      getProjectRuntime: () => input.runtime,
+      timeZone: 'UTC',
+      now: () => input.nowMs,
+    }),
+  )
+}
+
 function trackStore(store: UsageStore): UsageStore {
   cleanupClosers.push(() => store.close())
   return store
@@ -210,6 +230,7 @@ describe('AgyWorkspaceResolver (read-only conversation_summaries.db)', () => {
           'file:///Users/alice/my%20workspace/claude%20context',
           'file://localhost/Users/alice/%E4%B8%AD%E6%96%87/app',
           'file:///Users/alice/100%_raw/sub%20dir',
+          'file:///C:/Users/alice/%FF_bad/win%20dir',
           'vscode-remote://ssh-remote+box/home/alice/repo',
           'file://remote-host.internal/share/repo',
           'https://example.com/repo',
@@ -232,6 +253,7 @@ describe('AgyWorkspaceResolver (read-only conversation_summaries.db)', () => {
       '/Users/alice/my workspace/claude context',
       '/Users/alice/\u4e2d\u6587/app',
       '/Users/alice/100%_raw/sub dir',
+      'C:/Users/alice/%FF_bad/win dir',
     ])
     expect(resolver.resolveWorkspaces('conv-malformed')).toEqual([])
     expect(resolver.resolveWorkspaces('conv-empty')).toEqual([])
@@ -373,6 +395,12 @@ describe('AgyWorkspaceResolver (read-only conversation_summaries.db)', () => {
         'conv-secret',
       ),
     ).toEqual([])
+    // Trailing slash must not bypass POSIX lstat symlink rejection.
+    expect(
+      new AgyWorkspaceResolver({
+        agyDataDir: `${symLinkDir}/`,
+      }).resolveWorkspaces('conv-secret'),
+    ).toEqual([])
   })
 
   test('selectBestAgyWorkspace picks the candidate with longest matching project root and falls back to first candidate', () => {
@@ -495,11 +523,42 @@ describe('ProjectRootsCache (Projects v3 repos + workspaceDir + done/active thre
       cache.resolve(join(projectsRoot, 'broken-threads', 'workspace')),
     ).toBe('broken-threads')
 
-    // resolveMatch reports exact matchedRootLength for multi-URI selection.
+    // resolveMatch reports exact matchedRootLength and priority for multi-URI selection.
     const match = cache.resolveMatch(join(alphaSubRepo, 'src'))
     expect(match).toEqual({
       slug: 'alpha-sub',
       matchedRootLength: alphaSubRepo.length,
+      priority: 1,
+    })
+
+    // Exclusive workspaceDir/worktreePath beats a longer shared repo root across projects.
+    const sharedRepo = join(
+      root,
+      'codes',
+      'very-long-shared-monorepo-repository',
+    )
+    const sharedRuntime = makeFakeProjectRuntime({
+      projectsRoot,
+      projects: [
+        makeProjectRecord('shared-first', [{ path: sharedRepo }]),
+        makeProjectRecord('shared-second', [{ path: sharedRepo }]),
+      ],
+      threadsBySlug: {},
+    })
+    const sharedCache = new ProjectRootsCache(
+      () => sharedRuntime,
+      undefined,
+      () => nowMs,
+    )
+    await sharedCache.ensureFresh(true)
+    const secondWorkspace = join(projectsRoot, 'shared-second', 'workspace')
+    expect(
+      selectBestAgyWorkspace([sharedRepo, secondWorkspace], (cwd, host) =>
+        sharedCache.resolveMatch(cwd, host),
+      ),
+    ).toEqual({
+      cwd: secondWorkspace,
+      projectSlug: 'shared-second',
     })
 
     nowMs += 5_000
@@ -741,17 +800,13 @@ describe('UsageService agy scanning + historical NULL backfill + byProject rollu
       },
     })
 
-    const service = trackService(
-      createUsageService({
-        userDataDir,
-        homeDir: home,
-        agyDataDir: agyDir,
-        velaAgentDir: join(home, '.vela'),
-        getProjectRuntime: () => runtime,
-        timeZone: 'UTC',
-        now: () => nowMs,
-      }),
-    )
+    const service = openTrackedUsageService({
+      home,
+      userDataDir,
+      agyDir,
+      runtime,
+      nowMs,
+    })
 
     // Pre-refresh state: legacy NULL agy row is still unattributed ('standalone').
     const beforeRows = new Map(
@@ -846,6 +901,7 @@ describe('UsageService agy scanning + historical NULL backfill + byProject rollu
     expect(secondPass).toEqual({
       updatedAgyCwdRows: 0,
       updatedProjectSlugRows: 0,
+      hasMore: false,
     })
   })
 
@@ -882,18 +938,107 @@ describe('UsageService agy scanning + historical NULL backfill + byProject rollu
     }
 
     const p1 = store.backfillLocalAttribution(opts)
-    expect(p1.updatedAgyCwdRows).toBe(1)
+    expect(p1).toEqual({
+      updatedAgyCwdRows: 1,
+      updatedProjectSlugRows: 0,
+      hasMore: true,
+    })
     const p2 = store.backfillLocalAttribution(opts)
-    expect(p2.updatedAgyCwdRows).toBe(1)
+    expect(p2).toEqual({
+      updatedAgyCwdRows: 1,
+      updatedProjectSlugRows: 0,
+      hasMore: true,
+    })
     const p3 = store.backfillLocalAttribution(opts)
-    expect(p3.updatedAgyCwdRows).toBe(1)
+    expect(p3).toEqual({
+      updatedAgyCwdRows: 1,
+      updatedProjectSlugRows: 0,
+      hasMore: true,
+    })
     const p4 = store.backfillLocalAttribution(opts)
-    expect(p4).toEqual({ updatedAgyCwdRows: 0, updatedProjectSlugRows: 0 })
+    expect(p4).toEqual({
+      updatedAgyCwdRows: 0,
+      updatedProjectSlugRows: 0,
+      hasMore: false,
+    })
 
     const all = store.queryEvents()
     expect(all.every((r) => r.projectSlug === 'proj' && r.cwd !== null)).toBe(
       true,
     )
+  })
+
+  test('UsageService.refresh drains >200 historical NULL-cwd agy sessions in a single refresh', async () => {
+    const home = makeTempDir('vela-usage-agy-drain-')
+    const userDataDir = join(home, 'userdata')
+    const agyDir = join(home, '.gemini', 'antigravity-cli')
+    const projectsRoot = join(home, '.vela', 'projects')
+    const workspaceDir = join(projectsRoot, 'drain-proj', 'workspace')
+    const nowMs = Date.parse('2026-12-28T10:00:00Z')
+    const totalSessions = 250
+
+    createConversationSummariesDb(
+      agyDir,
+      Array.from({ length: totalSessions }, (_, i) => ({
+        conversationId: `conv-drain-${String(i).padStart(4, '0')}`,
+        workspaceUris: JSON.stringify([pathToFileURL(workspaceDir).href]),
+      })),
+    )
+
+    const dbPath = join(userDataDir, 'usage-index-v1.sqlite')
+    const seedStore = trackStore(new UsageStore(dbPath))
+    seedStore.applyBatchDeltas({
+      events: Array.from({ length: totalSessions }, (_, i) => ({
+        id: `agy:conv-drain-${String(i).padStart(4, '0')}:main:1:${nowMs - 10_000 + i}`,
+        host: 'local',
+        engine: 'agy' as const,
+        sourceKind: 'main',
+        sessionId: `conv-drain-${String(i).padStart(4, '0')}`,
+        filePath: null,
+        cwd: null,
+        projectSlug: null,
+        model: 'gemini-4-neon',
+        tsMs: nowMs - 10_000 + i,
+        inputTokens: 100,
+        outputTokens: 20,
+        cacheReadTokens: 0,
+        cacheWriteTokens: 0,
+        reasoningTokens: 0,
+        costUsdRaw: null,
+      })),
+    })
+    seedStore.setMeta('last_sync_ms', String(nowMs - 60_000))
+    seedStore.close()
+
+    const runtime = makeFakeProjectRuntime({
+      projectsRoot,
+      projects: [makeProjectRecord('drain-proj', [])],
+      threadsBySlug: {},
+    })
+    const service = openTrackedUsageService({
+      home,
+      userDataDir,
+      agyDir,
+      runtime,
+      nowMs,
+    })
+
+    // Single refresh must drain all 250 (> 200 batch size) sessions cooperatively.
+    await service.refresh({ includeRemote: false })
+    const rows = service.store.queryEvents()
+    expect(rows).toHaveLength(totalSessions)
+    expect(
+      rows.every(
+        (r) => r.cwd === workspaceDir && r.projectSlug === 'drain-proj',
+      ),
+    ).toBe(true)
+
+    const stats = await service.getStats({ period: 'month' })
+    const drainProj = stats.byProject.find(
+      (p) => p.projectSlug === 'drain-proj',
+    )
+    expect(drainProj?.turns).toBe(totalSessions)
+    expect(drainProj?.totalTokens).toBe(totalSessions * 120)
   })
 
   test('backfillLocalAttribution paginates past permanently unresolvable prefixes and wraps around to retry later', () => {
@@ -993,12 +1138,14 @@ describe('UsageService agy scanning + historical NULL backfill + byProject rollu
     expect(runPass()).toEqual({
       updatedAgyCwdRows: 0,
       updatedProjectSlugRows: 0,
+      hasMore: true,
     })
 
     // Pass 2 advances past the unresolvable prefixes and resolves all 3 trailing keys.
     expect(runPass()).toEqual({
       updatedAgyCwdRows: 1,
       updatedProjectSlugRows: 2,
+      hasMore: true,
     })
 
     const afterPass2 = new Map(store.queryEvents().map((r) => [r.id, r]))
@@ -1014,6 +1161,7 @@ describe('UsageService agy scanning + historical NULL backfill + byProject rollu
     expect(runPass()).toEqual({
       updatedAgyCwdRows: 0,
       updatedProjectSlugRows: 0,
+      hasMore: true,
     })
 
     // Now previously-unresolvable prefix keys become resolvable; wrapped cursors pick them up on pass 4.
@@ -1021,6 +1169,7 @@ describe('UsageService agy scanning + historical NULL backfill + byProject rollu
     expect(runPass()).toEqual({
       updatedAgyCwdRows: 1,
       updatedProjectSlugRows: 1,
+      hasMore: true,
     })
 
     const afterPass4 = new Map(store.queryEvents().map((r) => [r.id, r]))
