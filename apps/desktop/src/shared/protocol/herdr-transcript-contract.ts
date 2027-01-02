@@ -18,6 +18,12 @@ import {
   HerdrReplySuggestionsStateSchema,
   HerdrStepSummariesResultSchema,
   HerdrStepSummaryUpdateSchema,
+  SkillExtractionSnapshotSchema,
+  SkillSuggestionActionResultSchema,
+  SkillSuggestionActionSchema,
+  SkillSuggestionRecordSchema,
+  SkillSuggestionStatusSchema,
+  SkillSuggestionUpdateSchema,
 } from './herdr-intelligence-schemas.ts'
 import {
   HerdrApprovalSnapshotSchema,
@@ -179,6 +185,35 @@ export const HERDR_TRANSCRIPT_METHODS = {
     }),
     result: HerdrStepSummariesResultSchema,
   },
+  getSkillSuggestions: {
+    exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal', 'skill-extraction-snapshot'),
+    params: z.object({
+      method: z.literal('getSkillSuggestions'),
+      terminal: terminalSchema,
+    }),
+    result: SkillExtractionSnapshotSchema,
+  },
+  acceptSkillSuggestion: {
+    exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal', 'skill-suggestion-action'),
+    params: z.object({
+      method: z.literal('acceptSkillSuggestion'),
+      terminal: terminalSchema,
+      id: identifierString('id', 128),
+    }),
+    result: SkillSuggestionActionResultSchema,
+  },
+  dismissSkillSuggestion: {
+    exposure: 'bridge' as const,
+    routing: routeByTerminal('terminal', 'skill-suggestion-action'),
+    params: z.object({
+      method: z.literal('dismissSkillSuggestion'),
+      terminal: terminalSchema,
+      id: identifierString('id', 128),
+    }),
+    result: SkillSuggestionActionResultSchema,
+  },
 } satisfies RoutedRpcMethodMap<HerdrRoutingPolicy>
 
 export const HERDR_TRANSCRIPT_MODELS = {
@@ -190,6 +225,12 @@ export const HERDR_TRANSCRIPT_MODELS = {
   HerdrLocalizedSummary: HerdrLocalizedSummarySchema,
   HerdrStepSummaryUpdate: HerdrStepSummaryUpdateSchema,
   HerdrStepSummariesResult: HerdrStepSummariesResultSchema,
+  SkillSuggestionStatus: SkillSuggestionStatusSchema,
+  SkillSuggestionAction: SkillSuggestionActionSchema,
+  SkillSuggestionRecord: SkillSuggestionRecordSchema,
+  SkillExtractionSnapshot: SkillExtractionSnapshotSchema,
+  SkillSuggestionUpdate: SkillSuggestionUpdateSchema,
+  SkillSuggestionActionResult: SkillSuggestionActionResultSchema,
   HerdrApprovalSnapshot: HerdrApprovalSnapshotSchema,
   HerdrResolveApprovalInput: HerdrResolveApprovalInputSchema,
   HerdrResolveApprovalResult: HerdrResolveApprovalResultSchema,

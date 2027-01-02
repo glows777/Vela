@@ -8,6 +8,7 @@ import {
   HERDR_NAVIGATE_TERMINAL,
   HERDR_REPLY_SUGGESTIONS,
   HERDR_REQUEST,
+  HERDR_SKILL_SUGGESTION,
   HERDR_SNAPSHOT,
   HERDR_SNAPSHOT_DELTA,
   HERDR_STEP_SUMMARY,
@@ -23,6 +24,7 @@ import {
   type HerdrSnapshot,
   type HerdrStepSummaryUpdate,
   type HerdrTranscriptState,
+  type SkillSuggestionUpdate,
 } from '../shared/herdr.ts'
 import {
   createSnapshotDeltaReceiver,
@@ -49,6 +51,7 @@ type HerdrCustomBridgeKey =
   | 'onLivePreview'
   | 'onReplySuggestions'
   | 'onStepSummary'
+  | 'onSkillSuggestion'
   | 'onInteractionState'
   | 'onNavigateTerminal'
 
@@ -189,6 +192,10 @@ export function createHerdrBridge(): HerdrBridge<Message> {
     onStepSummary: createIpcEventSubscriber<HerdrStepSummaryUpdate>(
       ipcRenderer,
       HERDR_STEP_SUMMARY,
+    ),
+    onSkillSuggestion: createIpcEventSubscriber<SkillSuggestionUpdate>(
+      ipcRenderer,
+      HERDR_SKILL_SUGGESTION,
     ),
     onInteractionState: createIpcEventSubscriber<
       HerdrInteractionState<Message>

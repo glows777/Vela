@@ -15,9 +15,8 @@
  */
 
 import { createHash } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { join } from 'node:path'
+import type { DatabaseSync } from 'node:sqlite'
 import {
   buildStepGroupFingerprintPayload,
   cleanStepGroupSummary,
@@ -28,6 +27,7 @@ import {
   normalizeStepSummaryToolName,
   type StepSummaryFingerprintTool,
 } from '../../shared/herdr-step-summary.ts'
+import { openPrivateHerdrWalDb } from './private-sqlite.ts'
 import type { UtilityModelRunner } from './utility-model.ts'
 
 export const STEP_SUMMARY_DB_FILENAME = 'herdr-step-summaries.sqlite'
@@ -148,17 +148,9 @@ export function buildStepSummaryPrompt(job: SettledStepGroupJob): string {
 }
 
 function openStepSummaryDb(dbPath: string): DatabaseSync {
-  if (dbPath !== ':memory:') {
-    mkdirSync(dirname(dbPath), { recursive: true })
-  }
-  const db = new DatabaseSync(dbPath)
-  if (dbPath !== ':memory:') {
-    db.exec('PRAGMA journal_mode = WAL;')
-  }
-  db.exec(`
-    PRAGMA synchronous = NORMAL;
-    PRAGMA busy_timeout = 1500;
-    CREATE TABLE IF NOT EXISTS herdr_step_summaries (
+  return openPrivateHerdrWalDb(
+    dbPath,
+    `CREATE TABLE IF NOT EXISTS herdr_step_summaries (
       segment_key TEXT PRIMARY KEY,
       tool_signature TEXT,
       en TEXT NOT NULL,
@@ -167,9 +159,8 @@ function openStepSummaryDb(dbPath: string): DatabaseSync {
       updated_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_herdr_step_summaries_updated_at
-      ON herdr_step_summaries(updated_at DESC);
-  `)
-  return db
+      ON herdr_step_summaries(updated_at DESC);`,
+  )
 }
 
 export class HerdrStepSummaryService {

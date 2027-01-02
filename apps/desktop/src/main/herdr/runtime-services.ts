@@ -277,6 +277,8 @@ export function createHerdrRuntimeServices(params: {
     transcriptService,
     agentDir: extras?.velaAgentDir,
     userDataDir: extras?.userDataDir,
+    home: options?.home,
+    env: options?.env,
   })
   const slashCommandService = new HerdrSlashCommandService({
     homeDir: options?.home,

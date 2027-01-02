@@ -65,7 +65,12 @@ export type HerdrDispatchExtras = {
   sideChatService?: Pick<HerdrSideChatService, 'ask' | 'cancel' | 'close'>
   intelligenceService?: Pick<
     HerdrIntelligenceService,
-    'enrichTranscript' | 'getReplySuggestions' | 'getStepSummaries'
+    | 'enrichTranscript'
+    | 'getReplySuggestions'
+    | 'getStepSummaries'
+    | 'getSkillSuggestions'
+    | 'acceptSkillSuggestion'
+    | 'dismissSkillSuggestion'
   >
   modelControlService?: HerdrModelServiceLike
   slashCommandService?: HerdrSlashCommandServiceLike

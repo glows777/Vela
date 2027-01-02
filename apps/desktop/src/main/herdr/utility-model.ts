@@ -35,6 +35,8 @@ import {
 export const DEFAULT_UTILITY_MODEL = 'deepseek-flash'
 const DEFAULT_UTILITY_TIMEOUT_MS = 14_000
 const DEFAULT_UTILITY_MAX_TOKENS = 220
+const MAX_UTILITY_TIMEOUT_MS = 60_000
+const MAX_UTILITY_MAX_TOKENS = 4_096
 
 type UtilityModelTarget = {
   provider: string
@@ -350,11 +352,17 @@ export function createDirectUtilityModelRunner(
 
     const timeoutMs = Math.max(
       1_000,
-      Math.min(30_000, input.timeoutMs ?? DEFAULT_UTILITY_TIMEOUT_MS),
+      Math.min(
+        MAX_UTILITY_TIMEOUT_MS,
+        input.timeoutMs ?? DEFAULT_UTILITY_TIMEOUT_MS,
+      ),
     )
     const maxOutputTokens = Math.max(
       16,
-      Math.min(1_024, input.maxOutputTokens ?? DEFAULT_UTILITY_MAX_TOKENS),
+      Math.min(
+        MAX_UTILITY_MAX_TOKENS,
+        input.maxOutputTokens ?? DEFAULT_UTILITY_MAX_TOKENS,
+      ),
     )
     const stored = spec.auth[spec.provider]
     const memoryStore = memoryCredentialStore(

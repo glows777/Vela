@@ -345,7 +345,12 @@ export function attachBridgeRuntimeEvents(params: {
 
   const broadcastWatched = (
     terminal: string,
-    event: 'transcript' | 'livePreview' | 'replySuggestions' | 'stepSummary',
+    event:
+      | 'transcript'
+      | 'livePreview'
+      | 'replySuggestions'
+      | 'stepSummary'
+      | 'skillSuggestion',
     data: unknown,
   ) => {
     if (isDisposed() || clients.size === 0) return
@@ -371,6 +376,10 @@ export function attachBridgeRuntimeEvents(params: {
 
   const unsubscribeStepSummary = runtime.subscribeStepSummary((update) =>
     broadcastWatched(update.terminal, 'stepSummary', update),
+  )
+
+  const unsubscribeSkillSuggestion = runtime.subscribeSkillSuggestion(
+    (update) => broadcastWatched(update.terminal, 'skillSuggestion', update),
   )
 
   const unsubscribeInteraction = runtime.subscribeInteraction((state) => {
@@ -421,6 +430,7 @@ export function attachBridgeRuntimeEvents(params: {
       unsubscribeLivePreview()
       unsubscribeReplySuggestions()
       unsubscribeStepSummary()
+      unsubscribeSkillSuggestion()
       unsubscribeInteraction()
       unsubscribeProjects?.()
     },

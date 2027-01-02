@@ -15,6 +15,7 @@ import {
   HERDR_NAVIGATE_TERMINAL,
   HERDR_REPLY_SUGGESTIONS,
   HERDR_REQUEST,
+  HERDR_SKILL_SUGGESTION,
   HERDR_SNAPSHOT_DELTA,
   HERDR_STEP_SUMMARY,
   HERDR_TRANSCRIPT_UPDATE,
@@ -222,6 +223,7 @@ export function setupHerdrIpc(
       | 'subscribeLivePreview'
       | 'subscribeReplySuggestions'
       | 'subscribeStepSummary'
+      | 'subscribeSkillSuggestion'
       | 'subscribeInteraction'
     >,
   ) => [
@@ -229,6 +231,7 @@ export function setupHerdrIpc(
     src.subscribeLivePreview(broadcastVisible(HERDR_LIVE_PREVIEW)),
     src.subscribeReplySuggestions(broadcastVisible(HERDR_REPLY_SUGGESTIONS)),
     src.subscribeStepSummary(broadcastVisible(HERDR_STEP_SUMMARY)),
+    src.subscribeSkillSuggestion(broadcastVisible(HERDR_SKILL_SUGGESTION)),
     src.subscribeInteraction(broadcastInteraction),
   ]
   const unsubscribers: Array<() => void> = [

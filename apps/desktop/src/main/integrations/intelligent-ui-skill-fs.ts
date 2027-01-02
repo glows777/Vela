@@ -53,7 +53,7 @@ export type IntelligentUiSkillFsOptions = {
 
 type SkillMetaRecord = {
   managedBy: 'vela-desktop'
-  skill: ManagedSkillId
+  skill: string
   sha256: string
   appVersion: string | null
 }
@@ -421,7 +421,7 @@ export function writeManagedSkillDirAtomic(
   hash: string,
   appVersion: string | null,
   allowOverwriteExisting: boolean,
-  skillId: ManagedSkillId = INTELLIGENT_UI_SKILL_NAME,
+  skillId: string = INTELLIGENT_UI_SKILL_NAME,
 ): void {
   if (hasUnsafeParentChain(targetDir, rootBoundary)) {
     throw new Error(
@@ -507,7 +507,7 @@ export function linkOrCopyToEngine(
   platform: NodeJS.Platform,
   bundled: { content: string; hash: string },
   appVersion: string | null,
-  skillId: ManagedSkillId = INTELLIGENT_UI_SKILL_NAME,
+  skillId: string = INTELLIGENT_UI_SKILL_NAME,
 ): void {
   if (hasUnsafeParentChain(targetPath, rootBoundary)) {
     throw new Error(
@@ -564,7 +564,7 @@ export function resolveEngineSpecs(
   homeDir: string,
   env: Record<string, string | undefined>,
   explicitAgentDir?: string,
-  skillId: ManagedSkillId = INTELLIGENT_UI_SKILL_NAME,
+  skillId: string = INTELLIGENT_UI_SKILL_NAME,
 ): EnginePathSpec[] {
   const velaSkillsDir = resolveVelaSkillsDir(homeDir, env, explicitAgentDir)
   const velaRootBoundary = isStrictlyInside(homeDir, velaSkillsDir)

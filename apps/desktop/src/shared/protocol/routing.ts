@@ -16,6 +16,8 @@ export type HerdrResponseRewriteKind =
   | 'terminal-address-field'
   | 'interaction-state'
   | 'subagent-detail'
+  | 'skill-extraction-snapshot'
+  | 'skill-suggestion-action'
 
 type HerdrTerminalFieldPath = 'terminal' | 'input.terminal'
 

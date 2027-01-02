@@ -322,6 +322,7 @@ describe('Declarative RPC contract routing metadata and compile-time exhaustiven
           | 'onLivePreview'
           | 'onReplySuggestions'
           | 'onStepSummary'
+          | 'onSkillSuggestion'
           | 'onInteractionState'
           | 'onNavigateTerminal'
         >
@@ -477,6 +478,23 @@ describe('Contract-driven multi-host Herdr, Workspace, and Projects routing secu
                 terminal: { address: 't-new', parent: null },
                 replacedTerminal: 't1',
               }
+            case 'getSkillSuggestions':
+              return {
+                terminal: 't1',
+                sessionKey: 'claude:s1',
+                silenced: false,
+                quietUntilMs: 0,
+                suggestions: [{ id: 's1', terminal: 't1' }],
+              }
+            case 'acceptSkillSuggestion':
+              return {
+                ok: true,
+                suggestion: {
+                  id: payload.id,
+                  terminal: 't1',
+                  status: 'accepted',
+                },
+              }
             default:
               return { ok: true }
           }
@@ -554,6 +572,25 @@ describe('Contract-driven multi-host Herdr, Workspace, and Projects routing secu
         'macb',
       ),
     ).toEqual({ terminal: 'bridge:macb:t1' })
+
+    const skillSnap = (await proxy.interceptHerdrRequest(
+      dummySender,
+      { method: 'getSkillSuggestions', terminal: 'bridge:macb:t1' },
+      dispatchLocal,
+    )) as { terminal: string; suggestions: Array<{ terminal: string }> }
+    expect(skillSnap.terminal).toBe('bridge:macb:t1')
+    expect(skillSnap.suggestions[0]?.terminal).toBe('bridge:macb:t1')
+
+    const skillAccepted = (await proxy.interceptHerdrRequest(
+      dummySender,
+      {
+        method: 'acceptSkillSuggestion',
+        terminal: 'bridge:macb:t1',
+        id: 's1',
+      },
+      dispatchLocal,
+    )) as { suggestion: { terminal: string } }
+    expect(skillAccepted.suggestion.terminal).toBe('bridge:macb:t1')
 
     expect(localCalls).toHaveLength(0)
 

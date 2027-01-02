@@ -197,6 +197,39 @@ export function applyHerdrResponseRewrite(
             hostId,
           )
         : data
+    case 'skill-extraction-snapshot': {
+      const suggestions = Array.isArray(data.suggestions)
+        ? data.suggestions.map((item) =>
+            isRecord(item) && typeof item.terminal === 'string'
+              ? {
+                  ...item,
+                  terminal: prefixRemoteTerminalAddress(hostId, item.terminal),
+                }
+              : item,
+          )
+        : data.suggestions
+      return {
+        ...data,
+        ...(typeof data.terminal === 'string'
+          ? { terminal: prefixRemoteTerminalAddress(hostId, data.terminal) }
+          : {}),
+        suggestions,
+      }
+    }
+    case 'skill-suggestion-action':
+      return isRecord(data.suggestion) &&
+        typeof data.suggestion.terminal === 'string'
+        ? {
+            ...data,
+            suggestion: {
+              ...data.suggestion,
+              terminal: prefixRemoteTerminalAddress(
+                hostId,
+                data.suggestion.terminal,
+              ),
+            },
+          }
+        : data
     default: {
       const _exhaustive: never = kind
       return _exhaustive

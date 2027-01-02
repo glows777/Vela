@@ -229,6 +229,35 @@ describe('End-to-end HerdrRuntime + Mobile Bridge WS background intelligence', (
     })
     expect(summaryRes.ok).toBe(true)
     expect(summaryRes.data).toEqual({ summaries: {}, pending: [] })
+
+    // Query getSkillSuggestions / acceptSkillSuggestion / dismissSkillSuggestion over Bridge WS.
+    const skillSnapRes = await rpc('r-skill-get', {
+      method: 'getSkillSuggestions',
+      terminal: 't-claude',
+    })
+    expect(skillSnapRes.ok).toBe(true)
+    expect(skillSnapRes.data).toMatchObject({
+      terminal: 't-claude',
+      silenced: false,
+      quietUntilMs: 0,
+      suggestions: [],
+    })
+
+    const skillAcceptMissing = await rpc('r-skill-accept', {
+      method: 'acceptSkillSuggestion',
+      terminal: 't-claude',
+      id: 'skill_missing',
+    })
+    expect(skillAcceptMissing.ok).toBe(true)
+    expect(skillAcceptMissing.data).toMatchObject({ ok: false })
+
+    const skillDismissMissing = await rpc('r-skill-dismiss', {
+      method: 'dismissSkillSuggestion',
+      terminal: 't-claude',
+      id: 'skill_missing',
+    })
+    expect(skillDismissMissing.ok).toBe(true)
+    expect(skillDismissMissing.data).toMatchObject({ ok: false })
   })
 })
 

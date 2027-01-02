@@ -20,6 +20,7 @@ import type {
   HerdrSnapshot,
   HerdrStepSummaryUpdate,
   HerdrTranscriptState,
+  SkillSuggestionUpdate,
 } from '../../shared/herdr.ts'
 import type {
   createSnapshotDeltaReceiver,
@@ -224,6 +225,7 @@ export type RemoteBridgeEventMap = {
   livePreview: HerdrLivePreview
   replySuggestions: HerdrReplySuggestionsState
   stepSummary: HerdrStepSummaryUpdate
+  skillSuggestion: SkillSuggestionUpdate
   interaction: HerdrInteractionState
   attach: { streamId: string; event: HerdrAttachEvent }
   pty: { streamId: string; data: Uint8Array }
@@ -508,6 +510,11 @@ function dispatchBridgeServerEvent(
     case 'stepSummary':
       if (isRecord(frame.data)) {
         emit('stepSummary', frame.data as unknown as HerdrStepSummaryUpdate)
+      }
+      return
+    case 'skillSuggestion':
+      if (isRecord(frame.data)) {
+        emit('skillSuggestion', frame.data as unknown as SkillSuggestionUpdate)
       }
       return
     case 'interaction':
