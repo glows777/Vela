@@ -844,11 +844,32 @@ function createLineReader(stream: ReadableStream<Uint8Array>) {
     return queued.shift()!
   }
 
-  const close = () => {
-    void reader.cancel().catch(() => {})
+  const close = async (): Promise<void> => {
+    try {
+      await withDeadline(reader.cancel(), 5_000, 'stdout reader cancel')
+    } finally {
+      reader.releaseLock()
+    }
   }
 
   return { nextLine, close }
+}
+
+async function runCleanups(
+  steps: ReadonlyArray<() => void | Promise<void>>,
+): Promise<void> {
+  const errors: unknown[] = []
+  for (const step of steps) {
+    try {
+      await step()
+    } catch (error) {
+      errors.push(error)
+    }
+  }
+  if (errors.length === 1) throw errors[0]
+  if (errors.length > 1) {
+    throw new AggregateError(errors, `${errors.length} test cleanup error(s)`)
+  }
 }
 
 async function reapChildren(
@@ -876,7 +897,7 @@ test('cross-process write-lock contention serializes via PRAGMA busy_timeout wit
   initDb.close()
 
   const children: Bun.Subprocess[] = []
-  const readers: Array<{ close(): void }> = []
+  const readers: Array<{ close(): Promise<void> }> = []
   let verifyDb: VelaDatabase | undefined
 
   const scriptA = `
@@ -972,10 +993,12 @@ test('cross-process write-lock contention serializes via PRAGMA busy_timeout wit
       { key: 'proc_b', value_json: '2' },
     ])
   } finally {
-    for (const r of readers) r.close()
-    await reapChildren(children)
-    verifyDb?.close()
-    dir.cleanup()
+    await runCleanups([
+      ...readers.map((r) => () => r.close()),
+      () => reapChildren(children),
+      () => verifyDb?.close(),
+      () => dir.cleanup(),
+    ])
   }
 })
 
@@ -1088,9 +1111,11 @@ test('simultaneous multi-process first-open on absent SQLite path succeeds in WA
         .map((r) => r.key),
     ).toEqual(Array.from({ length: workerCount }, (_, i) => `worker_${i}`))
   } finally {
-    for (const r of readers) r.close()
-    await reapChildren(children)
-    verifyDb?.close()
-    dir.cleanup()
+    await runCleanups([
+      ...readers.map((r) => () => r.close()),
+      () => reapChildren(children),
+      () => verifyDb?.close(),
+      () => dir.cleanup(),
+    ])
   }
 })
