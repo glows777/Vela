@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.20.0] - 2027-01-02
+
 ### Added
 
 - **Projects v3 Overview Landed Worktree Batch Cleanup Banner, `Flush Memory & Compact` Action, & Lightweight `Active Work` Projection (Wave B3b)**: added dedicated `projects-wire-maintenance.ts` (`LOCAL_AND_BRIDGE`, `routeByProjectKey`) exposing `inspectCleanableLandedWorktrees`, `cleanupLandedWorktrees` (emitting live `thread_worktree_cleaned` events), and `flushMemoryAndCompact` (running deterministic `runMemoryDream` on `/channel_private/` under `withLayerLock` to deduplicate notes and compact `MEMORY.md <= 200` lines, plus state-aware per-turn Coordinator wake handling reporting `notified` / `queued` / `skipped_blocked` / `skipped_paused` / `skipped_offline` / `skipped` with zero static prompt changes); added a strictly read-only bounded (`<= 600` chars) `activeWork` projection onto `ProjectInfoResult` (omitted when absent with zero file creation); built Paper & Ink Mono Desktop components (`overview-worktree-cleanup-banner.tsx` shown strictly at `count >= 3` with reclaimed size estimate, synchronous busy-guarded **Clean Up**, loud skipped/error feedback, and session dismiss; `overview-active-work.tsx` lightweight collapsible disclosure with one-click **Open in Memory** jump to **Project Settings › Memory**; and **Flush Memory & Compact** in `ProjectMainTopbar` `⋯` menu + `⌘K` Command Palette with bottom-right status toast); and completed `en` + `zh-Hans` localization and `docs/desktop.md` documentation. [#1547](https://github.com/glows777/Vela/issues/1547)
