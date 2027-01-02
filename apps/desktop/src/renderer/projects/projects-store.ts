@@ -492,6 +492,7 @@ async function loadProjectDetailInternal(
         threads: info.threads ?? [],
         pendingProposals,
         pendingP2PApprovals: info.pendingP2PApprovals ?? [],
+        pendingDecisions: info.pendingDecisions ?? [],
         p2pGrants: info.p2pGrants ?? [],
         todosByThreadId: prevDetail?.todosByThreadId ?? {},
         libraryRootPath:
@@ -502,7 +503,9 @@ async function loadProjectDetailInternal(
         error: null,
       }
       const hasWork =
-        detail.threads.length > 0 || detail.pendingProposals.length > 0
+        detail.threads.length > 0 ||
+        detail.pendingProposals.length > 0 ||
+        detail.pendingDecisions.length > 0
       updateProjectsStoreState((prev) => {
         const nextDetailErrors = { ...prev.detailErrorsByKey }
         delete nextDetailErrors[key]

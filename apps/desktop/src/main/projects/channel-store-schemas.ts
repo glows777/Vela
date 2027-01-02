@@ -10,6 +10,10 @@ import type {
   ProjectMessageAuthor,
 } from '../../shared/projects.ts'
 import {
+  validateDecisionResolution,
+  validateProjectDecisions,
+} from './channel-decisions.ts'
+import {
   assertFiniteTimestamp,
   assertNonEmptyString,
   isRecord,
@@ -267,6 +271,12 @@ function validateStoredMessage(
   if (raw.notify !== undefined && typeof raw.notify !== 'boolean') {
     throw new Error(`Invalid notify at ${loc}: expected boolean.`)
   }
+  const decisions = validateProjectDecisions(raw.decisions, loc)
+  const decisionResolution = validateDecisionResolution(
+    raw.decisionResolution,
+    loc,
+    assertSafeChannelId,
+  )
   return {
     id,
     projectSlug,
@@ -279,6 +289,8 @@ function validateStoredMessage(
     ...(attachedOutputs !== undefined ? { attachedOutputs } : {}),
     ...(raw.notify !== undefined ? { notify: raw.notify } : {}),
     ...(proposalId !== undefined ? { proposalId } : {}),
+    ...(decisions !== undefined ? { decisions } : {}),
+    ...(decisionResolution !== undefined ? { decisionResolution } : {}),
   }
 }
 
@@ -297,6 +309,55 @@ export function parseChannelJsonlLine(
     throw new Error(`Malformed JSONL at ${filePath}:${lineNumber}: ${detail}`)
   }
   return validateStoredMessage(parsed, filePath, lineNumber)
+}
+
+export function sliceChannelMessagesPage(
+  all: readonly ProjectMessage[],
+  opts: {
+    limit: number
+    beforeId?: string
+    aroundId?: string
+    target: string
+    slug: string
+  },
+): { messages: ProjectMessage[]; hasMore: boolean } {
+  const { limit, beforeId, aroundId, target, slug } = opts
+  if (beforeId !== undefined) {
+    const idx = all.findIndex((msg) => msg.id === beforeId)
+    if (idx === -1) {
+      throw new Error(
+        `Message "${beforeId}" not found in "${target}" log for project "${slug}".`,
+      )
+    }
+    const start = Math.max(0, idx - limit)
+    return { messages: all.slice(start, idx), hasMore: start > 0 }
+  }
+  if (aroundId !== undefined) {
+    const idx = all.findIndex((msg) => msg.id === aroundId)
+    if (idx === -1) {
+      throw new Error(
+        `Message "${aroundId}" not found in "${target}" log for project "${slug}".`,
+      )
+    }
+    const beforeCount = Math.floor((limit - 1) / 2)
+    const afterCount = limit - 1 - beforeCount
+    let start = idx - beforeCount
+    let end = idx + afterCount + 1
+    if (start < 0) {
+      end = Math.min(all.length, end - start)
+      start = 0
+    }
+    if (end > all.length) {
+      start = Math.max(0, start - (end - all.length))
+      end = all.length
+    }
+    return {
+      messages: all.slice(start, end),
+      hasMore: start > 0 || end < all.length,
+    }
+  }
+  const start = Math.max(0, all.length - limit)
+  return { messages: all.slice(start), hasMore: start > 0 }
 }
 
 export function validateChannelClockState(

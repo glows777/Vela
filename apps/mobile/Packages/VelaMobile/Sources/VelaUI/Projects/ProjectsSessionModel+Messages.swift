@@ -17,6 +17,7 @@ internal struct ProjectsMessagesUIState: Sendable, Equatable {
     var loadingEarlierKeys: Set<String> = []
     var loadedKeys: Set<String> = []
     var sendingKeys: Set<String> = []
+    var busyDecisionMessageIds: Set<String> = []
     var errorsByKey: [String: String] = [:]
     var subscriptionsErrorBySlug: [String: String] = [:]
     var drafts = ProjectMessageDraftStore()
@@ -75,6 +76,19 @@ extension ProjectsSessionModel {
         target: String = ProjectsMessagesHelpers.channelTarget
     ) -> Bool {
         messagesState.sendingKeys.contains(ProjectsMessagesHelpers.streamKey(slug: slug, target: target))
+    }
+
+    public func hasLoadedMessages(
+        for slug: String,
+        target: String = ProjectsMessagesHelpers.channelTarget
+    ) -> Bool {
+        messagesState.loadedKeys.contains(
+            ProjectsMessagesHelpers.streamKey(slug: slug, target: target)
+        )
+    }
+
+    public func isSubmittingDecision(slug: String, messageId: String) -> Bool {
+        messagesState.busyDecisionMessageIds.contains("\(slug)::\(messageId)")
     }
 
     public func messagesError(
@@ -228,6 +242,40 @@ extension ProjectsSessionModel {
         }
         messagesState.loadedKeys.insert(key)
         messagesState.errorsByKey.removeValue(forKey: key)
+        return result
+    }
+
+    @discardableResult
+    public func submitDecision(
+        slug: String,
+        messageId: String,
+        selections: [ProjectDecisionSelection]
+    ) async throws -> ProjectSubmitDecisionResult {
+        guard let session else { throw BridgeClientError.notConnected }
+        let busyKey = "\(slug)::\(messageId)"
+        guard !messagesState.busyDecisionMessageIds.contains(busyKey) else {
+            throw BridgeClientError.rpcError(
+                code: "invalid_request",
+                message: "Decision submission is already in progress."
+            )
+        }
+        messagesState.busyDecisionMessageIds.insert(busyKey)
+        defer { messagesState.busyDecisionMessageIds.remove(busyKey) }
+        let result = try await session.submitProjectDecision(
+            slug: slug,
+            messageId: messageId,
+            selections: selections
+        )
+        liveState.appendMessage(
+            result.message,
+            projectSlug: result.projectSlug,
+            target: ProjectsMessagesHelpers.channelTarget
+        )
+        liveState.appendMessage(
+            result.replyMessage,
+            projectSlug: result.projectSlug,
+            target: ProjectsMessagesHelpers.channelTarget
+        )
         return result
     }
 

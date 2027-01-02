@@ -4,10 +4,15 @@ import UIKit
 import VelaProtocol
 
 /// Collapsible Pending Decisions section rendered at the top of Overview `Threads` tab.
-/// Aggregates pending Proposals, pending Cross-Project P2P Approvals, and `waiting_human` threads.
+/// Aggregates unresolved channel 80/20 decision cards, pending Proposals, pending Cross-Project
+/// P2P Approvals, and `waiting_human` threads.
 public struct ProjectPendingDecisionsSection: View {
     public let decisions: ProjectPendingDecisions
     public let handlers: ProjectInlineActionHandlers
+    public let isDecisionSubmitting: (String) -> Bool
+    public let decisionDisabled: Bool
+    public let onSubmitDecision: ((String, [ProjectDecisionSelection]) async throws -> Void)?
+    public let onJumpToMessage: ((String) -> Void)?
     public let onSelectThread: (String) -> Void
 
     @Environment(\.colorScheme) private var colorScheme
@@ -17,16 +22,27 @@ public struct ProjectPendingDecisionsSection: View {
     public init(
         decisions: ProjectPendingDecisions,
         handlers: ProjectInlineActionHandlers,
+        isDecisionSubmitting: @escaping (String) -> Bool = { _ in false },
+        decisionDisabled: Bool = false,
+        onSubmitDecision: ((String, [ProjectDecisionSelection]) async throws -> Void)? = nil,
+        onJumpToMessage: ((String) -> Void)? = nil,
         onSelectThread: @escaping (String) -> Void
     ) {
         self.decisions = decisions
         self.handlers = handlers
+        self.isDecisionSubmitting = isDecisionSubmitting
+        self.decisionDisabled = decisionDisabled
+        self.onSubmitDecision = onSubmitDecision
+        self.onJumpToMessage = onJumpToMessage
         self.onSelectThread = onSelectThread
     }
 
     public var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
-        let hasBlocking = !decisions.waitingThreads.isEmpty || !decisions.p2pApprovals.isEmpty
+        let hasBlocking =
+            !decisions.decisionMessages.isEmpty
+            || !decisions.waitingThreads.isEmpty
+            || !decisions.p2pApprovals.isEmpty
 
         VStack(spacing: 0) {
             Button {
@@ -64,6 +80,51 @@ public struct ProjectPendingDecisionsSection: View {
             if isExpanded {
                 Divider()
                 VStack(alignment: .leading, spacing: 10) {
+                    ForEach(decisions.decisionMessages) { message in
+                        if let prompts = message.decisions, !prompts.isEmpty {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "checklist")
+                                        .font(.caption2.weight(.bold))
+                                        .foregroundStyle(colors.blocked)
+                                    Text(VelaL10n.r("Decision", locale: locale))
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(colors.inkSecondary)
+                                    Spacer(minLength: 4)
+                                    if let onJumpToMessage {
+                                        Button {
+                                            onJumpToMessage(message.id)
+                                        } label: {
+                                            Text(VelaL10n.r("View", locale: locale))
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(colors.inkSecondary)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .accessibilityIdentifier("pendingDecisionJump_\(message.id)")
+                                    }
+                                }
+
+                                ProjectDecisionCardView(
+                                    messageId: message.id,
+                                    decisions: prompts,
+                                    resolution: message.decisionResolution,
+                                    compact: true,
+                                    isSubmitting: isDecisionSubmitting(message.id),
+                                    isDisabled: decisionDisabled,
+                                    onSubmit: onSubmitDecision
+                                )
+                            }
+                            .padding(10)
+                            .velaMonoCard(
+                                colors: colors,
+                                cornerRadius: 12,
+                                fill: colors.canvas,
+                                border: colors.blockedRing
+                            )
+                            .accessibilityIdentifier("pendingDecisionMessage_\(message.id)")
+                        }
+                    }
+
                     ForEach(decisions.p2pApprovals) { req in
                         ProjectP2PApprovalCardView(
                             request: req,

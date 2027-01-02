@@ -168,6 +168,7 @@ export const PROJECTS_PRELOAD_METHOD_SPECS = {
   instructions: FORWARD_PARAMS_OBJECT,
   listMessages: FORWARD_PARAMS_OBJECT,
   sendMessage: FORWARD_PARAMS_OBJECT,
+  submitProjectDecision: FORWARD_PARAMS_OBJECT,
   stopTurn: FORWARD_PARAMS_OBJECT,
   promoteQueuedMessage: FORWARD_PARAMS_OBJECT,
   cancelQueuedMessage: FORWARD_PARAMS_OBJECT,

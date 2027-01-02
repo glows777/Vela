@@ -12,6 +12,7 @@ import type {
   HerdrTerminal,
 } from '../../shared/herdr.ts'
 import type {
+  ProjectDecisionSelection,
   ProjectMessage,
   ProjectPresenceView,
   ProjectRecord,
@@ -93,6 +94,7 @@ import {
   promoteQueuedProjectMessage,
   sendOrSteerHumanProjectMessage,
   stopProjectTurn,
+  submitProjectDecision,
 } from './v3-turn-control.ts'
 import {
   deliverProjectWakePacket,
@@ -625,10 +627,19 @@ export class ProjectV3Harness {
     target: 'channel' | string = 'channel',
     opts?: ReadProjectMessagesOptions,
   ) {
-    const res = await this.channelStore.readMessages(slug, target, opts)
+    const res = await this.channelStore.readMessages(slug, target, {
+      ...opts,
+      ...(target === 'channel' ? { includePendingDecisions: true } : {}),
+    })
     const messages = await projectHostProjectMessages(res.messages, () =>
       this.context.store.listProposals(slug),
     )
+    const pendingDecisionMessages =
+      res.pendingDecisionMessages !== undefined
+        ? await projectHostProjectMessages(res.pendingDecisionMessages, () =>
+            this.context.store.listProposals(slug),
+          )
+        : undefined
     const wakeTarget = toProjectWakeTarget(target)
     const turnStatus = this.wakeScheduler.getTurnStatus(slug, wakeTarget)
     return {
@@ -636,6 +647,9 @@ export class ProjectV3Harness {
       target,
       messages,
       hasMore: res.hasMore,
+      ...(pendingDecisionMessages !== undefined
+        ? { pendingDecisionMessages }
+        : {}),
       ...(turnStatus ? { turnStatus } : {}),
       queue: this.wakeScheduler.getQueueState(slug, wakeTarget),
     }
@@ -649,6 +663,11 @@ export class ProjectV3Harness {
     c: string,
     o?: HumanProjectMessageOptions,
   ) => sendOrSteerHumanProjectMessage(this.turnContext, s, id, c, o)
+  submitDecision = (
+    s: string,
+    messageId: string,
+    selections: readonly ProjectDecisionSelection[],
+  ) => submitProjectDecision(this.turnContext, s, messageId, selections)
   stopTurn = (s: string, t: 'channel' | string = 'channel') =>
     stopProjectTurn(this.turnContext, s, t)
   promoteQueuedMessage = (

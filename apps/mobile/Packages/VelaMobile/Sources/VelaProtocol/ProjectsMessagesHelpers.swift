@@ -22,17 +22,21 @@ public enum ProjectMessageContentBlock: Sendable, Equatable {
 }
 
 /// Aggregated Pending Decisions for the top of Overview `Threads` tab:
-/// pending Proposals, pending P2P Approvals, and `waiting_human` ("Needs you") threads.
+/// unresolved channel 80/20 decision cards, pending Proposals, pending P2P Approvals,
+/// and `waiting_human` ("Needs you") threads.
 public struct ProjectPendingDecisions: Sendable, Equatable {
+    public let decisionMessages: [ProjectMessage]
     public let proposals: [ProjectThreadProposal]
     public let p2pApprovals: [ProjectP2PApprovalRequest]
     public let waitingThreads: [ProjectThreadRef]
 
     public init(
+        decisionMessages: [ProjectMessage] = [],
         proposals: [ProjectThreadProposal],
         p2pApprovals: [ProjectP2PApprovalRequest],
         waitingThreads: [ProjectThreadRef]
     ) {
+        self.decisionMessages = decisionMessages
         self.proposals = proposals
         self.p2pApprovals = p2pApprovals
         self.waitingThreads = waitingThreads
@@ -45,11 +49,11 @@ public struct ProjectPendingDecisions: Sendable, Equatable {
     }
 
     public var totalCount: Int {
-        pendingProposalItemCount + p2pApprovals.count + waitingThreads.count
+        decisionMessages.count + pendingProposalItemCount + p2pApprovals.count + waitingThreads.count
     }
 
     public var isEmpty: Bool {
-        proposals.isEmpty && p2pApprovals.isEmpty && waitingThreads.isEmpty
+        decisionMessages.isEmpty && proposals.isEmpty && p2pApprovals.isEmpty && waitingThreads.isEmpty
     }
 }
 
@@ -407,14 +411,46 @@ public enum ProjectsMessagesHelpers {
         )
     }
 
-    /// Aggregates pending Proposals (with >= 1 pending item), pending P2P approvals, and
-    /// `waiting_human` threads into a single deterministic Overview Pending Decisions model.
+    /// Merges host-supplied unresolved pending decision messages (independent of message
+    /// pagination) with the currently loaded channel messages so decisions older than the
+    /// latest page remain visible on reopen while live appends and resolutions take effect
+    /// immediately.
+    public static func mergePendingDecisionMessages(
+        infoPending: [ProjectMessage],
+        channelMessages: [ProjectMessage]
+    ) -> [ProjectMessage] {
+        var byId: [String: ProjectMessage] = [:]
+        for msg in infoPending where !(msg.decisions?.isEmpty ?? true) && msg.decisionResolution == nil {
+            byId[msg.id] = msg
+        }
+        for msg in channelMessages {
+            if msg.decisionResolution != nil {
+                byId.removeValue(forKey: msg.id)
+            } else if !(msg.decisions?.isEmpty ?? true) {
+                byId[msg.id] = msg
+            }
+        }
+        return byId.values.sorted {
+            if $0.timestamp != $1.timestamp { return $0.timestamp > $1.timestamp }
+            return $0.id > $1.id
+        }
+    }
+
+    /// Aggregates unresolved channel decision cards, pending Proposals (with >= 1 pending item),
+    /// pending P2P approvals, and `waiting_human` threads into a single deterministic Overview
+    /// Pending Decisions model.
     public static func pendingDecisions(
+        infoPendingDecisions: [ProjectMessage] = [],
+        channelMessages: [ProjectMessage] = [],
         proposals: [ProjectThreadProposal],
         p2pApprovals: [ProjectP2PApprovalRequest],
         threads: [ProjectThreadRef],
         snapshot: HerdrSnapshot?
     ) -> ProjectPendingDecisions {
+        let unresolvedDecisions = mergePendingDecisionMessages(
+            infoPending: infoPendingDecisions,
+            channelMessages: channelMessages
+        )
         let activeProposals = proposals
             .filter { $0.status == .pending && $0.items.contains(where: { $0.status == .pending }) }
             .sorted { $0.createdAt > $1.createdAt }
@@ -427,6 +463,7 @@ public enum ProjectsMessagesHelpers {
             .filter { ProjectsHelpers.effectiveThreadStatus(for: $0, snapshot: snapshot) == .waitingHuman }
             .sorted { $0.updatedAt > $1.updatedAt }
         return ProjectPendingDecisions(
+            decisionMessages: unresolvedDecisions,
             proposals: activeProposals,
             p2pApprovals: activeP2P,
             waitingThreads: waitingThreads

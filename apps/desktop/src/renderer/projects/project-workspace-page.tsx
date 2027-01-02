@@ -19,6 +19,7 @@ import type {
   LibraryNode,
   P2PApprovalDecision,
   ProjectAttachedOutput,
+  ProjectDecisionSelection,
   ProjectPresenceView,
   ProjectThreadRef,
   ProjectThreadStatus,
@@ -33,7 +34,11 @@ import { buildProjectLibraryArtifactItem } from '../artifacts/project-message-ar
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { LibraryPreviewDialog } from './library-preview-dialog.tsx'
-import { OverviewCard, type OverviewTabId } from './overview-card.tsx'
+import {
+  OverviewCard,
+  type OverviewTabId,
+  PROJECT_OVERVIEW_OVERLAY_BREAKPOINT,
+} from './overview-card.tsx'
 import { OverviewLibraryTab } from './overview-library.tsx'
 import { OverviewRoutinesTab } from './overview-routines.tsx'
 import { useProjectDialogAsync } from './project-dialog-footer.tsx'
@@ -45,11 +50,17 @@ import { ProjectMainPane } from './project-main-pane.tsx'
 import type { ProjectConversationViewMode } from './project-message-controls.tsx'
 import { buildLibraryNodeForAttachedArtifact } from './project-message-helpers.ts'
 import {
+  EMPTY_MESSAGE_FEED,
   loadProjectMessages,
   loadProjectSubscriptions,
+  projectDecisionBusyKey,
+  projectMessageFeedKey,
   reportProjectPresenceView,
   setProjectMainMessagesDraft,
+  submitProjectDecisionV3,
+  useProjectMessagesSelector,
 } from './project-messages-store.ts'
+import { mergePendingDecisionMessages } from './project-store-reducers.ts'
 import { projectStyles as styles } from './project-styles.ts'
 import {
   NewThreadDialog,
@@ -165,9 +176,14 @@ export function ProjectWorkspacePage(props: {
   const shellRef = useRef<HTMLDivElement>(null)
   const threadModalSeqRef = useRef(0)
   const mainLibraryArtifactSeqRef = useRef(0)
+  const jumpMessageSeqRef = useRef(0)
   const [threadModal, setThreadModal] = useState<ThreadModalState | null>(null)
   const [requestedMainLibraryArtifact, setRequestedMainLibraryArtifact] =
     useState<{ item: SessionArtifactItem; seq: number } | null>(null)
+  const [jumpMessageRequest, setJumpMessageRequest] = useState<{
+    messageId: string
+    seq: number
+  } | null>(null)
   const [auxDialog, setAuxDialog] = useState<
     'new-thread' | 'prev-mains' | 'send-p2p' | null
   >(null)
@@ -189,6 +205,7 @@ export function ProjectWorkspacePage(props: {
     appliedJumpSeqRef.current = initialThreadRequest?.seq ?? 0
     setThreadModal(null)
     setRequestedMainLibraryArtifact(null)
+    setJumpMessageRequest(null)
     setAuxDialog(null)
     handoffAction.setError('')
     setHasMainDraft(false)
@@ -227,10 +244,58 @@ export function ProjectWorkspacePage(props: {
     storeSlice.projects.find((item) => projectRecordKey(item) === projectKey)
   const threads = storeSlice.detail?.threads ?? []
   const todosByThreadId = storeSlice.detail?.todosByThreadId ?? {}
+  const channelFeedKey = projectMessageFeedKey(projectKey, 'channel')
+  const { channelMessages, pagePendingDecisions, submittingDecisionKeys } =
+    useProjectMessagesSelector((snap) => ({
+      channelMessages: (snap.feedsByKey[channelFeedKey] ?? EMPTY_MESSAGE_FEED)
+        .messages,
+      pagePendingDecisions: snap.pendingDecisionsByProjectKey[projectKey],
+      submittingDecisionKeys: snap.submittingDecisionKeys,
+    }))
+  const infoPendingDecisions = storeSlice.detail?.pendingDecisions
+  const pendingDecisionMessages = useMemo(
+    () =>
+      mergePendingDecisionMessages(
+        mergePendingDecisionMessages(
+          infoPendingDecisions ?? [],
+          pagePendingDecisions ?? [],
+        ),
+        channelMessages,
+      ),
+    [infoPendingDecisions, pagePendingDecisions, channelMessages],
+  )
+  const isDecisionSubmitting = useCallback(
+    (messageId: string) =>
+      Boolean(
+        submittingDecisionKeys[projectDecisionBusyKey(projectKey, messageId)],
+      ),
+    [projectKey, submittingDecisionKeys],
+  )
+  const handleSubmitDecision = useCallback(
+    async (messageId: string, selections: ProjectDecisionSelection[]) => {
+      await submitProjectDecisionV3(projectKey, messageId, selections)
+    },
+    [projectKey],
+  )
+  const handleJumpToMessage = useCallback(
+    (messageId: string) => {
+      if (
+        typeof window !== 'undefined' &&
+        window.innerWidth <= PROJECT_OVERVIEW_OVERLAY_BREAKPOINT
+      ) {
+        setProjectOverviewOpen(projectKey, false)
+      }
+      jumpMessageSeqRef.current += 1
+      setJumpMessageRequest({ messageId, seq: jumpMessageSeqRef.current })
+    },
+    [projectKey],
+  )
+
   const overviewOpen =
     storeSlice.overviewOpen ??
     (threads.length > 0 ||
-      (storeSlice.detail?.pendingProposals.length ?? 0) > 0)
+      (storeSlice.detail?.pendingProposals.length ?? 0) > 0 ||
+      pendingDecisionMessages.length > 0)
 
   const presenceThreadId =
     fullscreenThreadId ?? (overviewOpen ? activeThreadId : null)
@@ -603,7 +668,7 @@ export function ProjectWorkspacePage(props: {
           sidebarCollapsed={props.sidebarCollapsed}
           isMac={props.isMac}
           overviewOpen={overviewOpen}
-          waitingCount={counts.waiting}
+          waitingCount={counts.waiting + pendingDecisionMessages.length}
           hasOtherProjects={otherProjects.length > 0}
           shortcutsDisabled={fullscreenThread !== null}
           handoffBusy={handoffAction.pending}
@@ -620,6 +685,9 @@ export function ProjectWorkspacePage(props: {
           onOpenPreviousMains={() => setAuxDialog('prev-mains')}
           onOpenSendP2P={() => setAuxDialog('send-p2p')}
           onMainDraftChange={setHasMainDraft}
+          isDecisionSubmitting={isDecisionSubmitting}
+          onSubmitDecision={handleSubmitDecision}
+          jumpMessageRequest={jumpMessageRequest}
           requestedLibraryArtifact={requestedMainLibraryArtifact}
           onOpenThread={openThread}
           {...cardActions}
@@ -640,6 +708,11 @@ export function ProjectWorkspacePage(props: {
           sleepingByAddress={herdrSnapshot?.sleeping}
           todosByThreadId={todosByThreadId}
           worktreeMetaById={worktreeMetaById}
+          pendingDecisionMessages={pendingDecisionMessages}
+          decisionDisabled={isRemoteOffline}
+          isDecisionSubmitting={isDecisionSubmitting}
+          onSubmitDecision={handleSubmitDecision}
+          onJumpToMessage={handleJumpToMessage}
           pendingProposals={storeSlice.detail?.pendingProposals ?? []}
           pendingP2PApprovals={storeSlice.detail?.pendingP2PApprovals ?? []}
           projectNameBySlug={projectNameBySlug}

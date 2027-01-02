@@ -9,6 +9,7 @@ import {
   PROJECT_THREAD_LABEL_KEY,
   type ProjectAttachedOutput,
   type ProjectCancelQueuedResult,
+  type ProjectDecisionSelection,
   type ProjectMessage,
   type ProjectMessageDeliveryMode,
   type ProjectMessageDeliveryOutcome,
@@ -16,6 +17,7 @@ import {
   type ProjectQueuedMessageSummary,
   type ProjectStopTurnResult,
 } from '../../shared/projects.ts'
+import type { ProjectSubmitDecisionResult } from '../../shared/projects-bridge.ts'
 import { BridgeRpcError } from '../../shared/protocol/methods.ts'
 import { validatePutPayload } from '../herdr/commands.ts'
 import {
@@ -25,6 +27,7 @@ import {
 import { classifyHerdrSendError } from '../herdr/terminal-lifecycle/deliver-text.ts'
 import { isTerminalNotFoundError } from '../herdr/terminal-lifecycle/index.ts'
 import type { BlockedWakeRecoveryManager } from './blocked-wake-recovery.ts'
+import { projectHostProjectMessage } from './message-projection.ts'
 import {
   type ProjectContext,
   type ProjectRuntimeHerdrHost,
@@ -592,5 +595,72 @@ export async function cancelQueuedProjectMessage(
     removedCount: res.removedCount,
     ...(res.cancelledItem ? { cancelledItem: res.cancelledItem } : {}),
     queue: res.queue,
+  }
+}
+
+/**
+ * Atomically resolves a structured channel decision card, emits live updates
+ * for both the settled original message and the clean human channel reply, and
+ * wakes the Coordinator immediately with the verbatim chosen options.
+ */
+export async function submitProjectDecision(
+  ctx: ProjectTurnContext,
+  slug: string,
+  messageId: string,
+  selections: readonly ProjectDecisionSelection[],
+): Promise<ProjectSubmitDecisionResult> {
+  const resolved = await ctx.resolveTarget(slug, 'channel')
+  const { project, wakeTarget } = resolved
+  if (resolved.isLiveAwake && resolved.terminal?.status?.state === 'blocked') {
+    throw new BridgeRpcError(
+      'invalid_request',
+      'Resolve the pending approval before submitting this decision.',
+    )
+  }
+  const queueState = ctx.wakeScheduler.getQueueState(project.slug, wakeTarget)
+  if (queueState.paused) {
+    throw new BridgeRpcError(
+      'invalid_request',
+      'Resume or clear the paused message queue before submitting this decision.',
+    )
+  }
+  const inFlight = ctx.wakeScheduler.getInFlightWake(project.slug, wakeTarget)
+  const deferDrain =
+    inFlight === null &&
+    resolved.isLiveAwake &&
+    resolved.terminal?.status?.state === 'working'
+
+  const { message, replyMessage } =
+    await ctx.channelStore.resolveMessageDecisions(
+      project.slug,
+      messageId,
+      selections,
+    )
+  const projectedOriginal = projectHostProjectMessage(message)
+  ctx.emit({
+    type: 'project_message_appended',
+    projectSlug: project.slug,
+    target: 'channel',
+    message: projectedOriginal,
+  })
+  ctx.emit({
+    type: 'project_message_appended',
+    projectSlug: project.slug,
+    target: 'channel',
+    message: replyMessage,
+  })
+  await ctx.wakeScheduler.enqueueUserMessageWake({
+    projectSlug: project.slug,
+    target: wakeTarget,
+    messageId: replyMessage.id,
+    timestamp: replyMessage.timestamp,
+    content: replyMessage.content,
+    quotedMessageId: replyMessage.quotedMessageId,
+    ...(deferDrain ? { deferDrain: true } : {}),
+  })
+  return {
+    projectSlug: project.slug,
+    message: projectedOriginal,
+    replyMessage,
   }
 }

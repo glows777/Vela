@@ -604,6 +604,70 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct ProjectDecisionOption: Codable, Sendable, Equatable {
+        public var key: String
+        public var label: String
+        public var recommended: Bool?
+
+        public init(
+            key: String,
+            label: String,
+            recommended: Bool? = nil
+        ) {
+            self.key = key
+            self.label = label
+            self.recommended = recommended
+        }
+    }
+
+    struct ProjectDecisionPrompt: Codable, Sendable, Equatable {
+        public var id: String
+        public var question: String
+        public var options: [ProjectDecisionOption]
+        public var multiSelect: Bool?
+
+        public init(
+            id: String,
+            question: String,
+            options: [ProjectDecisionOption],
+            multiSelect: Bool? = nil
+        ) {
+            self.id = id
+            self.question = question
+            self.options = options
+            self.multiSelect = multiSelect
+        }
+    }
+
+    struct ProjectDecisionResolution: Codable, Sendable, Equatable {
+        public var selections: [String: [String]]
+        public var replyMessageId: String?
+        public var resolvedAt: Int64
+
+        public init(
+            selections: [String: [String]],
+            replyMessageId: String? = nil,
+            resolvedAt: Int64
+        ) {
+            self.selections = selections
+            self.replyMessageId = replyMessageId
+            self.resolvedAt = resolvedAt
+        }
+    }
+
+    struct ProjectDecisionSelection: Codable, Sendable, Equatable {
+        public var decisionId: String
+        public var optionKeys: [String]
+
+        public init(
+            decisionId: String,
+            optionKeys: [String]
+        ) {
+            self.decisionId = decisionId
+            self.optionKeys = optionKeys
+        }
+    }
+
     struct ProjectDeletedPreservedWorktree: Codable, Sendable, Equatable {
         public var worktreePath: String
         public var branch: String?
@@ -743,6 +807,7 @@ public extension GeneratedProtocol {
         public var pendingProposals: [ProjectThreadProposal]
         public var pendingP2PApprovals: [ProjectP2PApprovalRequest]
         public var p2pGrants: [ProjectP2PGrant]
+        public var pendingDecisions: [ProjectMessage]?
         public var memoryFiles: [ProjectMemoryFileSummary]?
         public var memoryOverviewError: String?
         public var libraryTree: ProjectLibraryTreeResult?
@@ -755,6 +820,7 @@ public extension GeneratedProtocol {
             pendingProposals: [ProjectThreadProposal],
             pendingP2PApprovals: [ProjectP2PApprovalRequest],
             p2pGrants: [ProjectP2PGrant],
+            pendingDecisions: [ProjectMessage]? = nil,
             memoryFiles: [ProjectMemoryFileSummary]? = nil,
             memoryOverviewError: String? = nil,
             libraryTree: ProjectLibraryTreeResult? = nil,
@@ -766,6 +832,7 @@ public extension GeneratedProtocol {
             self.pendingProposals = pendingProposals
             self.pendingP2PApprovals = pendingP2PApprovals
             self.p2pGrants = p2pGrants
+            self.pendingDecisions = pendingDecisions
             self.memoryFiles = memoryFiles
             self.memoryOverviewError = memoryOverviewError
             self.libraryTree = libraryTree
@@ -1285,6 +1352,8 @@ public extension GeneratedProtocol {
         public var quotedMessage: ProjectQuotedMessageSnapshot?
         public var attachedOutputs: [ProjectAttachedOutput]?
         public var notify: Bool?
+        public var decisions: [ProjectDecisionPrompt]?
+        public var decisionResolution: ProjectDecisionResolution?
         public var displaySegments: [CanonicalDisplaySegment]?
 
         public init(
@@ -1298,6 +1367,8 @@ public extension GeneratedProtocol {
             quotedMessage: ProjectQuotedMessageSnapshot? = nil,
             attachedOutputs: [ProjectAttachedOutput]? = nil,
             notify: Bool? = nil,
+            decisions: [ProjectDecisionPrompt]? = nil,
+            decisionResolution: ProjectDecisionResolution? = nil,
             displaySegments: [CanonicalDisplaySegment]? = nil
         ) {
             self.id = id
@@ -1310,6 +1381,8 @@ public extension GeneratedProtocol {
             self.quotedMessage = quotedMessage
             self.attachedOutputs = attachedOutputs
             self.notify = notify
+            self.decisions = decisions
+            self.decisionResolution = decisionResolution
             self.displaySegments = displaySegments
         }
     }
@@ -1386,6 +1459,7 @@ public extension GeneratedProtocol {
         public var target: String
         public var messages: [ProjectMessage]
         public var hasMore: Bool
+        public var pendingDecisionMessages: [ProjectMessage]?
         public var turnStatus: ProjectTurnStatus?
         public var queue: ProjectTargetQueueState?
 
@@ -1394,6 +1468,7 @@ public extension GeneratedProtocol {
             target: String,
             messages: [ProjectMessage],
             hasMore: Bool,
+            pendingDecisionMessages: [ProjectMessage]? = nil,
             turnStatus: ProjectTurnStatus? = nil,
             queue: ProjectTargetQueueState? = nil
         ) {
@@ -1401,6 +1476,7 @@ public extension GeneratedProtocol {
             self.target = target
             self.messages = messages
             self.hasMore = hasMore
+            self.pendingDecisionMessages = pendingDecisionMessages
             self.turnStatus = turnStatus
             self.queue = queue
         }
@@ -2550,6 +2626,22 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct ProjectSubmitDecisionResult: Codable, Sendable, Equatable {
+        public var projectSlug: String
+        public var message: ProjectMessage
+        public var replyMessage: ProjectMessage
+
+        public init(
+            projectSlug: String,
+            message: ProjectMessage,
+            replyMessage: ProjectMessage
+        ) {
+            self.projectSlug = projectSlug
+            self.message = message
+            self.replyMessage = replyMessage
+        }
+    }
+
     enum ProjectSubscriptionSummary: Codable, Sendable, Equatable {
         case pr(id: String, projectSlug: String, threadId: String, repo: String, prNumber: Int, events: [PrActivityEventKind], intervalSec: Int, createdAt: Int64, lastPolledAt: Int?, state: String, merged: Bool, title: String, ciStatus: String?, reviewState: String?)
         case url(id: String, projectSlug: String, threadId: String, url: String, intervalSec: Int, matchHint: String?, createdAt: Int64, lastPolledAt: Int?, lastStatus: Int, lastHash: String)
@@ -3217,6 +3309,7 @@ public extension GeneratedProtocol {
         case instructions
         case listMessages
         case sendMessage
+        case submitProjectDecision
         case stopTurn
         case promoteQueuedMessage
         case cancelQueuedMessage
@@ -3445,6 +3538,11 @@ public extension GeneratedProtocol {
             attachments: [HerdrQueueAttachmentInput]? = nil,
             deliveryMode: ProjectMessageDeliveryMode? = nil
         )
+        case submitProjectDecision(
+            projectSlug: String,
+            messageId: String,
+            selections: [ProjectDecisionSelection]
+        )
         case stopTurn(projectSlug: String, target: String? = nil)
         case promoteQueuedMessage(
             projectSlug: String,
@@ -3572,6 +3670,7 @@ public extension GeneratedProtocol {
             case attachedOutputs
             case attachments
             case messageId
+            case selections
             case mode
             case view
             case hasMainDraft
@@ -3876,6 +3975,11 @@ public extension GeneratedProtocol {
                 try container.encodeIfPresent(attachedOutputs, forKey: .attachedOutputs)
                 try container.encodeIfPresent(attachments, forKey: .attachments)
                 try container.encodeIfPresent(deliveryMode, forKey: .deliveryMode)
+            case .submitProjectDecision(let projectSlug, let messageId, let selections):
+                try container.encode("submitProjectDecision", forKey: .method)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encode(messageId, forKey: .messageId)
+                try container.encode(selections, forKey: .selections)
             case .stopTurn(let projectSlug, let target):
                 try container.encode("stopTurn", forKey: .method)
                 try container.encode(projectSlug, forKey: .projectSlug)
@@ -4137,6 +4241,14 @@ public extension BridgeRPCClientHost {
         deliveryMode: ProjectMessageDeliveryMode? = nil
     ) async throws -> ProjectSendMessageResult {
         try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.sendMessage(projectSlug: slug, target: target, content: content, quoteMessageId: quoteMessageId, attachedOutputs: attachedOutputs, attachments: attachments, deliveryMode: deliveryMode), as: ProjectSendMessageResult.self, timeoutSeconds: 45, waitForReconnect: true)
+    }
+
+    func submitProjectDecision(
+        slug: String,
+        messageId: String,
+        selections: [ProjectDecisionSelection]
+    ) async throws -> ProjectSubmitDecisionResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.submitProjectDecision(projectSlug: slug, messageId: messageId, selections: selections), as: ProjectSubmitDecisionResult.self, timeoutSeconds: 45, waitForReconnect: true)
     }
 
     func stopProjectTurn(slug: String, target: String? = nil) async throws -> ProjectStopTurnResult {

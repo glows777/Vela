@@ -386,6 +386,20 @@
     "projects.topbar.handoffMain",
     "projects.topbar.overview",
     "projects.topbar.settingsAria",
+    "projects.v3.decisions.cardHeading",
+    "projects.v3.decisions.confirm",
+    "projects.v3.decisions.decided",
+    "projects.v3.decisions.decisionBadge",
+    "projects.v3.decisions.jumpToMessage",
+    {
+      "desktopKey": "projects.v3.decisions.progress",
+      "placeholders": {
+        "answered": "%lld",
+        "total": "%lld"
+      }
+    },
+    "projects.v3.decisions.selectPrompt",
+    "projects.v3.decisions.submitError",
     "projects.v3.messages.silentBadge",
     "projects.v3.mode.messages",
     "projects.v3.mode.session",

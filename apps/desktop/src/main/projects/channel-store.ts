@@ -15,6 +15,8 @@ import { lstat, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type {
   ProjectAttachedOutput,
+  ProjectDecisionPrompt,
+  ProjectDecisionSelection,
   ProjectMessage,
   ProjectMessageAuthor,
 } from '../../shared/projects.ts'
@@ -26,6 +28,12 @@ import {
   writeJsonAtomic,
 } from './atomic-fs.ts'
 import {
+  applyDecisionResolutionToChannelMessages,
+  clearRewoundDecisionResolutions,
+  filterPendingDecisionMessages,
+  validateProjectDecisions,
+} from './channel-decisions.ts'
+import {
   appendJsonlLineLocked,
   readJsonlMessagesStream,
   readLastMessageTimestampTail,
@@ -33,6 +41,7 @@ import {
 import {
   assertSafeChannelId,
   SAFE_CHANNEL_ID_RE,
+  sliceChannelMessagesPage,
   validateAttachedOutputs,
   validateChannelClockState,
   validateChannelMessageAuthor,
@@ -66,17 +75,20 @@ export type AppendProjectMessageInput = {
   attachedOutputs?: ProjectAttachedOutput[]
   notify?: boolean
   proposalId?: string
+  decisions?: ProjectDecisionPrompt[]
 }
 
 export type ReadProjectMessagesOptions = {
   limit?: number
   beforeMessageId?: string
   aroundMessageId?: string
+  includePendingDecisions?: boolean
 }
 
 export type ReadProjectMessagesResult = {
   messages: ProjectMessage[]
   hasMore: boolean
+  pendingDecisionMessages?: ProjectMessage[]
 }
 
 export type ProjectPresenceMetrics = {
@@ -260,6 +272,14 @@ export class ProjectChannelStore {
     return null
   }
 
+  /** Returns all unresolved channel decision messages independent of pagination limits. */
+  async listPendingDecisions(slug: string): Promise<ProjectMessage[]> {
+    const layout = await this.requireProjectLayout(slug)
+    return filterPendingDecisionMessages(
+      await this.readLogMessages(layout, layout.channelMessagesFile),
+    )
+  }
+
   /** Clears cached presence summaries for a project slug. */
   invalidatePresenceCache(slug: string): void {
     const keys = this.cacheKeysBySlug.get(slug)
@@ -320,6 +340,10 @@ export class ProjectChannelStore {
       input.proposalId === undefined
         ? undefined
         : assertSafeChannelId(input.proposalId, 'proposalId')
+    const decisions = validateProjectDecisions(input.decisions)
+    if (decisions && resolvedTarget.target !== 'channel') {
+      throw new Error('decisions are only supported on target="channel".')
+    }
     const content = validateChannelMessageContent(
       input.content,
       undefined,
@@ -383,6 +407,7 @@ export class ProjectChannelStore {
           ...(attachedOutputs !== undefined ? { attachedOutputs } : {}),
           ...(input.notify !== undefined ? { notify: input.notify } : {}),
           ...(proposalId !== undefined ? { proposalId } : {}),
+          ...(decisions !== undefined ? { decisions } : {}),
         }
 
         await appendJsonlLineLocked(
@@ -398,6 +423,63 @@ export class ProjectChannelStore {
         this.lastTimestampBySlug.set(layout.slug, timestamp)
         this.invalidatePresenceCache(layout.slug)
         return message
+      },
+      { rootBoundary: this.root.projectsRoot },
+    )
+  }
+
+  /**
+   * Atomically persists `decisionResolution` on an unresolved channel decision
+   * message and appends the corresponding human channel reply quoting `messageId`
+   * under `.channel-<slug>.lock` so concurrent submissions never double-post.
+   */
+  async resolveMessageDecisions(
+    slug: string,
+    messageId: string,
+    selections: readonly ProjectDecisionSelection[],
+  ): Promise<{ message: ProjectMessage; replyMessage: ProjectMessage }> {
+    const preLayout = await this.requireProjectLayout(slug)
+    const safeMsgId = assertSafeChannelId(messageId, 'messageId')
+    return await withFileLock(
+      preLayout.channelLockFile,
+      async () => {
+        const layout = await this.requireProjectLayout(preLayout.slug)
+        const msgs = await this.readLogMessages(
+          layout,
+          layout.channelMessagesFile,
+        )
+        const { clockFile, highWater } =
+          await this.resolveHighWaterTimestampLocked(
+            layout,
+            layout.channelMessagesFile,
+          )
+        const timestamp = Math.max(this.now(), highWater + 1)
+        const replyMessageId = assertSafeChannelId(
+          `msg_${this.idGenerator()}`,
+          'message id',
+        )
+        const { nextMessages, message, replyMessage } =
+          applyDecisionResolutionToChannelMessages({
+            slug: layout.slug,
+            messages: msgs,
+            messageId: safeMsgId,
+            selections,
+            replyMessageId,
+            timestamp,
+          })
+        await writeFileAtomic(
+          layout.channelMessagesFile,
+          `${nextMessages.map((m) => JSON.stringify(m)).join('\n')}\n`,
+          { rootBoundary: layout.projectDir, mode: PRIVATE_FILE_MODE },
+        )
+        await writeJsonAtomic(
+          clockFile,
+          { lastTimestamp: timestamp },
+          { rootBoundary: layout.projectDir, mode: PRIVATE_FILE_MODE },
+        )
+        this.lastTimestampBySlug.set(layout.slug, timestamp)
+        this.invalidatePresenceCache(layout.slug)
+        return { message, replyMessage }
       },
       { rootBoundary: this.root.projectsRoot },
     )
@@ -492,45 +574,19 @@ export class ProjectChannelStore {
         : assertSafeChannelId(opts.aroundMessageId, 'aroundMessageId')
 
     const all = await this.readLogMessages(layout, resolvedTarget.filePath)
-
-    if (beforeId !== undefined) {
-      const idx = all.findIndex((msg) => msg.id === beforeId)
-      if (idx === -1) {
-        throw new Error(
-          `Message "${beforeId}" not found in "${resolvedTarget.target}" log for project "${layout.slug}".`,
-        )
-      }
-      const start = Math.max(0, idx - limit)
-      return { messages: all.slice(start, idx), hasMore: start > 0 }
+    const page = sliceChannelMessagesPage(all, {
+      limit,
+      beforeId,
+      aroundId,
+      target: resolvedTarget.target,
+      slug: layout.slug,
+    })
+    return {
+      ...page,
+      ...(opts.includePendingDecisions && resolvedTarget.target === 'channel'
+        ? { pendingDecisionMessages: filterPendingDecisionMessages(all) }
+        : {}),
     }
-
-    if (aroundId !== undefined) {
-      const idx = all.findIndex((msg) => msg.id === aroundId)
-      if (idx === -1) {
-        throw new Error(
-          `Message "${aroundId}" not found in "${resolvedTarget.target}" log for project "${layout.slug}".`,
-        )
-      }
-      const beforeCount = Math.floor((limit - 1) / 2)
-      const afterCount = limit - 1 - beforeCount
-      let start = idx - beforeCount
-      let end = idx + afterCount + 1
-      if (start < 0) {
-        end = Math.min(all.length, end - start)
-        start = 0
-      }
-      if (end > all.length) {
-        start = Math.max(0, start - (end - all.length))
-        end = all.length
-      }
-      return {
-        messages: all.slice(start, end),
-        hasMore: start > 0 || end < all.length,
-      }
-    }
-
-    const start = Math.max(0, all.length - limit)
-    return { messages: all.slice(start), hasMore: start > 0 }
   }
 
   /** Searches channel and thread logs safely for a specific message ID. */
@@ -574,8 +630,16 @@ export class ProjectChannelStore {
           )
         }
         const targetMessage = msgs[idx]!
-        const kept = msgs.slice(0, idx)
-        const removedCount = msgs.length - kept.length
+        const removed = msgs.slice(idx)
+        const kept =
+          resolvedTarget.target === 'channel'
+            ? clearRewoundDecisionResolutions(
+                msgs.slice(0, idx),
+                removed,
+                targetMessage.timestamp,
+              )
+            : msgs.slice(0, idx)
+        const removedCount = removed.length
         const serialized =
           kept.length === 0
             ? ''

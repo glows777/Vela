@@ -96,6 +96,7 @@ async function dispatchProjectsRequest(
         pendingProposals,
         pendingP2PApprovals,
         p2pGrants,
+        pendingDecisions,
         memoryOverview,
         libraryOverview,
       ] = await Promise.all([
@@ -112,6 +113,7 @@ async function dispatchProjectsRequest(
           ),
         runtime.listPendingP2PApprovals(slug),
         runtime.listP2PGrants(slug),
+        runtime.listPendingDecisions(slug),
         req.includeOverview === true
           ? runtime.memoryService
               .listFiles(slug)
@@ -141,6 +143,7 @@ async function dispatchProjectsRequest(
         pendingProposals,
         pendingP2PApprovals,
         p2pGrants,
+        pendingDecisions,
         ...(memoryOverview
           ? memoryOverview.ok
             ? { memoryFiles: memoryOverview.files }
@@ -360,6 +363,12 @@ async function dispatchProjectsRequest(
             msgOpts,
           )
     }
+    case 'submitProjectDecision':
+      return await runtime.submitDecision(
+        req.projectSlug,
+        req.messageId,
+        req.selections,
+      )
     case 'stopTurn':
       return await runtime.stopTurn(req.projectSlug, req.target)
     case 'promoteQueuedMessage':

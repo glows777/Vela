@@ -13,6 +13,7 @@ import type {
   LibraryLinkedFolder,
   P2PApprovalRequest,
   P2PGrant,
+  ProjectMessage,
   ProjectNotificationEvent,
   ProjectRecord,
   ProjectThreadProposal,
@@ -36,6 +37,7 @@ export type ProjectDetailState = {
   threads: ProjectThreadRef[]
   pendingProposals: ProjectThreadProposal[]
   pendingP2PApprovals: P2PApprovalRequest[]
+  pendingDecisions: ProjectMessage[]
   p2pGrants: P2PGrant[]
   todosByThreadId: Record<string, ProjectThreadTodoSummary | null>
   libraryRootPath?: string
@@ -436,8 +438,41 @@ export function reduceProjectsBridgeEvent(
     case 'thread_slept':
     case 'thread_woken':
       return { reloadKeys: [formatProjectKey(hostId, event.projectSlug)] }
-    case 'project_message_appended':
+    case 'project_message_appended': {
+      if (event.target !== 'channel') return { forwardMessageEvent: true }
+      const msg = event.message
+      const hasDecisions = (msg.decisions?.length ?? 0) > 0
+      if (!hasDecisions && !msg.decisionResolution) {
+        return { forwardMessageEvent: true }
+      }
+      const key = formatProjectKey(hostId, event.projectSlug)
+      return {
+        forwardMessageEvent: true,
+        update: (prev) => {
+          const detailsByKey = patchDetailInMap(
+            prev.detailsByKey,
+            key,
+            (cur) => ({
+              ...cur,
+              pendingDecisions: mergePendingDecisionMessages(
+                cur.pendingDecisions,
+                [msg],
+              ),
+            }),
+          )
+          return detailsByKey === prev.detailsByKey
+            ? prev
+            : { ...prev, detailsByKey }
+        },
+      }
+    }
     case 'project_messages_replaced':
+      return event.target === 'channel'
+        ? {
+            forwardMessageEvent: true,
+            reloadKeys: [formatProjectKey(hostId, event.projectSlug)],
+          }
+        : { forwardMessageEvent: true }
     case 'project_queue_changed':
     case 'project_subscriptions_changed':
     case 'project_turn_state_changed':
@@ -593,6 +628,28 @@ export function resolveProjectSidebarStatusMark(
   return best
 }
 
+export function mergePendingDecisionMessages(
+  infoPending: readonly ProjectMessage[],
+  channelMessages: readonly ProjectMessage[],
+): ProjectMessage[] {
+  const byId = new Map<string, ProjectMessage>()
+  for (const msg of infoPending) {
+    if ((msg.decisions?.length ?? 0) > 0 && !msg.decisionResolution) {
+      byId.set(msg.id, msg)
+    }
+  }
+  for (const msg of channelMessages) {
+    if (msg.decisionResolution) {
+      byId.delete(msg.id)
+    } else if ((msg.decisions?.length ?? 0) > 0) {
+      byId.set(msg.id, msg)
+    }
+  }
+  return [...byId.values()].sort(
+    (a, b) => a.timestamp - b.timestamp || a.id.localeCompare(b.id),
+  )
+}
+
 export function totalProjectsWaitingCount(
   snap: ProjectsStoreState,
   herdrTerminals?: readonly HerdrTerminal[],
@@ -603,12 +660,14 @@ export function totalProjectsWaitingCount(
     const pendingP2P = detail
       ? detail.pendingP2PApprovals.filter((r) => r.status === 'pending').length
       : 0
-    total += computeProjectThreadCounts(
-      detail?.threads ?? [],
-      herdrTerminals,
-      pendingP2P,
-      detail?.project.mainTerminalAddress ?? project.mainTerminalAddress,
-    ).waiting
+    const pendingDecisions = detail ? detail.pendingDecisions.length : 0
+    total +=
+      computeProjectThreadCounts(
+        detail?.threads ?? [],
+        herdrTerminals,
+        pendingP2P,
+        detail?.project.mainTerminalAddress ?? project.mainTerminalAddress,
+      ).waiting + pendingDecisions
   }
   return total
 }

@@ -293,6 +293,8 @@ export type EnqueueUserWakeInput = Pick<
   messageId: string
   timestamp?: number
   content: string
+  /** Push into `slot.pending` without draining immediately (e.g. Coordinator terminal is busy with `inFlight === null`). */
+  deferDrain?: boolean
 }
 
 export type EnqueueThreadMsgWakeInput = Pick<

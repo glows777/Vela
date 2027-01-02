@@ -106,10 +106,25 @@ extension ProjectsLiveState {
         target: String
     ) {
         let key = ProjectsMessagesHelpers.streamKey(slug: projectSlug, target: target)
-        messagesByKey[key] = ProjectsMessagesHelpers.mergeMessages(existing: [], incoming: messages)
+        let merged = ProjectsMessagesHelpers.mergeMessages(existing: [], incoming: messages)
+        messagesByKey[key] = merged
         hasMoreMessagesByKey[key] = hasMore
         turnStatusByKey.removeValue(forKey: key)
         queueByKey.removeValue(forKey: key)
+        if target == ProjectsMessagesHelpers.channelTarget {
+            let base = hasMore
+                ? (pendingDecisionsBySlug[projectSlug] ?? infoBySlug[projectSlug]?.pendingDecisions ?? [])
+                : []
+            let nextPending = ProjectsMessagesHelpers.mergePendingDecisionMessages(
+                infoPending: base,
+                channelMessages: merged
+            )
+            pendingDecisionsBySlug[projectSlug] = nextPending
+            if var info = infoBySlug[projectSlug] {
+                info.pendingDecisions = nextPending
+                infoBySlug[projectSlug] = info
+            }
+        }
     }
 
     internal mutating func syncQueueFromPage(
@@ -118,6 +133,53 @@ extension ProjectsLiveState {
     ) {
         guard !loadEarlier, let queue = page.queue else { return }
         setQueue(queue, projectSlug: page.projectSlug, target: page.target)
+    }
+
+    internal mutating func syncPendingDecisionsFromPage(_ page: ProjectMessagesPageResult) {
+        guard page.target == ProjectsMessagesHelpers.channelTarget,
+              let pagePending = page.pendingDecisionMessages
+        else { return }
+        let channelMsgs = messages(for: page.projectSlug, target: ProjectsMessagesHelpers.channelTarget)
+        let merged = ProjectsMessagesHelpers.mergePendingDecisionMessages(
+            infoPending: pagePending,
+            channelMessages: channelMsgs
+        )
+        pendingDecisionsBySlug[page.projectSlug] = merged
+        if var info = infoBySlug[page.projectSlug] {
+            info.pendingDecisions = merged
+            infoBySlug[page.projectSlug] = info
+        }
+    }
+
+    internal mutating func syncPendingDecisionOnAppend(
+        _ message: ProjectMessage,
+        projectSlug: String,
+        target: String
+    ) {
+        guard target == ProjectsMessagesHelpers.channelTarget,
+              !(message.decisions?.isEmpty ?? true) || message.decisionResolution != nil
+        else { return }
+        let base = pendingDecisionsBySlug[projectSlug] ?? infoBySlug[projectSlug]?.pendingDecisions ?? []
+        let merged = ProjectsMessagesHelpers.mergePendingDecisionMessages(
+            infoPending: base,
+            channelMessages: [message]
+        )
+        pendingDecisionsBySlug[projectSlug] = merged
+        if var info = infoBySlug[projectSlug] {
+            info.pendingDecisions = merged
+            infoBySlug[projectSlug] = info
+        }
+    }
+
+    public func unresolvedDecisionMessages(for slug: String) -> [ProjectMessage] {
+        let seeded = ProjectsMessagesHelpers.mergePendingDecisionMessages(
+            infoPending: infoBySlug[slug]?.pendingDecisions ?? [],
+            channelMessages: pendingDecisionsBySlug[slug] ?? []
+        )
+        return ProjectsMessagesHelpers.mergePendingDecisionMessages(
+            infoPending: seeded,
+            channelMessages: messages(for: slug, target: ProjectsMessagesHelpers.channelTarget)
+        )
     }
 
     public func pendingDecisions(
@@ -129,6 +191,8 @@ extension ProjectsLiveState {
         let projectP2P = (info?.pendingP2PApprovals ?? [])
             + extraPendingP2P.filter { $0.fromProjectSlug == slug || $0.toProjectSlug == slug }
         return ProjectsMessagesHelpers.pendingDecisions(
+            infoPendingDecisions: unresolvedDecisionMessages(for: slug),
+            channelMessages: messages(for: slug, target: ProjectsMessagesHelpers.channelTarget),
             proposals: info?.pendingProposals ?? [],
             p2pApprovals: projectP2P,
             threads: info?.threads ?? [],

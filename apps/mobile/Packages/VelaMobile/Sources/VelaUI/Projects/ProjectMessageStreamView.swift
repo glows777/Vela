@@ -3,6 +3,18 @@ import SwiftUI
 import UIKit
 import VelaProtocol
 
+/// Sequenced navigation request instructing `ProjectMessageStreamView` to load earlier
+/// pages if needed and scroll directly to a specific message ID.
+public struct ProjectJumpMessageRequest: Equatable, Sendable {
+    public let seq: Int
+    public let messageId: String
+
+    public init(seq: Int, messageId: String) {
+        self.seq = seq
+        self.messageId = messageId
+    }
+}
+
 /// Native iOS 26 Pure `Channel / Thread Message Log` view (Projects v3 `1A`).
 /// Shared by `ProjectMainView` (`target = "channel"`) and `ProjectThreadDetailView` (`target = threadId`).
 /// Renders ONLY canonical `ProjectMessage[]`, verbatim Quoted Root Message banner, Active PR/URL
@@ -14,6 +26,7 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
     private let terminalAddress: String?
     private let workspaceRoot: String?
     private let projectInlineHandlers: ProjectInlineActionHandlers?
+    private let jumpMessageRequest: ProjectJumpMessageRequest?
     private let onSendToAgent: ((String) -> Void)?
     private let onOpenThread: (String) -> Void
     private let onSwitchToSession: () -> Void
@@ -23,6 +36,7 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var lastReportedDraftNonEmpty = false
     @State var isPinnedToBottom = true
@@ -38,6 +52,7 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
     @State var rewindSheetTarget: ProjectRewindSheetTarget?
     @State var editingMessageId: String?
     @State var savedDraftBeforeEdit = ""
+    @State private var appliedJumpMessageSeq = 0
 
     public init(
         session: BridgeSessionModel,
@@ -46,6 +61,7 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         terminalAddress: String? = nil,
         workspaceRoot: String? = nil,
         projectInlineHandlers: ProjectInlineActionHandlers? = nil,
+        jumpMessageRequest: ProjectJumpMessageRequest? = nil,
         onSendToAgent: ((String) -> Void)? = nil,
         onOpenThread: @escaping (String) -> Void,
         onSwitchToSession: @escaping () -> Void,
@@ -59,6 +75,7 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         self.terminalAddress = terminalAddress
         self.workspaceRoot = workspaceRoot
         self.projectInlineHandlers = projectInlineHandlers
+        self.jumpMessageRequest = jumpMessageRequest
         self.onSendToAgent = onSendToAgent
         self.onOpenThread = onOpenThread
         self.onSwitchToSession = onSwitchToSession
@@ -450,6 +467,18 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
                                 onEditHumanMessage: { beginEditHumanMessage(message) },
                                 onRewindHumanMessage: {
                                     rewindSheetTarget = ProjectRewindSheetTarget(id: message.id)
+                                },
+                                isDecisionSubmitting: projectsModel.isSubmittingDecision(
+                                    slug: projectSlug,
+                                    messageId: message.id
+                                ),
+                                decisionDisabled: !session.connectionStatus.isConnected,
+                                onSubmitDecision: { messageId, selections in
+                                    _ = try await projectsModel.submitDecision(
+                                        slug: projectSlug,
+                                        messageId: messageId,
+                                        selections: selections
+                                    )
                                 }
                             )
                             .id(message.id)
@@ -466,6 +495,7 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
                 proxy: proxy,
                 resetKey: "\(projectSlug)::\(target)",
                 isLoadingEarlier: isLoadingEarlier,
+                suppressAutoPin: hasPendingJumpMessage,
                 isPinnedToBottom: $isPinnedToBottom
             )
             .refreshable {
@@ -475,10 +505,52 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
                 }
             }
             .onChange(of: messageStreamFollowKey) { _, _ in
-                guard isPinnedToBottom, !isLoadingEarlier else { return }
+                guard isPinnedToBottom, !isLoadingEarlier, !hasPendingJumpMessage else { return }
                 withAnimation(.easeOut(duration: 0.16)) {
                     proxy.scrollTo("pmsg-bottom", anchor: .bottom)
                 }
+            }
+            .task(id: jumpMessageRequest) {
+                await scrollToRequestedMessageIfNeeded(proxy: proxy)
+            }
+        }
+    }
+
+    private var hasPendingJumpMessage: Bool {
+        guard let req = jumpMessageRequest else { return false }
+        return req.seq != appliedJumpMessageSeq
+    }
+
+    @MainActor
+    private func scrollToRequestedMessageIfNeeded(proxy: ScrollViewProxy) async {
+        guard let req = jumpMessageRequest, req.seq != appliedJumpMessageSeq else { return }
+        isPinnedToBottom = false
+        if !projectsModel.hasLoadedMessages(for: projectSlug, target: target),
+           !messages.contains(where: { $0.id == req.messageId })
+        {
+            await projectsModel.loadMessages(slug: projectSlug, target: target)
+        }
+        var pagesLoaded = 0
+        while !Task.isCancelled,
+              !messages.contains(where: { $0.id == req.messageId }),
+              hasMore,
+              pagesLoaded < 20
+        {
+            let previousOldestId = messages.first?.id
+            await projectsModel.loadMessages(slug: projectSlug, target: target, loadEarlier: true)
+            pagesLoaded += 1
+            if messages.first?.id == previousOldestId { break }
+        }
+        guard !Task.isCancelled else { return }
+        appliedJumpMessageSeq = req.seq
+        guard messages.contains(where: { $0.id == req.messageId }) else { return }
+        try? await Task.sleep(for: .milliseconds(50))
+        guard !Task.isCancelled else { return }
+        if reduceMotion {
+            proxy.scrollTo(req.messageId, anchor: .center)
+        } else {
+            withAnimation(.easeInOut(duration: 0.22)) {
+                proxy.scrollTo(req.messageId, anchor: .center)
             }
         }
     }

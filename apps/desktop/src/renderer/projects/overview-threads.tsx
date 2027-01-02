@@ -170,7 +170,11 @@ export function OverviewThreadsTab(
     onCleanupWorktree,
     ...decisionProps
   } = props
-  const { pendingProposals = [], pendingP2PApprovals = [] } = decisionProps
+  const {
+    pendingDecisionMessages = [],
+    pendingProposals = [],
+    pendingP2PApprovals = [],
+  } = decisionProps
   const { t } = useI18n()
   const reduced = useReducedMotion() ?? false
   const [sortMode, setSortMode] = useState<ThreadsSortMode>('priority')
@@ -254,6 +258,9 @@ export function OverviewThreadsTab(
     grouped.ready_for_review.length +
     grouped.done.length
   const hasPendingDecisions =
+    pendingDecisionMessages.some(
+      (m) => (m.decisions?.length ?? 0) > 0 && !m.decisionResolution,
+    ) ||
     pendingProposals.some(
       (p) =>
         p.status === 'pending' &&

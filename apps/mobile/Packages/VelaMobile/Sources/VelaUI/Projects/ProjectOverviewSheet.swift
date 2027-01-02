@@ -21,6 +21,7 @@ public struct ProjectOverviewSheet: View {
     @Bindable private var session: BridgeSessionModel
     private let projectSlug: String
     private let onSelectThread: (String) -> Void
+    private let onJumpToMessage: ((String) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
@@ -37,11 +38,13 @@ public struct ProjectOverviewSheet: View {
     public init(
         session: BridgeSessionModel,
         projectSlug: String,
-        onSelectThread: @escaping (String) -> Void
+        onSelectThread: @escaping (String) -> Void,
+        onJumpToMessage: ((String) -> Void)? = nil
     ) {
         self.session = session
         self.projectSlug = projectSlug
         self.onSelectThread = onSelectThread
+        self.onJumpToMessage = onJumpToMessage
     }
 
     private var projectsModel: ProjectsSessionModel {
@@ -208,6 +211,21 @@ public struct ProjectOverviewSheet: View {
                     ProjectPendingDecisionsSection(
                         decisions: pendingDecisions,
                         handlers: decisionHandlers,
+                        isDecisionSubmitting: {
+                            projectsModel.isSubmittingDecision(slug: projectSlug, messageId: $0)
+                        },
+                        decisionDisabled: !session.connectionStatus.isConnected,
+                        onSubmitDecision: { messageId, selections in
+                            _ = try await projectsModel.submitDecision(
+                                slug: projectSlug,
+                                messageId: messageId,
+                                selections: selections
+                            )
+                        },
+                        onJumpToMessage: { messageId in
+                            dismiss()
+                            onJumpToMessage?(messageId)
+                        },
                         onSelectThread: onSelectThread
                     )
                 }

@@ -18,6 +18,10 @@ public typealias ProjectThreadOrigin = GeneratedProtocol.ProjectThreadOrigin
 public typealias ProjectThreadRef = GeneratedProtocol.ProjectThreadRef
 public typealias ProjectAttachedOutputKind = GeneratedProtocol.ProjectAttachedOutputKind
 public typealias ProjectAttachedOutput = GeneratedProtocol.ProjectAttachedOutput
+public typealias ProjectDecisionOption = GeneratedProtocol.ProjectDecisionOption
+public typealias ProjectDecisionPrompt = GeneratedProtocol.ProjectDecisionPrompt
+public typealias ProjectDecisionResolution = GeneratedProtocol.ProjectDecisionResolution
+public typealias ProjectDecisionSelection = GeneratedProtocol.ProjectDecisionSelection
 public typealias ProjectQuotedMessageSnapshot = GeneratedProtocol.ProjectQuotedMessageSnapshot
 public typealias ProjectMessageAuthor = GeneratedProtocol.ProjectMessageAuthor
 public typealias ProjectMessage = GeneratedProtocol.ProjectMessage
@@ -108,6 +112,7 @@ public typealias ProjectRewindPoint = GeneratedProtocol.ProjectRewindPoint
 public typealias ProjectRewindInfo = GeneratedProtocol.ProjectRewindInfo
 public typealias ProjectRewindResult = GeneratedProtocol.ProjectRewindResult
 public typealias ProjectSendMessageResult = GeneratedProtocol.ProjectSendMessageResult
+public typealias ProjectSubmitDecisionResult = GeneratedProtocol.ProjectSubmitDecisionResult
 public typealias ProjectSubscriptionsListResult = GeneratedProtocol.ProjectSubscriptionsListResult
 public typealias ProjectPresenceViewResult = GeneratedProtocol.ProjectPresenceViewResult
 public typealias ProjectReconcileMainStatus = GeneratedProtocol.ProjectReconcileMainStatus
@@ -131,6 +136,10 @@ extension ProjectRoutineRunRecord: Identifiable {}
 extension ProjectNotificationEvent: Identifiable {}
 extension ProjectP2PApprovalRequest: Identifiable {}
 extension ProjectMessage: Identifiable {}
+extension ProjectDecisionPrompt: Identifiable {}
+extension ProjectDecisionOption: Identifiable {
+    public var id: String { key }
+}
 extension ProjectQueuedMessageSummary: Identifiable {}
 
 extension ProjectRewindPoint: Identifiable {

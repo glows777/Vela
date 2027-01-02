@@ -59,6 +59,7 @@ export const PROJECTS_METHODS = [
   'instructions',
   'listMessages',
   'sendMessage',
+  'submitProjectDecision',
   'stopTurn',
   'promoteQueuedMessage',
   'cancelQueuedMessage',

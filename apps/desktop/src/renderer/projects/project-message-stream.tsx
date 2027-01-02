@@ -11,11 +11,12 @@
  *   `no_reply_needed` bubbles.
  */
 
-import { type ReactNode, useCallback, useMemo, useRef } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo, useRef } from 'react'
 import type { ComposerAttachment } from '../../shared/bridge.ts'
 import type { CanonicalDisplaySegment } from '../../shared/display-projection/types.ts'
 import {
   isProjectInterAgentMessage,
+  type ProjectDecisionSelection,
   type ProjectMessage,
 } from '../../shared/projects.ts'
 import { MessageArtifactCards } from '../artifacts/artifact-card.tsx'
@@ -46,6 +47,7 @@ import { boundIntelligentUiId } from '../intelligent-ui/intelligent-ui-lifecycle
 import { cn } from '../ui/cn.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { ProjectAttachedOutputs } from './project-attached-outputs.tsx'
+import { ProjectDecisionCard } from './project-decision-card.tsx'
 import { ProjectErrorAlert } from './project-dialog-footer.tsx'
 import {
   type ProjectInlineContextValue,
@@ -58,6 +60,7 @@ import {
 import { projectMessageDisplaySegments } from './project-message-helpers.ts'
 import { ProjectCollapsedRelayRow } from './project-message-relay-row.tsx'
 import {
+  ensureProjectMessageLoaded,
   projectMessageComposerDraftKey,
   type QuotedRootSnapshot,
 } from './project-messages-store.ts'
@@ -68,7 +71,11 @@ function isHiddenProposalOnlyMessage(
   segments: readonly CanonicalDisplaySegment[],
   inlineCtx: ProjectInlineContextValue | null,
 ): boolean {
-  if (message.content.trim() || (message.attachedOutputs?.length ?? 0) > 0) {
+  if (
+    message.content.trim() ||
+    (message.attachedOutputs?.length ?? 0) > 0 ||
+    (message.decisions?.length ?? 0) > 0
+  ) {
     return false
   }
   if (segments.length === 0) return true
@@ -95,6 +102,12 @@ function ProjectMessageRow(props: {
   consecutiveAgent: boolean
   suppressQuoteId?: string
   terminalAddress?: string
+  decisionDisabled?: boolean
+  decisionSubmitting?: boolean
+  onSubmitDecision?: (
+    messageId: string,
+    selections: ProjectDecisionSelection[],
+  ) => Promise<void>
   onQuote?: (quote: ReplyQuote) => void
   getHumanMessageActions?: (
     message: ProjectMessage,
@@ -294,6 +307,16 @@ function ProjectMessageRow(props: {
           terminalAddress={terminalAddress}
         />
       ) : null}
+      {message.decisions?.length ? (
+        <ProjectDecisionCard
+          messageId={message.id}
+          decisions={message.decisions}
+          resolution={message.decisionResolution}
+          disabled={props.decisionDisabled}
+          submitting={props.decisionSubmitting}
+          onSubmit={props.onSubmitDecision}
+        />
+      ) : null}
       {assistantActions ? (
         <MessageActionBar
           messageRole="assistant"
@@ -322,8 +345,16 @@ export function ProjectMessageStream(props: {
   leadSlot?: ReactNode
   footerSlot?: ReactNode
   isWorking?: boolean
+  decisionDisabled?: boolean
+  isDecisionSubmitting?: (messageId: string) => boolean
+  jumpMessageRequest?: { messageId: string; seq: number } | null
+  onJumpMessageHandled?: (seq: number) => void
   onLoadEarlier?: () => void
   onSendFollowUp?: (text: string) => Promise<void>
+  onSubmitDecision?: (
+    messageId: string,
+    selections: ProjectDecisionSelection[],
+  ) => Promise<void>
   onQuoteMessage?: (quote: ReplyQuote) => void
   getHumanMessageActions?: (
     message: ProjectMessage,
@@ -345,6 +376,45 @@ export function ProjectMessageStream(props: {
   const inlineCtx = useProjectInlineContext()
   const wrapRef = useRef<HTMLDivElement>(null)
   const conversationRef = useRef<Conversation>(null)
+  const onJumpMessageHandledRef = useRef(props.onJumpMessageHandled)
+  onJumpMessageHandledRef.current = props.onJumpMessageHandled
+
+  useEffect(() => {
+    const req = props.jumpMessageRequest
+    if (!req) return
+    let cancelled = false
+    let rafId = 0
+    void (async () => {
+      await ensureProjectMessageLoaded(projectSlug, target, req.messageId)
+      if (cancelled) return
+      rafId = requestAnimationFrame(() => {
+        if (cancelled) return
+        conversationRef.current?.breakFollowForEarlier()
+        const escapedId =
+          typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+            ? CSS.escape(req.messageId)
+            : req.messageId
+        const node = wrapRef.current?.querySelector<HTMLElement>(
+          `[data-project-message="${escapedId}"]`,
+        )
+        const reducedMotion =
+          (typeof window !== 'undefined' &&
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches) ||
+          (typeof document !== 'undefined' &&
+            document.documentElement.dataset.reducedMotion === 'true')
+        node?.scrollIntoView({
+          behavior: reducedMotion ? 'auto' : 'smooth',
+          block: 'center',
+        })
+        onJumpMessageHandledRef.current?.(req.seq)
+      })
+    })()
+    return () => {
+      cancelled = true
+      if (rafId) cancelAnimationFrame(rafId)
+    }
+  }, [props.jumpMessageRequest, projectSlug, target])
 
   const focusComposerInput = useCallback(() => {
     wrapRef.current
@@ -518,6 +588,11 @@ export function ProjectMessageStream(props: {
                     consecutiveAgent={row.consecutiveAgent}
                     suppressQuoteId={idx === 0 ? quotedRoot?.id : undefined}
                     terminalAddress={props.terminalAddress}
+                    decisionDisabled={props.decisionDisabled}
+                    decisionSubmitting={props.isDecisionSubmitting?.(
+                      row.message.id,
+                    )}
+                    onSubmitDecision={props.onSubmitDecision}
                     onQuote={handleQuote}
                     getHumanMessageActions={props.getHumanMessageActions}
                   />
