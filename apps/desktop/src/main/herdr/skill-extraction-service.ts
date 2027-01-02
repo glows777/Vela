@@ -314,10 +314,9 @@ export class HerdrSkillExtractionService {
         return null
       }
 
-      this.consecutiveErrors = 0
-      this.pausedUntil = 0
-
       if (parsedJudge.worthy !== true) {
+        this.consecutiveErrors = 0
+        this.pausedUntil = 0
         stampAnalyzedTools(db, sessionKey, totalTools, this.now())
         return null
       }
@@ -349,6 +348,8 @@ export class HerdrSkillExtractionService {
 
       const targetSlug = matchedExisting?.name ?? rawSlug
       if (!isValidSkillSlug(targetSlug) || !rawDescription) {
+        this.consecutiveErrors = 0
+        this.pausedUntil = 0
         stampAnalyzedTools(db, sessionKey, totalTools, this.now())
         return null
       }

@@ -49,9 +49,7 @@ A Skill is a reusable instruction set that teaches an AI assistant how to perfor
 
 ## Existing Skills
 
-The following skills already exist. If the conversation's workflow overlaps with an existing skill, either skip extraction or suggest updating the existing one:
-
-{existingSkills}
+The user message provides an "Existing Skills" list of skills that already exist. If the conversation's workflow overlaps with an existing skill, either skip extraction or suggest updating the existing one.
 
 ## Response Format
 
@@ -257,12 +255,8 @@ export function buildSkillAnalysisPrompt(input: {
           .map((skill) => `- ${skill.name}: ${skill.description}`)
           .join('\n')
       : '(none)'
-  const system = SKILL_ANALYSIS_SYSTEM_PROMPT.replace(
-    '{existingSkills}',
-    () => existingList,
-  )
-  const prompt = `The following conversation involved ${input.toolCallCount} tool calls. Analyze whether it contains a reusable workflow worth extracting as a skill.\n\n## Conversation:\n\n${input.summary}\n\nRespond with JSON only.`
-  return { system, prompt }
+  const prompt = `The following conversation involved ${input.toolCallCount} tool calls. Analyze whether it contains a reusable workflow worth extracting as a skill.\n\n## Existing Skills\n\n${existingList}\n\n## Conversation:\n\n${input.summary}\n\nRespond with JSON only.`
+  return { system: SKILL_ANALYSIS_SYSTEM_PROMPT, prompt }
 }
 
 export function buildSkillGenerationPrompt(input: {

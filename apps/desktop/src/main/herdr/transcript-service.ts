@@ -305,6 +305,10 @@ export class HerdrTranscriptService {
       : null
   }
 
+  isWatched(a: string): boolean {
+    return this.watches.isActive(a)
+  }
+
   async resolveActiveBinding(a: string): Promise<ResolvedActiveBinding | null> {
     const t = this.disposed ? undefined : this.findTerm(a)
     return t

@@ -322,7 +322,10 @@ export function createHerdrIntelligenceServices(params: {
 
     inFlightSkillTerminals.add(address)
     try {
-      let state = transcriptService.getCachedTranscript(address)
+      const isWatched = transcriptService.isWatched?.(address) === true
+      let state = isWatched
+        ? transcriptService.getCachedTranscript(address)
+        : null
       if (!state || state.messages.length === 0) {
         if (terminal.machine !== null) {
           const lastFetch = lastRemoteTranscriptFetchMs.get(address) ?? 0
@@ -332,7 +335,11 @@ export function createHerdrIntelligenceServices(params: {
           lastRemoteTranscriptFetchMs.set(address, now())
         }
         try {
-          state = await transcriptService.getTranscript(address, false, false)
+          state = await transcriptService.getTranscript(
+            address,
+            false,
+            !isWatched,
+          )
         } catch {
           return
         }

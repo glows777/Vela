@@ -505,7 +505,8 @@ describe('HerdrSkillExtractionService gates, 2-phase pipeline, backoff, circuit 
       ),
     ).toBe(true)
 
-    // Subsequent extraction receives existing personal skills in Phase 1 prompt.
+    // Subsequent extraction receives existing personal skills in Phase 1 user prompt
+    // while keeping the system prompt byte-for-byte invariant for prompt caching.
     const callsBeforeInventory = calls.length
     const nextSug = await svc.analyzeTurn({
       terminal: 't-inv',
@@ -515,7 +516,11 @@ describe('HerdrSkillExtractionService gates, 2-phase pipeline, backoff, circuit 
       isAgent: true,
     })
     expect(nextSug).not.toBeNull()
-    expect(calls[callsBeforeInventory]!.system).toContain(
+    expect(calls[callsBeforeInventory]!.prompt).toContain(
+      acceptedCandidate!.skillName,
+    )
+    expect(calls[callsBeforeInventory]!.system).toBe(calls[0]!.system)
+    expect(calls[callsBeforeInventory]!.system).not.toContain(
       acceptedCandidate!.skillName,
     )
     expect(updates.length).toBeGreaterThan(0)
@@ -581,6 +586,58 @@ describe('HerdrSkillExtractionService gates, 2-phase pipeline, backoff, circuit 
       isAgent: true,
     })
     expect(calls).toHaveLength(4)
+
+    // Repeated Judge-succeeds + Author-fails cycles preserve failure streak and trip breaker after 3 failures.
+    const judgeOk = {
+      ok: true as const,
+      text: JSON.stringify({
+        worthy: true,
+        skillName: 'retry-flow',
+        skillDescription: 'Reusable retry flow.',
+        reasoning: 'Good',
+        existingSkillToUpdate: null,
+      }),
+    }
+    const authorFail = {
+      ok: false as const,
+      reason: 'timeout' as const,
+      error: 'timed out',
+    }
+    const authorFailRunner = createScriptedRunner([
+      judgeOk,
+      authorFail,
+      judgeOk,
+      authorFail,
+      judgeOk,
+      authorFail,
+    ])
+    const authorBreakerSvc = new HerdrSkillExtractionService({
+      dbPath: ':memory:',
+      utilityModel: authorFailRunner.runner,
+      breakerThreshold: 3,
+      breakerPauseMs: 60_000,
+      now: () => nowMs,
+    })
+    activeServices.push(authorBreakerSvc)
+    for (let i = 0; i < 3; i++) {
+      await authorBreakerSvc.analyzeTurn({
+        terminal: 't1',
+        sessionKey: 'vela:author-fail',
+        turnId: `t-${i}`,
+        messages: makeMessagesWithTools(6),
+        isAgent: true,
+      })
+    }
+    expect(authorFailRunner.calls).toHaveLength(6)
+    expect(authorBreakerSvc.isBreakerOpen()).toBe(true)
+    await authorBreakerSvc.analyzeTurn({
+      terminal: 't1',
+      sessionKey: 'vela:author-fail',
+      turnId: 't-blocked',
+      messages: makeMessagesWithTools(6),
+      isAgent: true,
+    })
+    expect(authorFailRunner.calls).toHaveLength(6)
 
     // Corrupt SQLite DB fails closed with onError and 0 LLM calls.
     const corruptDir = makeTempDir('vela-skill-corrupt-')
@@ -855,6 +912,9 @@ describe('Preferences, intelligence-wiring working->idle, remote SSH cooldown & 
     const userDataDir = makeTempDir('vela-wiring-data-')
     let nowMs = 1_700_000_000_000
     let transcriptFetchCalls = 0
+    let lastFetchFresh = false
+    let watched = false
+    let remoteMessages = makeMessagesWithTools(2)
     let cachedState: HerdrTranscriptState<Message> | null = null
 
     const remoteTerm: HerdrTerminal = {
@@ -880,11 +940,13 @@ describe('Preferences, intelligence-wiring working->idle, remote SSH cooldown & 
       }),
     }
     const fakeTranscriptService = {
+      isWatched: () => watched,
       getCachedBinding: () =>
         cachedState?.binding.kind === 'file' ? cachedState.binding : null,
       getCachedTranscript: () => cachedState,
-      getTranscript: async () => {
+      getTranscript: async (_addr: string, _watch: boolean, fresh = false) => {
         transcriptFetchCalls++
+        lastFetchFresh = fresh
         return {
           terminal: 'macb/t1',
           binding: {
@@ -893,7 +955,7 @@ describe('Preferences, intelligence-wiring working->idle, remote SSH cooldown & 
             sessionId: 'remote-s1',
             source: 'label' as const,
           },
-          messages: makeMessagesWithTools(2),
+          messages: remoteMessages,
           hasMore: false,
         }
       },
@@ -950,15 +1012,7 @@ describe('Preferences, intelligence-wiring working->idle, remote SSH cooldown & 
       intelligence.observeLifecycleEvent(ev)
     }
 
-    // Without cache: first remote fetch runs, second within 15s cooldown is skipped!
-    fireWorkingToIdle(1)
-    await waitFor(() => transcriptFetchCalls === 1, 1_500, 'first remote fetch')
-    nowMs += 5_000
-    fireWorkingToIdle(2)
-    await new Promise((r) => setTimeout(r, 40))
-    expect(transcriptFetchCalls).toBe(1)
-
-    // With cached transcript populated: reuses cache with ZERO additional remote fetches!
+    // Unwatched terminal: Turn 1 fetches fresh (2 tools -> below threshold), Turn 2 within 15s cooldown is skipped.
     cachedState = {
       terminal: 'macb/t1',
       binding: {
@@ -967,13 +1021,41 @@ describe('Preferences, intelligence-wiring working->idle, remote SSH cooldown & 
         sessionId: 'remote-s1',
         source: 'label',
       },
-      messages: makeMessagesWithTools(6),
+      messages: makeMessagesWithTools(2),
       hasMore: false,
     } as unknown as HerdrTranscriptState<Message>
-
-    fireWorkingToIdle(3)
-    await waitFor(() => pushed.length === 1, 2_000, 'cached skill suggestion')
+    fireWorkingToIdle(1)
+    await waitFor(() => transcriptFetchCalls === 1, 1_500, 'first remote fetch')
+    expect(lastFetchFresh).toBe(true)
+    nowMs += 5_000
+    fireWorkingToIdle(2)
+    await new Promise((r) => setTimeout(r, 40))
     expect(transcriptFetchCalls).toBe(1)
+
+    // Unwatched terminal after cooldown: refreshes fresh=true instead of reusing stale Turn-1 cache!
+    nowMs += 15_000
+    remoteMessages = makeMessagesWithTools(6)
+    fireWorkingToIdle(3)
+    await waitFor(() => pushed.length === 1, 2_000, 'unwatched fresh refresh')
+    expect(transcriptFetchCalls).toBe(2)
+    expect(lastFetchFresh).toBe(true)
+
+    // Watched terminal: reuses live cached transcript directly with ZERO extra remote fetches!
+    watched = true
+    cachedState = {
+      terminal: 'macb/t1',
+      binding: {
+        kind: 'file',
+        engine: 'claude',
+        sessionId: 'remote-s1',
+        source: 'label',
+      },
+      messages: makeMessagesWithTools(12),
+      hasMore: false,
+    } as unknown as HerdrTranscriptState<Message>
+    fireWorkingToIdle(4)
+    await new Promise((r) => setTimeout(r, 40))
+    expect(transcriptFetchCalls).toBe(2)
     expect(pushed[0]).toEqual({
       terminal: 'macb/t1',
       slug: 'remote-deploy',
