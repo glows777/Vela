@@ -156,6 +156,8 @@ public struct SettingsTabView: View {
                 }
 
                 personalSigningSection(colors: colors)
+
+                aboutSection(colors: colors)
             }
             .scrollEdgeEffectStyle(.soft, for: .all)
             .navigationTitle(VelaL10n.r("Settings"))
@@ -443,6 +445,29 @@ public struct SettingsTabView: View {
                         .foregroundStyle(colors.inkTertiary)
                 }
             }
+        }
+    }
+
+    // MARK: - About Section
+
+    private func aboutSection(colors: VelaMonoColors) -> some View {
+        let packageCount = (try? OpenSourceLicensesLoader.load().packages.count) ?? 0
+
+        return Section(VelaL10n.r("About")) {
+            NavigationLink {
+                OpenSourceLicensesView()
+            } label: {
+                HStack {
+                    Label(VelaL10n.r("Open-Source Licenses"), systemImage: "doc.text")
+                    Spacer()
+                    if packageCount > 0 {
+                        Text(verbatim: "\(packageCount)")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(colors.inkSecondary)
+                    }
+                }
+            }
+            .accessibilityIdentifier("settingsOpenSourceLicensesLink")
         }
     }
 

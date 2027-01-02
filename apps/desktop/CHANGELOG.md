@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **Open-Source Licenses & Acknowledgements (`Settings → About & Data`, deterministic generator, & CI drift gate)**: added a zero-network deterministic manifest generator (`scripts/generate-licenses.ts` with `--check` wired into `apps/desktop/scripts/check-static.ts`) inspecting real direct dependencies across `packages/vela/package.json` (`Core & AI`), `apps/desktop/package.json` (`Desktop & UI`), `apps/desktop/native/screen-host/go.mod` (`Native & Media`), bundled `apps/desktop/src/assets/fonts/*-LICENSE.txt` (`Fonts`), and iOS `Package.swift` / `Package.resolved` (`iOS`) plus a curated **Special Thanks** strip (`pi`, `herdr-core`, `yetone/alma`); wired both a quiet colophon link and a `⌘F`-searchable hairline row (`#row-open-source`) in `Settings → About & Data` opening the Paper & Ink Mono **Open-Source Licenses** dialog (`660×560px`, instant search with two-step `Esc` clear-then-close, category filter pills, smooth `<Collapsible>` verbatim license text viewer with Copy, and full `en` + `zh-Hans` localization). [#1528](https://github.com/glows777/Vela/issues/1528)
+
 ### Improved
 
 - **Remote Screen Control real macOS app icons, always-discoverable quiet sidebar entry, & `<= 0.17.6 -> >= 0.18.0` manual upgrade note**: populated cached 48×48 PNG base64 macOS app icons (`bundleId ?? "pid:<pid>"`, bounded 128-entry thread-safe cache, 8 KiB per-icon PNG cap) on `WindowSummaryDTO` in `vela-screen-control`, forwarded `Icon` through `vela-screen-host` with deterministic IPC frame-budget trimming and diff-poll stability, and rendered validated `data:image/png;base64,...` app icons in `RemoteScreenToolbar`'s window popover (and cropped-window trigger) with monochrome fallback; kept the connected remote host `<Monitor />` entry quietly visible at rest (`opacity-65`) in `SidebarProjects` while preserving zero chrome when 0 remote hosts are configured; and documented the one-time `<= 0.17.6 -> >= 0.18.0` manual `.tar.gz` upgrade note in `docs/upgrading.md`. [#1525](https://github.com/glows777/Vela/issues/1525)

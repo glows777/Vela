@@ -629,6 +629,54 @@ describe('Global Settings Shell E2E', () => {
       expect(copied.at(-1)).toContain('Vela Desktop 0.14.30')
       expect(copied.at(-1)).not.toContain('Service:')
 
+      // 7b. Open-Source Licenses & Acknowledgements dialog: opens from #row-open-source,
+      // filters by category and search query, expands verbatim license disclosure, copies license,
+      // clears search on first Escape, closes on second Escape, and also opens from colophon link.
+      await page.locator('#row-open-source').click()
+      const licensesDialog = page.locator(
+        '[data-open-source-licenses-dialog="true"]',
+      )
+      await licensesDialog.waitFor()
+      await licensesDialog
+        .locator('[data-licenses-special-thanks="true"]')
+        .waitFor()
+      await licensesDialog.locator('[data-licenses-category="fonts"]').click()
+      expect(await licensesDialog.locator('[data-license-row]').count()).toBe(3)
+      await licensesDialog.locator('[data-licenses-category="all"]').click()
+      const licenseSearch = licensesDialog.locator(
+        '[data-licenses-search="true"]',
+      )
+      await licenseSearch.fill('react-dialog')
+      const radixToggle = licensesDialog.locator(
+        '[data-license-toggle="desktop:@radix-ui/react-dialog"]',
+      )
+      await radixToggle.waitFor()
+      await radixToggle.click()
+      expect(await radixToggle.getAttribute('aria-expanded')).toBe('true')
+      const radixLicenseText = await licensesDialog
+        .locator('[data-license-text="desktop:@radix-ui/react-dialog"] pre')
+        .innerText()
+      expect(radixLicenseText).toContain('Permission is hereby granted')
+      await licensesDialog
+        .locator('[data-license-copy="desktop:@radix-ui/react-dialog"]')
+        .click()
+      const copiedAfterLicense = await page.evaluate(
+        () => window.__settingsShellTest?.copied ?? [],
+      )
+      expect(copiedAfterLicense.at(-1)).toContain(
+        'Permission is hereby granted',
+      )
+      // Two-step Escape: first clears active search query, second closes the dialog.
+      await page.keyboard.press('Escape')
+      expect(await licenseSearch.inputValue()).toBe('')
+      await licensesDialog.waitFor({ state: 'visible' })
+      await page.keyboard.press('Escape')
+      await licensesDialog.waitFor({ state: 'hidden' })
+      await page.locator('[data-about-open-source-link="true"]').click()
+      await licensesDialog.waitFor({ state: 'visible' })
+      await page.keyboard.press('Escape')
+      await licensesDialog.waitFor({ state: 'hidden' })
+
       // 8. Entering search results from a scrolled pane resets scrollTop to 0, async SettingsIntegrations
       // search jump waits via MutationObserver & highlights target, and jumping to vela-project-mcp & host-context
       // auto-expands their disclosures cleanly in-place on Integrations.

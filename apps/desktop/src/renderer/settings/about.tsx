@@ -2,6 +2,7 @@ import { ChevronRight, ExternalLink } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import helloUrl from '../../assets/vela-hello.webp'
 import type { AppInfo, SettingsState } from '../../shared/bridge.ts'
+import { OPEN_SOURCE_LICENSES } from '../../shared/open-source-licenses.generated.ts'
 import { HalftonePortrait } from '../components/halftone-portrait.tsx'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
@@ -12,6 +13,7 @@ import { CopyIcon } from '../ui/copy-icon.tsx'
 import { vela } from '../vela.ts'
 import { styles as aboutStyles } from './about-styles.ts'
 import { LocalStorageSection } from './logs-data.tsx'
+import { OpenSourceLicensesDialog } from './open-source-licenses-dialog.tsx'
 import { styles } from './settings-page-styles.ts'
 import { UpdateControls } from './updates.tsx'
 
@@ -57,6 +59,7 @@ export function About({
       ? t('settings.about.tagline')
       : info.description
   const [runtimeOpen, setRuntimeOpen] = useState(false)
+  const [licensesOpen, setLicensesOpen] = useState(false)
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState('')
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -162,6 +165,15 @@ export function About({
             <span>{GITHUB_LABEL}</span>
             <ExternalLink size={11.5} aria-hidden="true" />
           </button>
+          <span aria-hidden="true">·</span>
+          <button
+            type="button"
+            data-about-open-source-link="true"
+            className={aboutStyles.inlineLink}
+            onClick={() => setLicensesOpen(true)}
+          >
+            <span>{t('settings.about.openSourceLink')}</span>
+          </button>
         </div>
       </div>
 
@@ -172,6 +184,40 @@ export function About({
         highlighted={highlightRowId === 'row-storage'}
         onError={setError}
       />
+
+      <p className={styles.groupLabel}>{t('settings.about.openSourceGroup')}</p>
+      <div className={styles.card}>
+        <button
+          id="row-open-source"
+          type="button"
+          data-about-open-source-row="true"
+          data-search-hit={
+            highlightRowId === 'row-open-source' ? 'true' : undefined
+          }
+          className={cn(
+            styles.disclosureTrigger,
+            highlightRowId === 'row-open-source' && 'bg-live-soft',
+          )}
+          onClick={() => setLicensesOpen(true)}
+        >
+          <span className={styles.cardMain}>
+            <span className={styles.cardTitle}>
+              {t('settings.about.openSourceRowTitle')}
+            </span>
+            <span className={styles.cardSub}>
+              {t('settings.about.openSourceRowSub', {
+                count: OPEN_SOURCE_LICENSES.length,
+              })}
+            </span>
+          </span>
+          <span className="inline-flex flex-none items-center gap-1.5 text-subtle">
+            <span className="font-mono text-[11.5px] tabular-nums">
+              {OPEN_SOURCE_LICENSES.length}
+            </span>
+            <ChevronRight size={14} aria-hidden="true" />
+          </span>
+        </button>
+      </div>
 
       <p className={styles.groupLabel}>{t('settings.about.diagGroup')}</p>
       <div className={styles.card}>
@@ -252,6 +298,11 @@ export function About({
           </Collapsible>
         </div>
       </div>
+
+      <OpenSourceLicensesDialog
+        open={licensesOpen}
+        onOpenChange={setLicensesOpen}
+      />
     </div>
   )
 }

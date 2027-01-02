@@ -44,7 +44,7 @@ struct LocalizationTests {
     /// - Under CLI `swift test` (which copies raw `.xcstrings` into `Bundle.module` without running `xcstringstool`),
     ///   compiles `Bundle.module`'s embedded `Localizable.xcstrings` with Apple's `xcstringstool compile`
     ///   into a temporary bundle and removes it on cleanup.
-    private static func withCompiledVelaUIBundle(_ body: (Bundle) throws -> Void) throws {
+    static func withCompiledVelaUIBundle(_ body: (Bundle) throws -> Void) throws {
         let resolvedModule = VelaL10n.resourceBundle
 
         if resolvedModule.localizations.contains("zh-Hans") {

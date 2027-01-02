@@ -453,6 +453,40 @@
         }
       }
     },
+    "%lld packages": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld package"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld packages"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "variations": {
+            "plural": {
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "共 %lld 个包"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld pending": {
       "localizations": {
         "en": {
@@ -1203,6 +1237,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "API 估算"
+          }
+        }
+      }
+    },
+    "About": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "About"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "关于"
           }
         }
       }
@@ -2647,6 +2697,22 @@
         }
       }
     },
+    "CLI, agent loop, and TUI design alignment (@earendil-works/pi-tui).": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CLI, agent loop, and TUI design alignment (@earendil-works/pi-tui)."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CLI、代理循环与 TUI 设计参考（@earendil-works/pi-tui）。"
+          }
+        }
+      }
+    },
     "Cache Hit Rate": {
       "localizations": {
         "en": {
@@ -3875,6 +3941,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "复制命令"
+          }
+        }
+      }
+    },
+    "Copy license": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Copy license"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "复制许可证"
           }
         }
       }
@@ -5285,6 +5367,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "文件、关联本地目录与线程产出的 Artifacts 会以统一目录树显示在这里。"
+          }
+        }
+      }
+    },
+    "Filter by package, license, or description…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Filter by package, license, or description…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "按包名、许可证或说明筛选…"
           }
         }
       }
@@ -7305,6 +7403,22 @@
         }
       }
     },
+    "MIT open-source architecture and remote-screen inspiration.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MIT open-source architecture and remote-screen inspiration."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "MIT 开源架构与远程控屏实现参考。"
+          }
+        }
+      }
+    },
     "Machine": {
       "localizations": {
         "en": {
@@ -8841,6 +8955,22 @@
         }
       }
     },
+    "No matching packages": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No matching packages"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未找到匹配的软件包"
+          }
+        }
+      }
+    },
     "No matching rows": {
       "localizations": {
         "en": {
@@ -9353,6 +9483,22 @@
         }
       }
     },
+    "Open Repository": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Repository"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开仓库"
+          }
+        }
+      }
+    },
     "Open Session": {
       "localizations": {
         "en": {
@@ -9525,6 +9671,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "可先打开交互式终端，或手动绑定已有的会话记录。"
+          }
+        }
+      }
+    },
+    "Open-Source Libraries": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open-Source Libraries"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开源组件库"
+          }
+        }
+      }
+    },
+    "Open-Source Licenses": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open-Source Licenses"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开源许可"
           }
         }
       }
@@ -9957,6 +10135,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "权限请求"
+          }
+        }
+      }
+    },
+    "Persistent local and remote SSH terminal session host powering Vela Projects and Agents.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Persistent local and remote SSH terminal session host powering Vela Projects and Agents."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "驱动 Vela Projects 与 Agents 的本地及远程 SSH 持久化终端宿主。"
           }
         }
       }
@@ -13520,6 +13714,22 @@
         }
       }
     },
+    "Special Thanks": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Special Thanks"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "特别致谢"
+          }
+        }
+      }
+    },
     "Spreadsheet": {
       "localizations": {
         "en": {
@@ -15343,6 +15553,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法编译交互视图。"
+          }
+        }
+      }
+    },
+    "Unable to load open-source licenses.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Unable to load open-source licenses."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载开源许可清单。"
           }
         }
       }
