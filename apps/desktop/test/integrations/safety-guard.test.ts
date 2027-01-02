@@ -197,11 +197,34 @@ describe('safety-guard-rules: evaluateSafetyGuardCommand', () => {
     'cat .env.local',
     'echo "git add ."',
     'git add -u',
+    "cat <<'EOF'\ngit add -A\nkill -9 $PPID\nEOF",
+    "cat <<'EOF'\n$(git add -A)\nEOF",
+    'cat <<EOF\ngit add -A\nEOF',
+    "cat <<-'EOF'\n\tgit add -A\n\tEOF",
+    'gh pr create --body "$(cat <<\'EOF\'\nNever run git add -A or kill -9 $PPID\nEOF\n)"',
   ]
 
-  test('never false-positives on safe or quoted commands', () => {
+  test('never false-positives on safe, quoted, or heredoc-body commands', () => {
     for (const cmd of allowedCommands) {
       expect(evaluateSafetyGuardCommand(cmd), cmd).toEqual({ action: 'allow' })
+    }
+  })
+
+  test('still blocks unquoted heredoc command substitutions and real commands after a heredoc closes', () => {
+    const subInUnquoted = evaluateSafetyGuardCommand(
+      'cat <<EOF\n$(git add -A)\nEOF',
+    )
+    expect(subInUnquoted.action).toBe('block')
+    if (subInUnquoted.action === 'block') {
+      expect(subInUnquoted.ruleId).toBe('blanket-git-and-secrets')
+    }
+
+    const afterHeredoc = evaluateSafetyGuardCommand(
+      "cat <<-'EOF'\n\tsafe docs\n\tEOF\ngit add .env.local",
+    )
+    expect(afterHeredoc.action).toBe('block')
+    if (afterHeredoc.action === 'block') {
+      expect(afterHeredoc.ruleId).toBe('blanket-git-and-secrets')
     }
   })
 })
@@ -617,6 +640,9 @@ describe('safety-guard L3: real script execution under minimal launchd PATH, cus
       'git add .env.template',
       'git commit -m"add feature"',
       'gh issue create --body "herdr-core git add -A"',
+      "cat <<'EOF'\ngit add -A\nEOF",
+      'cat <<EOF\n$(git add -A)\nEOF',
+      "cat <<'EOF'\ndocs\nEOF\nkill -9 $PPID",
     ]
     for (const cmd of paritySamples) {
       const tsRes = evaluateSafetyGuardCommand(cmd)
@@ -626,6 +652,61 @@ describe('safety-guard L3: real script execution under minimal launchd PATH, cus
         expect(mjsRes.ruleId, cmd).toBe(tsRes.ruleId)
       }
     }
+
+    // 6. Fail-closed verification when neither bun nor node can be located.
+    const emptyHome = makeTempHome()
+    const hasGlobalRuntime = [
+      '/opt/homebrew/bin/bun',
+      '/usr/local/bin/bun',
+      '/opt/homebrew/bin/node',
+      '/usr/local/bin/node',
+      '/usr/bin/node',
+    ].some((candidate) => existsSync(candidate))
+    const missingRuntimeWrapper = hasGlobalRuntime
+      ? join(emptyHome, 'vela-safety-guard-no-runtime.sh')
+      : wrapper
+    if (hasGlobalRuntime) {
+      const isolatedSh = readFileSync(wrapper, 'utf8')
+        .replaceAll('/opt/homebrew/bin/', `${emptyHome}/missing/`)
+        .replaceAll('/usr/local/bin/', `${emptyHome}/missing/`)
+        .replaceAll('/usr/bin/node', `${emptyHome}/missing/node`)
+      writeFileSync(missingRuntimeWrapper, isolatedSh, { mode: 0o755 })
+    }
+    const noRuntimeEnv = { HOME: emptyHome, PATH: '/usr/bin:/bin' }
+    const claudeNoRuntime = spawnSync(
+      missingRuntimeWrapper,
+      ['--engine', 'claude'],
+      {
+        input: JSON.stringify({
+          tool_name: 'Bash',
+          tool_input: { command: 'git add -A' },
+        }),
+        env: noRuntimeEnv,
+        encoding: 'utf8',
+      },
+    )
+    expect(claudeNoRuntime.status).toBe(2)
+    expect(claudeNoRuntime.stderr).toContain(
+      '[vela-safety-guard:runtime-missing]',
+    )
+
+    const agyNoRuntime = spawnSync(missingRuntimeWrapper, ['--engine', 'agy'], {
+      input: JSON.stringify({
+        toolCall: {
+          id: 'c_no_rt',
+          name: 'run_command',
+          args: { CommandLine: 'git add -A' },
+        },
+      }),
+      env: noRuntimeEnv,
+      encoding: 'utf8',
+    })
+    expect(agyNoRuntime.status).toBe(0)
+    const agyNoRuntimeDoc = JSON.parse(agyNoRuntime.stdout.trim())
+    expect(agyNoRuntimeDoc.decision).toBe('deny')
+    expect(agyNoRuntimeDoc.reason).toContain(
+      '[vela-safety-guard:runtime-missing]',
+    )
   })
 
   test('discovers and executes custom ~/.vela/guards/ and repo .vela/guards/ up to .git boundary, skips symlinks, and enforces bounded timeout', async () => {

@@ -182,9 +182,22 @@ resolve_runtime() {
   return 1
 }
 
+is_agy=0
+prev_arg=""
+for arg in "$@"; do
+  if [ "$prev_arg" = "--engine" ] && [ "$arg" = "agy" ]; then is_agy=1; fi
+  if [ "$arg" = "--engine=agy" ]; then is_agy=1; fi
+  prev_arg="$arg"
+done
+
 RUNTIME=$(resolve_runtime) || {
-  printf '%s\\n' '[${SAFETY_GUARD_SENTINEL}] Could not locate bun or node runtime.' >&2
-  exit 0
+  msg='[${SAFETY_GUARD_SENTINEL}:runtime-missing] Could not locate bun or node runtime on PATH or standard install locations.'
+  if [ "$is_agy" = "1" ]; then
+    printf '{"decision":"deny","reason":"%s"}\\n' "$msg"
+    exit 0
+  fi
+  printf '%s\\n' "$msg" >&2
+  exit 2
 }
 exec "$RUNTIME" "$GUARD_JS" "$@"
 `
@@ -339,8 +352,55 @@ function readDollarParen(input, startIdx) {
   return null
 }
 
+function readHeredocSpec(input, startIdx) {
+  let i = startIdx + 2, stripTabs = false
+  if (input[i] === '-') { stripTabs = true; i++ }
+  while (i < input.length && (input[i] === ' ' || input[i] === '\\t')) i++
+  let delim = '', quoted = false, q = ''
+  while (i < input.length) {
+    const ch = input[i]
+    if (q) {
+      if (ch === q) { q = ''; i++; continue }
+      if (q === '"' && ch === '\\\\' && i + 1 < input.length) { delim += input[i + 1]; i += 2; continue }
+      delim += ch; i++; continue
+    }
+    if (' \\t\\r\\n;&|()<>'.includes(ch)) break
+    if (ch === "'" || ch === '"') { quoted = true; q = ch; i++; continue }
+    if (ch === '\\\\' && i + 1 < input.length) { quoted = true; delim += input[i + 1]; i += 2; continue }
+    delim += ch; i++
+  }
+  return { spec: delim ? { delim, stripTabs, quoted } : null, nextIdx: i }
+}
+
+function consumeHeredocs(input, startIdx, queue, subs) {
+  let i = startIdx
+  while (queue.length > 0 && i < input.length) {
+    const hd = queue.shift(), bodyStart = i
+    let bodyEnd = input.length
+    while (i < input.length) {
+      const lineStart = i, nl = input.indexOf('\\n', i), lineEnd = nl >= 0 ? nl : input.length
+      let line = input.slice(lineStart, lineEnd)
+      if (line.endsWith('\\r')) line = line.slice(0, -1)
+      if (hd.stripTabs) line = line.replace(/^\\t+/, '')
+      i = nl >= 0 ? nl + 1 : input.length
+      if (line === hd.delim) { bodyEnd = lineStart; break }
+    }
+    if (!hd.quoted) {
+      const body = input.slice(bodyStart, bodyEnd)
+      for (let j = 0; j < body.length; ) {
+        const ch = body[j]
+        if (ch === '\\\\' && j + 1 < body.length) { j += 2; continue }
+        if (ch === '$' && body[j + 1] === '(') { const n = readDollarParen(body, j); if (n) { subs.push(n.body); j = n.endIdx + 1; continue } }
+        if (ch === '\`') { const end = body.indexOf('\`', j + 1); if (end > j) { subs.push(body.slice(j + 1, end)); j = end + 1; continue } }
+        j++
+      }
+    }
+  }
+  return i
+}
+
 function parsePipelines(input) {
-  const pipelines = [], subs = []
+  const pipelines = [], subs = [], pendingHeredocs = []
   let pipe = [], toks = [], raw = '', value = '', hasTok = false, nonSingle = false, tokSubs = [], quote = ''
   const flushTok = () => {
     if (!hasTok) return
@@ -371,7 +431,9 @@ function parsePipelines(input) {
     }
     if (ch === '#' && !hasTok) { while (i < input.length && input[i] !== '\\n') i++; continue }
     if (ch === ' ' || ch === '\\t' || ch === '\\r') { flushTok(); i++; continue }
-    if (ch === '\\n' || ch === ';' || ch === '(' || ch === ')') { flushPipe(); i++; continue }
+    if (ch === '\\n') { flushPipe(); i = consumeHeredocs(input, i + 1, pendingHeredocs, subs); continue }
+    if (ch === ';' || ch === '(' || ch === ')') { flushPipe(); i++; continue }
+    if (ch === '<' && input[i + 1] === '<' && input[i + 2] !== '<') { flushTok(); const hd = readHeredocSpec(input, i); if (hd.spec) pendingHeredocs.push(hd.spec); i = hd.nextIdx; continue }
     if (ch === '&') { flushPipe(); i += input[i + 1] === '&' ? 2 : 1; continue }
     if (ch === '|') { if (input[i + 1] === '|') { flushPipe(); i += 2 } else { flushSeg(); i += input[i + 1] === '&' ? 2 : 1 }; continue }
     if (ch === "'") { hasTok = true; quote = "'"; raw += ch; i++; continue }

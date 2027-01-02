@@ -40,92 +40,27 @@ const PS_PPID_FIELD_RE = /(?:^|[,\s=])ppid(?:=|[,\s]|$)/i
 const PROC_STAT_RE = /\/proc\/(?:\$\$|self)\/stat\b/
 const DOT_ENV_RE = /^\.env(?:[.*].*)?$/i
 
-const GIT_GLOBAL_VALUE_FLAGS = new Set([
-  '-C',
-  '-c',
-  '--git-dir',
-  '--work-tree',
-  '--namespace',
-  '--super-prefix',
-  '--config-env',
-  '--exec-path',
-])
-const GIT_ADD_VALUE_FLAGS = new Set(['--chmod', '--pathspec-from-file'])
-const GIT_COMMIT_VALUE_FLAGS = new Set([
-  '-m',
-  '-F',
-  '-C',
-  '-c',
-  '-t',
-  '--message',
-  '--file',
-  '--reuse-message',
-  '--reedit-message',
-  '--fixup',
-  '--squash',
-  '--template',
-  '--cleanup',
-  '--author',
-  '--date',
-  '--pathspec-from-file',
-  '--trailer',
-])
-const GIT_COMMIT_SHORT_VALUE_CHARS = new Set(['m', 'F', 'C', 'c', 't'])
+const words = (spec: string) => new Set(spec.split(' '))
+
+const GIT_GLOBAL_VALUE_FLAGS = words(
+  '-C -c --git-dir --work-tree --namespace --super-prefix --config-env --exec-path',
+)
+const GIT_ADD_VALUE_FLAGS = words('--chmod --pathspec-from-file')
+const GIT_COMMIT_VALUE_FLAGS = words(
+  '-m -F -C -c -t --message --file --reuse-message --reedit-message --fixup --squash --template --cleanup --author --date --pathspec-from-file --trailer',
+)
+const GIT_COMMIT_SHORT_VALUE_CHARS = words('m F C c t')
 const WRAPPER_VALUE_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
-  sudo: new Set(['-u', '-g', '-C', '-h', '-p', '-r', '-t', '-T', '-U']),
-  env: new Set(['-u', '-C', '-S', '--unset', '--chdir']),
-  timeout: new Set(['-s', '-k', '--signal', '--kill-after']),
-  xargs: new Set([
-    '-n',
-    '-I',
-    '-J',
-    '-L',
-    '-P',
-    '-s',
-    '-d',
-    '-E',
-    '-a',
-    '--max-args',
-    '--replace',
-    '--max-lines',
-    '--max-procs',
-    '--max-chars',
-    '--delimiter',
-    '--eof',
-    '--arg-file',
-  ]),
+  sudo: words('-u -g -C -h -p -r -t -T -U'),
+  env: words('-u -C -S --unset --chdir'),
+  timeout: words('-s -k --signal --kill-after'),
+  xargs: words(
+    '-n -I -J -L -P -s -d -E -a --max-args --replace --max-lines --max-procs --max-chars --delimiter --eof --arg-file',
+  ),
 }
-const PKILL_VALUE_FLAGS = new Set([
-  '-u',
-  '-U',
-  '-G',
-  '-P',
-  '-g',
-  '-s',
-  '-t',
-  '-F',
-  '--signal',
-])
-const SHELL_KEYWORDS = new Set([
-  'if',
-  'then',
-  'do',
-  'else',
-  'elif',
-  'while',
-  '!',
-])
-const PID_LOOKUP_CMDS = new Set([
-  'pgrep',
-  'pidof',
-  'ps',
-  'grep',
-  'egrep',
-  'rg',
-  'awk',
-  'gawk',
-  'mawk',
-])
+const PKILL_VALUE_FLAGS = words('-u -U -G -P -g -s -t -F --signal')
+const SHELL_KEYWORDS = words('if then do else elif while !')
+const PID_LOOKUP_CMDS = words('pgrep pidof ps grep egrep rg awk gawk mawk')
 
 type ShellToken = {
   raw: string
@@ -191,12 +126,133 @@ function readDollarParen(
   return null
 }
 
+type PendingHeredoc = {
+  delim: string
+  stripTabs: boolean
+  quoted: boolean
+}
+
+function readHeredocSpec(
+  input: string,
+  startIdx: number,
+): { spec: PendingHeredoc | null; nextIdx: number } {
+  let i = startIdx + 2
+  let stripTabs = false
+  if (input[i] === '-') {
+    stripTabs = true
+    i++
+  }
+  while (i < input.length && (input[i] === ' ' || input[i] === '\t')) i++
+  let delim = ''
+  let quoted = false
+  let q: '' | "'" | '"' = ''
+  while (i < input.length) {
+    const ch = input[i]!
+    if (q) {
+      if (ch === q) {
+        q = ''
+        i++
+        continue
+      }
+      if (q === '"' && ch === '\\' && i + 1 < input.length) {
+        delim += input[i + 1]!
+        i += 2
+        continue
+      }
+      delim += ch
+      i++
+      continue
+    }
+    if (' \t\r\n;&|()<>'.includes(ch)) break
+    if (ch === "'" || ch === '"') {
+      quoted = true
+      q = ch
+      i++
+      continue
+    }
+    if (ch === '\\' && i + 1 < input.length) {
+      quoted = true
+      delim += input[i + 1]!
+      i += 2
+      continue
+    }
+    delim += ch
+    i++
+  }
+  return {
+    spec: delim ? { delim, stripTabs, quoted } : null,
+    nextIdx: i,
+  }
+}
+
+function collectBodySubstitutions(body: string, out: string[]): void {
+  for (let j = 0; j < body.length; ) {
+    const ch = body[j]!
+    if (ch === '\\' && j + 1 < body.length) {
+      j += 2
+      continue
+    }
+    if (ch === '$' && body[j + 1] === '(') {
+      const nested = readDollarParen(body, j)
+      if (nested) {
+        out.push(nested.body)
+        j = nested.endIdx + 1
+        continue
+      }
+    }
+    if (ch === '`') {
+      const end = body.indexOf('`', j + 1)
+      if (end > j) {
+        out.push(body.slice(j + 1, end))
+        j = end + 1
+        continue
+      }
+    }
+    j++
+  }
+}
+
+function consumePendingHeredocs(
+  input: string,
+  startIdx: number,
+  queue: PendingHeredoc[],
+  allSubstitutions: string[],
+): number {
+  let i = startIdx
+  while (queue.length > 0 && i < input.length) {
+    const hd = queue.shift()!
+    const bodyStart = i
+    let bodyEnd = input.length
+    while (i < input.length) {
+      const lineStart = i
+      const nl = input.indexOf('\n', i)
+      const lineEnd = nl >= 0 ? nl : input.length
+      let line = input.slice(lineStart, lineEnd)
+      if (line.endsWith('\r')) line = line.slice(0, -1)
+      if (hd.stripTabs) line = line.replace(/^\t+/, '')
+      i = nl >= 0 ? nl + 1 : input.length
+      if (line === hd.delim) {
+        bodyEnd = lineStart
+        break
+      }
+    }
+    if (!hd.quoted) {
+      collectBodySubstitutions(
+        input.slice(bodyStart, bodyEnd),
+        allSubstitutions,
+      )
+    }
+  }
+  return i
+}
+
 function parsePipelines(input: string): {
   pipelines: ShellSegment[][]
   substitutions: string[]
 } {
   const pipelines: ShellSegment[][] = []
   const allSubstitutions: string[] = []
+  const pendingHeredocs: PendingHeredoc[] = []
   let currentPipeline: ShellSegment[] = []
   let currentTokens: ShellToken[] = []
   let raw = ''
@@ -318,9 +374,26 @@ function parsePipelines(input: string): {
       i++
       continue
     }
-    if (ch === '\n' || ch === ';' || ch === '(' || ch === ')') {
+    if (ch === '\n') {
+      flushPipeline()
+      i = consumePendingHeredocs(
+        input,
+        i + 1,
+        pendingHeredocs,
+        allSubstitutions,
+      )
+      continue
+    }
+    if (ch === ';' || ch === '(' || ch === ')') {
       flushPipeline()
       i++
+      continue
+    }
+    if (ch === '<' && input[i + 1] === '<' && input[i + 2] !== '<') {
+      flushToken()
+      const hd = readHeredocSpec(input, i)
+      if (hd.spec) pendingHeredocs.push(hd.spec)
+      i = hd.nextIdx
       continue
     }
     if (ch === '&') {
