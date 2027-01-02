@@ -16,17 +16,14 @@ import type { ExecutionLocation } from '../../driver/execution/types.ts'
 import type { VelaExtension } from '../../driver/extensions/types.ts'
 import type { ImageContent, ModelMessage } from '../../driver/messages.ts'
 import type { DocsPaths } from '../../driver/prompt/index.ts'
-import {
-  buildSessionContext,
-  type SessionEntry,
-} from '../../driver/session/entries.ts'
+import { loadSavedSessionFromDb } from '../../driver/session/db-queries.ts'
 import type { CredentialStore } from '../../providers/auth/types.ts'
 import type {
   ProviderDefinition,
   ThinkingLevel,
 } from '../../providers/models/index.ts'
 import type { StreamDeltaEvent } from '../../runtime/index.ts'
-import { createRuntime } from '../../runtime-sdk.ts'
+import { createRuntime, getRuntimeDatabase } from '../../runtime-sdk.ts'
 import type { LocalVelaRuntime, RuntimeEvent } from '../../runtime-sdk-types.ts'
 import { defaultDocsPaths } from '../../shared/docs-paths.ts'
 import type { VelaLimits } from '../../shared/limits.ts'
@@ -246,16 +243,24 @@ export function createTestVela(options: TestVelaOptions = {}): TestVela {
     logger: options.logger,
   })
 
+  const runtimeDb = getRuntimeDatabase(runtime)
+  if (!runtimeDb) {
+    throw new Error('createTestVela: runtime database unavailable')
+  }
   const sessionId = options.sessionId ?? 'default'
   const events: RuntimeEvent[] = []
   const deltas: StreamDeltaEvent[] = []
   let cachedMessages: ModelMessage[] = []
+  const loadContextMessages = (): ModelMessage[] =>
+    loadSavedSessionFromDb(runtimeDb, sessionId)?.context.messages ?? []
 
   const unsubEvents = runtime.events.subscribe((event) => {
     events.push(event)
     if (event.sessionId === sessionId) {
       if (event.type === 'message_committed' && !event.customType) {
         cachedMessages.push(event.message as ModelMessage)
+      } else if (event.type === 'compaction_finished') {
+        if (runtimeDb.open) cachedMessages = loadContextMessages()
       } else if (event.type === 'session_reset') {
         cachedMessages = []
       }
@@ -294,20 +299,15 @@ export function createTestVela(options: TestVelaOptions = {}): TestVela {
           ? { appendSystemPrompt: options.session.appendSystemPrompt }
           : {}),
       })
-      const snap = await runtime.sessions.inspect(sessionId, {
-        includeEntries: true,
-      })
-      cachedMessages = contextMessages(snap.branch, snap.leafId)
+      await runtime.sessions.inspect(sessionId)
+      cachedMessages = loadContextMessages()
     })()
     return initPromise
   }
 
   const refreshMessages = async (): Promise<ModelMessage[]> => {
     await ensureReady()
-    const snap = await runtime.sessions.inspect(sessionId, {
-      includeEntries: true,
-    })
-    cachedMessages = contextMessages(snap.branch, snap.leafId)
+    cachedMessages = loadContextMessages()
     return cachedMessages
   }
 
@@ -462,14 +462,6 @@ export function tempDir(prefix = 'vela-test-'): {
 } {
   const path = realpathSync(mkdtempSync(join(tmpdir(), prefix)))
   return { path, cleanup: () => rmSync(path, { recursive: true, force: true }) }
-}
-
-/** The model context of the branch, as the provider receives it (custom messages, shell output, summaries included) */
-function contextMessages(
-  branch: SessionEntry[],
-  leafId: string | null,
-): ModelMessage[] {
-  return buildSessionContext(branch, leafId).messages
 }
 
 function lastAssistantText(messages: readonly ModelMessage[]): string {

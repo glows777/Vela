@@ -105,7 +105,7 @@ Key `VelaRuntime` namespaces and methods:
 | Sessions | `sessions.{list,listSummaries,activity,get,create,setArchived,rename,delete,reset,status,messages,configure,setModel,setThinkingLevel,compact,branchInfo,tree,navigateTree,setLabel,fork,clone,inspect,execBash,abortBash,runCommand,clearQueue,export}` |
 | Turns & Approvals | `prompt(sessionId, input)`, `steer(sessionId, text, images?, options?)`, `stop(sessionId, reason?, options?)`, `waitForIdle(sessionId?)`, `jobs.{list,stop,promoteForeground}`, `approvals.list(sessionId?)`, `approvals.resolve({ approvalId, decision, optionId?, reason?, decidedBy? })` |
 | Automation & Channels | `timers`, `bindings`, `channels.{list,setEnabled,chats,subscribe}` |
-| Blobs & Events | `blobs.{get,list,read,storeInbound}`, `events.{list,bufferedDeltas,subscribe,subscribeDeltas}` |
+| Blobs & Events | `blobs.{get,list,read,storeInbound}`, `events.{list,subscribe,subscribeDeltas}` |
 | Models & Auth | `models({ all?, channel?, env? })`, `loginProviders()`, `login(provider, method, interaction, options?)`, `logout(provider, { signal?, forget? })` |
 
 `LocalVelaRuntime` (returned by `createRuntime()`) additionally provides host-local methods: `registerChannel(adapter)`, `unregisterChannel(name)`, `registerDriver(driver)`, `getLarkConfig()`, and `reconcileGroupSessions(...)`.
@@ -175,13 +175,11 @@ Session transcripts form an append-only tree persisted in SQLite (`vela_messages
 `runtime.events.subscribe(listener)` receives durable state events persisted in SQLite `events(seq)` (`RuntimeEvent`), and `runtime.events.subscribeDeltas(listener)` receives live high-frequency streaming frames (`StreamDeltaEvent`):
 
 - **`RuntimeEvent` payloads**: `run_started`, `message_committed`, `tool_started`, `tool_finished`, `approval_requested`, `approval_resolved`, `auto_retry_start`, `auto_retry_end`, `compaction_started`, `compaction_finished`, `compaction_failed`, `notify`, `audit`, `run_finished`, `session_reset`.
-- **`StreamDeltaEvent` frames**: `text_delta`, `thinking_delta`, `reasoning_state`, `toolcall_end`, `tool_output_delta`, `bash_output_delta`. Every frame carries a per-session monotonic `seq`, the same cursor order as `events.bufferedDeltas(sessionId, afterSeq?)`.
+- **`StreamDeltaEvent` frames**: `text_delta`, `thinking_delta`, `reasoning_state`, `toolcall_end`, `tool_output_delta`, `bash_output_delta`. Every frame carries a per-session monotonic `seq`.
 
-The delta cursor is in-memory and process-local. It survives a completed run clearing its buffer and keeps increasing across consecutive turns in one runtime process, but it is **not** the durable `events.seq`: a restarted runtime process starts again at `1`. Discard any stored delta cursor before replaying a new process; `afterSeq` only refers to the current process.
+The delta cursor is in-memory and process-local. It keeps increasing across consecutive turns in one runtime process, but it is **not** the durable `events.seq`: a restarted runtime process starts again at `1`.
 
 A `reasoning_state` frame carries `sessionId`, `runId` and an `active` boolean. Use it for a transient indicator. Only `thinking_delta` supplies reasoning text. Clear the indicator when the run ends or waits for a decision.
-
-To attach to a running session without drawing text twice, subscribe to deltas first, then read `events.bufferedDeltas(sessionId)`. Drop captured live frames whose `seq` is at or below the buffer's last `seq`; the replay and the live stream then share one cursor and never overlap.
 
 On reconnect, replay `events.list({ sessionId, afterSeq })`. Pass optional `types` (a list of non-empty event type strings; `[]` returns `[]`) to filter rows in SQLite before deserializing payloads, and `order: 'asc' | 'desc'` (default `'asc'`) to control sequence order.
 

@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod'
 import { cliAdmission, registerCliSessions } from './cli/cli-sessions.ts'
-import { openDatabase } from './db/index.ts'
+import { openDatabase, type VelaDatabase } from './db/index.ts'
 import { savedTrust, saveTrust } from './db/trust.ts'
 import { defaultAgentDir } from './driver/config/paths.ts'
 import { createLocalExecutionEnv } from './driver/execution/local.ts'
@@ -60,6 +60,15 @@ export type {
   RuntimeRecoverySummary,
   VelaRuntime,
 } from './runtime-sdk-types.ts'
+
+const runtimeDatabases = new WeakMap<LocalVelaRuntime, VelaDatabase>()
+
+/** @internal Returns the backing SQLite database for a runtime created by `createRuntime()`. */
+export function getRuntimeDatabase(
+  runtime: LocalVelaRuntime,
+): VelaDatabase | undefined {
+  return runtimeDatabases.get(runtime)
+}
 
 /**
  * Creates an in-process `LocalVelaRuntime` backed by `<agentDir>/vela.db` (or `:memory:` when `ephemeral: true`).
@@ -580,6 +589,7 @@ export function createRuntime(
         return disposing
       },
     }
+    runtimeDatabases.set(runtimeHandle, db)
     registerCliSessions(runtimeHandle, db)
     return runtimeHandle
   } catch (error) {

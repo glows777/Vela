@@ -44,6 +44,36 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
+function createInstrumentedReadEnv(cwd: string) {
+  const localEnv = createLocalExecutionEnv({ cwd })
+  const stats = { scanCalls: 0, bytesRead: 0 }
+  const env = Object.assign(Object.create(localEnv), {
+    openBinaryReader: async (p: string, o?: undefined, s?: AbortSignal) => {
+      const res = await localEnv.openBinaryReader(p, o, s)
+      if (!res.ok) return res
+      const inner = res.value
+      return {
+        ok: true as const,
+        value: Object.assign(Object.create(inner), {
+          read: async (pos: number, len: number, sig?: AbortSignal) => {
+            const out = await inner.read(pos, len, sig)
+            if (out.ok) stats.bytesRead += out.value.length
+            return out
+          },
+          scanLines: async (
+            opts: { startLine: number; endLine?: number },
+            sig?: AbortSignal,
+          ) => {
+            stats.scanCalls++
+            return inner.scanLines(opts, sig)
+          },
+        }),
+      }
+    },
+  })
+  return { env, stats }
+}
+
 const workDir = dir
 
 test('edit-diff rejects duplicate exact occurrences and avoids NFKC pollution on untouched same-line tokens', () => {
@@ -414,33 +444,13 @@ test('VelaDriver binds lazy requireEnv location and rejects cross-workspace repl
 
   const logPath = join(dir, 'sample.log')
   writeFileSync(logPath, 'line1\nline2\nline3\n')
-  const localEnv = createLocalExecutionEnv({ cwd: dir })
-  let scanCalls = 0
-  const wrappedEnv = Object.assign(Object.create(localEnv), {
-    openBinaryReader: async (p: string, o?: undefined, s?: AbortSignal) => {
-      const res = await localEnv.openBinaryReader(p, o, s)
-      if (!res.ok) return res
-      const inner = res.value
-      return {
-        ok: true as const,
-        value: Object.assign(Object.create(inner), {
-          scanLines: async (
-            opts: { startLine: number; endLine?: number },
-            sig?: AbortSignal,
-          ) => {
-            scanCalls++
-            return inner.scanLines(opts, sig)
-          },
-        }),
-      }
-    },
-  })
+  const { env: wrappedEnv, stats } = createInstrumentedReadEnv(dir)
   const readOut = await createReadFileTool().execute(
     { path: logPath, offset: 1, limit: 2 },
     { execution: wrappedEnv as never },
   )
   expect(readOut).toContain('line1')
-  expect(scanCalls).toBe(0)
+  expect(stats.scanCalls).toBe(0)
 })
 
 test('fresh database retains S2b columns', () => {
@@ -735,4 +745,85 @@ test('tool-executor: single-flight resolveEnv, steer skip without approval row, 
   } finally {
     db.close()
   }
+})
+
+test('read with offset > 1 stops scanning early instead of reading to EOF and preserves CRLF, UTF-8, and range errors', async () => {
+  const largePath = join(dir, 'large-bounded.log')
+  const lineCount = 12_000
+  const lines = Array.from(
+    { length: lineCount },
+    (_, i) => `line-${String(i + 1).padStart(5, '0')}: ${'x'.repeat(42)}`,
+  )
+  const content = `${lines.join('\n')}\n`
+  expect(Buffer.byteLength(content)).toBeGreaterThan(512 * 1024)
+  writeFileSync(largePath, content)
+
+  const { env: wrappedEnv, stats } = createInstrumentedReadEnv(dir)
+  const readTool = createReadFileTool(dir)
+
+  // Offset inside head (first 8 KiB) reuses head with zero extra reads.
+  stats.scanCalls = 0
+  stats.bytesRead = 0
+  const inHead = String(
+    await readTool.execute(
+      { path: largePath, offset: 5, limit: 3 },
+      { execution: wrappedEnv as never },
+    ),
+  )
+  expect(stats.scanCalls).toBe(0)
+  expect(stats.bytesRead).toBe(8192)
+  expect(inHead).toContain('line-00005:')
+  expect(inHead).toContain('line-00007:')
+  expect(inHead).not.toContain('line-00004:')
+  expect(inHead).not.toContain('line-00008:')
+  expect(inHead).toContain('offset=8')
+
+  // Offset beyond head reads only the chunks needed to reach offset + limit, far less than EOF.
+  stats.scanCalls = 0
+  stats.bytesRead = 0
+  const midPage = String(
+    await readTool.execute(
+      { path: largePath, offset: 300, limit: 5 },
+      { execution: wrappedEnv as never },
+    ),
+  )
+  expect(stats.scanCalls).toBe(0)
+  expect(stats.bytesRead).toBeLessThan(128 * 1024)
+  expect(midPage).toContain('line-00300:')
+  expect(midPage).toContain('line-00304:')
+  expect(midPage).not.toContain('line-00299:')
+  expect(midPage).not.toContain('line-00305:')
+  expect(midPage).toContain('offset=305')
+
+  // Out-of-range offset still throws the exact error.
+  await expect(
+    readTool.execute(
+      { path: largePath, offset: lineCount + 2, limit: 5 },
+      { execution: wrappedEnv as never },
+    ),
+  ).rejects.toThrow('offset/column is past the end of the file')
+
+  // CRLF and multi-byte UTF-8 lines preserve exact boundaries and trailing empty line semantics.
+  const crlfPath = join(dir, 'crlf-utf8.txt')
+  writeFileSync(crlfPath, 'alpha\r\n你好🚀\r\ngamma\r\n')
+  const crlfPage = String(
+    await readTool.execute(
+      { path: crlfPath, offset: 2, limit: 1 },
+      { execution: wrappedEnv as never },
+    ),
+  )
+  expect(crlfPage.startsWith('你好🚀\r\n')).toBe(true)
+  expect(crlfPage).toContain('offset=3')
+  expect(
+    await readTool.execute(
+      { path: crlfPath, offset: 4, limit: 5 },
+      { execution: wrappedEnv as never },
+    ),
+  ).toBe('')
+  await expect(
+    readTool.execute(
+      { path: crlfPath, offset: 5, limit: 5 },
+      { execution: wrappedEnv as never },
+    ),
+  ).rejects.toThrow('offset/column is past the end of the file')
 })
