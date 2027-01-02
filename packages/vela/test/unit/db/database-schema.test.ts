@@ -12,13 +12,39 @@ import {
 import { INITIAL_SCHEMA_SQL } from '../../../src/db/schema.ts'
 import { queryBranchRows } from '../../../src/driver/session/db-store.ts'
 
-const cleanup: { dir?: { cleanup(): void }; db?: VelaDatabase }[] = []
+const cleanup: {
+  dir?: { cleanup(): void }
+  db?: VelaDatabase
+  child?: Bun.Subprocess
+  reader?: { close(): Promise<void> }
+}[] = []
 
-afterEach(() => {
-  for (const item of cleanup.splice(0)) {
-    item.db?.close()
-    item.dir?.cleanup()
+afterEach(async () => {
+  const items = cleanup.splice(0)
+  const children = items
+    .map((item) => item.child)
+    .filter((child): child is Bun.Subprocess => child !== undefined)
+  const steps: Array<() => void | Promise<void>> = []
+  if (children.length > 0) steps.push(() => reapChildren(children))
+  for (const item of items) {
+    if (item.reader) {
+      const reader = item.reader
+      steps.push(() => reader.close())
+    }
   }
+  for (const item of items) {
+    if (item.db) {
+      const db = item.db
+      steps.push(() => db.close())
+    }
+  }
+  for (const item of items) {
+    if (item.dir) {
+      const dir = item.dir
+      steps.push(() => dir.cleanup())
+    }
+  }
+  await runCleanups(steps)
 })
 
 function openTempDb(name = 'vela.db') {
@@ -785,3 +811,352 @@ test('VelaDatabase statement cache survives DDL via exec() and queryBranchRows t
   const rows = queryBranchRows(db, 'sess-cyc', 'm2')
   expect(rows.map((r) => r.id)).toEqual(['m1', 'm2'])
 })
+
+function withDeadline<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  label: string,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new Error(`Timed out after ${timeoutMs}ms: ${label}`)),
+        timeoutMs,
+      )
+    }),
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer)
+  })
+}
+
+function createLineReader(stream: ReadableStream<Uint8Array>) {
+  const reader = stream.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  const queued: string[] = []
+  let eof = false
+
+  const nextLine = async (
+    timeoutMs: number,
+    label: string,
+  ): Promise<string> => {
+    const deadline = Date.now() + timeoutMs
+    while (queued.length === 0) {
+      if (eof) throw new Error(`Stream closed before receiving ${label}`)
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) {
+        throw new Error(`Timed out after ${timeoutMs}ms waiting for ${label}`)
+      }
+      const chunk = await withDeadline(reader.read(), remaining, label)
+      if (chunk.done) {
+        eof = true
+        buffer += decoder.decode()
+        if (buffer.length > 0) {
+          queued.push(buffer.replace(/\r$/, ''))
+          buffer = ''
+        }
+        continue
+      }
+      buffer += decoder.decode(chunk.value, { stream: true })
+      for (;;) {
+        const nl = buffer.indexOf('\n')
+        if (nl === -1) break
+        queued.push(buffer.slice(0, nl).replace(/\r$/, ''))
+        buffer = buffer.slice(nl + 1)
+      }
+    }
+    return queued.shift()!
+  }
+
+  let closed = false
+  const close = async (): Promise<void> => {
+    if (closed) return
+    closed = true
+    try {
+      await withDeadline(reader.cancel(), 5_000, 'stdout reader cancel')
+    } finally {
+      reader.releaseLock()
+    }
+  }
+
+  return { nextLine, close }
+}
+
+async function runCleanups(
+  steps: ReadonlyArray<() => void | Promise<void>>,
+): Promise<void> {
+  const errors: unknown[] = []
+  for (const step of steps) {
+    try {
+      await step()
+    } catch (error) {
+      errors.push(error)
+    }
+  }
+  if (errors.length === 1) throw errors[0]
+  if (errors.length > 1) {
+    throw new AggregateError(errors, `${errors.length} test cleanup error(s)`)
+  }
+}
+
+async function reapChildren(
+  children: readonly Bun.Subprocess[],
+): Promise<void> {
+  for (const child of children) {
+    if (child.exitCode === null) {
+      try {
+        child.kill('SIGKILL')
+      } catch {}
+    }
+  }
+  await Promise.all(
+    children.map((child) =>
+      withDeadline(child.exited, 5_000, 'child process reap'),
+    ),
+  )
+}
+
+test('cross-process write-lock contention serializes via PRAGMA busy_timeout without SQLITE_BUSY', async () => {
+  const dir = tempDir('vela-mp-lock-')
+  cleanup.push({ dir })
+  const dbPath = join(dir.path, 'contention.db')
+  const dbModule = join(import.meta.dir, '../../../src/db/index.ts')
+  const initDb = openDatabase({ path: dbPath })
+  cleanup.push({ db: initDb })
+  initDb.close()
+
+  const children: Bun.Subprocess[] = []
+  const readers: Array<{ close(): Promise<void> }> = []
+  let verifyDb: VelaDatabase | undefined
+
+  const scriptA = `
+      import { openDatabase } from ${JSON.stringify(dbModule)};
+      const db = openDatabase({ path: ${JSON.stringify(dbPath)} });
+      const now = '2026-11-24T00:00:00Z';
+      db.exec('BEGIN IMMEDIATE');
+      db.run("INSERT INTO kv_meta (key, value_json, updated_at) VALUES ('proc_a', '1', ?)", now);
+      console.log('LOCKED');
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('proc A release timeout')), 15000);
+        process.stdin.once('data', () => { clearTimeout(timer); resolve(undefined); });
+        process.stdin.once('end', () => { clearTimeout(timer); resolve(undefined); });
+        process.stdin.resume();
+      });
+      db.exec('COMMIT');
+      db.close();
+      console.log('COMMITTED');
+    `
+
+  const scriptB = `
+      import { openDatabase } from ${JSON.stringify(dbModule)};
+      const db = openDatabase({ path: ${JSON.stringify(dbPath)} });
+      const now = '2026-11-24T00:00:00Z';
+      const started = Date.now();
+      console.log('READY');
+      db.transaction(() => {
+        db.run("INSERT INTO kv_meta (key, value_json, updated_at) VALUES ('proc_b', '2', ?)", now);
+      });
+      const elapsedMs = Date.now() - started;
+      db.close();
+      console.log(JSON.stringify({ elapsedMs }));
+    `
+
+  try {
+    const procA = Bun.spawn([process.execPath, '--eval', scriptA], {
+      stdin: 'pipe',
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    children.push(procA)
+    cleanup.push({ child: procA })
+    const readerA = createLineReader(procA.stdout)
+    readers.push(readerA)
+    cleanup.push({ reader: readerA })
+    expect(await readerA.nextLine(10_000, 'proc A LOCKED')).toBe('LOCKED')
+
+    const procB = Bun.spawn([process.execPath, '--eval', scriptB], {
+      stdin: 'ignore',
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    children.push(procB)
+    cleanup.push({ child: procB })
+    const readerB = createLineReader(procB.stdout)
+    readers.push(readerB)
+    cleanup.push({ reader: readerB })
+    expect(await readerB.nextLine(10_000, 'proc B READY')).toBe('READY')
+
+    // Hold Process A's write lock long enough for Process B to block on busy_timeout.
+    const holdMs = 150
+    await new Promise((resolve) => setTimeout(resolve, holdMs))
+    expect(procB.exitCode).toBeNull()
+
+    procA.stdin.write('go\n')
+    procA.stdin.end()
+
+    const [commitLine, bResultLine, codeA, codeB, errA, errB] =
+      await withDeadline(
+        Promise.all([
+          readerA.nextLine(10_000, 'proc A COMMITTED'),
+          readerB.nextLine(10_000, 'proc B result'),
+          procA.exited,
+          procB.exited,
+          new Response(procA.stderr).text(),
+          new Response(procB.stderr).text(),
+        ]),
+        12_000,
+        'cross-process lock contention completion',
+      )
+
+    expect(errA).toBe('')
+    expect(errB).toBe('')
+    expect(codeA).toBe(0)
+    expect(codeB).toBe(0)
+    expect(commitLine).toBe('COMMITTED')
+    const { elapsedMs } = JSON.parse(bResultLine) as { elapsedMs: number }
+    expect(elapsedMs).toBeGreaterThanOrEqual(holdMs - 50)
+
+    verifyDb = openDatabase({ path: dbPath })
+    cleanup.push({ db: verifyDb })
+    expect(
+      verifyDb.all<{ key: string; value_json: string }>(
+        "SELECT key, value_json FROM kv_meta WHERE key IN ('proc_a', 'proc_b') ORDER BY key",
+      ),
+    ).toEqual([
+      { key: 'proc_a', value_json: '1' },
+      { key: 'proc_b', value_json: '2' },
+    ])
+  } finally {
+    await runCleanups([
+      () => reapChildren(children),
+      ...readers.map((r) => () => r.close()),
+      () => verifyDb?.close(),
+      () => dir.cleanup(),
+    ])
+  }
+}, 30_000)
+
+test('simultaneous multi-process first-open on absent SQLite path succeeds in WAL mode without EEXIST or SQLITE_BUSY', async () => {
+  const dir = tempDir('vela-mp-first-open-')
+  cleanup.push({ dir })
+  const dbPath = join(dir.path, 'fresh', 'simultaneous.db')
+  const dbModule = join(import.meta.dir, '../../../src/db/index.ts')
+  const workerCount = 4
+
+  const children: Bun.Subprocess<'pipe', 'pipe', 'pipe'>[] = []
+  const readers: Array<ReturnType<typeof createLineReader>> = []
+  let verifyDb: VelaDatabase | undefined
+
+  const makeWorkerScript = (index: number) => `
+      import { openDatabase, SCHEMA_VERSION } from ${JSON.stringify(dbModule)};
+      console.log('READY');
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('barrier timeout')), 15000);
+        process.stdin.once('data', () => { clearTimeout(timer); resolve(undefined); });
+        process.stdin.once('end', () => { clearTimeout(timer); resolve(undefined); });
+        process.stdin.resume();
+      });
+      const db = openDatabase({ path: ${JSON.stringify(dbPath)} });
+      const mode = db.get('PRAGMA journal_mode')?.journal_mode?.toLowerCase();
+      const version = db.schemaVersion;
+      const now = '2026-11-24T00:00:00Z';
+      db.transaction(() => {
+        db.run(
+          'INSERT INTO kv_meta (key, value_json, updated_at) VALUES (?, ?, ?)',
+          ${JSON.stringify(`worker_${index}`)},
+          ${JSON.stringify(String(index))},
+          now,
+        );
+      });
+      db.close();
+      console.log(JSON.stringify({ worker: ${index}, mode, version, expectedVersion: SCHEMA_VERSION }));
+    `
+
+  try {
+    for (let i = 0; i < workerCount; i++) {
+      const child = Bun.spawn(
+        [process.execPath, '--eval', makeWorkerScript(i)],
+        {
+          stdin: 'pipe',
+          stdout: 'pipe',
+          stderr: 'pipe',
+        },
+      )
+      children.push(child)
+      cleanup.push({ child })
+      const reader = createLineReader(child.stdout)
+      readers.push(reader)
+      cleanup.push({ reader })
+    }
+
+    // Wait until every worker has imported modules and reached the barrier.
+    const readySignals = await withDeadline(
+      Promise.all(
+        readers.map((r, i) => r.nextLine(10_000, `worker ${i} READY`)),
+      ),
+      12_000,
+      'simultaneous first-open barrier ready',
+    )
+    expect(readySignals).toEqual(Array(workerCount).fill('READY'))
+
+    // Release all workers simultaneously.
+    for (const child of children) {
+      child.stdin.write('go\n')
+      child.stdin.end()
+    }
+
+    const results = await withDeadline(
+      Promise.all(
+        children.map(async (child, i) => {
+          const [line, code, stderr] = await Promise.all([
+            readers[i]!.nextLine(15_000, `worker ${i} result`),
+            child.exited,
+            new Response(child.stderr).text(),
+          ])
+          return { line, code, stderr }
+        }),
+      ),
+      20_000,
+      'simultaneous first-open workers completion',
+    )
+
+    for (let i = 0; i < workerCount; i++) {
+      expect(results[i]!.stderr).toBe('')
+      expect(results[i]!.code).toBe(0)
+      expect(JSON.parse(results[i]!.line)).toEqual({
+        worker: i,
+        mode: 'wal',
+        version: SCHEMA_VERSION,
+        expectedVersion: SCHEMA_VERSION,
+      })
+    }
+
+    verifyDb = openDatabase({ path: dbPath })
+    cleanup.push({ db: verifyDb })
+    expect(
+      verifyDb
+        .get<{ journal_mode: string }>('PRAGMA journal_mode')
+        ?.journal_mode.toLowerCase(),
+    ).toBe('wal')
+    expect(
+      verifyDb.get<{ integrity_check: string }>('PRAGMA integrity_check')
+        ?.integrity_check,
+    ).toBe('ok')
+    expect(
+      verifyDb
+        .all<{ key: string }>(
+          "SELECT key FROM kv_meta WHERE key LIKE 'worker_%' ORDER BY key",
+        )
+        .map((r) => r.key),
+    ).toEqual(Array.from({ length: workerCount }, (_, i) => `worker_${i}`))
+  } finally {
+    await runCleanups([
+      () => reapChildren(children),
+      ...readers.map((r) => () => r.close()),
+      () => verifyDb?.close(),
+      () => dir.cleanup(),
+    ])
+  }
+}, 30_000)

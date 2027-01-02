@@ -23,6 +23,49 @@ const READ_MAX_BYTES = 50 * 1024
 // 96 MiB of bytes encode to the normalizer's 128 MiB base64 input limit.
 const READ_MAX_IMAGE_BYTES = 96 * 1024 * 1024
 const FILE_HEADER_BYTES = 8192
+const READ_CHUNK_BYTES = 64 * 1024
+const NEWLINE_BYTE = 0x0a
+
+/**
+ * Finds the start of 1-based `offset` by counting `offset - 1` LF (`0x0a`) bytes,
+ * reusing `head` and reading bounded 64 KiB chunks until found or EOF.
+ */
+async function seekToLineOffset(
+  reader: BinaryReader,
+  head: Buffer,
+  offset: number,
+  signal?: AbortSignal,
+): Promise<{ remainder: Uint8Array; position: number }> {
+  let remaining = offset - 1
+  const scanChunk = (chunk: Uint8Array): number => {
+    let from = 0
+    while (remaining > 0) {
+      const idx = chunk.indexOf(NEWLINE_BYTE, from)
+      if (idx === -1) return -1
+      remaining--
+      from = idx + 1
+    }
+    return from
+  }
+
+  let position = head.length
+  const headStart = scanChunk(head)
+  if (headStart !== -1) {
+    return { remainder: head.subarray(headStart), position }
+  }
+
+  while (true) {
+    const chunk = unwrap(await reader.read(position, READ_CHUNK_BYTES, signal))
+    if (!chunk.length) {
+      throw new Error('offset/column is past the end of the file')
+    }
+    position += chunk.length
+    const chunkStart = scanChunk(chunk)
+    if (chunkStart !== -1) {
+      return { remainder: chunk.subarray(chunkStart), position }
+    }
+  }
+}
 
 const binaryFileError = (path: string) =>
   new Error(
@@ -129,7 +172,7 @@ export const createReadFileTool = (cwd?: string): ToolDefinition => ({
     const decoder = new TextDecoder('utf-8', { fatal: true })
     // Validate every chunk the pager reads, starting at the requested line.
     // Streaming preserves UTF-8 characters split across chunks.
-    const decodeText = (bytes?: Buffer): string => {
+    const decodeText = (bytes?: Uint8Array): string => {
       if (bytes?.includes(0)) throw binaryFileError(path)
       try {
         return decoder.decode(bytes, { stream: bytes !== undefined })
@@ -180,29 +223,19 @@ export const createReadFileTool = (cwd?: string): ToolDefinition => ({
       )
       const image = await readSpecialFile(reader, head, path, context?.signal)
       if (image) return image
-      const scan =
+      const { remainder, position: initialPosition } =
         offset > 1
-          ? unwrap(
-              await reader.scanLines(
-                { startLine: offset - 1, endLine: offset - 1 + limit },
-                context?.signal,
-              ),
-            )
-          : undefined
-      if (scan && offset - 1 > scan.newlines)
-        throw new Error('offset/column is past the end of the file')
-      let position = scan?.start ?? 0
-      if (offset === 1 && head.length > 0) {
-        position = head.length
-        if (!consume(decodeText(head))) more = true
-      }
+          ? await seekToLineOffset(reader, head, offset, context?.signal)
+          : { remainder: head, position: head.length }
+      let position = initialPosition
+      if (remainder.length > 0 && !consume(decodeText(remainder))) more = true
       while (!more) {
         const chunk = unwrap(
-          await reader.read(position, 64 * 1024, context?.signal),
+          await reader.read(position, READ_CHUNK_BYTES, context?.signal),
         )
         if (!chunk.length) break
         position += chunk.length
-        if (!consume(decodeText(Buffer.from(chunk)))) break
+        if (!consume(decodeText(chunk))) break
       }
     } finally {
       await reader.close()
