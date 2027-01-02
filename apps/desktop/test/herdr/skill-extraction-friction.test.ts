@@ -270,6 +270,31 @@ describe('detectSessionFrictionSignals', () => {
     expect(signals.gitReworkCount).toBe(2)
   })
 
+  test('detects git rework inside shell -c/-lc wrappers chained with trailing commands', () => {
+    const messages: Message[] = [
+      userTurn('u1', 'Undo broken edits and inspect repo'),
+      assistantTurn('a1', 'Restored and reverted via wrapped shell calls.', [
+        toolCall('t1', 'Bash', {
+          command: "bash -lc 'git restore src/a.ts' && echo done",
+        }),
+        toolCall('t2', 'commandExecution', {
+          command: "bash -l -c 'git revert --no-edit abc123' && git status",
+        }),
+        toolCall('t3', 'exec_command', {
+          cmd: "sh -lc -- 'git reset --hard HEAD~1' && echo ok",
+        }),
+        toolCall('t4', 'Bash', { command: 'git status' }),
+      ]),
+    ]
+
+    const signals = detectSessionFrictionSignals(messages)
+    expect(signals.hasFriction).toBe(true)
+    expect(signals.gitReworkCount).toBe(3)
+    expect(signals.summaryLines[0]).toContain('git restore')
+    expect(signals.summaryLines[0]).toContain('git revert')
+    expect(signals.summaryLines[0]).toContain('git reset')
+  })
+
   test('requires >= 2 git rework invocations to trigger', () => {
     const messages: Message[] = [
       userTurn('u1', 'Undo one file'),

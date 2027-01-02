@@ -8,10 +8,7 @@
  */
 
 import type { Message, MessageToolCall } from '../../shared/bridge.ts'
-import {
-  normalizeStepSummaryToolName,
-  stripShellWrapper,
-} from '../../shared/herdr-step-summary.ts'
+import { normalizeStepSummaryToolName } from '../../shared/herdr-step-summary.ts'
 
 export const FRICTION_MIN_TOOL_CALLS = 3
 const GIT_REWORK_TRIGGER_THRESHOLD = 2
@@ -334,13 +331,20 @@ function collectGitReworkFromTokens(
   const bin = commandBasename(tokens[i]!)
 
   if (SHELL_BASENAMES.has(bin) && depth < MAX_SHELL_UNWRAP_DEPTH) {
-    for (let j = i + 1; j < tokens.length; j++) {
+    let hasCFlag = false
+    let j = i + 1
+    while (j < tokens.length) {
       const arg = tokens[j]!
-      if (SHELL_C_FLAG_RE.test(arg) && tokens[j + 1]) {
-        collectGitReworkFromScript(tokens[j + 1]!, out, depth + 1)
-        return
+      if (arg === '--') {
+        j++
+        break
       }
-      if (!arg.startsWith('-')) break
+      if (!arg.startsWith('-') || arg === '-') break
+      if (SHELL_C_FLAG_RE.test(arg)) hasCFlag = true
+      j++
+    }
+    if (hasCFlag && tokens[j]) {
+      collectGitReworkFromScript(tokens[j]!, out, depth + 1)
     }
     return
   }
@@ -379,13 +383,9 @@ function collectGitReworkFromScript(
   out: Set<GitReworkKind>,
   depth: number,
 ): void {
-  let unwrapped = script.trim()
-  for (let pass = 0; pass < MAX_SHELL_UNWRAP_DEPTH; pass++) {
-    const next = stripShellWrapper(unwrapped)
-    if (next === unwrapped) break
-    unwrapped = next
-  }
-  for (const segment of splitShellCommandSegments(unwrapped)) {
+  const trimmed = script.trim()
+  if (!trimmed) return
+  for (const segment of splitShellCommandSegments(trimmed)) {
     collectGitReworkFromTokens(segment, out, depth)
   }
 }
