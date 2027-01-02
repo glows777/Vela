@@ -299,7 +299,7 @@ export function createTestVela(options: TestVelaOptions = {}): TestVela {
           ? { appendSystemPrompt: options.session.appendSystemPrompt }
           : {}),
       })
-      await runtime.sessions.inspect(sessionId)
+      await runtime.sessions.inspect(sessionId, { includeEntries: false })
       cachedMessages = loadContextMessages()
     })()
     return initPromise
