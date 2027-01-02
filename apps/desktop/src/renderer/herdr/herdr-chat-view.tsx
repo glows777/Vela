@@ -494,6 +494,7 @@ export function HerdrChatView({
     onSend: handleSend,
   })
 
+  const skillReloadKey = `${snapshot?.connection ?? ''}:${disc ? 'disc' : 'live'}`
   const renderedStreamFooter = useMemo(() => {
     const baseFooter = !streamFooterSlot
       ? null
@@ -507,6 +508,7 @@ export function HerdrChatView({
         <HerdrSkillSuggestionsSlot
           terminalAddress={terminal.address}
           enabled={isAgent && isGuiChat}
+          reloadKey={skillReloadKey}
         />
       ) : null
     if (!baseFooter && !skillSlot) return null
@@ -522,6 +524,7 @@ export function HerdrChatView({
     isAgent,
     isGuiChat,
     terminal.address,
+    skillReloadKey,
   ])
 
   const shellContent = (

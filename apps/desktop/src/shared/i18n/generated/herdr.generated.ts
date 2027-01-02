@@ -333,6 +333,7 @@ export interface ParameterizedMessageParams {
   readonly "herdr.sidebar.worktreeDirtyTitle": { readonly branch: string | number; readonly count: number }
   readonly "herdr.sidebar.worktreeLandedTitle": { readonly base: string | number; readonly branch: string | number }
   readonly "herdr.sidebar.worktreeUnmergedTitle": { readonly branch: string | number }
+  readonly "herdr.skillSuggestion.loadFailed": { readonly error: string | number }
   readonly "herdr.skillSuggestion.savedAt": { readonly path: string | number }
   readonly "herdr.slashEcho.ariaLabel": { readonly command: string | number }
   readonly "herdr.snooze.attempt": { readonly attempt: string | number; readonly max: string | number }

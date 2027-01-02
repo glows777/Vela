@@ -214,7 +214,9 @@ declare global {
         snap: SkillExtractionSnapshot,
       ) => void
       setHoldLocalGet: (hold: boolean) => void
+      setFailNextGet: (errorText: string | null) => void
       setFailNextAccept: (errorText: string | null) => void
+      emitReconnect: () => void
     }
   }
 }
@@ -372,6 +374,7 @@ describe('Skill Auto-Extraction full-window Electron renderer flows', () => {
         const dismissCalls: Array<{ terminal: string; id: string }> = []
         const savedPrefPatches: Array<Partial<DesktopPreferences>> = []
         let failNextAccept: string | null = 'Disk write failed (EACCES)'
+        let failNextGet: string | null = 'SSH host disconnected'
         let holdLocalGet = false
 
         const baseSuggestion: SkillSuggestionRecord = {
@@ -424,8 +427,24 @@ describe('Skill Auto-Extraction full-window Electron renderer flows', () => {
           setHoldLocalGet(hold) {
             holdLocalGet = hold
           },
+          setFailNextGet(err) {
+            failNextGet = err
+          },
           setFailNextAccept(err) {
             failNextAccept = err
+          },
+          emitReconnect() {
+            const cur = tb.getSnapshot()
+            tb.emitSnapshot({
+              ...cur,
+              connection: 'disconnected',
+            })
+            setTimeout(() => {
+              tb.emitSnapshot({
+                ...tb.getSnapshot(),
+                connection: 'connected',
+              })
+            }, 20)
           },
         }
 
@@ -434,6 +453,9 @@ describe('Skill Auto-Extraction full-window Electron renderer flows', () => {
             terminal: string,
           ): Promise<SkillExtractionSnapshot> => {
             getCalls.push(terminal)
+            if (failNextGet) {
+              throw new Error(failNextGet)
+            }
             if (terminal === 't-codex') {
               if (!holdLocalGet) {
                 return {
@@ -563,9 +585,19 @@ describe('Skill Auto-Extraction full-window Electron renderer flows', () => {
         .getByRole('button', { name: /Local Staging Session/ })
         .click()
 
-      // Pending card renders inline cleanly.
+      // Initial load failure surfaces loudly with actionable Retry (never silent empty state).
+      const loadErr = page.locator('[data-skill-suggestions-load-error="true"]')
+      await loadErr.waitFor({ state: 'visible' })
+      expect(await loadErr.textContent()).toContain('SSH host disconnected')
+      await page.evaluate(() => {
+        window.__skillUiTest?.setFailNextGet(null)
+      })
+      await page.locator('[data-skill-suggestions-retry="true"]').click()
+
+      // Retry succeeds -> pending card renders inline cleanly and error clears.
       const card = page.locator('[data-skill-suggestion-card="skill_local_1"]')
       await card.waitFor({ state: 'visible' })
+      await loadErr.waitFor({ state: 'detached' })
       expect(await card.getAttribute('data-skill-suggestion-status')).toBe(
         'pending',
       )
@@ -700,6 +732,19 @@ describe('Skill Auto-Extraction full-window Electron renderer flows', () => {
           '[data-skill-suggestion-card="skill_remote_1"][data-skill-suggestion-status="accepted"]',
         )
         .waitFor({ state: 'visible' })
+
+      // Host reconnect after a transient load error automatically reloads persisted suggestions.
+      await page.evaluate(() => {
+        window.__skillUiTest?.setFailNextGet(null)
+        window.__skillUiTest?.emitReconnect()
+      })
+      await page.waitForTimeout(80)
+      const callsAfterReconnect = await page.evaluate(
+        () => window.__skillUiTest?.getCalls ?? [],
+      )
+      expect(
+        callsAfterReconnect.filter((addr) => addr === remoteAddr).length,
+      ).toBeGreaterThanOrEqual(2)
       const acceptCalls = await page.evaluate(
         () => window.__skillUiTest?.acceptCalls ?? [],
       )

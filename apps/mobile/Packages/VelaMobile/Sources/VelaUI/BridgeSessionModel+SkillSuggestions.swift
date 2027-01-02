@@ -2,9 +2,11 @@ import Foundation
 import VelaProtocol
 
 /// Cross-platform pure state container for per-terminal `afterturn` skill
-/// suggestions, generation-guarded snapshot loading, and accepted-card hiding.
+/// suggestions, generation-guarded snapshot loading, fail-loud load errors,
+/// and accepted-card hiding.
 public struct SkillSuggestionStore: Sendable, Equatable {
     public private(set) var byTerminal: [String: [SkillSuggestionRecord]] = [:]
+    public private(set) var loadErrorByTerminal: [String: String] = [:]
     public private(set) var hiddenAcceptedIds: Set<String> = []
     private var loadGuard = KeyedGenerationGuard<String>()
 
@@ -25,13 +27,18 @@ public struct SkillSuggestionStore: Sendable, Equatable {
         }
     }
 
+    public func loadError(for terminal: String) -> String? {
+        loadErrorByTerminal[terminal]
+    }
+
     public mutating func hideAccepted(id: String) {
         hiddenAcceptedIds.insert(id)
     }
 
     @discardableResult
     public mutating func beginLoad(for terminal: String) -> GenerationGuard.Token {
-        loadGuard.next(for: terminal)
+        loadErrorByTerminal.removeValue(forKey: terminal)
+        return loadGuard.next(for: terminal)
     }
 
     public func isLoadCurrent(_ token: GenerationGuard.Token, for terminal: String) -> Bool {
@@ -42,14 +49,33 @@ public struct SkillSuggestionStore: Sendable, Equatable {
         loadGuard.invalidate(for: terminal)
     }
 
+    @discardableResult
+    public mutating func setLoadError(
+        _ message: String?,
+        for terminal: String,
+        loadToken: GenerationGuard.Token? = nil
+    ) -> Bool {
+        if let loadToken, !loadGuard.isCurrent(loadToken, for: terminal) {
+            return false
+        }
+        if let message, !message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            loadErrorByTerminal[terminal] = message
+        } else {
+            loadErrorByTerminal.removeValue(forKey: terminal)
+        }
+        return true
+    }
+
     public mutating func reset(for terminal: String? = nil) {
         if let terminal {
             loadGuard.invalidate(for: terminal)
             byTerminal.removeValue(forKey: terminal)
+            loadErrorByTerminal.removeValue(forKey: terminal)
             return
         }
         loadGuard.removeAll()
         byTerminal.removeAll()
+        loadErrorByTerminal.removeAll()
         hiddenAcceptedIds.removeAll()
     }
 
@@ -57,6 +83,7 @@ public struct SkillSuggestionStore: Sendable, Equatable {
     public mutating func applyUpdate(_ update: SkillSuggestionUpdate) {
         let terminal = update.terminal
         let incoming = update.suggestion
+        loadErrorByTerminal.removeValue(forKey: terminal)
         if incoming.status != .accepted {
             hiddenAcceptedIds.remove(incoming.id)
         }
@@ -81,6 +108,7 @@ public struct SkillSuggestionStore: Sendable, Equatable {
         if let loadToken, !loadGuard.isCurrent(loadToken, for: terminal) {
             return false
         }
+        loadErrorByTerminal.removeValue(forKey: terminal)
         var byId: [String: SkillSuggestionRecord] = [:]
         for record in snapshot.suggestions {
             byId[record.id] = record
@@ -123,6 +151,10 @@ extension BridgeSessionModel {
         skillSuggestions.visibleSuggestions(for: terminal)
     }
 
+    public func skillSuggestionLoadError(for terminal: String) -> String? {
+        skillSuggestions.loadError(for: terminal)
+    }
+
     public func hideAcceptedSkillSuggestion(id: String) {
         skillSuggestions.hideAccepted(id: id)
     }
@@ -140,7 +172,8 @@ extension BridgeSessionModel {
     }
 
     /// Loads persisted skill suggestions for `terminal`, discarding stale responses after
-    /// terminal switches, cancellation, or unpair/disconnect resets.
+    /// terminal switches, cancellation, or unpair/disconnect resets, and surfacing real
+    /// transport/host errors with a retry path.
     public func loadSkillSuggestions(for terminal: String) async {
         guard !terminal.isEmpty, credentials != nil else { return }
         let token = skillSuggestions.beginLoad(for: terminal)
@@ -157,7 +190,12 @@ extension BridgeSessionModel {
         } catch let error as BridgeClientError where error.isUnsupportedMethodError {
             return
         } catch {
-            // Keep background skill extraction non-intrusive on transient host errors.
+            guard !Task.isCancelled, credentials != nil else { return }
+            _ = skillSuggestions.setLoadError(
+                error.localizedDescription,
+                for: terminal,
+                loadToken: token
+            )
         }
     }
 

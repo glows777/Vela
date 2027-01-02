@@ -319,15 +319,36 @@ public struct SkillSuggestionCardView: View {
     }
 }
 
-/// Inline stack of visible skill suggestions for a Herdr terminal inside `ChatStageView`.
+/// Inline stack of visible skill suggestions (and load-error retry banner) for a Herdr terminal inside `ChatStageView`.
 struct ChatSkillSuggestionsSection: View {
     @Bindable var session: BridgeSessionModel
     let terminalAddress: String
 
+    @Environment(\.locale) private var locale
+
     var body: some View {
         let items = session.visibleSkillSuggestions(for: terminalAddress)
-        if !items.isEmpty {
+        let loadError = session.skillSuggestionLoadError(for: terminalAddress)
+        if !items.isEmpty || loadError != nil {
             VStack(alignment: .leading, spacing: 10) {
+                if let loadError {
+                    VelaErrorBanner(
+                        message: VelaL10n.tr(
+                            "Could not load skill suggestions: \(loadError)",
+                            locale: locale
+                        ),
+                        layout: .compactCard,
+                        showDot: false,
+                        actionTitle: VelaL10n.r("Retry", locale: locale),
+                        onAction: {
+                            Task {
+                                await session.loadSkillSuggestions(for: terminalAddress)
+                            }
+                        }
+                    )
+                    .accessibilityIdentifier("chatSkillSuggestionsLoadError")
+                }
+
                 ForEach(items, id: \.id) { suggestion in
                     SkillSuggestionCardView(
                         suggestion: suggestion,

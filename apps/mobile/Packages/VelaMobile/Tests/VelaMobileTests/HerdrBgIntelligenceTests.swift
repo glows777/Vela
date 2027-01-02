@@ -269,9 +269,20 @@ struct HerdrBgIntelligenceTests {
         store.applyUpdate(SkillSuggestionUpdate(terminal: t2, suggestion: dismissedRemote))
         #expect(store.visibleSuggestions(for: t2).isEmpty)
 
-        // Global reset clears all cached terminals and hidden IDs.
+        // Stale load error is discarded; active load error surfaces and clears on snapshot/update/reset.
+        var errToken = store.beginLoad(for: t1)
+        store.invalidateLoad(for: t1)
+        #expect(store.setLoadError("Stale disconnect", for: t1, loadToken: errToken) == false)
+        #expect(store.loadError(for: t1) == nil)
+
+        errToken = store.beginLoad(for: t1)
+        #expect(store.setLoadError("SSH host disconnected", for: t1, loadToken: errToken) == true)
+        #expect(store.loadError(for: t1) == "SSH host disconnected")
+
+        // Global reset clears all cached terminals, load errors, and hidden IDs.
         store.reset()
         #expect(store.byTerminal.isEmpty)
+        #expect(store.loadErrorByTerminal.isEmpty)
         #expect(store.hiddenAcceptedIds.isEmpty)
     }
 
@@ -308,6 +319,10 @@ struct HerdrBgIntelligenceTests {
             #expect(
                 VelaL10n.tr("Dismissing silences skill suggestions for this session.", locale: zh, bundle: bundle)
                     == "忽略后本会话将不再提示技能建议。"
+            )
+            #expect(
+                VelaL10n.tr("Could not load skill suggestions: \("timeout")", locale: zh, bundle: bundle)
+                    == "无法加载技能建议：timeout"
             )
         }
     }

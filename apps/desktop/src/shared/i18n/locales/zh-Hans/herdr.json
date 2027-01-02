@@ -520,6 +520,7 @@
   "herdr.skillSuggestion.dismissButton": "忽略",
   "herdr.skillSuggestion.dismissFailed": "忽略技能建议失败。",
   "herdr.skillSuggestion.dismissHint": "忽略后本会话将不再提示技能建议。",
+  "herdr.skillSuggestion.loadFailed": "无法加载技能建议：{error}",
   "herdr.skillSuggestion.previewHide": "收起预览",
   "herdr.skillSuggestion.previewShow": "预览 SKILL.md",
   "herdr.skillSuggestion.saveButton": "保存技能",

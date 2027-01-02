@@ -4073,6 +4073,22 @@
         }
       }
     },
+    "Could not load skill suggestions: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not load skill suggestions: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载技能建议：%@"
+          }
+        }
+      }
+    },
     "Could not reconnect this session. Open Terminal to inspect the shell.": {
       "localizations": {
         "en": {

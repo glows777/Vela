@@ -535,6 +535,7 @@
   "herdr.skillSuggestion.dismissButton": "Dismiss",
   "herdr.skillSuggestion.dismissFailed": "Could not dismiss suggestion.",
   "herdr.skillSuggestion.dismissHint": "Dismissing silences skill suggestions for this session.",
+  "herdr.skillSuggestion.loadFailed": "Could not load skill suggestions: {error}",
   "herdr.skillSuggestion.previewHide": "Hide preview",
   "herdr.skillSuggestion.previewShow": "Preview SKILL.md",
   "herdr.skillSuggestion.saveButton": "Save skill",
