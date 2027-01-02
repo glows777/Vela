@@ -1,10 +1,44 @@
 {
+  "projects.activeWork.emptyPreview": "No content yet.",
+  "projects.activeWork.heading": "Active Work",
+  "projects.activeWork.lineCount": {
+    "one": "{count} line",
+    "other": "{count} lines"
+  },
+  "projects.activeWork.openInMemory": "Open in Memory",
   "projects.artifacts.mainModalAria": "Project Artifacts",
   "projects.artifacts.splitResizerLabel": "Resize Artifacts and Thread split",
   "projects.artifacts.threadSplitStageAria": "Thread Artifacts preview",
   "projects.ask.conflictRefreshed": "Prompt changed on disk (409). Refreshed to the latest request.",
   "projects.ask.heading": "Approval needed",
   "projects.ask.lockVersion": "v{version}",
+  "projects.cleanupBanner.cleanUp": "Clean Up",
+  "projects.cleanupBanner.cleanedSummary": {
+    "one": "Cleaned {count} worktree",
+    "other": "Cleaned {count} worktrees"
+  },
+  "projects.cleanupBanner.cleanedWithSize": {
+    "one": "Cleaned {count} worktree · Reclaimed {size}",
+    "other": "Cleaned {count} worktrees · Reclaimed {size}"
+  },
+  "projects.cleanupBanner.cleaning": "Cleaning…",
+  "projects.cleanupBanner.errorCount": {
+    "one": "{count} failed",
+    "other": "{count} failed"
+  },
+  "projects.cleanupBanner.nothingCleaned": "No landed worktrees were cleaned.",
+  "projects.cleanupBanner.skippedCount": {
+    "one": "{count} skipped",
+    "other": "{count} skipped"
+  },
+  "projects.cleanupBanner.title": {
+    "one": "{count} landed worktree can be cleaned",
+    "other": "{count} landed worktrees can be cleaned"
+  },
+  "projects.cleanupBanner.titleWithSize": {
+    "one": "{count} landed worktree can be cleaned · ~{size}",
+    "other": "{count} landed worktrees can be cleaned · ~{size}"
+  },
   "projects.delete.cleanWorktrees": "All project worktrees are clean. Removing the project deletes its metadata and history.",
   "projects.delete.cleanupCheckboxDescAll": "Only clean, landed Vela-managed worktrees are removed; your main repositories stay untouched.",
   "projects.delete.cleanupCheckboxDescPreserved": "Only clean, landed Vela-managed worktrees are removed. Dirty, unmerged, or unverified worktrees stay on disk.",
@@ -29,6 +63,20 @@
   },
   "projects.delete.title": "Delete “{name}”?",
   "projects.delete.unmerged": "unmerged",
+  "projects.flushMemory.actionNotified": "Coordinator notified",
+  "projects.flushMemory.actionQueued": "Coordinator flush queued",
+  "projects.flushMemory.actionSkipped": "Local compaction only",
+  "projects.flushMemory.actionSkippedBlocked": "Coordinator blocked (skipped wake)",
+  "projects.flushMemory.actionSkippedOffline": "Coordinator offline (compacted locally)",
+  "projects.flushMemory.actionSkippedPaused": "Queue paused (skipped wake)",
+  "projects.flushMemory.compactedLines": {
+    "one": "MEMORY.md compacted ({count} line)",
+    "other": "MEMORY.md compacted ({count} lines)"
+  },
+  "projects.flushMemory.mergedGroups": {
+    "one": "{count} duplicate merged",
+    "other": "{count} duplicates merged"
+  },
   "projects.forwarded.coordinatorRelay": "Message from Coordinator",
   "projects.forwarded.crossProject": "Message forwarded from {project}",
   "projects.forwarded.mainHandoff": "Main handoff context · {project}",
@@ -502,6 +550,9 @@
   "projects.threads.todoPillTitle": "{done} of {total} tasks completed",
   "projects.topbar.artifacts": "Artifacts",
   "projects.topbar.artifactsCountAria": "Open Artifacts ({count})",
+  "projects.topbar.flushMemoryCompact": "Flush Memory & Compact",
+  "projects.topbar.flushMemoryHint": "Deduplicate & ≤200L",
+  "projects.topbar.flushingMemory": "Flushing & compacting…",
   "projects.topbar.handoffHint": "Keeps memory & threads",
   "projects.topbar.handoffMain": "Handoff Main",
   "projects.topbar.messageAnotherProject": "Message another project…",

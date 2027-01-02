@@ -21,7 +21,10 @@ import type {
   ProjectThreadRef,
 } from '../../shared/projects.ts'
 import type {
+  ProjectCleanupLandedWorktreesResult,
   ProjectCleanupWorktreeResult,
+  ProjectFlushMemoryCompactResult,
+  ProjectInspectCleanableLandedWorktreesResult,
   ProjectsBridge,
 } from '../../shared/projects-bridge.ts'
 import {
@@ -374,6 +377,39 @@ export async function cleanupProjectThreadWorktree(
       ...(hostId ? { hostId } : {}),
     })
   }
+  return res
+}
+
+export async function inspectCleanableLandedWorktrees(
+  projectKey: ProjectKey,
+): Promise<ProjectInspectCleanableLandedWorktreesResult> {
+  const { bridge, target } = requireProjectRpc(projectKey)
+  return await bridge.inspectCleanableLandedWorktrees(target)
+}
+
+export async function cleanupLandedWorktrees(
+  projectKey: ProjectKey,
+): Promise<ProjectCleanupLandedWorktreesResult> {
+  const { bridge, key, target } = requireProjectRpc(projectKey)
+  const res = await bridge.cleanupLandedWorktrees(target)
+  if (res.cleanedCount > 0) {
+    await loadProjectDetail(key, { force: true })
+  }
+  return res
+}
+
+export async function flushProjectMemoryAndCompact(
+  projectKey: ProjectKey,
+  options?: { requestCoordinatorFlush?: boolean },
+): Promise<ProjectFlushMemoryCompactResult> {
+  const { bridge, key, target } = requireProjectRpc(projectKey)
+  const res = await bridge.flushMemoryAndCompact({
+    ...target,
+    ...(options?.requestCoordinatorFlush !== undefined
+      ? { requestCoordinatorFlush: options.requestCoordinatorFlush }
+      : {}),
+  })
+  await loadProjectDetail(key, { force: true })
   return res
 }
 

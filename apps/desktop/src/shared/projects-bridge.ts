@@ -98,6 +98,14 @@ export type ProjectSubmitDecisionResult = Omit<
 type ProjectSubscriptionsListResult = M['ProjectSubscriptionsListResult']
 type ProjectPresenceViewResult = M['ProjectPresenceViewResult']
 export type ProjectCleanupWorktreeResult = M['ProjectCleanupWorktreeResult']
+export type ProjectActiveWorkProjection = M['ProjectActiveWorkProjection']
+export type ProjectInspectCleanableLandedWorktreesResult =
+  M['ProjectInspectCleanableLandedWorktreesResult']
+export type ProjectCleanupLandedWorktreesResult =
+  M['ProjectCleanupLandedWorktreesResult']
+export type ProjectFlushCoordinatorAction = M['ProjectFlushCoordinatorAction']
+export type ProjectFlushMemoryCompactResult =
+  M['ProjectFlushMemoryCompactResult']
 
 /**
  * Secret-free, JSON-serializable subset of `ProjectRuntimeEvent` pushed over
@@ -218,6 +226,18 @@ export interface ProjectsRpcBridge {
   cleanupWorktree: ProjectsMethodFn<
     'cleanupWorktree',
     ProjectCleanupWorktreeResult
+  >
+  inspectCleanableLandedWorktrees: ProjectsMethodFn<
+    'inspectCleanableLandedWorktrees',
+    ProjectInspectCleanableLandedWorktreesResult
+  >
+  cleanupLandedWorktrees: ProjectsMethodFn<
+    'cleanupLandedWorktrees',
+    ProjectCleanupLandedWorktreesResult
+  >
+  flushMemoryAndCompact: ProjectsMethodFn<
+    'flushMemoryAndCompact',
+    ProjectFlushMemoryCompactResult
   >
   getApproval: ProjectsMethodFn<'getApproval'>
   resolveApproval: ProjectsMethodFn<'resolveApproval'>

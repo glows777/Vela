@@ -21,7 +21,10 @@ import type {
   ProjectThreadStatus,
   ProjectThreadTodoSummary,
 } from '../../shared/projects.ts'
-import type { ProjectsBridgeEvent } from '../../shared/projects-bridge.ts'
+import type {
+  ProjectActiveWorkProjection,
+  ProjectsBridgeEvent,
+} from '../../shared/projects-bridge.ts'
 import {
   formatProjectKey,
   isLocalProjectHostId,
@@ -42,6 +45,7 @@ export type ProjectDetailState = {
   todosByThreadId: Record<string, ProjectThreadTodoSummary | null>
   libraryRootPath?: string
   linkedFolders?: LibraryLinkedFolder[]
+  activeWork?: ProjectActiveWorkProjection
   loadedAt: number
   loading: boolean
   error: string | null

@@ -74,6 +74,8 @@
   "nav.page.usage": "Usage",
   "nav.palette.cmd.checkoutPr": "Check out pull request…",
   "nav.palette.cmd.checkoutPrKeywords": "pr pull request checkout review branch worktree github",
+  "nav.palette.cmd.flushMemoryCompact": "Flush Memory & Compact · {project}",
+  "nav.palette.cmd.flushMemoryCompactKeywords": "flush memory compact dream deduplicate memory.md clean",
   "nav.palette.cmd.goHome": "Go to Home",
   "nav.palette.cmd.goHomeKeywords": "overview dashboard",
   "nav.palette.cmd.handoffMain": "Handoff Main · {project}",

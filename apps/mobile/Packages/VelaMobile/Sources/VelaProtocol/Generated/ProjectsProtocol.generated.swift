@@ -12,6 +12,31 @@ public extension GeneratedProtocol {
         case closed
     }
 
+    struct ProjectActiveWorkProjection: Codable, Sendable, Equatable {
+        public var filename: String
+        public var name: String
+        public var description: String
+        public var preview: String
+        public var updatedAt: Int64
+        public var totalLines: Int
+
+        public init(
+            filename: String,
+            name: String,
+            description: String,
+            preview: String,
+            updatedAt: Int64,
+            totalLines: Int
+        ) {
+            self.filename = filename
+            self.name = name
+            self.description = description
+            self.preview = preview
+            self.updatedAt = updatedAt
+            self.totalLines = totalLines
+        }
+    }
+
     struct ProjectAdoptTerminalResult: Codable, Sendable, Equatable {
         public var project: ProjectRecord
         public var thread: ProjectThreadRef
@@ -498,6 +523,81 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct ProjectCleanableLandedWorktreeItem: Codable, Sendable, Equatable {
+        public var projectSlug: String
+        public var threadId: String
+        public var worktreePath: String
+        public var branch: String?
+        public var estimatedBytes: Int
+
+        public init(
+            projectSlug: String,
+            threadId: String,
+            worktreePath: String,
+            branch: String? = nil,
+            estimatedBytes: Int
+        ) {
+            self.projectSlug = projectSlug
+            self.threadId = threadId
+            self.worktreePath = worktreePath
+            self.branch = branch
+            self.estimatedBytes = estimatedBytes
+        }
+    }
+
+    struct ProjectCleanedLandedWorktreeItem: Codable, Sendable, Equatable {
+        public var projectSlug: String
+        public var threadId: String
+        public var worktreePath: String
+        public var branch: String?
+        public var reclaimedBytes: Int
+
+        public init(
+            projectSlug: String,
+            threadId: String,
+            worktreePath: String,
+            branch: String? = nil,
+            reclaimedBytes: Int
+        ) {
+            self.projectSlug = projectSlug
+            self.threadId = threadId
+            self.worktreePath = worktreePath
+            self.branch = branch
+            self.reclaimedBytes = reclaimedBytes
+        }
+    }
+
+    struct ProjectCleanupLandedWorktreesResult: Codable, Sendable, Equatable {
+        public var projectSlug: String
+        public var cleanedCount: Int
+        public var skippedCount: Int
+        public var errorCount: Int
+        public var reclaimedBytes: Int
+        public var cleaned: [ProjectCleanedLandedWorktreeItem]
+        public var skipped: [ProjectSkippedLandedWorktreeItem]
+        public var errors: [ProjectErroredLandedWorktreeItem]
+
+        public init(
+            projectSlug: String,
+            cleanedCount: Int,
+            skippedCount: Int,
+            errorCount: Int,
+            reclaimedBytes: Int,
+            cleaned: [ProjectCleanedLandedWorktreeItem],
+            skipped: [ProjectSkippedLandedWorktreeItem],
+            errors: [ProjectErroredLandedWorktreeItem]
+        ) {
+            self.projectSlug = projectSlug
+            self.cleanedCount = cleanedCount
+            self.skippedCount = skippedCount
+            self.errorCount = errorCount
+            self.reclaimedBytes = reclaimedBytes
+            self.cleaned = cleaned
+            self.skipped = skipped
+            self.errors = errors
+        }
+    }
+
     enum ProjectCleanupWorktreeResult: Codable, Sendable, Equatable {
         case cleaned(projectSlug: String, thread: ProjectThreadRef, worktreePath: String, alreadyMissing: Bool, branchDeleted: Bool, deletedBranch: String?)
         case skipped(projectSlug: String, thread: ProjectThreadRef, reason: String, inspection: HerdrWorktreeInspection?, error: String?)
@@ -766,6 +866,47 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct ProjectErroredLandedWorktreeItem: Codable, Sendable, Equatable {
+        public var projectSlug: String
+        public var threadId: String
+        public var error: String
+
+        public init(
+            projectSlug: String,
+            threadId: String,
+            error: String
+        ) {
+            self.projectSlug = projectSlug
+            self.threadId = threadId
+            self.error = error
+        }
+    }
+
+    enum ProjectFlushCoordinatorAction: String, Codable, Sendable, Equatable {
+        case notified
+        case queued
+        case skippedBlocked = "skipped_blocked"
+        case skippedPaused = "skipped_paused"
+        case skippedOffline = "skipped_offline"
+        case skipped
+    }
+
+    struct ProjectFlushMemoryCompactResult: Codable, Sendable, Equatable {
+        public var projectSlug: String
+        public var dreamReport: ProjectMemoryDreamSummary
+        public var coordinatorAction: ProjectFlushCoordinatorAction
+
+        public init(
+            projectSlug: String,
+            dreamReport: ProjectMemoryDreamSummary,
+            coordinatorAction: ProjectFlushCoordinatorAction
+        ) {
+            self.projectSlug = projectSlug
+            self.dreamReport = dreamReport
+            self.coordinatorAction = coordinatorAction
+        }
+    }
+
     struct ProjectHandoffMainResult: Codable, Sendable, Equatable {
         public var project: ProjectRecord
         public var launched: ProjectLaunchMainResult
@@ -812,6 +953,7 @@ public extension GeneratedProtocol {
         public var memoryOverviewError: String?
         public var libraryTree: ProjectLibraryTreeResult?
         public var libraryOverviewError: String?
+        public var activeWork: ProjectActiveWorkProjection?
 
         public init(
             project: ProjectRecord,
@@ -824,7 +966,8 @@ public extension GeneratedProtocol {
             memoryFiles: [ProjectMemoryFileSummary]? = nil,
             memoryOverviewError: String? = nil,
             libraryTree: ProjectLibraryTreeResult? = nil,
-            libraryOverviewError: String? = nil
+            libraryOverviewError: String? = nil,
+            activeWork: ProjectActiveWorkProjection? = nil
         ) {
             self.project = project
             self.instructions = instructions
@@ -837,6 +980,26 @@ public extension GeneratedProtocol {
             self.memoryOverviewError = memoryOverviewError
             self.libraryTree = libraryTree
             self.libraryOverviewError = libraryOverviewError
+            self.activeWork = activeWork
+        }
+    }
+
+    struct ProjectInspectCleanableLandedWorktreesResult: Codable, Sendable, Equatable {
+        public var projectSlug: String
+        public var count: Int
+        public var estimatedBytes: Int
+        public var items: [ProjectCleanableLandedWorktreeItem]
+
+        public init(
+            projectSlug: String,
+            count: Int,
+            estimatedBytes: Int,
+            items: [ProjectCleanableLandedWorktreeItem]
+        ) {
+            self.projectSlug = projectSlug
+            self.count = count
+            self.estimatedBytes = estimatedBytes
+            self.items = items
         }
     }
 
@@ -1185,6 +1348,37 @@ public extension GeneratedProtocol {
             self.handedOffAt = handedOffAt
             self.reason = reason
             self.readOnly = readOnly
+        }
+    }
+
+    struct ProjectMemoryDreamSummary: Codable, Sendable, Equatable {
+        public var scannedCount: Int
+        public var mergedGroupCount: Int
+        public var deletedFiles: [String]
+        public var updatedFiles: [String]
+        public var repairedIndex: Bool
+        public var indexLines: Int
+        public var remainingLintCount: Int
+        public var durationMs: Int
+
+        public init(
+            scannedCount: Int,
+            mergedGroupCount: Int,
+            deletedFiles: [String],
+            updatedFiles: [String],
+            repairedIndex: Bool,
+            indexLines: Int,
+            remainingLintCount: Int,
+            durationMs: Int
+        ) {
+            self.scannedCount = scannedCount
+            self.mergedGroupCount = mergedGroupCount
+            self.deletedFiles = deletedFiles
+            self.updatedFiles = updatedFiles
+            self.repairedIndex = repairedIndex
+            self.indexLines = indexLines
+            self.remainingLintCount = remainingLintCount
+            self.durationMs = durationMs
         }
     }
 
@@ -2443,6 +2637,22 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct ProjectSkippedLandedWorktreeItem: Codable, Sendable, Equatable {
+        public var projectSlug: String
+        public var threadId: String
+        public var reason: String
+
+        public init(
+            projectSlug: String,
+            threadId: String,
+            reason: String
+        ) {
+            self.projectSlug = projectSlug
+            self.threadId = threadId
+            self.reason = reason
+        }
+    }
+
     enum ProjectSleepThreadMode: String, Codable, Sendable, Equatable {
         case sleepService = "sleep_service"
         case zeroPty = "zero_pty"
@@ -3316,6 +3526,9 @@ public extension GeneratedProtocol {
         case listRewindPoints
         case previewRewind
         case rewindMessage
+        case inspectCleanableLandedWorktrees
+        case cleanupLandedWorktrees
+        case flushMemoryAndCompact
         case listSubscriptions
         case setPresenceView
     }
@@ -3566,6 +3779,9 @@ public extension GeneratedProtocol {
             messageId: String,
             mode: HerdrRewindMode? = nil
         )
+        case inspectCleanableLandedWorktrees(projectSlug: String)
+        case cleanupLandedWorktrees(projectSlug: String)
+        case flushMemoryAndCompact(projectSlug: String, requestCoordinatorFlush: Bool? = nil)
         case listSubscriptions(projectSlug: String, threadId: String? = nil)
         case setPresenceView(
             projectSlug: String,
@@ -3672,6 +3888,7 @@ public extension GeneratedProtocol {
             case messageId
             case selections
             case mode
+            case requestCoordinatorFlush
             case view
             case hasMainDraft
         }
@@ -4009,6 +4226,16 @@ public extension GeneratedProtocol {
                 try container.encodeIfPresent(target, forKey: .target)
                 try container.encode(messageId, forKey: .messageId)
                 try container.encodeIfPresent(mode, forKey: .mode)
+            case .inspectCleanableLandedWorktrees(let projectSlug):
+                try container.encode("inspectCleanableLandedWorktrees", forKey: .method)
+                try container.encode(projectSlug, forKey: .projectSlug)
+            case .cleanupLandedWorktrees(let projectSlug):
+                try container.encode("cleanupLandedWorktrees", forKey: .method)
+                try container.encode(projectSlug, forKey: .projectSlug)
+            case .flushMemoryAndCompact(let projectSlug, let requestCoordinatorFlush):
+                try container.encode("flushMemoryAndCompact", forKey: .method)
+                try container.encode(projectSlug, forKey: .projectSlug)
+                try container.encodeIfPresent(requestCoordinatorFlush, forKey: .requestCoordinatorFlush)
             case .listSubscriptions(let projectSlug, let threadId):
                 try container.encode("listSubscriptions", forKey: .method)
                 try container.encode(projectSlug, forKey: .projectSlug)
@@ -4290,6 +4517,18 @@ public extension BridgeRPCClientHost {
         mode: HerdrRewindMode? = nil
     ) async throws -> ProjectRewindResult {
         try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.rewindMessage(projectSlug: slug, target: target, messageId: messageId, mode: mode), as: ProjectRewindResult.self, timeoutSeconds: 45)
+    }
+
+    func inspectCleanableLandedWorktrees(slug: String) async throws -> ProjectInspectCleanableLandedWorktreesResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.inspectCleanableLandedWorktrees(projectSlug: slug), as: ProjectInspectCleanableLandedWorktreesResult.self)
+    }
+
+    func cleanupLandedWorktrees(slug: String) async throws -> ProjectCleanupLandedWorktreesResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.cleanupLandedWorktrees(projectSlug: slug), as: ProjectCleanupLandedWorktreesResult.self, timeoutSeconds: 45)
+    }
+
+    func flushMemoryAndCompact(slug: String, requestCoordinatorFlush: Bool? = nil) async throws -> ProjectFlushMemoryCompactResult {
+        try await rpcClient.sendRequest(scope: .projects, payload: GeneratedProtocol.ProjectsScopeRequest.flushMemoryAndCompact(projectSlug: slug, requestCoordinatorFlush: requestCoordinatorFlush), as: ProjectFlushMemoryCompactResult.self, timeoutSeconds: 45)
     }
 
     func listProjectSubscriptions(slug: String, threadId: String? = nil) async throws -> ProjectSubscriptionsListResult {

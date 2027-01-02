@@ -35,6 +35,7 @@ import type {
   ProjectMcpSessionProvider,
 } from './launcher.ts'
 import type { ProjectLibraryService } from './library-service.ts'
+import { flushProjectMemoryAndCompact } from './maintenance.ts'
 import type {
   ProjectMcpRuntimePorts,
   ProjectMcpServerHandle,
@@ -690,6 +691,21 @@ export class ProjectV3Harness {
     id: string,
     mode: HerdrRewindMode = 'conversation',
   ) => executeProjectRewind(this.turnContext, s, t, id, mode)
+  flushMemoryAndCompact = (
+    s: string,
+    opts?: { requestCoordinatorFlush?: boolean },
+  ) =>
+    flushProjectMemoryAndCompact(
+      {
+        store: this.context.store,
+        memoryService: this.context.memoryService,
+        wakeScheduler: this.wakeScheduler,
+        resolveTarget: this.context.resolveTarget,
+        now: this.context.now,
+      },
+      s,
+      opts,
+    )
 
   async listSubscriptions(slug: string, threadId?: string) {
     const subs = await this.eventWatcher.listSubscriptions(slug, threadId)

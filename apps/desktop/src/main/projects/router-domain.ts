@@ -99,6 +99,7 @@ async function dispatchProjectsRequest(
         pendingDecisions,
         memoryOverview,
         libraryOverview,
+        activeWork,
       ] = await Promise.all([
         runtime.store.readInstructions(slug),
         runtime.listThreads(slug),
@@ -135,6 +136,7 @@ async function dispatchProjectsRequest(
                 error: cause instanceof Error ? cause.message : String(cause),
               }))
           : Promise.resolve(null),
+        runtime.readActiveWorkProjection(slug).catch(() => undefined),
       ])
       return {
         project,
@@ -154,6 +156,7 @@ async function dispatchProjectsRequest(
             ? { libraryTree: libraryOverview.tree }
             : { libraryOverviewError: libraryOverview.error }
           : {}),
+        ...(activeWork ? { activeWork } : {}),
       }
     }
     case 'listProjects':
@@ -266,6 +269,26 @@ async function dispatchProjectsRequest(
           deleteBranch: req.deleteBranch,
         },
       )
+    case 'inspectCleanableLandedWorktrees': {
+      const slug = requireProjectSlug(req.projectSlug)
+      return {
+        projectSlug: slug,
+        ...(await runtime.inspectCleanableLandedWorktrees(slug)),
+      }
+    }
+    case 'cleanupLandedWorktrees': {
+      const slug = requireProjectSlug(req.projectSlug)
+      return {
+        projectSlug: slug,
+        ...(await runtime.cleanupLandedWorktrees(slug)),
+      }
+    }
+    case 'flushMemoryAndCompact': {
+      const slug = requireProjectSlug(req.projectSlug)
+      return await runtime.flushMemoryAndCompact(slug, {
+        requestCoordinatorFlush: req.requestCoordinatorFlush,
+      })
+    }
     case 'getApproval': {
       const slug = requireProjectSlug(req.projectSlug)
       return await runtime.getThreadApproval(slug, req.threadId, {

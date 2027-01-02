@@ -52,6 +52,9 @@ public final class ProjectsSessionModel {
     public private(set) var globalPendingP2PApprovals: [ProjectP2PApprovalRequest] = []
     public var lastActionError: String?
     internal var messagesState = ProjectsMessagesUIState()
+    public internal(set) var maintenanceState = ProjectsMaintenanceState()
+    public internal(set) var cleaningLandedWorktreeSlugs: Set<String> = []
+    public internal(set) var flushingMemorySlugs: Set<String> = []
 
     public init() {}
 
@@ -95,6 +98,9 @@ public final class ProjectsSessionModel {
         globalPendingP2PApprovals = []
         lastActionError = nil
         messagesState = ProjectsMessagesUIState()
+        maintenanceState = ProjectsMaintenanceState()
+        cleaningLandedWorktreeSlugs = []
+        flushingMemorySlugs = []
     }
 
     private func cancelBackgroundTasks() {
@@ -250,6 +256,9 @@ public final class ProjectsSessionModel {
             summaryRefreshErrorsBySlug.removeValue(forKey: slug)
             globalPendingP2PApprovals.removeAll { $0.fromProjectSlug == slug || $0.toProjectSlug == slug }
             clearMessagesState(for: slug)
+            maintenanceState.clearProject(slug)
+            cleaningLandedWorktreeSlugs.remove(slug)
+            flushingMemorySlugs.remove(slug)
             if activeProjectSlug == slug {
                 activeProjectSlug = nil
             }

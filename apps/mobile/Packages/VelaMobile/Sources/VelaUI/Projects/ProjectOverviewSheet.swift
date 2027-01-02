@@ -25,6 +25,7 @@ public struct ProjectOverviewSheet: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedTab: ProjectOverviewTab = .threads
@@ -33,6 +34,7 @@ public struct ProjectOverviewSheet: View {
     @State private var searchText = ""
     @State private var showSearchBar = false
     @State private var showSpawnSheet = false
+    @State private var showMemorySettingsSheet = false
     @State private var tasksSheetThread: ProjectThreadRef?
 
     public init(
@@ -115,9 +117,14 @@ public struct ProjectOverviewSheet: View {
                     if selectedTab == .threads {
                         HStack(spacing: 12) {
                             Button {
-                                withAnimation(.easeInOut(duration: 0.16)) {
+                                if reduceMotion {
                                     showSearchBar.toggle()
                                     if !showSearchBar { searchText = "" }
+                                } else {
+                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                        showSearchBar.toggle()
+                                        if !showSearchBar { searchText = "" }
+                                    }
                                 }
                             } label: {
                                 Image(systemName: "magnifyingglass")
@@ -134,6 +141,18 @@ public struct ProjectOverviewSheet: View {
                             .disabled(project == nil || !session.connectionStatus.isConnected)
                             .accessibilityLabel(VelaL10n.r("New thread", locale: locale))
                             .accessibilityIdentifier("overviewNewThreadButton")
+
+                            Menu {
+                                ProjectFlushMemoryMenuButton(
+                                    session: session,
+                                    projectSlug: projectSlug
+                                )
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                                    .font(.subheadline.weight(.semibold))
+                            }
+                            .accessibilityLabel(VelaL10n.r("Project actions", locale: locale))
+                            .accessibilityIdentifier("overviewMaintenanceMenu")
                         }
                     } else {
                         Button {
@@ -157,6 +176,7 @@ public struct ProjectOverviewSheet: View {
         .presentationDragIndicator(.visible)
         .task(id: projectSlug) {
             await projectsModel.refreshProjectInfo(slug: projectSlug)
+            await projectsModel.refreshCleanableLandedWorktrees(slug: projectSlug)
         }
         .sheet(isPresented: $showSpawnSheet) {
             if let project {
@@ -164,6 +184,9 @@ public struct ProjectOverviewSheet: View {
                     onSelectThread(spawned.id)
                 }
             }
+        }
+        .sheet(isPresented: $showMemorySettingsSheet) {
+            ProjectSettingsSheet(session: session, projectSlug: projectSlug, initialTab: .memory)
         }
         .sheet(item: $tasksSheetThread) { thread in
             if let todo = projectsModel.todoSummary(for: thread.id) {
@@ -205,6 +228,16 @@ public struct ProjectOverviewSheet: View {
 
                 if let error = projectsModel.activeProjectError {
                     VelaErrorBanner(message: error, layout: .compactCard)
+                }
+
+                ProjectFlushMemoryFeedbackBanner(session: session, projectSlug: projectSlug)
+
+                ProjectOverviewWorktreeCleanupBanner(session: session, projectSlug: projectSlug)
+
+                if let activeWork = projectsModel.activeWork(for: projectSlug) {
+                    ProjectOverviewActiveWorkCard(activeWork: activeWork) {
+                        showMemorySettingsSheet = true
+                    }
                 }
 
                 if !pendingDecisions.isEmpty && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -251,6 +284,7 @@ public struct ProjectOverviewSheet: View {
         }
         .refreshable {
             await projectsModel.refreshProjectInfo(slug: projectSlug)
+            await projectsModel.refreshCleanableLandedWorktrees(slug: projectSlug)
         }
     }
 
@@ -263,11 +297,18 @@ public struct ProjectOverviewSheet: View {
 
         return VStack(spacing: 0) {
             Button {
-                withAnimation(.easeInOut(duration: 0.16)) {
+                let toggleGroup = {
                     if isCollapsed {
                         collapsedStatuses.remove(group.status)
                     } else {
                         collapsedStatuses.insert(group.status)
+                    }
+                }
+                if reduceMotion {
+                    toggleGroup()
+                } else {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        toggleGroup()
                     }
                 }
             } label: {

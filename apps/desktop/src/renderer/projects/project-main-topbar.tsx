@@ -51,10 +51,12 @@ export function ProjectMainTopbar(props: {
   previousMainCount: number
   hasOtherProjects: boolean
   handoffBusy: boolean
+  flushMemoryBusy?: boolean
   onToggleSidebar?: () => void
   onToggleOverview: () => void
   onOpenSettings?: (projectKey: ProjectKey) => void
   onHandoffMain: () => void
+  onFlushMemoryAndCompact?: () => void
   onOpenPreviousMains: () => void
   onOpenSendP2P: () => void
 }) {
@@ -210,6 +212,28 @@ export function ProjectMainTopbar(props: {
                   {t('projects.topbar.handoffHint')}
                 </span>
               </button>
+              {props.onFlushMemoryAndCompact ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.dropdownItem}
+                  disabled={props.flushMemoryBusy || props.isRemoteOffline}
+                  data-project-menu-flush-memory="true"
+                  onClick={() => {
+                    menu.setOpen(false)
+                    props.onFlushMemoryAndCompact?.()
+                  }}
+                >
+                  <span>
+                    {props.flushMemoryBusy
+                      ? t('projects.topbar.flushingMemory')
+                      : t('projects.topbar.flushMemoryCompact')}
+                  </span>
+                  <span className={styles.dropdownHint}>
+                    {t('projects.topbar.flushMemoryHint')}
+                  </span>
+                </button>
+              ) : null}
               <button
                 type="button"
                 role="menuitem"

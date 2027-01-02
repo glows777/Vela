@@ -19,9 +19,10 @@ export type SimpleMessageKey =
   | "nav.markDone.jumpedNext" | "nav.markDone.noneRemaining" | "nav.newProject.chooseFolder"
   | "nav.newProject.createProject" | "nav.page.home" | "nav.page.memory" | "nav.page.remoteScreen"
   | "nav.page.routines" | "nav.page.settings" | "nav.page.usage" | "nav.palette.cmd.checkoutPr"
-  | "nav.palette.cmd.checkoutPrKeywords" | "nav.palette.cmd.goHome"
-  | "nav.palette.cmd.goHomeKeywords" | "nav.palette.cmd.handoffMainKeywords"
-  | "nav.palette.cmd.hideSidebar" | "nav.palette.cmd.markDoneJumpNext" | "nav.palette.cmd.newAgent"
+  | "nav.palette.cmd.checkoutPrKeywords" | "nav.palette.cmd.flushMemoryCompactKeywords"
+  | "nav.palette.cmd.goHome" | "nav.palette.cmd.goHomeKeywords"
+  | "nav.palette.cmd.handoffMainKeywords" | "nav.palette.cmd.hideSidebar"
+  | "nav.palette.cmd.markDoneJumpNext" | "nav.palette.cmd.newAgent"
   | "nav.palette.cmd.newAgentKeywords" | "nav.palette.cmd.newProject"
   | "nav.palette.cmd.newProjectKeywords" | "nav.palette.cmd.newSession"
   | "nav.palette.cmd.newSessionKeywords" | "nav.palette.cmd.nextAgent"
@@ -114,6 +115,7 @@ export interface ParameterizedMessageParams {
   readonly "nav.home.summaryProjects": { readonly count: number }
   readonly "nav.home.summarySessionsRunning": { readonly count: number }
   readonly "nav.home.usageToday": { readonly tokens: string | number }
+  readonly "nav.palette.cmd.flushMemoryCompact": { readonly project: string | number }
   readonly "nav.palette.cmd.handoffMain": { readonly project: string | number }
   readonly "nav.palette.cmd.openInHerdr": { readonly agent: string | number }
   readonly "nav.palette.cmd.projectMemory": { readonly project: string | number }

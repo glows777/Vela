@@ -175,6 +175,9 @@ export const PROJECTS_PRELOAD_METHOD_SPECS = {
   listRewindPoints: FORWARD_PARAMS_OBJECT,
   previewRewind: FORWARD_PARAMS_OBJECT,
   rewindMessage: FORWARD_PARAMS_OBJECT,
+  inspectCleanableLandedWorktrees: FORWARD_PARAMS_OBJECT,
+  cleanupLandedWorktrees: FORWARD_PARAMS_OBJECT,
+  flushMemoryAndCompact: FORWARD_PARAMS_OBJECT,
   listSubscriptions: FORWARD_PARAMS_OBJECT,
   setPresenceView: FORWARD_PARAMS_OBJECT,
 } as const satisfies Readonly<Record<string, ContractMethodSpec>>

@@ -66,6 +66,9 @@ export const PROJECTS_METHODS = [
   'listRewindPoints',
   'previewRewind',
   'rewindMessage',
+  'inspectCleanableLandedWorktrees',
+  'cleanupLandedWorktrees',
+  'flushMemoryAndCompact',
   'listSubscriptions',
   'setPresenceView',
 ] as const

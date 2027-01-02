@@ -48,9 +48,14 @@ public struct ProjectSettingsSheet: View {
     @State private var errorMessage: String?
     @State private var didSeed = false
 
-    public init(session: BridgeSessionModel, projectSlug: String) {
+    public init(
+        session: BridgeSessionModel,
+        projectSlug: String,
+        initialTab: ProjectSettingsSectionTab = .general
+    ) {
         self.session = session
         self.projectSlug = projectSlug
+        self._selectedTab = State(initialValue: initialTab)
     }
 
     private var projectsModel: ProjectsSessionModel {
