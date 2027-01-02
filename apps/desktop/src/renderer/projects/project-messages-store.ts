@@ -7,6 +7,7 @@
 import type { HerdrQueueAttachmentInput } from '../../shared/herdr.ts'
 import type {
   ProjectAttachedOutput,
+  ProjectDecisionSelection,
   ProjectMessage,
   ProjectMessageDeliveryMode,
   ProjectPresenceView,
@@ -16,6 +17,7 @@ import type {
 } from '../../shared/projects.ts'
 import type {
   ProjectSendMessageResult,
+  ProjectSubmitDecisionResult,
   ProjectsBridge,
   ProjectsBridgeEvent,
 } from '../../shared/projects-bridge.ts'
@@ -510,6 +512,39 @@ export async function sendProjectMessageV3(
   return (
     await sendProjectMessageWithDeliveryV3(projectKey, target, content, opts)
   ).message!
+}
+
+export async function submitProjectDecisionV3(
+  projectKey: ProjectKey,
+  messageId: string,
+  selections: ProjectDecisionSelection[],
+): Promise<ProjectSubmitDecisionResult> {
+  const bridge = getBridge()
+  if (!bridge || typeof bridge.submitProjectDecision !== 'function') {
+    throw new Error('Projects decision submission is unavailable.')
+  }
+  const { hostId, projectSlug } = splitProjectKey(projectKey)
+  const res = await bridge.submitProjectDecision({
+    projectSlug,
+    messageId,
+    selections,
+    ...(hostId ? { hostId } : {}),
+  })
+  applyProjectMessageEvent({
+    type: 'project_message_appended',
+    projectSlug,
+    target: 'channel',
+    message: res.message,
+    ...(hostId ? { hostId } : {}),
+  })
+  applyProjectMessageEvent({
+    type: 'project_message_appended',
+    projectSlug,
+    target: 'channel',
+    message: res.replyMessage,
+    ...(hostId ? { hostId } : {}),
+  })
+  return res
 }
 
 export async function loadProjectSubscriptions(

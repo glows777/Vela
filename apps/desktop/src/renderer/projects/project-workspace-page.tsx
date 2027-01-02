@@ -19,6 +19,7 @@ import type {
   LibraryNode,
   P2PApprovalDecision,
   ProjectAttachedOutput,
+  ProjectDecisionSelection,
   ProjectPresenceView,
   ProjectThreadRef,
   ProjectThreadStatus,
@@ -45,10 +46,14 @@ import { ProjectMainPane } from './project-main-pane.tsx'
 import type { ProjectConversationViewMode } from './project-message-controls.tsx'
 import { buildLibraryNodeForAttachedArtifact } from './project-message-helpers.ts'
 import {
+  EMPTY_MESSAGE_FEED,
   loadProjectMessages,
   loadProjectSubscriptions,
+  projectMessageFeedKey,
   reportProjectPresenceView,
   setProjectMainMessagesDraft,
+  submitProjectDecisionV3,
+  useProjectMessagesSelector,
 } from './project-messages-store.ts'
 import { projectStyles as styles } from './project-styles.ts'
 import {
@@ -165,9 +170,14 @@ export function ProjectWorkspacePage(props: {
   const shellRef = useRef<HTMLDivElement>(null)
   const threadModalSeqRef = useRef(0)
   const mainLibraryArtifactSeqRef = useRef(0)
+  const jumpMessageSeqRef = useRef(0)
   const [threadModal, setThreadModal] = useState<ThreadModalState | null>(null)
   const [requestedMainLibraryArtifact, setRequestedMainLibraryArtifact] =
     useState<{ item: SessionArtifactItem; seq: number } | null>(null)
+  const [jumpMessageRequest, setJumpMessageRequest] = useState<{
+    messageId: string
+    seq: number
+  } | null>(null)
   const [auxDialog, setAuxDialog] = useState<
     'new-thread' | 'prev-mains' | 'send-p2p' | null
   >(null)
@@ -189,6 +199,7 @@ export function ProjectWorkspacePage(props: {
     appliedJumpSeqRef.current = initialThreadRequest?.seq ?? 0
     setThreadModal(null)
     setRequestedMainLibraryArtifact(null)
+    setJumpMessageRequest(null)
     setAuxDialog(null)
     handoffAction.setError('')
     setHasMainDraft(false)
@@ -227,10 +238,34 @@ export function ProjectWorkspacePage(props: {
     storeSlice.projects.find((item) => projectRecordKey(item) === projectKey)
   const threads = storeSlice.detail?.threads ?? []
   const todosByThreadId = storeSlice.detail?.todosByThreadId ?? {}
+  const channelFeedKey = projectMessageFeedKey(projectKey, 'channel')
+  const channelMessages = useProjectMessagesSelector(
+    (snap) => (snap.feedsByKey[channelFeedKey] ?? EMPTY_MESSAGE_FEED).messages,
+    Object.is,
+  )
+  const pendingDecisionMessages = useMemo(
+    () =>
+      channelMessages.filter(
+        (m) => (m.decisions?.length ?? 0) > 0 && !m.decisionResolution,
+      ),
+    [channelMessages],
+  )
+  const handleSubmitDecision = useCallback(
+    async (messageId: string, selections: ProjectDecisionSelection[]) => {
+      await submitProjectDecisionV3(projectKey, messageId, selections)
+    },
+    [projectKey],
+  )
+  const handleJumpToMessage = useCallback((messageId: string) => {
+    jumpMessageSeqRef.current += 1
+    setJumpMessageRequest({ messageId, seq: jumpMessageSeqRef.current })
+  }, [])
+
   const overviewOpen =
     storeSlice.overviewOpen ??
     (threads.length > 0 ||
-      (storeSlice.detail?.pendingProposals.length ?? 0) > 0)
+      (storeSlice.detail?.pendingProposals.length ?? 0) > 0 ||
+      pendingDecisionMessages.length > 0)
 
   const presenceThreadId =
     fullscreenThreadId ?? (overviewOpen ? activeThreadId : null)
@@ -603,7 +638,7 @@ export function ProjectWorkspacePage(props: {
           sidebarCollapsed={props.sidebarCollapsed}
           isMac={props.isMac}
           overviewOpen={overviewOpen}
-          waitingCount={counts.waiting}
+          waitingCount={counts.waiting + pendingDecisionMessages.length}
           hasOtherProjects={otherProjects.length > 0}
           shortcutsDisabled={fullscreenThread !== null}
           handoffBusy={handoffAction.pending}
@@ -620,6 +655,8 @@ export function ProjectWorkspacePage(props: {
           onOpenPreviousMains={() => setAuxDialog('prev-mains')}
           onOpenSendP2P={() => setAuxDialog('send-p2p')}
           onMainDraftChange={setHasMainDraft}
+          onSubmitDecision={handleSubmitDecision}
+          jumpMessageRequest={jumpMessageRequest}
           requestedLibraryArtifact={requestedMainLibraryArtifact}
           onOpenThread={openThread}
           {...cardActions}
@@ -640,6 +677,10 @@ export function ProjectWorkspacePage(props: {
           sleepingByAddress={herdrSnapshot?.sleeping}
           todosByThreadId={todosByThreadId}
           worktreeMetaById={worktreeMetaById}
+          pendingDecisionMessages={pendingDecisionMessages}
+          decisionDisabled={isRemoteOffline}
+          onSubmitDecision={handleSubmitDecision}
+          onJumpToMessage={handleJumpToMessage}
           pendingProposals={storeSlice.detail?.pendingProposals ?? []}
           pendingP2PApprovals={storeSlice.detail?.pendingP2PApprovals ?? []}
           projectNameBySlug={projectNameBySlug}

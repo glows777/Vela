@@ -616,6 +616,8 @@ export class ProjectRuntime {
     this.ok(() => this.v3.sendChannelMessage(...a))
   sendThreadMessage: V3['sendThreadMessage'] = (...a) =>
     this.ok(() => this.v3.sendThreadMessage(...a))
+  submitDecision: V3['submitDecision'] = (...a) =>
+    this.ok(() => this.v3.submitDecision(...a))
   stopTurn: V3['stopTurn'] = (...a) => this.ok(() => this.v3.stopTurn(...a))
   promoteQueuedMessage: V3['promoteQueuedMessage'] = (...a) =>
     this.ok(() => this.v3.promoteQueuedMessage(...a))

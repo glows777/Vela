@@ -4,7 +4,7 @@ import Testing
 
 @Suite("Projects Bridge Protocol & Generated Swift Codable Parity (Slice F2)")
 struct ProjectsProtocolTests {
-    @Test("ProjectsRpcMethod covers all 38 mobile-safe methods and excludes local-electron-only deleteProject")
+    @Test("ProjectsRpcMethod covers all 39 mobile-safe methods and excludes local-electron-only deleteProject")
     func rpcMethodExposureMatrix() {
         let rawValues = Set(ProjectsRpcMethod.allCases.map(\.rawValue))
         let expected: Set<String> = [
@@ -38,6 +38,7 @@ struct ProjectsProtocolTests {
             "instructions",
             "listMessages",
             "sendMessage",
+            "submitProjectDecision",
             "stopTurn",
             "promoteQueuedMessage",
             "cancelQueuedMessage",

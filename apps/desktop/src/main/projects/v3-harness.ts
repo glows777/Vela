@@ -12,6 +12,7 @@ import type {
   HerdrTerminal,
 } from '../../shared/herdr.ts'
 import type {
+  ProjectDecisionSelection,
   ProjectMessage,
   ProjectPresenceView,
   ProjectRecord,
@@ -93,6 +94,7 @@ import {
   promoteQueuedProjectMessage,
   sendOrSteerHumanProjectMessage,
   stopProjectTurn,
+  submitProjectDecision,
 } from './v3-turn-control.ts'
 import {
   deliverProjectWakePacket,
@@ -649,6 +651,11 @@ export class ProjectV3Harness {
     c: string,
     o?: HumanProjectMessageOptions,
   ) => sendOrSteerHumanProjectMessage(this.turnContext, s, id, c, o)
+  submitDecision = (
+    s: string,
+    messageId: string,
+    selections: readonly ProjectDecisionSelection[],
+  ) => submitProjectDecision(this.turnContext, s, messageId, selections)
   stopTurn = (s: string, t: 'channel' | string = 'channel') =>
     stopProjectTurn(this.turnContext, s, t)
   promoteQueuedMessage = (

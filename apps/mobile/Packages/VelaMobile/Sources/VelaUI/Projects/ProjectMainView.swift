@@ -73,6 +73,7 @@ public struct ProjectMainView: View {
 
     private var waitingCount: Int {
         projectsModel.waitingThreadCount(for: projectSlug)
+            + projectsModel.pendingDecisions(for: projectSlug).decisionMessages.count
     }
 
     private var pendingProposals: [ProjectThreadProposal] {

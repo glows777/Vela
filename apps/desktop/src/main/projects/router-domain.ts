@@ -360,6 +360,12 @@ async function dispatchProjectsRequest(
             msgOpts,
           )
     }
+    case 'submitProjectDecision':
+      return await runtime.submitDecision(
+        req.projectSlug,
+        req.messageId,
+        req.selections,
+      )
     case 'stopTurn':
       return await runtime.stopTurn(req.projectSlug, req.target)
     case 'promoteQueuedMessage':

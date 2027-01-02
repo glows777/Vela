@@ -450,6 +450,15 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
                                 onEditHumanMessage: { beginEditHumanMessage(message) },
                                 onRewindHumanMessage: {
                                     rewindSheetTarget = ProjectRewindSheetTarget(id: message.id)
+                                },
+                                isDecisionSubmitting: projectsModel.isSubmittingDecision(messageId: message.id),
+                                decisionDisabled: !session.connectionStatus.isConnected,
+                                onSubmitDecision: { messageId, selections in
+                                    _ = try await projectsModel.submitDecision(
+                                        slug: projectSlug,
+                                        messageId: messageId,
+                                        selections: selections
+                                    )
                                 }
                             )
                             .id(message.id)

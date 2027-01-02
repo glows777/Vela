@@ -16,6 +16,7 @@ import type { ComposerAttachment } from '../../shared/bridge.ts'
 import type { CanonicalDisplaySegment } from '../../shared/display-projection/types.ts'
 import {
   isProjectInterAgentMessage,
+  type ProjectDecisionSelection,
   type ProjectMessage,
 } from '../../shared/projects.ts'
 import { MessageArtifactCards } from '../artifacts/artifact-card.tsx'
@@ -46,6 +47,7 @@ import { boundIntelligentUiId } from '../intelligent-ui/intelligent-ui-lifecycle
 import { cn } from '../ui/cn.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
 import { ProjectAttachedOutputs } from './project-attached-outputs.tsx'
+import { ProjectDecisionCard } from './project-decision-card.tsx'
 import { ProjectErrorAlert } from './project-dialog-footer.tsx'
 import {
   type ProjectInlineContextValue,
@@ -68,7 +70,11 @@ function isHiddenProposalOnlyMessage(
   segments: readonly CanonicalDisplaySegment[],
   inlineCtx: ProjectInlineContextValue | null,
 ): boolean {
-  if (message.content.trim() || (message.attachedOutputs?.length ?? 0) > 0) {
+  if (
+    message.content.trim() ||
+    (message.attachedOutputs?.length ?? 0) > 0 ||
+    (message.decisions?.length ?? 0) > 0
+  ) {
     return false
   }
   if (segments.length === 0) return true
@@ -95,6 +101,11 @@ function ProjectMessageRow(props: {
   consecutiveAgent: boolean
   suppressQuoteId?: string
   terminalAddress?: string
+  decisionDisabled?: boolean
+  onSubmitDecision?: (
+    messageId: string,
+    selections: ProjectDecisionSelection[],
+  ) => Promise<void>
   onQuote?: (quote: ReplyQuote) => void
   getHumanMessageActions?: (
     message: ProjectMessage,
@@ -294,6 +305,15 @@ function ProjectMessageRow(props: {
           terminalAddress={terminalAddress}
         />
       ) : null}
+      {message.decisions?.length ? (
+        <ProjectDecisionCard
+          messageId={message.id}
+          decisions={message.decisions}
+          resolution={message.decisionResolution}
+          disabled={props.decisionDisabled}
+          onSubmit={props.onSubmitDecision}
+        />
+      ) : null}
       {assistantActions ? (
         <MessageActionBar
           messageRole="assistant"
@@ -322,8 +342,13 @@ export function ProjectMessageStream(props: {
   leadSlot?: ReactNode
   footerSlot?: ReactNode
   isWorking?: boolean
+  decisionDisabled?: boolean
   onLoadEarlier?: () => void
   onSendFollowUp?: (text: string) => Promise<void>
+  onSubmitDecision?: (
+    messageId: string,
+    selections: ProjectDecisionSelection[],
+  ) => Promise<void>
   onQuoteMessage?: (quote: ReplyQuote) => void
   getHumanMessageActions?: (
     message: ProjectMessage,
@@ -518,6 +543,8 @@ export function ProjectMessageStream(props: {
                     consecutiveAgent={row.consecutiveAgent}
                     suppressQuoteId={idx === 0 ? quotedRoot?.id : undefined}
                     terminalAddress={props.terminalAddress}
+                    decisionDisabled={props.decisionDisabled}
+                    onSubmitDecision={props.onSubmitDecision}
                     onQuote={handleQuote}
                     getHumanMessageActions={props.getHumanMessageActions}
                   />

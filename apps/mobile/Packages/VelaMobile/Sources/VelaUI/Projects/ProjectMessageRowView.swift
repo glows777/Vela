@@ -29,6 +29,9 @@ public struct ProjectMessageRowView: View {
     public let canRewindHumanMessage: Bool
     public let onEditHumanMessage: (() -> Void)?
     public let onRewindHumanMessage: (() -> Void)?
+    public let isDecisionSubmitting: Bool
+    public let decisionDisabled: Bool
+    public let onSubmitDecision: ((String, [ProjectDecisionSelection]) async throws -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
@@ -55,7 +58,10 @@ public struct ProjectMessageRowView: View {
         canEditHumanMessage: Bool = false,
         canRewindHumanMessage: Bool = false,
         onEditHumanMessage: (() -> Void)? = nil,
-        onRewindHumanMessage: (() -> Void)? = nil
+        onRewindHumanMessage: (() -> Void)? = nil,
+        isDecisionSubmitting: Bool = false,
+        decisionDisabled: Bool = false,
+        onSubmitDecision: ((String, [ProjectDecisionSelection]) async throws -> Void)? = nil
     ) {
         self.message = message
         self.target = target
@@ -77,6 +83,9 @@ public struct ProjectMessageRowView: View {
         self.canRewindHumanMessage = canRewindHumanMessage
         self.onEditHumanMessage = onEditHumanMessage
         self.onRewindHumanMessage = onRewindHumanMessage
+        self.isDecisionSubmitting = isDecisionSubmitting
+        self.decisionDisabled = decisionDisabled
+        self.onSubmitDecision = onSubmitDecision
     }
 
     private var visibleQuotedMessage: ProjectQuotedMessageSnapshot? {
@@ -326,6 +335,17 @@ public struct ProjectMessageRowView: View {
                     libraryRootPath: libraryRootPath,
                     isAgentMessage: true,
                     onOpenLibraryNode: onOpenLibraryNode
+                )
+            }
+
+            if let decisions = message.decisions, !decisions.isEmpty {
+                ProjectDecisionCardView(
+                    messageId: message.id,
+                    decisions: decisions,
+                    resolution: message.decisionResolution,
+                    isSubmitting: isDecisionSubmitting,
+                    isDisabled: decisionDisabled,
+                    onSubmit: onSubmitDecision
                 )
             }
         }

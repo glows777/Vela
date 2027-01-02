@@ -12,10 +12,12 @@ import {
   HerdrRewindModeSchema,
   HerdrRewindPreviewSchema,
 } from './herdr-rewind-schemas.ts'
+import { PROJECT_DECISION_MAX_QUESTIONS } from './methods.ts'
 import {
   NonEmptyIdentifierSchema,
   ProjectSlugSchema,
 } from './projects-schemas.ts'
+import { ProjectDecisionSelectionParamSchema } from './projects-wire-decisions.ts'
 import {
   ProjectMessageSchema,
   ProjectTurnStatusSchema,
@@ -156,6 +158,14 @@ const ProjectSendMessageResultSchema = z
   })
   .meta({ id: 'ProjectSendMessageResult' })
 
+const ProjectSubmitDecisionResultSchema = z
+  .object({
+    projectSlug: z.string(),
+    message: ProjectMessageSchema,
+    replyMessage: ProjectMessageSchema,
+  })
+  .meta({ id: 'ProjectSubmitDecisionResult' })
+
 export const PROJECTS_TURN_CONTROL_MODELS = {
   ProjectMessageDeliveryMode: ProjectMessageDeliveryModeSchema,
   ProjectMessageDeliveryOutcome: ProjectMessageDeliveryOutcomeSchema,
@@ -164,6 +174,7 @@ export const PROJECTS_TURN_CONTROL_MODELS = {
   ProjectTargetQueueState: ProjectTargetQueueStateSchema,
   ProjectMessagesPageResult: ProjectMessagesPageResultSchema,
   ProjectSendMessageResult: ProjectSendMessageResultSchema,
+  ProjectSubmitDecisionResult: ProjectSubmitDecisionResultSchema,
   ProjectStopTurnResult: ProjectStopTurnResultSchema,
   ProjectPromoteQueuedResult: ProjectPromoteQueuedResultSchema,
   ProjectCancelQueuedResult: ProjectCancelQueuedResultSchema,
@@ -175,6 +186,25 @@ export const PROJECTS_TURN_CONTROL_MODELS = {
 const LOCAL_AND_BRIDGE = ['local-electron-only', 'bridge'] as const
 
 export const PROJECTS_TURN_CONTROL_METHODS = {
+  submitProjectDecision: {
+    exposure: LOCAL_AND_BRIDGE,
+    routing: routeByProjectKey(),
+    swift: {
+      name: 'submitProjectDecision',
+      timeoutSeconds: 45,
+      waitForReconnect: true,
+    },
+    params: z.object({
+      method: z.literal('submitProjectDecision'),
+      projectSlug: ProjectSlugSchema,
+      messageId: NonEmptyIdentifierSchema,
+      selections: z
+        .array(ProjectDecisionSelectionParamSchema)
+        .min(1)
+        .max(PROJECT_DECISION_MAX_QUESTIONS),
+    }),
+    result: ProjectSubmitDecisionResultSchema,
+  },
   stopTurn: {
     exposure: LOCAL_AND_BRIDGE,
     routing: routeByProjectKey('terminal-address-field'),

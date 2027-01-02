@@ -175,10 +175,14 @@ export type SimpleMessageKey =
   | "projects.topbar.moreAria" | "projects.topbar.overview" | "projects.topbar.overviewToggleTitle"
   | "projects.topbar.previousMains" | "projects.topbar.settingsAria"
   | "projects.v3.author.coordinator" | "projects.v3.author.system" | "projects.v3.author.you"
-  | "projects.v3.composer.modelSettingsTitle" | "projects.v3.decisions.dismissAll"
-  | "projects.v3.decisions.heading" | "projects.v3.decisions.needsYouBadge"
+  | "projects.v3.composer.modelSettingsTitle" | "projects.v3.decisions.cardHeading"
+  | "projects.v3.decisions.confirm" | "projects.v3.decisions.decided"
+  | "projects.v3.decisions.decisionBadge" | "projects.v3.decisions.dismissAll"
+  | "projects.v3.decisions.heading" | "projects.v3.decisions.jumpToMessage"
+  | "projects.v3.decisions.multiSelectHint" | "projects.v3.decisions.needsYouBadge"
   | "projects.v3.decisions.openThread" | "projects.v3.decisions.p2pBadge"
-  | "projects.v3.decisions.proposalBadge" | "projects.v3.messages.emptyChannel"
+  | "projects.v3.decisions.proposalBadge" | "projects.v3.decisions.recommended"
+  | "projects.v3.decisions.selectPrompt" | "projects.v3.messages.emptyChannel"
   | "projects.v3.messages.emptyThread" | "projects.v3.messages.jumpToBottom"
   | "projects.v3.messages.loadEarlier" | "projects.v3.messages.loading"
   | "projects.v3.messages.openSession" | "projects.v3.messages.quotedReply"
@@ -295,6 +299,7 @@ export interface ParameterizedMessageParams {
   readonly "projects.threads.todoPillTitle": { readonly done: string | number; readonly total: string | number }
   readonly "projects.topbar.artifactsCountAria": { readonly count: string | number }
   readonly "projects.v3.decisions.moreItems": { readonly count: string | number }
+  readonly "projects.v3.decisions.progress": { readonly answered: string | number; readonly total: string | number }
   readonly "projects.v3.outputs.openArtifact": { readonly label: string | number }
   readonly "projects.v3.outputs.openUrl": { readonly label: string | number }
   readonly "projects.v3.outputs.revealFile": { readonly label: string | number }

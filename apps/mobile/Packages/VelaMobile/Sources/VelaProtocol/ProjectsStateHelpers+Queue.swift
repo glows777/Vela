@@ -120,6 +120,12 @@ extension ProjectsLiveState {
         setQueue(queue, projectSlug: page.projectSlug, target: page.target)
     }
 
+    public func unresolvedDecisionMessages(for slug: String) -> [ProjectMessage] {
+        messages(for: slug, target: ProjectsMessagesHelpers.channelTarget)
+            .filter { !($0.decisions?.isEmpty ?? true) && $0.decisionResolution == nil }
+            .sorted { $0.timestamp > $1.timestamp }
+    }
+
     public func pendingDecisions(
         for slug: String,
         snapshot: HerdrSnapshot?,
@@ -129,6 +135,7 @@ extension ProjectsLiveState {
         let projectP2P = (info?.pendingP2PApprovals ?? [])
             + extraPendingP2P.filter { $0.fromProjectSlug == slug || $0.toProjectSlug == slug }
         return ProjectsMessagesHelpers.pendingDecisions(
+            channelMessages: messages(for: slug, target: ProjectsMessagesHelpers.channelTarget),
             proposals: info?.pendingProposals ?? [],
             p2pApprovals: projectP2P,
             threads: info?.threads ?? [],

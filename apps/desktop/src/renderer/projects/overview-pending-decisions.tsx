@@ -8,11 +8,18 @@
  * 3. `Needs you` (`waiting_human`) threads
  */
 
-import { ChevronRight, MessageSquare, ShieldAlert } from 'lucide-react'
+import {
+  ChevronRight,
+  ListChecks,
+  MessageSquare,
+  ShieldAlert,
+} from 'lucide-react'
 import { useState } from 'react'
 import type {
   P2PApprovalDecision,
   P2PApprovalRequest,
+  ProjectDecisionSelection,
+  ProjectMessage,
   ProjectThreadProposal,
   ProjectThreadRef,
 } from '../../shared/projects.ts'
@@ -22,6 +29,7 @@ import { useI18n } from '../i18n.tsx'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
 import { StatusMark } from '../ui/status-mark.tsx'
+import { ProjectDecisionCard } from './project-decision-card.tsx'
 import { ProjectErrorAlert } from './project-dialog-footer.tsx'
 import { projectStyles as styles } from './project-styles.ts'
 
@@ -31,9 +39,16 @@ export type WaitingThreadDecisionItem = {
 }
 
 export type OverviewDecisionProps = {
+  pendingDecisionMessages?: readonly ProjectMessage[]
   pendingProposals?: readonly ProjectThreadProposal[]
   pendingP2PApprovals?: readonly P2PApprovalRequest[]
   projectNameBySlug?: ReadonlyMap<string, string>
+  decisionDisabled?: boolean
+  onSubmitDecision?: (
+    messageId: string,
+    selections: ProjectDecisionSelection[],
+  ) => Promise<void>
+  onJumpToMessage?: (messageId: string) => void
   onStartProposalItem?: (proposalId: string, itemId: string) => Promise<void>
   onDismissProposalItem?: (proposalId: string, itemId: string) => Promise<void>
   onStartAllProposal?: (proposalId: string) => Promise<void>
@@ -44,11 +59,15 @@ export type OverviewDecisionProps = {
 }
 
 export function OverviewPendingDecisions({
+  pendingDecisionMessages = [],
   pendingProposals = [],
   pendingP2PApprovals = [],
   waitingThreads,
   projectNameBySlug,
+  decisionDisabled = false,
   onOpenThread,
+  onSubmitDecision,
+  onJumpToMessage,
   onStartProposalItem,
   onDismissProposalItem,
   onStartAllProposal,
@@ -62,6 +81,9 @@ export function OverviewPendingDecisions({
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
 
+  const activeDecisions = pendingDecisionMessages.filter(
+    (m) => (m.decisions?.length ?? 0) > 0 && !m.decisionResolution,
+  )
   const activeProposals = pendingProposals.filter(
     (p) =>
       p.status === 'pending' &&
@@ -69,7 +91,10 @@ export function OverviewPendingDecisions({
   )
   const activeP2P = pendingP2PApprovals.filter((r) => r.status === 'pending')
   const totalCount =
-    activeProposals.length + activeP2P.length + waitingThreads.length
+    activeDecisions.length +
+    activeProposals.length +
+    activeP2P.length +
+    waitingThreads.length
 
   if (totalCount === 0) return null
 
@@ -117,6 +142,52 @@ export function OverviewPendingDecisions({
             message={actionError}
             className="px-2.5 py-1.5 rounded-[8px] text-[11.5px]"
           />
+
+          {activeDecisions.map((msg) => (
+            <div
+              key={msg.id}
+              className={cn(styles.decisionCard, 'border-need-ring')}
+              data-decision-message={msg.id}
+            >
+              <div className={styles.decisionHead}>
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  <ListChecks
+                    size={12}
+                    className="text-accent-ink flex-none"
+                    aria-hidden="true"
+                  />
+                  <span className="font-semibold text-ink truncate">
+                    {msg.decisions![0]?.question ||
+                      t('projects.v3.decisions.cardHeading')}
+                  </span>
+                </span>
+                <div className="flex items-center gap-1.5 flex-none">
+                  {onJumpToMessage ? (
+                    <button
+                      type="button"
+                      className={styles.decisionSmallGhost}
+                      data-decision-jump={msg.id}
+                      onClick={() => onJumpToMessage(msg.id)}
+                    >
+                      {t('projects.v3.decisions.jumpToMessage')}
+                    </button>
+                  ) : null}
+                  <span className={styles.decisionBadge}>
+                    {t('projects.v3.decisions.decisionBadge')}
+                  </span>
+                </div>
+              </div>
+
+              <ProjectDecisionCard
+                messageId={msg.id}
+                decisions={msg.decisions!}
+                resolution={msg.decisionResolution}
+                compact
+                disabled={decisionDisabled}
+                onSubmit={onSubmitDecision}
+              />
+            </div>
+          ))}
 
           {activeProposals.map((proposal) => {
             const visibleItems = proposal.items.filter(

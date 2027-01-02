@@ -87,6 +87,14 @@ export type ProjectSendMessageResult = Omit<
   message?: ProjectMessage
 }
 
+export type ProjectSubmitDecisionResult = Omit<
+  M['ProjectSubmitDecisionResult'],
+  'message' | 'replyMessage'
+> & {
+  message: ProjectMessage
+  replyMessage: ProjectMessage
+}
+
 type ProjectSubscriptionsListResult = M['ProjectSubscriptionsListResult']
 type ProjectPresenceViewResult = M['ProjectPresenceViewResult']
 export type ProjectCleanupWorktreeResult = M['ProjectCleanupWorktreeResult']
@@ -227,6 +235,10 @@ export interface ProjectsRpcBridge {
   >
   listMessages: ProjectsMethodFn<'listMessages', ProjectMessagesPageResult>
   sendMessage: ProjectsMethodFn<'sendMessage', ProjectSendMessageResult>
+  submitProjectDecision: ProjectsMethodFn<
+    'submitProjectDecision',
+    ProjectSubmitDecisionResult
+  >
   stopTurn: ProjectsMethodFn<'stopTurn', ProjectStopTurnResult>
   promoteQueuedMessage: ProjectsMethodFn<
     'promoteQueuedMessage',

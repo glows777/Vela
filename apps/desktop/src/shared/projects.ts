@@ -12,6 +12,13 @@ import {
   LIBRARY_MAX_READ_CHUNK_BYTES,
   LIBRARY_MIN_READ_CHUNK_BYTES,
   P2P_MAX_BODY_CHARS,
+  PROJECT_DECISION_ID_MAX_CHARS,
+  PROJECT_DECISION_MAX_OPTIONS,
+  PROJECT_DECISION_MAX_QUESTIONS,
+  PROJECT_DECISION_MIN_OPTIONS,
+  PROJECT_DECISION_OPTION_KEY_MAX_CHARS,
+  PROJECT_DECISION_OPTION_LABEL_MAX_CHARS,
+  PROJECT_DECISION_QUESTION_MAX_CHARS,
   PROJECT_GOAL_MAX_CHARS,
   PROJECT_INSTRUCTIONS_MAX_CHARS,
   PROJECT_MEMORY_MAX_NOTE_CHARS,
@@ -23,6 +30,13 @@ export {
   LIBRARY_MAX_READ_CHUNK_BYTES,
   LIBRARY_MIN_READ_CHUNK_BYTES,
   P2P_MAX_BODY_CHARS,
+  PROJECT_DECISION_ID_MAX_CHARS,
+  PROJECT_DECISION_MAX_OPTIONS,
+  PROJECT_DECISION_MAX_QUESTIONS,
+  PROJECT_DECISION_MIN_OPTIONS,
+  PROJECT_DECISION_OPTION_KEY_MAX_CHARS,
+  PROJECT_DECISION_OPTION_LABEL_MAX_CHARS,
+  PROJECT_DECISION_QUESTION_MAX_CHARS,
   PROJECT_GOAL_MAX_CHARS,
   PROJECT_INSTRUCTIONS_MAX_CHARS,
   PROJECT_MEMORY_MAX_NOTE_CHARS,
@@ -123,6 +137,10 @@ export type ProjectThreadTodoItem = CoreM['ProjectThreadTodoItem']
 export type ProjectThreadTodoSummary = CoreM['ProjectThreadTodoSummary']
 export type ProjectThreadOrigin = CoreM['ProjectThreadOrigin']
 export type ProjectAttachedOutput = CoreM['ProjectAttachedOutput']
+export type ProjectDecisionOption = CoreM['ProjectDecisionOption']
+export type ProjectDecisionPrompt = CoreM['ProjectDecisionPrompt']
+export type ProjectDecisionResolution = CoreM['ProjectDecisionResolution']
+export type ProjectDecisionSelection = CoreM['ProjectDecisionSelection']
 export type ProjectMessageAuthor = CoreM['ProjectMessageAuthor']
 
 /**

@@ -15,6 +15,8 @@ import { lstat, readdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import type {
   ProjectAttachedOutput,
+  ProjectDecisionPrompt,
+  ProjectDecisionSelection,
   ProjectMessage,
   ProjectMessageAuthor,
 } from '../../shared/projects.ts'
@@ -25,6 +27,10 @@ import {
   writeFileAtomic,
   writeJsonAtomic,
 } from './atomic-fs.ts'
+import {
+  applyDecisionResolutionToChannelMessages,
+  validateProjectDecisions,
+} from './channel-decisions.ts'
 import {
   appendJsonlLineLocked,
   readJsonlMessagesStream,
@@ -66,6 +72,7 @@ export type AppendProjectMessageInput = {
   attachedOutputs?: ProjectAttachedOutput[]
   notify?: boolean
   proposalId?: string
+  decisions?: ProjectDecisionPrompt[]
 }
 
 export type ReadProjectMessagesOptions = {
@@ -320,6 +327,7 @@ export class ProjectChannelStore {
       input.proposalId === undefined
         ? undefined
         : assertSafeChannelId(input.proposalId, 'proposalId')
+    const decisions = validateProjectDecisions(input.decisions)
     const content = validateChannelMessageContent(
       input.content,
       undefined,
@@ -383,6 +391,7 @@ export class ProjectChannelStore {
           ...(attachedOutputs !== undefined ? { attachedOutputs } : {}),
           ...(input.notify !== undefined ? { notify: input.notify } : {}),
           ...(proposalId !== undefined ? { proposalId } : {}),
+          ...(decisions !== undefined ? { decisions } : {}),
         }
 
         await appendJsonlLineLocked(
@@ -398,6 +407,63 @@ export class ProjectChannelStore {
         this.lastTimestampBySlug.set(layout.slug, timestamp)
         this.invalidatePresenceCache(layout.slug)
         return message
+      },
+      { rootBoundary: this.root.projectsRoot },
+    )
+  }
+
+  /**
+   * Atomically persists `decisionResolution` on an unresolved channel decision
+   * message and appends the corresponding human channel reply quoting `messageId`
+   * under `.channel-<slug>.lock` so concurrent submissions never double-post.
+   */
+  async resolveMessageDecisions(
+    slug: string,
+    messageId: string,
+    selections: readonly ProjectDecisionSelection[],
+  ): Promise<{ message: ProjectMessage; replyMessage: ProjectMessage }> {
+    const preLayout = await this.requireProjectLayout(slug)
+    const safeMsgId = assertSafeChannelId(messageId, 'messageId')
+    return await withFileLock(
+      preLayout.channelLockFile,
+      async () => {
+        const layout = await this.requireProjectLayout(preLayout.slug)
+        const msgs = await this.readLogMessages(
+          layout,
+          layout.channelMessagesFile,
+        )
+        const { clockFile, highWater } =
+          await this.resolveHighWaterTimestampLocked(
+            layout,
+            layout.channelMessagesFile,
+          )
+        const timestamp = Math.max(this.now(), highWater + 1)
+        const replyMessageId = assertSafeChannelId(
+          `msg_${this.idGenerator()}`,
+          'message id',
+        )
+        const { nextMessages, message, replyMessage } =
+          applyDecisionResolutionToChannelMessages({
+            slug: layout.slug,
+            messages: msgs,
+            messageId: safeMsgId,
+            selections,
+            replyMessageId,
+            timestamp,
+          })
+        await writeFileAtomic(
+          layout.channelMessagesFile,
+          `${nextMessages.map((m) => JSON.stringify(m)).join('\n')}\n`,
+          { rootBoundary: layout.projectDir, mode: PRIVATE_FILE_MODE },
+        )
+        await writeJsonAtomic(
+          clockFile,
+          { lastTimestamp: timestamp },
+          { rootBoundary: layout.projectDir, mode: PRIVATE_FILE_MODE },
+        )
+        this.lastTimestampBySlug.set(layout.slug, timestamp)
+        this.invalidatePresenceCache(layout.slug)
+        return { message, replyMessage }
       },
       { rootBoundary: this.root.projectsRoot },
     )

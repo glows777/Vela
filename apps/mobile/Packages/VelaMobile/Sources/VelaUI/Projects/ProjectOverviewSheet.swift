@@ -208,6 +208,16 @@ public struct ProjectOverviewSheet: View {
                     ProjectPendingDecisionsSection(
                         decisions: pendingDecisions,
                         handlers: decisionHandlers,
+                        isDecisionSubmitting: { projectsModel.isSubmittingDecision(messageId: $0) },
+                        decisionDisabled: !session.connectionStatus.isConnected,
+                        onSubmitDecision: { messageId, selections in
+                            _ = try await projectsModel.submitDecision(
+                                slug: projectSlug,
+                                messageId: messageId,
+                                selections: selections
+                            )
+                        },
+                        onJumpToMessage: { _ in dismiss() },
                         onSelectThread: onSelectThread
                     )
                 }

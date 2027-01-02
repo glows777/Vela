@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import type {
   P2PApprovalRequest,
+  ProjectDecisionSelection,
   ProjectRecord,
   ProjectThreadProposal,
 } from '../../shared/projects.ts'
@@ -129,6 +130,11 @@ export function ProjectMainPane(
     onOpenPreviousMains: () => void
     onOpenSendP2P: () => void
     onMainDraftChange?: (hasDraft: boolean) => void
+    onSubmitDecision?: (
+      messageId: string,
+      selections: ProjectDecisionSelection[],
+    ) => Promise<void>
+    jumpMessageRequest?: { messageId: string; seq: number } | null
     requestedLibraryArtifact?: { item: SessionArtifactItem; seq: number } | null
   },
 ) {
@@ -161,6 +167,7 @@ export function ProjectMainPane(
     useState<HerdrViewMode>('chat')
   const modal = useProjectDualArtifactsState()
   const appliedLibrarySeqRef = useRef(0)
+  const appliedJumpMsgSeqRef = useRef(0)
   const [trackedKey, setTrackedKey] = useState(projectKey)
   if (trackedKey !== projectKey) {
     setTrackedKey(projectKey)
@@ -182,6 +189,23 @@ export function ProjectMainPane(
       requestedLibraryArtifact.item,
     )
   }, [requestedLibraryArtifact, modal])
+
+  useEffect(() => {
+    const req = props.jumpMessageRequest
+    if (!req || req.seq === appliedJumpMsgSeqRef.current) return
+    appliedJumpMsgSeqRef.current = req.seq
+    setPaneMode('messages')
+    requestAnimationFrame(() => {
+      const escapedId =
+        typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+          ? CSS.escape(req.messageId)
+          : req.messageId
+      const target = mainRef.current?.querySelector<HTMLElement>(
+        `[data-project-message="${escapedId}"]`,
+      )
+      target?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    })
+  }, [props.jumpMessageRequest])
 
   const handleChangePaneMode = useCallback(
     (next: ProjectConversationViewMode) => {
@@ -604,9 +628,13 @@ export function ProjectMainPane(
                   isRemoteOffline ? undefined : `${projectKey}:channel`
                 }
                 isWorking={isMainWorking}
+                decisionDisabled={isRemoteOffline}
                 onLoadEarlier={handleLoadEarlier}
                 onSendFollowUp={
                   isRemoteOffline ? undefined : interactions.handleSend
+                }
+                onSubmitDecision={
+                  isRemoteOffline ? undefined : props.onSubmitDecision
                 }
                 getHumanMessageActions={interactions.getHumanMessageActions}
                 footerSlot={liveCards}

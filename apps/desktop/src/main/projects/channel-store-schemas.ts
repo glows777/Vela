@@ -10,6 +10,10 @@ import type {
   ProjectMessageAuthor,
 } from '../../shared/projects.ts'
 import {
+  validateDecisionResolution,
+  validateProjectDecisions,
+} from './channel-decisions.ts'
+import {
   assertFiniteTimestamp,
   assertNonEmptyString,
   isRecord,
@@ -267,6 +271,12 @@ function validateStoredMessage(
   if (raw.notify !== undefined && typeof raw.notify !== 'boolean') {
     throw new Error(`Invalid notify at ${loc}: expected boolean.`)
   }
+  const decisions = validateProjectDecisions(raw.decisions, loc)
+  const decisionResolution = validateDecisionResolution(
+    raw.decisionResolution,
+    loc,
+    assertSafeChannelId,
+  )
   return {
     id,
     projectSlug,
@@ -279,6 +289,8 @@ function validateStoredMessage(
     ...(attachedOutputs !== undefined ? { attachedOutputs } : {}),
     ...(raw.notify !== undefined ? { notify: raw.notify } : {}),
     ...(proposalId !== undefined ? { proposalId } : {}),
+    ...(decisions !== undefined ? { decisions } : {}),
+    ...(decisionResolution !== undefined ? { decisionResolution } : {}),
   }
 }
 

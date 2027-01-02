@@ -74,7 +74,7 @@ const RECONNECT_WAITABLE_METHODS: Readonly<
   Record<string, ReadonlySet<string>>
 > = {
   herdr: new Set(['send', 'queueSend', 'put']),
-  projects: new Set(['sendMessage']),
+  projects: new Set(['sendMessage', 'submitProjectDecision']),
 }
 
 /**

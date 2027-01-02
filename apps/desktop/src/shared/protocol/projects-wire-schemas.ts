@@ -6,8 +6,13 @@
  */
 
 import { z } from 'zod'
-import { CanonicalDisplaySegmentSchema } from './canonical-models.ts'
 import { timestampMs } from './common.ts'
+import {
+  PROJECTS_MESSAGE_AND_DECISION_MODELS,
+  ProjectMessageSchema,
+} from './projects-wire-decisions.ts'
+
+export { ProjectMessageSchema }
 
 export const ProjectRoleSchema = z
   .enum(['main', 'thread'])
@@ -131,60 +136,6 @@ export const ProjectThreadRefSchema = z
     worktreeCleanedAt: timestampMs().optional(),
   })
   .meta({ id: 'ProjectThreadRef' })
-
-const ProjectAttachedOutputKindSchema = z
-  .enum(['artifact', 'file', 'url'])
-  .meta({ id: 'ProjectAttachedOutputKind' })
-
-const ProjectAttachedOutputSchema = z
-  .object({
-    kind: ProjectAttachedOutputKindSchema,
-    label: z.string(),
-    pathOrUrl: z.string(),
-    description: z.string().optional(),
-  })
-  .meta({ id: 'ProjectAttachedOutput' })
-
-const ProjectMessageAuthorSchema = z
-  .discriminatedUnion('kind', [
-    z.object({ kind: z.literal('human') }),
-    z.object({
-      kind: z.literal('coordinator'),
-      threadId: z.string().optional(),
-    }),
-    z.object({
-      kind: z.literal('thread'),
-      threadId: z.string(),
-      threadTitle: z.string().optional(),
-    }),
-    z.object({ kind: z.literal('system') }),
-  ])
-  .meta({ id: 'ProjectMessageAuthor' })
-
-const ProjectQuotedMessageSnapshotSchema = z
-  .object({
-    id: z.string(),
-    authorKind: z.enum(['human', 'coordinator', 'thread', 'system']),
-    content: z.string(),
-    timestamp: z.number().int(),
-  })
-  .meta({ id: 'ProjectQuotedMessageSnapshot' })
-
-export const ProjectMessageSchema = z
-  .object({
-    id: z.string(),
-    projectSlug: z.string(),
-    target: z.string(),
-    author: ProjectMessageAuthorSchema,
-    content: z.string(),
-    timestamp: z.number().int(),
-    quotedMessageId: z.string().optional(),
-    quotedMessage: ProjectQuotedMessageSnapshotSchema.optional(),
-    attachedOutputs: z.array(ProjectAttachedOutputSchema).optional(),
-    notify: z.boolean().optional(),
-    displaySegments: z.array(CanonicalDisplaySegmentSchema).optional(),
-  })
-  .meta({ id: 'ProjectMessage' })
 
 const ProjectTurnPhaseSchema = z
   .enum([
@@ -496,6 +447,7 @@ const ProjectP2PResolveApprovalResultSchema = z
   .meta({ id: 'ProjectP2PResolveApprovalResult' })
 
 export const PROJECTS_CORE_MODELS = {
+  ...PROJECTS_MESSAGE_AND_DECISION_MODELS,
   ProjectRole: ProjectRoleSchema,
   ProjectEngineId: ProjectEngineIdWireSchema,
   ProjectEngineTarget: ProjectEngineTargetWireSchema,
@@ -509,11 +461,6 @@ export const PROJECTS_CORE_MODELS = {
   ProjectThreadTodoSummary: ProjectThreadTodoSummarySchema,
   ProjectThreadOrigin: ProjectThreadOriginSchema,
   ProjectThreadRef: ProjectThreadRefSchema,
-  ProjectAttachedOutputKind: ProjectAttachedOutputKindSchema,
-  ProjectAttachedOutput: ProjectAttachedOutputSchema,
-  ProjectMessageAuthor: ProjectMessageAuthorSchema,
-  ProjectQuotedMessageSnapshot: ProjectQuotedMessageSnapshotSchema,
-  ProjectMessage: ProjectMessageSchema,
   ProjectTurnPhase: ProjectTurnPhaseSchema,
   ProjectTurnStatus: ProjectTurnStatusSchema,
   PrActivityEventKind: PrActivityEventKindWireSchema,

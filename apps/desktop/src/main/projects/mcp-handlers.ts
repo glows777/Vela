@@ -24,6 +24,7 @@ import {
   readProjectTurnState,
   resolveSubscribePrRepo,
   toAttachedOutputs,
+  toProjectDecisions,
   writeProjectTurnState,
 } from './mcp-tools.ts'
 import {
@@ -452,6 +453,12 @@ async function handleCommunicationAndReadToolCall(
       }
       threadTitle = matched?.title
     }
+    const decisions = toProjectDecisions(args.decisions)
+    if (decisions && target !== 'channel') {
+      throw new TypeError(
+        'Invalid arguments for "post_message": decisions are only supported on target="channel".',
+      )
+    }
     const lastMessage = args.last_message !== false
     const notify = target === 'channel' ? args.notify !== false : undefined
     const author =
@@ -469,6 +476,7 @@ async function handleCommunicationAndReadToolCall(
       quotedMessageId: args.quote_message_id,
       attachedOutputs: toAttachedOutputs(args.attached_outputs),
       ...(notify !== undefined ? { notify } : {}),
+      ...(decisions !== undefined ? { decisions } : {}),
     })
     const ts = now()
     if (lastMessage) {

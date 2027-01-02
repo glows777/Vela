@@ -10,8 +10,16 @@ import {
   LIBRARY_MIN_READ_CHUNK_BYTES,
   P2P_MAX_BODY_CHARS,
   P2P_MAX_HOPS,
+  PROJECT_DECISION_ID_MAX_CHARS,
+  PROJECT_DECISION_MAX_OPTIONS,
+  PROJECT_DECISION_MAX_QUESTIONS,
+  PROJECT_DECISION_MIN_OPTIONS,
+  PROJECT_DECISION_OPTION_KEY_MAX_CHARS,
+  PROJECT_DECISION_OPTION_LABEL_MAX_CHARS,
+  PROJECT_DECISION_QUESTION_MAX_CHARS,
   PROJECT_PROPOSAL_ITEM_DESCRIPTION_MAX_CHARS,
   type ProjectAttachedOutput,
+  type ProjectDecisionPrompt,
   type ProjectEngineId,
   type ProjectMessage,
   type ProjectRepo,
@@ -121,6 +129,88 @@ const ATTACHED_OUTPUT_SCHEMA = z
   })
   .strict()
 
+const DECISION_OPTION_SCHEMA = z
+  .object({
+    key: z
+      .string()
+      .trim()
+      .min(1)
+      .max(PROJECT_DECISION_OPTION_KEY_MAX_CHARS)
+      .describe('Short monospace option key such as "1A" or "1B".'),
+    label: z
+      .string()
+      .trim()
+      .min(1)
+      .max(PROJECT_DECISION_OPTION_LABEL_MAX_CHARS)
+      .describe('Concise human-readable option label.'),
+    recommended: z
+      .boolean()
+      .optional()
+      .describe('Highlight this option with a subtle (Recommended) badge.'),
+  })
+  .strict()
+
+const DECISION_PROMPT_SCHEMA = z
+  .object({
+    id: z
+      .string()
+      .trim()
+      .min(1)
+      .max(PROJECT_DECISION_ID_MAX_CHARS)
+      .describe('Stable unique decision question identifier (e.g. "1").'),
+    question: z
+      .string()
+      .trim()
+      .min(1)
+      .max(PROJECT_DECISION_QUESTION_MAX_CHARS)
+      .describe('Concise question shown above the option pills.'),
+    options: z
+      .array(DECISION_OPTION_SCHEMA)
+      .min(PROJECT_DECISION_MIN_OPTIONS)
+      .max(PROJECT_DECISION_MAX_OPTIONS),
+    multi_select: z
+      .boolean()
+      .optional()
+      .describe('Allow selecting multiple options for this question.'),
+  })
+  .strict()
+  .superRefine((val, ctx) => {
+    const seen = new Set<string>()
+    for (let i = 0; i < val.options.length; i++) {
+      const key = val.options[i]!.key
+      if (seen.has(key)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['options', i, 'key'],
+          message: `Duplicate option key "${key}" in decision "${val.id}"`,
+        })
+      }
+      seen.add(key)
+    }
+  })
+
+const DECISIONS_ARRAY_SCHEMA = z
+  .array(DECISION_PROMPT_SCHEMA)
+  .min(1)
+  .max(PROJECT_DECISION_MAX_QUESTIONS)
+  .superRefine((items, ctx) => {
+    const seen = new Set<string>()
+    for (let i = 0; i < items.length; i++) {
+      const id = items[i]!.id
+      if (seen.has(id)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [i, 'id'],
+          message: `Duplicate decision id "${id}"`,
+        })
+      }
+      seen.add(id)
+    }
+  })
+  .describe(
+    'Optional structured 80/20 decision cards rendered interactively in channel messages and Overview -> Pending Decisions (channel target only).',
+  )
+
 const NO_REPLY_REASON_ENUM = z.enum([
   'nothing_to_add',
   'not_for_me',
@@ -163,6 +253,7 @@ export const MCP_TOOL_SCHEMAS = {
       notify: z.boolean().optional(),
       attached_outputs: z.array(ATTACHED_OUTPUT_SCHEMA).max(32).optional(),
       quote_message_id: z.string().trim().min(1).max(128).optional(),
+      decisions: DECISIONS_ARRAY_SCHEMA.optional(),
     })
     .strict(),
   no_reply_needed: z
@@ -562,5 +653,36 @@ export function toAttachedOutputs(
     label: item.label,
     pathOrUrl: item.path_or_url,
     ...(item.description ? { description: item.description } : {}),
+  }))
+}
+
+export function toProjectDecisions(
+  raw:
+    | ReadonlyArray<{
+        id: string
+        question: string
+        options: ReadonlyArray<{
+          key: string
+          label: string
+          recommended?: boolean
+        }>
+        multi_select?: boolean
+      }>
+    | undefined,
+): ProjectDecisionPrompt[] | undefined {
+  if (!raw || raw.length === 0) return undefined
+  return raw.map((item) => ({
+    id: item.id,
+    question: item.question,
+    options: item.options.map((opt) => ({
+      key: opt.key,
+      label: opt.label,
+      ...(opt.recommended !== undefined
+        ? { recommended: opt.recommended }
+        : {}),
+    })),
+    ...(item.multi_select !== undefined
+      ? { multiSelect: item.multi_select }
+      : {}),
   }))
 }
