@@ -263,7 +263,11 @@ export type ProjectRuntimeOptions = {
     maxSleepPerSweep?: number
     isTerminalViewed?: (address: string) => boolean
   }
-  worktreeGcOptions?: { graceMs?: number; sweepIntervalMs?: number }
+  worktreeGcOptions?: {
+    graceMs?: number
+    landedGraceMs?: number
+    sweepIntervalMs?: number
+  }
   onError?: (error: Error) => void
   idGenerator?: () => string
   now?: () => number

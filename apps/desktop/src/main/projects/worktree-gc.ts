@@ -11,24 +11,26 @@ import type { ProjectCleanupWorktreeResult } from '../../shared/projects-bridge.
 import type { GitWorktreeService } from '../herdr/worktree-service.ts'
 import { resolveLocalPathStrict } from '../herdr/worktree-trust.ts'
 import { isStrictlyInsideDir } from '../herdr/worktree-trust-toml.ts'
+import { estimateLocalDirectoryBytes } from '../storage-maintenance.ts'
 import type { ProjectHerdrClient } from './launcher.ts'
 import type { ProjectSleepPolicy } from './sleep-policy.ts'
 import type { ProjectStore } from './store.ts'
 import {
   mutateProjectThreadById,
   reclaimProjectTerminalZeroPty,
+  requireProject,
   requireProjectThread,
   stopOwnedProjectTerminals,
 } from './thread-status.ts'
 
 export const DEFAULT_WORKTREE_GC_GRACE_MS = 7 * 24 * 60 * 60_000
+export const DEFAULT_LANDED_WORKTREE_GC_GRACE_MS = 24 * 60 * 60_000
 const DEFAULT_WORKTREE_GC_INTERVAL_MS = 60 * 60_000
 
 export type CleanupThreadWorktreeOptions = {
   force?: boolean
   deleteBranch?: boolean
 }
-
 export type CleanupThreadWorktreeResult = ProjectCleanupWorktreeResult
 
 export type ProjectWorktreeGcSweepResult = {
@@ -67,6 +69,34 @@ export type ProjectWorktreeGcEvent = {
   alreadyMissing: boolean
 }
 
+type CleanableLandedWorktreeItem = {
+  projectSlug: string
+  threadId: string
+  worktreePath: string
+  branch?: string
+  estimatedBytes: number
+}
+
+export type InspectCleanableLandedWorktreesResult = {
+  count: number
+  estimatedBytes: number
+  items: CleanableLandedWorktreeItem[]
+}
+
+export type CleanupLandedWorktreesResult = {
+  cleanedCount: number
+  skippedCount: number
+  errorCount: number
+  reclaimedBytes: number
+  cleaned: Array<
+    Omit<CleanableLandedWorktreeItem, 'estimatedBytes'> & {
+      reclaimedBytes: number
+    }
+  >
+  skipped: Array<{ projectSlug: string; threadId: string; reason: string }>
+  errors: Array<{ projectSlug: string; threadId: string; error: string }>
+}
+
 export type ProjectWorktreeGcOptions = {
   store: ProjectStore
   herdrClient: ProjectHerdrClient
@@ -75,6 +105,7 @@ export type ProjectWorktreeGcOptions = {
   serializeCleanup?: <T>(fn: () => Promise<T>) => Promise<T>
   onRevokeThreadTokens?: (projectSlug: string, threadId: string) => void
   graceMs?: number
+  landedGraceMs?: number
   sweepIntervalMs?: number
   now?: () => number
   onEvent?: (event: ProjectWorktreeGcEvent) => void
@@ -91,13 +122,21 @@ type WorktreeCheckResult =
       error?: string
     }
 
+const errMsg = (e: unknown): string =>
+  e instanceof Error ? e.message : String(e)
+
+const resolveBranch = (
+  thread: ProjectThreadRef,
+  inspection: HerdrWorktreeInspection,
+): string | undefined =>
+  thread.branch?.trim() || inspection.branchName?.trim() || undefined
+
 function isMissingWorktreeError(
   error: unknown,
   machine: string | null,
   worktreePath: string,
 ): boolean {
-  const msg = error instanceof Error ? error.message : String(error)
-  if (!/^Worktree path does not exist:/i.test(msg)) return false
+  if (!/^Worktree path does not exist:/i.test(errMsg(error))) return false
   return !(machine === null && existsSync(worktreePath))
 }
 
@@ -124,6 +163,7 @@ function cwdInsideWorktree(
 
 export class ProjectWorktreeGcService {
   private readonly graceMs: number
+  private readonly landedGraceMs: number
   private readonly sweepIntervalMs: number
   private readonly now: () => number
   private timer: ReturnType<typeof setInterval> | null = null
@@ -132,6 +172,12 @@ export class ProjectWorktreeGcService {
 
   constructor(private readonly opts: ProjectWorktreeGcOptions) {
     this.graceMs = opts.graceMs ?? DEFAULT_WORKTREE_GC_GRACE_MS
+    // Preserve backward compatibility when callers override `graceMs` alone.
+    this.landedGraceMs =
+      opts.landedGraceMs ??
+      (opts.graceMs !== undefined
+        ? opts.graceMs
+        : DEFAULT_LANDED_WORKTREE_GC_GRACE_MS)
     this.sweepIntervalMs =
       opts.sweepIntervalMs ?? DEFAULT_WORKTREE_GC_INTERVAL_MS
     this.now = opts.now ?? Date.now
@@ -211,13 +257,14 @@ export class ProjectWorktreeGcService {
     if (!managed) return { status: 'blocked', reason: 'unmanaged_worktree' }
 
     try {
-      const inUse = await this.isWorktreeSharedOrInUse(input)
-      if (inUse) return { status: 'blocked', reason: 'in_use' }
+      if (await this.isWorktreeSharedOrInUse(input)) {
+        return { status: 'blocked', reason: 'in_use' }
+      }
     } catch (cause) {
       return {
         status: 'blocked',
         reason: 'inspect_failed',
-        error: cause instanceof Error ? cause.message : String(cause),
+        error: errMsg(cause),
       }
     }
 
@@ -234,7 +281,7 @@ export class ProjectWorktreeGcService {
       return {
         status: 'blocked',
         reason: 'inspect_failed',
-        error: cause instanceof Error ? cause.message : String(cause),
+        error: errMsg(cause),
       }
     }
 
@@ -273,9 +320,9 @@ export class ProjectWorktreeGcService {
     thread: ProjectThreadRef,
   ): Promise<string | null> {
     const snap = this.opts.herdrClient.getSnapshot()
-    const term = snap.terminals.find(
-      (t) => t.address === thread.terminalAddress,
-    )
+    const findTerm = (s = this.opts.herdrClient.getSnapshot()) =>
+      s.terminals.find((t) => t.address === thread.terminalAddress)
+    const term = findTerm(snap)
     if (
       this.opts.sleepPolicy &&
       (term?.state === 'live' ||
@@ -285,9 +332,7 @@ export class ProjectWorktreeGcService {
         .sleepThread(slug, thread.id, { manual: true, reclaimZeroPty: true })
         .catch(() => {})
     }
-    const refreshed = this.opts.herdrClient
-      .getSnapshot()
-      .terminals.find((t) => t.address === thread.terminalAddress)
+    const refreshed = findTerm()
     if (refreshed) {
       const err = await reclaimProjectTerminalZeroPty(
         this.opts.herdrClient,
@@ -301,11 +346,63 @@ export class ProjectWorktreeGcService {
     return null
   }
 
+  private isOwningTerminalLive(thread: ProjectThreadRef): boolean {
+    const term = this.opts.herdrClient
+      .getSnapshot()
+      .terminals.find((t) => t.address === thread.terminalAddress)
+    return term?.state === 'live'
+  }
+
+  private async resolveTargetProjects(
+    projectSlug?: string,
+  ): Promise<ProjectRecord[]> {
+    if (projectSlug !== undefined) {
+      return [
+        await requireProject(this.opts.store, projectSlug, {
+          allowArchived: true,
+        }),
+      ]
+    }
+    return await this.opts.store.listProjects({ includeArchived: true })
+  }
+
   async cleanupThreadWorktree(
     slug: string,
     threadId: string,
     opts?: CleanupThreadWorktreeOptions,
   ): Promise<CleanupThreadWorktreeResult> {
+    return (await this.cleanupThreadWorktreeInternal(slug, threadId, opts)).res
+  }
+
+  private checkThreadWorktree(
+    projectSlug: string,
+    thread: ProjectThreadRef,
+    worktreePath: string,
+    force: boolean,
+  ): Promise<WorktreeCheckResult> {
+    return this.checkWorktreeForCleanup({
+      machine: thread.machine,
+      worktreePath,
+      force,
+      excludeThreadKeys: new Set([`${projectSlug}\0${thread.id}`]),
+      excludeAddresses: new Set([thread.terminalAddress]),
+    })
+  }
+
+  private async cleanupThreadWorktreeInternal(
+    slug: string,
+    threadId: string,
+    opts?: CleanupThreadWorktreeOptions & {
+      allowLanded?: boolean
+      allowMissing?: boolean
+      missingError?: string
+      measureBytes?: boolean
+    },
+  ): Promise<{
+    res: CleanupThreadWorktreeResult
+    reclaimedBytes: number
+    branch?: string
+  }> {
     const { project, thread } = await requireProjectThread(
       this.opts.store,
       slug,
@@ -317,12 +414,15 @@ export class ProjectWorktreeGcService {
         { cleaned: false }
       >['reason'],
       extra?: { inspection?: HerdrWorktreeInspection; error?: string },
-    ): CleanupThreadWorktreeResult => ({
-      cleaned: false,
-      projectSlug: project.slug,
-      thread,
-      reason,
-      ...extra,
+    ) => ({
+      res: {
+        cleaned: false as const,
+        projectSlug: project.slug,
+        thread,
+        reason,
+        ...extra,
+      },
+      reclaimedBytes: 0,
     })
 
     const worktreePath = thread.worktreePath?.trim()
@@ -330,18 +430,25 @@ export class ProjectWorktreeGcService {
     const force = opts?.force === true
     if (thread.status !== 'done' && !force) return fail('thread_not_done')
 
-    const check = await this.checkWorktreeForCleanup({
-      machine: thread.machine,
+    const check = await this.checkThreadWorktree(
+      project.slug,
+      thread,
       worktreePath,
       force,
-      excludeThreadKeys: new Set([`${project.slug}\0${thread.id}`]),
-      excludeAddresses: new Set([thread.terminalAddress]),
-    })
+    )
     if (check.status === 'blocked') {
       return fail(check.reason, {
         ...(check.inspection ? { inspection: check.inspection } : {}),
         ...(check.error ? { error: check.error } : {}),
       })
+    }
+    if (check.status === 'missing' && opts?.allowMissing === false) {
+      return fail('inspect_failed', {
+        error: opts.missingError ?? 'grace_period',
+      })
+    }
+    if (check.status === 'ready' && opts?.allowLanded === false) {
+      return fail('inspect_failed', { error: 'grace_period' })
     }
 
     const stopErr = await this.ensureTerminalStoppedBeforeRemove(
@@ -354,172 +461,255 @@ export class ProjectWorktreeGcService {
       })
     }
 
+    let alreadyMissing = false
+    let branchDeleted = false
+    let deletedBranch: string | null = null
+    let reclaimedBytes = 0
+    let branch: string | undefined
     if (check.status === 'missing') {
+      alreadyMissing = true
       await this.opts.worktreeService
         .revokeManagedWorktreeTrust({ machine: thread.machine, worktreePath })
         .catch(() => {})
-      const updated = await this.stampWorktreeCleaned(
-        project.slug,
-        thread.id,
-        force,
-      )
-      this.opts.onEvent?.({
-        type: 'thread_worktree_cleaned',
-        projectSlug: project.slug,
-        thread: updated,
-        branchDeleted: false,
-        alreadyMissing: true,
-      })
-      return {
-        cleaned: true,
-        projectSlug: project.slug,
-        thread: updated,
-        worktreePath,
-        alreadyMissing: true,
-        branchDeleted: false,
-        deletedBranch: null,
+    } else {
+      branch = resolveBranch(thread, check.inspection)
+      if (opts?.measureBytes && thread.machine === null) {
+        reclaimedBytes = await estimateLocalDirectoryBytes(worktreePath)
+      }
+      try {
+        const removed = await this.opts.worktreeService.removeWorktree({
+          machine: thread.machine,
+          worktreePath,
+          force,
+          deleteBranch: opts?.deleteBranch ?? true,
+        })
+        branchDeleted = removed.branchDeleted
+        deletedBranch = removed.deletedBranch
+      } catch (cause) {
+        return fail('remove_failed', {
+          inspection: check.inspection,
+          error: errMsg(cause),
+        })
       }
     }
 
-    try {
-      const removed = await this.opts.worktreeService.removeWorktree({
-        machine: thread.machine,
-        worktreePath,
-        force,
-        deleteBranch: opts?.deleteBranch ?? true,
-      })
-      const updated = await this.stampWorktreeCleaned(
-        project.slug,
-        thread.id,
-        force,
-      )
-      this.opts.onEvent?.({
-        type: 'thread_worktree_cleaned',
-        projectSlug: project.slug,
-        thread: updated,
-        branchDeleted: removed.branchDeleted,
-        alreadyMissing: false,
-      })
-      return {
+    const updated = await this.stampWorktreeCleaned(
+      project.slug,
+      thread.id,
+      force,
+    )
+    this.opts.onEvent?.({
+      type: 'thread_worktree_cleaned',
+      projectSlug: project.slug,
+      thread: updated,
+      branchDeleted,
+      alreadyMissing,
+    })
+    return {
+      res: {
         cleaned: true,
         projectSlug: project.slug,
         thread: updated,
         worktreePath,
-        alreadyMissing: false,
-        branchDeleted: removed.branchDeleted,
-        deletedBranch: removed.deletedBranch,
+        alreadyMissing,
+        branchDeleted,
+        deletedBranch,
+      },
+      reclaimedBytes,
+      ...(branch ? { branch } : {}),
+    }
+  }
+
+  private async listDoneUncleanedThreads(
+    projectSlug?: string,
+  ): Promise<Array<{ projectSlug: string; thread: ProjectThreadRef }>> {
+    const out: Array<{ projectSlug: string; thread: ProjectThreadRef }> = []
+    for (const project of await this.resolveTargetProjects(projectSlug)) {
+      if (this.disposed) break
+      const threads = await this.opts.store
+        .listThreads(project.slug)
+        .catch(() => [])
+      for (const thread of threads) {
+        if (
+          thread.status === 'done' &&
+          thread.worktreeCleanedAt === undefined &&
+          thread.worktreePath?.trim()
+        ) {
+          out.push({ projectSlug: project.slug, thread })
+        }
       }
-    } catch (cause) {
-      return fail('remove_failed', {
-        inspection: check.inspection,
-        error: cause instanceof Error ? cause.message : String(cause),
+    }
+    return out
+  }
+
+  async inspectCleanableLandedWorktrees(
+    projectSlug?: string,
+  ): Promise<InspectCleanableLandedWorktreesResult> {
+    const items: CleanableLandedWorktreeItem[] = []
+    let estimatedBytes = 0
+    if (this.disposed) return { count: 0, estimatedBytes: 0, items }
+
+    for (const {
+      projectSlug: slug,
+      thread,
+    } of await this.listDoneUncleanedThreads(projectSlug)) {
+      if (this.disposed) break
+      if (this.isOwningTerminalLive(thread)) continue
+      const worktreePath = thread.worktreePath!.trim()
+      const check = await this.checkThreadWorktree(
+        slug,
+        thread,
+        worktreePath,
+        false,
+      )
+      if (check.status !== 'ready') continue
+      const bytes =
+        thread.machine === null
+          ? await estimateLocalDirectoryBytes(worktreePath)
+          : 0
+      const branch = resolveBranch(thread, check.inspection)
+      items.push({
+        projectSlug: slug,
+        threadId: thread.id,
+        worktreePath,
+        ...(branch ? { branch } : {}),
+        estimatedBytes: bytes,
       })
+      estimatedBytes += bytes
+    }
+    return { count: items.length, estimatedBytes, items }
+  }
+
+  private async runSerializedCandidatePass(opts: {
+    mode: 'sweep' | 'landed_batch'
+    projectSlug?: string
+  }): Promise<{
+    inspected: number
+    reclaimedBytes: number
+    cleaned: CleanupLandedWorktreesResult['cleaned']
+    skipped: CleanupLandedWorktreesResult['skipped']
+    errors: CleanupLandedWorktreesResult['errors']
+  }> {
+    const cleaned: CleanupLandedWorktreesResult['cleaned'] = []
+    const skipped: CleanupLandedWorktreesResult['skipped'] = []
+    const errors: CleanupLandedWorktreesResult['errors'] = []
+    let inspected = 0
+    let reclaimedBytes = 0
+    if (this.disposed) {
+      return { inspected, reclaimedBytes, cleaned, skipped, errors }
+    }
+
+    const isSweep = opts.mode === 'sweep'
+    const minGraceMs = isSweep ? Math.min(this.graceMs, this.landedGraceMs) : 0
+    const liveReason = isSweep ? 'terminal_active' : 'in_use'
+    const runSerialized = this.opts.serializeCleanup ?? ((fn) => fn())
+
+    for (const {
+      projectSlug: slug,
+      thread: candidate,
+    } of await this.listDoneUncleanedThreads(opts.projectSlug)) {
+      if (this.disposed) break
+      const ref = { projectSlug: slug, threadId: candidate.id }
+      if (isSweep && this.now() - candidate.updatedAt < minGraceMs) continue
+      if (isSweep && this.isOwningTerminalLive(candidate)) {
+        skipped.push({ ...ref, reason: liveReason })
+        continue
+      }
+      inspected += 1
+      try {
+        await runSerialized(async () => {
+          const latest = (
+            await this.opts.store.listThreads(slug).catch(() => [])
+          ).find((t) => t.id === candidate.id)
+          const ageMs = latest ? this.now() - latest.updatedAt : -1
+          if (
+            latest?.status !== 'done' ||
+            latest.worktreeCleanedAt !== undefined ||
+            !latest.worktreePath?.trim() ||
+            (isSweep && ageMs < minGraceMs)
+          ) {
+            skipped.push({ ...ref, reason: 'state_changed' })
+            return
+          }
+          if (this.isOwningTerminalLive(latest)) {
+            skipped.push({ ...ref, reason: liveReason })
+            return
+          }
+          const {
+            res,
+            reclaimedBytes: bytes,
+            branch,
+          } = await this.cleanupThreadWorktreeInternal(slug, latest.id, {
+            force: false,
+            deleteBranch: true,
+            allowLanded: isSweep ? ageMs >= this.landedGraceMs : true,
+            allowMissing: isSweep ? ageMs >= this.graceMs : false,
+            missingError: isSweep ? 'grace_period' : 'already_missing',
+            measureBytes: !isSweep,
+          })
+          if (res.cleaned) {
+            cleaned.push({
+              ...ref,
+              worktreePath: res.worktreePath,
+              ...(branch ? { branch } : {}),
+              reclaimedBytes: bytes,
+            })
+            reclaimedBytes += bytes
+          } else if (!isSweep && res.reason === 'remove_failed') {
+            errors.push({ ...ref, error: res.error ?? 'remove_failed' })
+          } else {
+            const reason =
+              res.error === 'grace_period' || res.error === 'already_missing'
+                ? res.error
+                : res.reason
+            skipped.push({ ...ref, reason })
+          }
+        })
+      } catch (cause) {
+        errors.push({ ...ref, error: errMsg(cause) })
+      }
+    }
+    return { inspected, reclaimedBytes, cleaned, skipped, errors }
+  }
+
+  async cleanupLandedWorktrees(
+    projectSlug?: string,
+  ): Promise<CleanupLandedWorktreesResult> {
+    const pass = await this.runSerializedCandidatePass({
+      mode: 'landed_batch',
+      projectSlug,
+    })
+    return {
+      cleanedCount: pass.cleaned.length,
+      skippedCount: pass.skipped.length,
+      errorCount: pass.errors.length,
+      reclaimedBytes: pass.reclaimedBytes,
+      cleaned: pass.cleaned,
+      skipped: pass.skipped,
+      errors: pass.errors,
     }
   }
 
   sweepCleanableWorktrees(): Promise<ProjectWorktreeGcSweepResult> {
     if (this.sweepPromise) return this.sweepPromise
-    const run = this.performSweep().finally(() => {
-      if (this.sweepPromise === run) this.sweepPromise = null
-    })
+    const run = this.runSerializedCandidatePass({ mode: 'sweep' })
+      .then((pass) => ({
+        inspected: pass.inspected,
+        cleaned: pass.cleaned.map(
+          ({ projectSlug, threadId, worktreePath }) => ({
+            projectSlug,
+            threadId,
+            worktreePath,
+          }),
+        ),
+        skipped: pass.skipped,
+        errors: pass.errors,
+      }))
+      .finally(() => {
+        if (this.sweepPromise === run) this.sweepPromise = null
+      })
     this.sweepPromise = run
     return run
-  }
-
-  private async performSweep(): Promise<ProjectWorktreeGcSweepResult> {
-    const result: ProjectWorktreeGcSweepResult = {
-      inspected: 0,
-      cleaned: [],
-      skipped: [],
-      errors: [],
-    }
-    if (this.disposed) return result
-    const runSerialized = this.opts.serializeCleanup ?? ((fn) => fn())
-
-    for (const project of await this.opts.store.listProjects({
-      includeArchived: true,
-    })) {
-      if (this.disposed) break
-      const threads = await this.opts.store
-        .listThreads(project.slug)
-        .catch(() => [])
-      for (const candidate of threads) {
-        if (this.disposed) break
-        if (
-          candidate.status !== 'done' ||
-          candidate.worktreeCleanedAt !== undefined ||
-          !candidate.worktreePath?.trim() ||
-          this.now() - candidate.updatedAt < this.graceMs
-        ) {
-          continue
-        }
-        const preTerm = this.opts.herdrClient
-          .getSnapshot()
-          .terminals.find((t) => t.address === candidate.terminalAddress)
-        if (preTerm?.state === 'live') {
-          result.skipped.push({
-            projectSlug: project.slug,
-            threadId: candidate.id,
-            reason: 'terminal_active',
-          })
-          continue
-        }
-        result.inspected += 1
-        try {
-          const outcome = await runSerialized(async () => {
-            const latest = (
-              await this.opts.store.listThreads(project.slug).catch(() => [])
-            ).find((t) => t.id === candidate.id)
-            if (
-              latest?.status !== 'done' ||
-              latest.worktreeCleanedAt !== undefined ||
-              this.now() - latest.updatedAt < this.graceMs
-            ) {
-              return { kind: 'skip' as const, reason: 'state_changed' }
-            }
-            const freshTerm = this.opts.herdrClient
-              .getSnapshot()
-              .terminals.find((t) => t.address === latest.terminalAddress)
-            if (freshTerm?.state === 'live') {
-              return { kind: 'skip' as const, reason: 'terminal_active' }
-            }
-            return {
-              kind: 'result' as const,
-              res: await this.cleanupThreadWorktree(project.slug, latest.id, {
-                force: false,
-                deleteBranch: true,
-              }),
-            }
-          })
-          if (outcome.kind === 'skip') {
-            result.skipped.push({
-              projectSlug: project.slug,
-              threadId: candidate.id,
-              reason: outcome.reason,
-            })
-          } else if (outcome.res.cleaned) {
-            result.cleaned.push({
-              projectSlug: project.slug,
-              threadId: candidate.id,
-              worktreePath: outcome.res.worktreePath,
-            })
-          } else {
-            result.skipped.push({
-              projectSlug: project.slug,
-              threadId: candidate.id,
-              reason: outcome.res.reason,
-            })
-          }
-        } catch (cause) {
-          result.errors.push({
-            projectSlug: project.slug,
-            threadId: candidate.id,
-            error: cause instanceof Error ? cause.message : String(cause),
-          })
-        }
-      }
-    }
-    return result
   }
 
   async cleanupCapturedProjectWorktreesOnDelete(
@@ -565,7 +755,6 @@ export class ProjectWorktreeGcService {
           ...(thread.branch ? { branch: thread.branch } : {}),
           reason,
         })
-
       const check = await this.checkWorktreeForCleanup({
         machine: thread.machine,
         worktreePath: wt,

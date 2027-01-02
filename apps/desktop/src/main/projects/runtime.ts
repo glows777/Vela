@@ -603,6 +603,11 @@ export class ProjectRuntime {
     this.ok(() => this.orchestrator.resolveThreadApproval(...a))
   cleanupThreadWorktree: Gc['cleanupThreadWorktree'] = (...a) =>
     this.sAuth(() => this.worktreeGc.cleanupThreadWorktree(...a))
+  inspectCleanableLandedWorktrees: Gc['inspectCleanableLandedWorktrees'] = (
+    ...a
+  ) => this.ok(() => this.worktreeGc.inspectCleanableLandedWorktrees(...a))
+  cleanupLandedWorktrees: Gc['cleanupLandedWorktrees'] = (...a) =>
+    this.ok(() => this.worktreeGc.cleanupLandedWorktrees(...a))
   sweepCleanableWorktrees: Gc['sweepCleanableWorktrees'] = () =>
     this.ok(() => this.worktreeGc.sweepCleanableWorktrees())
   listMessages: V3['listMessages'] = (...a) =>
