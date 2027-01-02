@@ -183,6 +183,40 @@
         }
       }
     },
+    "%lld duplicates merged": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld duplicate merged"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld duplicates merged"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "variations": {
+            "plural": {
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "已合并 %lld 组重复"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld entries": {
       "localizations": {
         "en": {
@@ -213,6 +247,22 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "%lld failed": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld failed"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "失败 %lld 个"
           }
         }
       }
@@ -387,6 +437,74 @@
         }
       }
     },
+    "%lld landed worktrees can be cleaned": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld landed worktree can be cleaned"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld landed worktrees can be cleaned"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "variations": {
+            "plural": {
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "有 %lld 个已合入的 Worktree 可清理"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld landed worktrees can be cleaned · ~%@": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld landed worktree can be cleaned · ~%@"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld landed worktrees can be cleaned · ~%@"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "variations": {
+            "plural": {
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "有 %lld 个已合入的 Worktree 可清理 · 约 %@"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld lines": {
       "localizations": {
         "en": {
@@ -549,6 +667,22 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "%lld skipped": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld skipped"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "跳过 %lld 个"
           }
         }
       }
@@ -1397,6 +1531,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "活跃轮次"
+          }
+        }
+      }
+    },
+    "Active Work": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Active Work"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "当前工作"
           }
         }
       }
@@ -3033,6 +3183,106 @@
         }
       }
     },
+    "Clean Up": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clean Up"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "批量清理"
+          }
+        }
+      }
+    },
+    "Cleaned %lld worktrees": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Cleaned %lld worktree"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Cleaned %lld worktrees"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "variations": {
+            "plural": {
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "已清理 %lld 个 Worktree"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Cleaned %lld worktrees · Reclaimed %@": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Cleaned %lld worktree · Reclaimed %@"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Cleaned %lld worktrees · Reclaimed %@"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "variations": {
+            "plural": {
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "已清理 %lld 个 Worktree · 释放 %@"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Cleaning…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cleaning…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "清理中…"
+          }
+        }
+      }
+    },
     "Clear": {
       "localizations": {
         "en": {
@@ -3817,6 +4067,70 @@
         }
       }
     },
+    "Coordinator blocked (skipped wake)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coordinator blocked (skipped wake)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coordinator 等待确认中（已跳过唤醒）"
+          }
+        }
+      }
+    },
+    "Coordinator flush queued": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coordinator flush queued"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已排队等待 Coordinator 刷新"
+          }
+        }
+      }
+    },
+    "Coordinator notified": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coordinator notified"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已通知 Coordinator"
+          }
+        }
+      }
+    },
+    "Coordinator offline (compacted locally)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coordinator offline (compacted locally)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Coordinator 未在线（仅完成本地压缩）"
+          }
+        }
+      }
+    },
     "Copied": {
       "localizations": {
         "en": {
@@ -4073,6 +4387,22 @@
         }
       }
     },
+    "Could not clean up landed worktrees.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not clean up landed worktrees."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法清理已合入 Worktree。"
+          }
+        }
+      }
+    },
     "Could not dismiss suggestion.": {
       "localizations": {
         "en": {
@@ -4085,6 +4415,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "忽略技能建议失败。"
+          }
+        }
+      }
+    },
+    "Could not flush and compact memory.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not flush and compact memory."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法刷盘并压缩记忆。"
           }
         }
       }
@@ -5751,6 +6097,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "在对话中修复"
+          }
+        }
+      }
+    },
+    "Flush Memory & Compact": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Flush Memory & Compact"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "刷新并压缩记忆"
+          }
+        }
+      }
+    },
+    "Flushing & compacting…": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Flushing & compacting…"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在刷新并压缩…"
           }
         }
       }
@@ -7483,6 +7861,22 @@
         }
       }
     },
+    "Local compaction only": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local compaction only"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仅完成本地压缩"
+          }
+        }
+      }
+    },
     "Lock remote Mac": {
       "localizations": {
         "en": {
@@ -7591,6 +7985,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "手动配置桥接"
+          }
+        }
+      }
+    },
+    "MEMORY.md compacted (%lld lines)": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "MEMORY.md compacted (%lld line)"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "MEMORY.md compacted (%lld lines)"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "variations": {
+            "plural": {
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "MEMORY.md 已压缩（%lld 行）"
+                }
+              }
+            }
           }
         }
       }
@@ -9099,6 +9527,22 @@
         }
       }
     },
+    "No content yet.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No content yet."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "暂无内容。"
+          }
+        }
+      }
+    },
     "No embedded.mobileprovision present": {
       "localizations": {
         "en": {
@@ -9127,6 +9571,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "未记录文件变更。"
+          }
+        }
+      }
+    },
+    "No landed worktrees were cleaned.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No landed worktrees were cleaned."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未清理任何 Worktree。"
           }
         }
       }
@@ -9815,6 +10275,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "打开交付物"
+          }
+        }
+      }
+    },
+    "Open in Memory": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open in Memory"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在记忆中打开"
           }
         }
       }
@@ -11015,6 +11491,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "提问"
+          }
+        }
+      }
+    },
+    "Queue paused (skipped wake)": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Queue paused (skipped wake)"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "消息队列已暂停（已跳过唤醒）"
           }
         }
       }

@@ -191,6 +191,17 @@ export function hasProjectsBridge(): boolean {
   return Boolean(getProjectsBridge())
 }
 
+const projectDeletedListeners = new Set<(key: ProjectKey) => void>()
+
+export function onProjectKeyDeleted(
+  listener: (key: ProjectKey) => void,
+): () => void {
+  projectDeletedListeners.add(listener)
+  return () => {
+    projectDeletedListeners.delete(listener)
+  }
+}
+
 export function applyProjectsBridgeEvent(event: ProjectsBridgeEvent): void {
   if (
     !isLocalProjectHostId(event.hostId) &&
@@ -204,6 +215,7 @@ export function applyProjectsBridgeEvent(event: ProjectsBridgeEvent): void {
       event.slug,
     )
     pruneDetailTracking((key) => key === deletedKey)
+    for (const listener of projectDeletedListeners) listener(deletedKey)
   }
   const mutatedKey = liveMutationKeyForEvent(event)
   if (mutatedKey) {
@@ -498,6 +510,8 @@ async function loadProjectDetailInternal(
         libraryRootPath:
           libraryScope.libraryRootPath ?? prevDetail?.libraryRootPath,
         linkedFolders: libraryScope.linkedFolders ?? prevDetail?.linkedFolders,
+        activeWork: info.activeWork,
+        activeWorkError: info.activeWorkError,
         loadedAt: Date.now(),
         loading: false,
         error: null,

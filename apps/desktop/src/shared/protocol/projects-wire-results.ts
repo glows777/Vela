@@ -9,6 +9,10 @@ import {
 } from './herdr-wire-schemas.ts'
 import { HerdrWorktreeInspectionSchema } from './herdr-worktree-schemas.ts'
 import {
+  PROJECTS_MAINTENANCE_MODELS,
+  ProjectActiveWorkProjectionSchema,
+} from './projects-wire-maintenance.ts'
+import {
   PROJECTS_RESOURCE_MODELS,
   ProjectLibraryTreeResultSchema,
   ProjectMemoryFileSummarySchema,
@@ -51,6 +55,8 @@ const ProjectInfoResultSchema = z
     memoryOverviewError: z.string().optional(),
     libraryTree: ProjectLibraryTreeResultSchema.optional(),
     libraryOverviewError: z.string().optional(),
+    activeWork: ProjectActiveWorkProjectionSchema.optional(),
+    activeWorkError: z.string().optional(),
   })
   .meta({ id: 'ProjectInfoResult' })
 
@@ -312,10 +318,7 @@ const ProjectWakeThreadResultSchema = z
   })
 
 const ProjectInstructionsReadResultSchema = z
-  .object({
-    projectSlug: z.string(),
-    content: z.string(),
-  })
+  .object({ projectSlug: z.string(), content: z.string() })
   .meta({ id: 'ProjectInstructionsReadResult' })
 
 const ProjectInstructionsWriteResultSchema = z
@@ -329,11 +332,9 @@ const ProjectInstructionsWriteResultSchema = z
 const ProjectRemovedResultSchema = z
   .object({ removed: z.boolean() })
   .meta({ id: 'ProjectRemovedResult' })
-
 const ProjectRevokedResultSchema = z
   .object({ revoked: z.boolean() })
   .meta({ id: 'ProjectRevokedResult' })
-
 const ProjectReconcileMainStatusSchema = z
   .enum(['live', 'finished', 'missing', 'none', 'reattached'])
   .meta({ id: 'ProjectReconcileMainStatus' })
@@ -508,6 +509,7 @@ export const PROJECTS_PROTOCOL_MODELS = {
   ...PROJECTS_CORE_MODELS,
   ...PROJECTS_RESOURCE_MODELS,
   ...PROJECTS_TURN_CONTROL_MODELS,
+  ...PROJECTS_MAINTENANCE_MODELS,
   ProjectInfoResult: ProjectInfoResultSchema,
   ProjectThreadsWithProposalsResult: ProjectThreadsWithProposalsResultSchema,
   ProjectReadThreadTerminalSummary: ProjectReadThreadTerminalSummarySchema,

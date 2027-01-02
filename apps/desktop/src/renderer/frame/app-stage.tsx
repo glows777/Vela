@@ -24,6 +24,7 @@ import { Home } from '../home/home.tsx'
 import type { HomeHerdrLaunchPayload } from '../home/home-helpers.ts'
 import type { MemoryScopeFilter } from '../memory/memory-model.ts'
 import { MemoryPage } from '../memory/memory-page.tsx'
+import type { ProjectSettingsTab } from '../projects/project-settings-dialog.tsx'
 import { ProjectWorkspacePage } from '../projects/project-workspace-page.tsx'
 import { RemoteScreenView } from '../remote-screen/remote-screen-view.tsx'
 import { RoutinesPage } from '../routines/routines-page.tsx'
@@ -90,7 +91,7 @@ export function AppStage({
   onOpenNewAgent: (prefill?: NewAgentPrefill) => void
   onLaunchHerdrAgent: (payload: HomeHerdrLaunchPayload) => Promise<boolean>
   onOpenProject?: (slug: string, threadId?: string) => void
-  onOpenProjectSettings?: (slug: string) => void
+  onOpenProjectSettings?: (slug: string, tab?: ProjectSettingsTab) => void
   onOpenRemoteHostsSettings?: () => void
   onOpenRemoteScreen?: (hostId: string) => void
   onGoBack?: () => void

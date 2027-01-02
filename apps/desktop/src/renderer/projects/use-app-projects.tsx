@@ -48,6 +48,7 @@ import {
   useRemoteHostsSelector,
 } from './remote-hosts-store.ts'
 import { SidebarProjects } from './sidebar-projects.tsx'
+import { runProjectFlushMemoryAndCompact } from './use-project-maintenance.ts'
 
 export function useAppProjects({
   view,
@@ -268,6 +269,10 @@ export function useAppProjects({
     [enabled, openProject],
   )
 
+  const flushProjectMemory = useCallback((projectKey: ProjectKey) => {
+    void runProjectFlushMemoryAndCompact(projectKey)
+  }, [])
+
   const paletteContext = useMemo<ProjectsPaletteContext>(
     () => ({
       enabled,
@@ -276,6 +281,7 @@ export function useAppProjects({
       openProject,
       openProjectSettings: openProjectSettings,
       handoffProjectMain: handoffMain,
+      flushProjectMemory,
     }),
     [
       enabled,
@@ -284,6 +290,7 @@ export function useAppProjects({
       openProject,
       openProjectSettings,
       handoffMain,
+      flushProjectMemory,
     ],
   )
 

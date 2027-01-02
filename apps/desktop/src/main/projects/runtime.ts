@@ -17,6 +17,7 @@ import type {
   ProjectLauncher,
 } from './launcher.ts'
 import type { ProjectLibraryService } from './library-service.ts'
+import { readProjectActiveWorkProjection } from './maintenance.ts'
 import type { ProjectMcpRuntimePorts } from './mcp-server.ts'
 import type { ProjectMemoryService } from './memory-service.ts'
 import type { ProjectOrchestrator } from './orchestrator.ts'
@@ -610,6 +611,10 @@ export class ProjectRuntime {
   ) => this.ok(() => this.worktreeGc.inspectCleanableLandedWorktrees(...a))
   cleanupLandedWorktrees: Gc['cleanupLandedWorktrees'] = (...a) =>
     this.ok(() => this.worktreeGc.cleanupLandedWorktrees(...a))
+  flushMemoryAndCompact: V3['flushMemoryAndCompact'] = (...a) =>
+    this.ok(() => this.v3.flushMemoryAndCompact(...a))
+  readActiveWorkProjection = (slug: string) =>
+    this.ok(() => readProjectActiveWorkProjection(this.memoryService, slug))
   sweepCleanableWorktrees: Gc['sweepCleanableWorktrees'] = () =>
     this.ok(() => this.worktreeGc.sweepCleanableWorktrees())
   listMessages: V3['listMessages'] = (...a) =>

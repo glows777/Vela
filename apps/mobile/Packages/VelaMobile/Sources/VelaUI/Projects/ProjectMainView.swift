@@ -139,6 +139,14 @@ public struct ProjectMainView: View {
                 )
             }
 
+            if projectsModel.maintenanceState.lastFlushResultBySlug[projectSlug] != nil
+                || projectsModel.maintenanceState.lastFlushErrorBySlug[projectSlug] != nil
+            {
+                ProjectFlushMemoryFeedbackBanner(session: session, projectSlug: projectSlug)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 6)
+            }
+
             if !dockPendingProposals.isEmpty || !dockPendingP2P.isEmpty {
                 livePendingCardsDock(colors: colors)
             }
@@ -394,6 +402,11 @@ public struct ProjectMainView: View {
                 Label(VelaL10n.r("Handoff Main", locale: locale), systemImage: "arrow.triangle.2.circlepath")
             }
             .disabled(project == nil)
+
+            ProjectFlushMemoryMenuButton(
+                session: session,
+                projectSlug: projectSlug
+            )
 
             Button {
                 showSettingsSheet = true

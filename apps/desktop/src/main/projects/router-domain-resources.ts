@@ -21,6 +21,18 @@ export function requireProjectSlug(explicitSlug: string | undefined): string {
   return explicitSlug
 }
 
+export function captureOverviewResult<T>(
+  promise: Promise<T>,
+): Promise<{ ok: true; value: T } | { ok: false; error: string }> {
+  return promise.then(
+    (value) => ({ ok: true as const, value }),
+    (cause: unknown) => ({
+      ok: false as const,
+      error: cause instanceof Error ? cause.message : String(cause),
+    }),
+  )
+}
+
 function decodeLibraryContent(
   content: string,
   encoding?: 'utf8' | 'base64',

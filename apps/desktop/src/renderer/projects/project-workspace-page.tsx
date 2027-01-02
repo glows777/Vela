@@ -20,7 +20,6 @@ import type {
   P2PApprovalDecision,
   ProjectAttachedOutput,
   ProjectDecisionSelection,
-  ProjectPresenceView,
   ProjectThreadRef,
   ProjectThreadStatus,
 } from '../../shared/projects.ts'
@@ -55,11 +54,10 @@ import {
   loadProjectSubscriptions,
   projectDecisionBusyKey,
   projectMessageFeedKey,
-  reportProjectPresenceView,
-  setProjectMainMessagesDraft,
   submitProjectDecisionV3,
   useProjectMessagesSelector,
 } from './project-messages-store.ts'
+import type { ProjectSettingsTab } from './project-settings-dialog.tsx'
 import { mergePendingDecisionMessages } from './project-store-reducers.ts'
 import { projectStyles as styles } from './project-styles.ts'
 import {
@@ -94,6 +92,10 @@ import { useProjectThreadsWorktreeMeta } from './projects-worktree-meta.ts'
 import { RemoteHostStrip } from './remote-host-strip.tsx'
 import { useRemoteHostsSelector } from './remote-hosts-store.ts'
 import { ThreadFullscreenDialog } from './thread-fullscreen-dialog.tsx'
+import {
+  useProjectMaintenance,
+  useProjectWorkspacePresence,
+} from './use-project-maintenance.ts'
 
 function mergeUniqueByCreatedAt<T extends { id: string; createdAt: number }>(
   pending: readonly T[] | undefined,
@@ -126,7 +128,10 @@ export function ProjectWorkspacePage(props: {
   librarySlot?: ReactNode
   routinesSlot?: ReactNode
   onToggleSidebar?: () => void
-  onOpenProjectSettings?: (projectKey: ProjectKey) => void
+  onOpenProjectSettings?: (
+    projectKey: ProjectKey,
+    tab?: ProjectSettingsTab,
+  ) => void
   onOpenRemoteHostsSettings?: () => void
 }) {
   const {
@@ -189,11 +194,6 @@ export function ProjectWorkspacePage(props: {
   >(null)
   const handoffAction = useProjectDialogAsync()
   const [hasMainDraft, setHasMainDraft] = useState(false)
-  const [windowFocused, setWindowFocused] = useState(() =>
-    typeof document === 'undefined'
-      ? true
-      : document.visibilityState !== 'hidden',
-  )
   const [previewArtifactNode, setPreviewArtifactNode] =
     useState<LibraryNode | null>(null)
   const [trackedSlug, setTrackedSlug] = useState(slug)
@@ -230,7 +230,6 @@ export function ProjectWorkspacePage(props: {
   const isRemoteOffline = Boolean(
     isRemote && remoteHost && remoteHost.status.state !== 'connected',
   )
-  const prevRemoteHostStateRef = useRef<string | undefined>(remoteHostState)
 
   useEffect(() => {
     if (isRemoteOffline) return
@@ -297,101 +296,17 @@ export function ProjectWorkspacePage(props: {
       (storeSlice.detail?.pendingProposals.length ?? 0) > 0 ||
       pendingDecisionMessages.length > 0)
 
-  const presenceThreadId =
-    fullscreenThreadId ?? (overviewOpen ? activeThreadId : null)
-  const presenceView: ProjectPresenceView = presenceThreadId
-    ? 'thread'
-    : 'channel'
-  const effectiveMainDraft =
-    windowFocused && !fullscreenThreadId && hasMainDraft
-  const mainTerminalAddress = project?.mainTerminalAddress ?? null
-
-  useEffect(() => {
-    setProjectMainMessagesDraft(
-      projectKey,
-      mainTerminalAddress,
-      effectiveMainDraft,
-    )
-    return () => setProjectMainMessagesDraft(projectKey, null, false)
-  }, [projectKey, mainTerminalAddress, effectiveMainDraft])
-
-  useEffect(() => {
-    const prevRemoteState = prevRemoteHostStateRef.current
-    prevRemoteHostStateRef.current = remoteHostState
-    if (isRemoteOffline) return
-    const justConnected =
-      isRemote &&
-      remoteHostState === 'connected' &&
-      prevRemoteState !== 'connected'
-    reportProjectPresenceView(
-      projectKey,
-      {
-        view: windowFocused ? presenceView : 'none',
-        threadId: windowFocused ? presenceThreadId : null,
-        hasMainDraft: effectiveMainDraft,
-      },
-      justConnected ? { force: true } : undefined,
-    )
-  }, [
+  useProjectWorkspacePresence({
     projectKey,
     isRemote,
     isRemoteOffline,
     remoteHostState,
-    windowFocused,
-    presenceView,
-    presenceThreadId,
-    effectiveMainDraft,
-  ])
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    const onFocusReturn = () => {
-      if (
-        typeof document !== 'undefined' &&
-        document.visibilityState === 'hidden'
-      ) {
-        setWindowFocused(false)
-        return
-      }
-      setWindowFocused(true)
-      reportProjectPresenceView(
-        projectKey,
-        {
-          view: presenceView,
-          threadId: presenceThreadId,
-          hasMainDraft: !fullscreenThreadId && hasMainDraft,
-        },
-        { force: true },
-      )
-    }
-    const onBlur = () => setWindowFocused(false)
-    window.addEventListener('focus', onFocusReturn)
-    window.addEventListener('blur', onBlur)
-    document?.addEventListener('visibilitychange', onFocusReturn)
-    return () => {
-      window.removeEventListener('focus', onFocusReturn)
-      window.removeEventListener('blur', onBlur)
-      document?.removeEventListener('visibilitychange', onFocusReturn)
-    }
-  }, [
-    projectKey,
-    presenceView,
-    presenceThreadId,
+    mainTerminalAddress: project?.mainTerminalAddress ?? null,
+    overviewOpen,
+    activeThreadId,
     fullscreenThreadId,
     hasMainDraft,
-  ])
-
-  useEffect(
-    () => () => {
-      setProjectMainMessagesDraft(projectKey, null, false)
-      reportProjectPresenceView(projectKey, {
-        view: 'none',
-        threadId: null,
-        hasMainDraft: false,
-      })
-    },
-    [projectKey],
-  )
+  })
 
   const terminalsByAddress = useMemo(
     () =>
@@ -405,6 +320,14 @@ export function ProjectWorkspacePage(props: {
     herdrSnapshot,
     isRemote,
   )
+  const maintenance = useProjectMaintenance({
+    projectKey,
+    threads,
+    terminalsByAddress,
+    worktreeMetaById,
+    detailLoadedAt: storeSlice.detail?.loadedAt,
+    isRemoteOffline,
+  })
   const mainTerminal = project?.mainTerminalAddress
     ? terminalsByAddress.get(project.mainTerminalAddress)
     : undefined
@@ -672,6 +595,8 @@ export function ProjectWorkspacePage(props: {
           hasOtherProjects={otherProjects.length > 0}
           shortcutsDisabled={fullscreenThread !== null}
           handoffBusy={handoffAction.pending}
+          flushMemoryBusy={maintenance.flushBusy}
+          flushMemoryNotice={maintenance.flushNotice}
           bannerError={handoffAction.error || loadError}
           onToggleSidebar={props.onToggleSidebar}
           onToggleOverview={() =>
@@ -682,6 +607,8 @@ export function ProjectWorkspacePage(props: {
           onHandoffMain={() =>
             void handoffAction.run(() => handoffProjectMain(projectKey))
           }
+          onFlushMemoryAndCompact={maintenance.onFlushMemoryAndCompact}
+          onDismissFlushMemoryNotice={maintenance.onDismissFlushNotice}
           onOpenPreviousMains={() => setAuxDialog('prev-mains')}
           onOpenSendP2P={() => setAuxDialog('send-p2p')}
           onMainDraftChange={setHasMainDraft}
@@ -708,6 +635,14 @@ export function ProjectWorkspacePage(props: {
           sleepingByAddress={herdrSnapshot?.sleeping}
           todosByThreadId={todosByThreadId}
           worktreeMetaById={worktreeMetaById}
+          worktreeCleanupBanner={maintenance.worktreeBanner}
+          activeWork={storeSlice.detail?.activeWork}
+          activeWorkError={storeSlice.detail?.activeWorkError}
+          onOpenMemory={
+            props.onOpenProjectSettings
+              ? () => props.onOpenProjectSettings!(projectKey, 'memory')
+              : undefined
+          }
           pendingDecisionMessages={pendingDecisionMessages}
           decisionDisabled={isRemoteOffline}
           isDecisionSubmitting={isDecisionSubmitting}

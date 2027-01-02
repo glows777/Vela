@@ -33,6 +33,7 @@ import type {
   ProjectThreadRef,
   ProjectThreadTodoSummary,
 } from '../../shared/projects.ts'
+import type { ProjectActiveWorkProjection } from '../../shared/projects-bridge.ts'
 import { isLocalProjectHostId } from '../../shared/remote-hosts.ts'
 import type { SessionArtifactItem } from '../artifacts/artifact-types.ts'
 import {
@@ -50,6 +51,7 @@ import { ProjectThreadWorktreeCleanupDialog } from './project-worktree-cleanup-d
 import { projectRecordKey } from './projects-store.ts'
 import type { ProjectThreadWorktreeMeta } from './projects-worktree-meta.ts'
 import { ThreadDrilldown } from './thread-drilldown.tsx'
+import type { ProjectWorktreeCleanupBannerState } from './use-project-maintenance.ts'
 
 export const PROJECT_OVERVIEW_DEFAULT_WIDTH = 440
 export const PROJECT_OVERVIEW_MIN_WIDTH = 340
@@ -103,6 +105,10 @@ export function OverviewCard(
     sleepingByAddress?: Readonly<Record<string, HerdrSleepState>>
     todosByThreadId: Readonly<Record<string, ProjectThreadTodoSummary | null>>
     worktreeMetaById: ReadonlyMap<string, ProjectThreadWorktreeMeta>
+    worktreeCleanupBanner?: ProjectWorktreeCleanupBannerState
+    activeWork?: ProjectActiveWorkProjection
+    activeWorkError?: string
+    onOpenMemory?: () => void
     librarySlot?: ReactNode
     routinesSlot?: ReactNode
     shellRef?: RefObject<HTMLDivElement | null>
@@ -135,6 +141,10 @@ export function OverviewCard(
     sleepingByAddress,
     todosByThreadId,
     worktreeMetaById,
+    worktreeCleanupBanner,
+    activeWork,
+    activeWorkError,
+    onOpenMemory,
     librarySlot,
     routinesSlot,
     shellRef,
@@ -437,6 +447,10 @@ export function OverviewCard(
                                 : (thread) =>
                                     setCleanupTargetThreadId(thread.id)
                             }
+                            worktreeCleanupBanner={worktreeCleanupBanner}
+                            activeWork={activeWork}
+                            activeWorkError={activeWorkError}
+                            onOpenMemory={onOpenMemory}
                           />
                         </div>
                       ) : activeTab === 'library' ? (

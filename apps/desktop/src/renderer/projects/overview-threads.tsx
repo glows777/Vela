@@ -19,6 +19,7 @@ import type {
   ProjectThreadStatus,
   ProjectThreadTodoSummary,
 } from '../../shared/projects.ts'
+import type { ProjectActiveWorkProjection } from '../../shared/projects-bridge.ts'
 import { AgentIcon } from '../components/agent-icon.tsx'
 import { formatHerdrRelativeTime } from '../conversation-chrome/helpers.ts'
 import { useI18n } from '../i18n.tsx'
@@ -27,10 +28,12 @@ import { Collapsible } from '../ui/collapsible.tsx'
 import { useDialogPresence, usePopoverDismiss } from '../ui/dialog.tsx'
 import { velaFadeSlide } from '../ui/motion.ts'
 import { StatusMark } from '../ui/status-mark.tsx'
+import { OverviewActiveWork } from './overview-active-work.tsx'
 import {
   type OverviewDecisionProps,
   OverviewPendingDecisions,
 } from './overview-pending-decisions.tsx'
+import { OverviewWorktreeCleanupBanner } from './overview-worktree-cleanup-banner.tsx'
 import { projectStyles as styles } from './project-styles.ts'
 import {
   type ProjectHerdrStatusContext,
@@ -39,6 +42,7 @@ import {
 } from './projects-store.ts'
 import type { ProjectThreadWorktreeMeta } from './projects-worktree-meta.ts'
 import { NativeTodoList } from './thread-drilldown.tsx'
+import type { ProjectWorktreeCleanupBannerState } from './use-project-maintenance.ts'
 
 type ThreadsSortMode = 'priority' | 'engine'
 
@@ -155,6 +159,10 @@ export function OverviewThreadsTab(
     onSearchQueryChange: (next: string) => void
     onOpenThread: (threadId: string) => void
     onCleanupWorktree?: (thread: ProjectThreadRef) => void
+    worktreeCleanupBanner?: ProjectWorktreeCleanupBannerState
+    activeWork?: ProjectActiveWorkProjection
+    activeWorkError?: string
+    onOpenMemory?: () => void
   },
 ) {
   const {
@@ -168,6 +176,10 @@ export function OverviewThreadsTab(
     onSearchQueryChange,
     onOpenThread,
     onCleanupWorktree,
+    worktreeCleanupBanner,
+    activeWork,
+    activeWorkError,
+    onOpenMemory,
     ...decisionProps
   } = props
   const {
@@ -309,6 +321,14 @@ export function OverviewThreadsTab(
           <ChevronDown size={12} aria-hidden="true" />
         </button>
       </div>
+
+      <OverviewWorktreeCleanupBanner state={worktreeCleanupBanner} />
+
+      <OverviewActiveWork
+        activeWork={activeWork}
+        activeWorkError={activeWorkError}
+        onOpenMemory={onOpenMemory}
+      />
 
       <OverviewPendingDecisions
         {...decisionProps}

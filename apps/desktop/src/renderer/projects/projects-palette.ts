@@ -36,6 +36,7 @@ export type ProjectsPaletteContext = {
     tab?: ProjectSettingsTab,
   ) => void
   handoffProjectMain: (projectKey: ProjectKey) => void
+  flushProjectMemory?: (projectKey: ProjectKey) => void
 }
 
 /** True when a Herdr terminal belongs to a Project (excluded from standalone `Agents`). */
@@ -172,6 +173,17 @@ export function buildProjectsPaletteItems({
             'new',
             () => ctx.handoffProjectMain(activeKey),
           ],
+          ...(ctx.flushProjectMemory
+            ? ([
+                [
+                  'cmd:project-flush-memory',
+                  'nav.palette.cmd.flushMemoryCompact',
+                  'nav.palette.cmd.flushMemoryCompactKeywords',
+                  'memory',
+                  () => ctx.flushProjectMemory!(activeKey),
+                ],
+              ] as const)
+            : []),
           [
             'cmd:project-toggle-overview',
             'nav.palette.cmd.toggleProjectOverview',

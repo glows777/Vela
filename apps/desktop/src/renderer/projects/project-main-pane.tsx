@@ -7,7 +7,7 @@
  *   debugging / terminal access.
  */
 
-import { Folder } from 'lucide-react'
+import { Folder, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { HerdrSnapshot, HerdrTerminal } from '../../shared/herdr.ts'
 import type {
@@ -64,6 +64,7 @@ import {
 import { projectRecordKey } from './projects-store.ts'
 import { ProposeThreadsCard } from './propose-threads-card.tsx'
 import { RemoteHostStrip } from './remote-host-strip.tsx'
+import type { ProjectFlushMemoryNotice } from './use-project-maintenance.ts'
 import { useProjectMessageInteractions } from './use-project-message-interactions.tsx'
 
 const NOOP_NOTICE = () => {}
@@ -121,12 +122,16 @@ export function ProjectMainPane(
     hasOtherProjects: boolean
     shortcutsDisabled: boolean
     handoffBusy: boolean
+    flushMemoryBusy?: boolean
+    flushMemoryNotice?: ProjectFlushMemoryNotice | null
     bannerError: string | null
     onToggleSidebar?: () => void
     onToggleOverview: () => void
     onOpenSettings?: (projectKey: ProjectKey) => void
     onOpenRemoteHostsSettings?: () => void
     onHandoffMain: () => void
+    onFlushMemoryAndCompact?: () => void
+    onDismissFlushMemoryNotice?: () => void
     onOpenPreviousMains: () => void
     onOpenSendP2P: () => void
     onMainDraftChange?: (hasDraft: boolean) => void
@@ -456,10 +461,12 @@ export function ProjectMainPane(
     previousMainCount: project.previousMainSessions?.length ?? 0,
     hasOtherProjects: props.hasOtherProjects,
     handoffBusy: props.handoffBusy,
+    flushMemoryBusy: props.flushMemoryBusy,
     onToggleSidebar: props.onToggleSidebar,
     onToggleOverview: props.onToggleOverview,
     onOpenSettings: props.onOpenSettings,
     onHandoffMain: props.onHandoffMain,
+    onFlushMemoryAndCompact: props.onFlushMemoryAndCompact,
     onOpenPreviousMains: props.onOpenPreviousMains,
     onOpenSendP2P: props.onOpenSendP2P,
   }
@@ -471,6 +478,34 @@ export function ProjectMainPane(
       onRetryRefresh={props.onRetryRemoteRefresh}
       onOpenSettings={props.onOpenRemoteHostsSettings}
     />
+  ) : null
+
+  const flushNoticeNode = props.flushMemoryNotice ? (
+    <div
+      role={props.flushMemoryNotice.kind === 'error' ? 'alert' : 'status'}
+      data-project-flush-memory-notice={props.flushMemoryNotice.kind}
+      className={
+        props.flushMemoryNotice.kind === 'error'
+          ? 'fixed right-5 bottom-5 z-[95] max-w-[380px] rounded-[11px] bg-paper border border-need-ring shadow-popover px-3 py-2 flex items-center gap-2 text-[12px] text-accent-ink'
+          : 'fixed right-5 bottom-5 z-[95] max-w-[380px] rounded-[11px] bg-paper border border-paper-edge shadow-popover px-3 py-2 flex items-center gap-2 text-[12px] text-ink'
+      }
+    >
+      <span className="min-w-0 break-words leading-[1.4]">
+        {props.flushMemoryNotice.message}
+      </span>
+      {props.onDismissFlushMemoryNotice ? (
+        <button
+          type="button"
+          className="vela-tactile grid flex-none place-items-center size-[20px] p-0 border-0 rounded-[5px] bg-transparent text-subtle hover:bg-fill-quiet hover:text-ink cursor-default"
+          aria-label={t('common.action.dismiss')}
+          title={t('common.action.dismiss')}
+          data-project-flush-notice-dismiss="true"
+          onClick={props.onDismissFlushMemoryNotice}
+        >
+          <X size={12} aria-hidden="true" />
+        </button>
+      ) : null}
+    </div>
   ) : null
 
   if (effectivePaneMode === 'session' && mainTerminal) {
@@ -524,6 +559,7 @@ export function ProjectMainPane(
           />
         </div>
         {artifactModalNode}
+        {flushNoticeNode}
       </>
     )
   }
@@ -706,6 +742,7 @@ export function ProjectMainPane(
       />
       {artifactModalNode}
       {interactions.rewindDialogNode}
+      {flushNoticeNode}
     </>
   )
 }

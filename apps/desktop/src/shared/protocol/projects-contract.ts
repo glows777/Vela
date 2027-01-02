@@ -45,6 +45,7 @@ import {
   StartProposedOverridesSchema,
   ThreadApprovalActionSchema,
 } from './projects-schemas.ts'
+import { PROJECTS_MAINTENANCE_METHODS } from './projects-wire-maintenance.ts'
 import { PROJECTS_PROTOCOL_MODELS } from './projects-wire-results.ts'
 import {
   PROJECTS_TURN_CONTROL_METHODS,
@@ -471,6 +472,7 @@ export const projectsRpcContract =
         result: PROJECTS_PROTOCOL_MODELS.ProjectSendMessageResult,
       },
       ...PROJECTS_TURN_CONTROL_METHODS,
+      ...PROJECTS_MAINTENANCE_METHODS,
       listSubscriptions: {
         exposure: LOCAL_AND_BRIDGE,
         routing: routeByProjectKey(),

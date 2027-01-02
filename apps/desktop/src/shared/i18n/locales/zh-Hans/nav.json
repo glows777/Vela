@@ -70,6 +70,8 @@
   "nav.page.usage": "用量",
   "nav.palette.cmd.checkoutPr": "检出 Pull Request…",
   "nav.palette.cmd.checkoutPrKeywords": "检出 拉取请求 审查 分支 代码评审 合并请求",
+  "nav.palette.cmd.flushMemoryCompact": "刷新并压缩记忆 · {project}",
+  "nav.palette.cmd.flushMemoryCompactKeywords": "刷新 压缩 记忆 去重 整理 清理",
   "nav.palette.cmd.goHome": "前往首页",
   "nav.palette.cmd.goHomeKeywords": "首页 概览 主页",
   "nav.palette.cmd.handoffMain": "交接主会话（Handoff Main）· {project}",

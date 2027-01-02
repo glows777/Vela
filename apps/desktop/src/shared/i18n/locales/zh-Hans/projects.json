@@ -1,10 +1,38 @@
 {
+  "projects.activeWork.emptyPreview": "暂无内容。",
+  "projects.activeWork.heading": "当前工作",
+  "projects.activeWork.lineCount": {
+    "other": "{count} 行"
+  },
+  "projects.activeWork.openInMemory": "在记忆中打开",
   "projects.artifacts.mainModalAria": "项目 Artifacts",
   "projects.artifacts.splitResizerLabel": "调整 Artifacts 与 Thread 分栏宽度",
   "projects.artifacts.threadSplitStageAria": "Thread Artifacts 预览",
   "projects.ask.conflictRefreshed": "审批提示已变更（409），已刷新至最新请求。",
   "projects.ask.heading": "需要审批",
   "projects.ask.lockVersion": "v{version}",
+  "projects.cleanupBanner.cleanUp": "批量清理",
+  "projects.cleanupBanner.cleanedSummary": {
+    "other": "已清理 {count} 个 Worktree"
+  },
+  "projects.cleanupBanner.cleanedWithSize": {
+    "other": "已清理 {count} 个 Worktree · 释放 {size}"
+  },
+  "projects.cleanupBanner.cleaning": "清理中…",
+  "projects.cleanupBanner.errorCount": {
+    "other": "失败 {count} 个"
+  },
+  "projects.cleanupBanner.errorFallback": "无法清理已合入 Worktree。",
+  "projects.cleanupBanner.nothingCleaned": "未清理任何 Worktree。",
+  "projects.cleanupBanner.skippedCount": {
+    "other": "跳过 {count} 个"
+  },
+  "projects.cleanupBanner.title": {
+    "other": "有 {count} 个已合入的 Worktree 可清理"
+  },
+  "projects.cleanupBanner.titleWithSize": {
+    "other": "有 {count} 个已合入的 Worktree 可清理 · 约 {size}"
+  },
   "projects.delete.cleanWorktrees": "该项目所有 Worktree 均干净。删除将移除项目元数据与历史记录。",
   "projects.delete.cleanupCheckboxDescAll": "仅移除干净且已合并的 Vela 托管 Worktree，不会改动主仓库。",
   "projects.delete.cleanupCheckboxDescPreserved": "仅移除干净且已合并的 Vela 托管 Worktree；存在未提交改动、未合并分支或无法检查的 Worktree 将保留在磁盘上。",
@@ -25,6 +53,19 @@
   },
   "projects.delete.title": "删除「{name}」？",
   "projects.delete.unmerged": "未合并",
+  "projects.flushMemory.actionNotified": "已通知 Coordinator",
+  "projects.flushMemory.actionQueued": "已排队等待 Coordinator 刷新",
+  "projects.flushMemory.actionSkipped": "仅完成本地压缩",
+  "projects.flushMemory.actionSkippedBlocked": "Coordinator 等待确认中（已跳过唤醒）",
+  "projects.flushMemory.actionSkippedOffline": "Coordinator 未在线（仅完成本地压缩）",
+  "projects.flushMemory.actionSkippedPaused": "消息队列已暂停（已跳过唤醒）",
+  "projects.flushMemory.compactedLines": {
+    "other": "MEMORY.md 已压缩（{count} 行）"
+  },
+  "projects.flushMemory.errorFallback": "无法刷盘并压缩记忆。",
+  "projects.flushMemory.mergedGroups": {
+    "other": "已合并 {count} 组重复"
+  },
   "projects.forwarded.coordinatorRelay": "来自 Coordinator 的转发消息",
   "projects.forwarded.crossProject": "来自 {project} 的跨项目转发消息",
   "projects.forwarded.mainHandoff": "项目主对话交接上下文 · {project}",
@@ -491,6 +532,9 @@
   "projects.threads.todoPillTitle": "已完成 {done}/{total} 项任务",
   "projects.topbar.artifacts": "Artifacts",
   "projects.topbar.artifactsCountAria": "打开 Artifacts（{count}）",
+  "projects.topbar.flushMemoryCompact": "刷新并压缩记忆",
+  "projects.topbar.flushMemoryHint": "去重并压缩 ≤200 行",
+  "projects.topbar.flushingMemory": "正在刷新并压缩…",
   "projects.topbar.handoffHint": "保留记忆与线程",
   "projects.topbar.handoffMain": "交接主会话",
   "projects.topbar.messageAnotherProject": "向其他项目发信…",
