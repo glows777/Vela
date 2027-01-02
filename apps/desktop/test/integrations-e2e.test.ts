@@ -13,6 +13,7 @@ import {
   lstatSync,
   mkdirSync,
   readFileSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -97,6 +98,16 @@ function seedOutdatedHostState(home: string) {
 
   // 4. Empty Claude settings.json so external hook shows clean install diff
   writeFileSync(join(home, '.claude', 'settings.json'), '{}\n', 'utf8')
+
+  // 4b. Seed a broken symlink inside ~/.agents/skills and a valid local git repo + non-git dir
+  // so Safety Guards & Read-Only Harness Diagnostics are exercised live end-to-end.
+  const brokenTarget = join(home, 'does-not-exist-skill-target')
+  const brokenLink = join(home, '.agents', 'skills', 'broken-demo')
+  if (process.platform !== 'win32') {
+    symlinkSync(brokenTarget, brokenLink)
+  }
+  mkdirSync(join(home, 'sample-git-repo', '.git'), { recursive: true })
+  mkdirSync(join(home, 'sample-non-git-dir'), { recursive: true })
 
   // 5. Materialized internal pi telemetry script (read-only inventory)
   const velaHerdrDir = join(home, '.vela', 'herdr')
@@ -256,9 +267,11 @@ function installIntegrationsRendererBridge(seed: {
   const w = window as unknown as {
     __realIntegrationsBridge: unknown
     __revealedPaths: string[]
+    __copiedTexts: string[]
     vela: unknown
   }
   w.__revealedPaths = []
+  w.__copiedTexts = []
   let currentSettings = { ...seed.baseSettings }
   const noop = async () => {}
   const noopSub = () => () => {}
@@ -290,7 +303,9 @@ function installIntegrationsRendererBridge(seed: {
     revealPath: async (p: string) => {
       w.__revealedPaths.push(p)
     },
-    copyMessageCode: noop,
+    copyMessageCode: async (text: string) => {
+      w.__copiedTexts.push(text)
+    },
     herdr: {
       getSnapshot: async () => ({
         connection: 'offline',
@@ -593,7 +608,130 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
     join(fakeHome, '.vela', 'herdr', 'vela-pi-telemetry.mjs'),
   ])
 
-  // 9. Dark theme + zh-Hans localization switch renders all 4 groups cleanly with zero overflow or plumbing leaks.
+  // 8b. Safety Guards 5-engine controls + Custom `.vela/guards/` Trusted Repositories add/error/revoke.
+  const safetyCard = panel.locator('#row-safety-guards')
+  await safetyCard.waitFor()
+  await safetyCard.locator('button[aria-expanded]').first().click()
+  const safetyClaudeRow = safetyCard.locator(
+    '[data-safety-guard-engine="claude"]',
+  )
+  await safetyClaudeRow.waitFor()
+  await safetyClaudeRow
+    .locator('[data-safety-guard-action="claude:install"]')
+    .click()
+  await safetyClaudeRow
+    .locator('[data-safety-guard-state="installed"]')
+    .waitFor()
+  expect(
+    readFileSync(join(fakeHome, '.claude', 'settings.json'), 'utf8'),
+  ).toContain('vela-safety-guard')
+
+  await safetyCard.locator('[data-safety-guard-custom-toggle="true"]').click()
+  const repoInput = safetyCard.locator('[data-trust-repo-input="true"]')
+  await repoInput.waitFor()
+  // Reject non-git dir with loud inline error.
+  await repoInput.fill(join(fakeHome, 'sample-non-git-dir'))
+  await safetyCard.locator('[data-trust-repo-submit="true"]').click()
+  const trustError = safetyCard.locator('[data-trust-repo-error="true"]')
+  await trustError.waitFor()
+  expect(await trustError.innerText()).toContain('Git repository')
+
+  // Trust real git repo root, verify row appears, then revoke cleanly.
+  const sampleRepo = join(fakeHome, 'sample-git-repo')
+  await repoInput.fill(sampleRepo)
+  await safetyCard.locator('[data-trust-repo-submit="true"]').click()
+  const trustedList = safetyCard.locator('[data-trusted-repos-list="true"]')
+  await trustedList.waitFor()
+  expect(await trustedList.innerText()).toContain('sample-git-repo')
+  await trustedList.locator('button[data-revoke-trusted-repo]').first().click()
+  await safetyCard.locator('[data-trusted-repos-empty="true"]').waitFor()
+
+  // Remove Claude safety guard cleanly via Switch.
+  await safetyClaudeRow.locator('[data-safety-guard-switch="claude"]').click()
+  await safetyClaudeRow.locator('[data-safety-guard-state="absent"]').waitFor()
+
+  // Seed Codex with invalid JSON and verify Install missing installs ONLY the 4 absent installable engines
+  // without failing on Codex or modifying Codex's broken file.
+  const brokenCodexPath = join(fakeHome, '.codex', 'hooks.json')
+  mkdirSync(join(fakeHome, '.codex'), { recursive: true })
+  writeFileSync(brokenCodexPath, '{ broken', 'utf8')
+  await panel.locator('[data-integrations-refresh="true"]').click()
+  await safetyCard
+    .locator(
+      '[data-safety-guard-engine="codex"] [data-safety-guard-state="invalid_json"]',
+    )
+    .waitFor()
+  const installMissingBtn = safetyCard.locator(
+    '[data-safety-guard-install-missing="true"]',
+  )
+  expect(await installMissingBtn.innerText()).toContain('(4)')
+  await installMissingBtn.click()
+  await safetyCard
+    .locator(
+      '[data-safety-guard-engine="vela"] [data-safety-guard-state="installed"]',
+    )
+    .waitFor()
+  expect(readFileSync(brokenCodexPath, 'utf8')).toBe('{ broken')
+  expect(await panel.locator('[data-integrations-toast="error"]').count()).toBe(
+    0,
+  )
+  writeFileSync(brokenCodexPath, '{}\n', 'utf8')
+  await panel.locator('[data-integrations-refresh="true"]').click()
+  await safetyCard
+    .locator(
+      '[data-safety-guard-engine="codex"] [data-safety-guard-state="absent"]',
+    )
+    .waitFor()
+
+  // 8c. Read-only Cross-Engine Diagnostics card starts collapsed, scans on expand,
+  // auto-refreshes when Safety Guards mutate, re-scans, and copies home-redacted report.
+  const diagCard = panel.locator('#row-harness-diagnostics')
+  await diagCard.waitFor()
+  expect(
+    await diagCard
+      .locator('[data-diag-toggle="true"]')
+      .getAttribute('aria-expanded'),
+  ).toBe('false')
+  await diagCard.locator('[data-diag-toggle="true"]').click()
+  await diagCard.locator('[data-diag-skill-dir="shared"]').waitFor()
+  if (process.platform !== 'win32') {
+    await diagCard
+      .locator('[data-diag-finding="skills:broken:shared:broken-demo"]')
+      .waitFor()
+  }
+  // Remove Codex safety guard while Diagnostics stays open -> Codex absent finding appears automatically!
+  await diagCard
+    .locator('[data-diag-finding="safety-guards:absent:codex"]')
+    .waitFor()
+  await safetyCard.locator('[data-safety-guard-action="codex:install"]').click()
+  await diagCard
+    .locator('[data-diag-finding="safety-guards:absent:codex"]')
+    .waitFor({ state: 'detached' })
+
+  await diagCard.locator('[data-diag-rescan="true"]').click()
+  await diagCard.locator('[data-diag-copy="true"]').click()
+  await panel.locator('[data-integrations-toast="notice"]').waitFor()
+  const copiedTexts = await page.evaluate(
+    () => (window as unknown as { __copiedTexts: string[] }).__copiedTexts,
+  )
+  expect(copiedTexts.length).toBeGreaterThanOrEqual(1)
+  const latestReport = copiedTexts[copiedTexts.length - 1]!
+  expect(latestReport).toContain('Vela Desktop Harness Diagnostics (Read-Only)')
+  expect(latestReport).not.toContain(fakeHome)
+  expect(latestReport).toContain('~/.agents/skills')
+  if (process.platform !== 'win32') {
+    expect(latestReport).toContain('broken-demo')
+  }
+  // Verify read-only diagnostics never removed or modified the broken symlink in ~/.agents/skills.
+  if (process.platform !== 'win32') {
+    expect(
+      lstatSync(
+        join(fakeHome, '.agents', 'skills', 'broken-demo'),
+      ).isSymbolicLink(),
+    ).toBe(true)
+  }
+
+  // 9. Dark theme + zh-Hans localization switch renders all groups cleanly with zero overflow or plumbing leaks.
   await page.evaluate(() => {
     document.documentElement.dataset.theme = 'dark'
   })

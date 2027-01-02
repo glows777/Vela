@@ -476,6 +476,53 @@ export async function sweepBilingualSurfaceInvariants(
           ).evaluation,
         )
 
+        // 2b. Settings › Integrations (Safety Guards & Read-Only Diagnostics)
+        await page.locator('[data-settings-tab="integrations"]').click()
+        const safetyGuardsCard = page.locator('#row-safety-guards')
+        const diagnosticsCard = page.locator('#row-harness-diagnostics')
+        await safetyGuardsCard.waitFor()
+        await diagnosticsCard.waitFor()
+        const safetyToggle = safetyGuardsCard
+          .locator('button[aria-expanded]')
+          .first()
+        if ((await safetyToggle.getAttribute('aria-expanded')) !== 'true') {
+          await safetyToggle.click()
+        }
+        const customToggle = safetyGuardsCard.locator(
+          '[data-safety-guard-custom-toggle="true"]',
+        )
+        await customToggle.waitFor()
+        if ((await customToggle.getAttribute('aria-expanded')) !== 'true') {
+          await customToggle.click()
+        }
+        await safetyGuardsCard
+          .locator('[data-trust-repo-input="true"]')
+          .waitFor()
+        const diagToggle = diagnosticsCard.locator('[data-diag-toggle="true"]')
+        if ((await diagToggle.getAttribute('aria-expanded')) !== 'true') {
+          await diagToggle.click()
+        }
+        await diagnosticsCard
+          .locator('[data-diag-skill-dir="shared"]')
+          .waitFor()
+        await waitForLayoutSettle(page)
+        const integrationsOverflow = await page
+          .locator('[data-settings-integrations="true"]')
+          .evaluate((el) => el.scrollWidth - el.clientWidth)
+        assert(
+          integrationsOverflow <= 1,
+          `Unexpected Settings › Integrations horizontal overflow (${integrationsOverflow}px) [${locale}, ${vp.name}]`,
+        )
+        record(
+          (
+            await assertSurfaceLayoutInvariants(page, {
+              surface: 'settings-integrations',
+              locale,
+              viewport: vp.name,
+            })
+          ).evaluation,
+        )
+
         // 3. Narrow Desktop updates modal (480px: >= 300px description floor + stacked adaptive row)
         await page.evaluate(() => void window.vela.update('show'))
         const updateDialog = page.locator('[data-update-dialog]')

@@ -32,6 +32,12 @@ function dispatchValidatedIntegrationsRequest(
       return bridge.installMissingSkill(valid.skillId)
     case 'manageHook':
       return bridge.manageHook(valid.id, valid.action)
+    case 'manageSafetyGuard':
+      return bridge.manageSafetyGuard(valid.target, valid.action)
+    case 'setSafetyGuardRepoTrust':
+      return bridge.setSafetyGuardRepoTrust(valid.repoPath, valid.trusted)
+    case 'getHarnessDiagnostics':
+      return bridge.getHarnessDiagnostics()
     case 'manageOpenArtifacts':
       return bridge.manageOpenArtifacts(valid.id, valid.action)
     case 'installMissingOpenArtifacts':

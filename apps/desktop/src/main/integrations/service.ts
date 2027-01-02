@@ -19,6 +19,7 @@
 import type {
   DesktopEngineHookAction,
   DesktopEngineHookId,
+  HarnessDiagnosticsSnapshot,
   IntegrationsActionResult,
   IntegrationsBadgeSummary,
   IntegrationsBatchResult,
@@ -56,6 +57,7 @@ import {
   inspectDesktopEngineHooks,
   manageDesktopEngineHook,
 } from './external-hooks.ts'
+import { inspectHarnessDiagnostics } from './harness-doctor.ts'
 import {
   type IntelligentUiSkillOptions,
   inspectManagedSkill,
@@ -423,6 +425,36 @@ export class IntegrationsService implements IntegrationsBridge {
         ...(res.error ? { error: res.error } : {}),
       }
     })
+  }
+
+  /**
+   * Pure-FS read-only cross-engine harness health inspection (`< 10 ms`,
+   * zero writes, zero subprocesses, never modifies `~/.agents/`).
+   * Serialized through the integrations queue so concurrent mutations never
+   * expose half-written configuration state.
+   */
+  getHarnessDiagnostics(): Promise<HarnessDiagnosticsSnapshot> {
+    return this.queue.run(SERIAL_QUEUE_KEY, async () =>
+      inspectHarnessDiagnostics({
+        home: this.homeDir,
+        env: this.env,
+        platform: this.options.platform,
+        velaAgentDir: this.velaAgentDir,
+        isPackaged: this.options.isPackaged,
+        resourcesPath: this.options.resourcesPath,
+        devSearchFrom: this.options.devSearchFrom,
+        bundledSkillPath: this.options.bundledSkillPath,
+        appVersion: this.options.appVersion,
+        claudeSettingsPath: this.options.claudeSettingsPath,
+        codexHooksPath: this.options.codexHooksPath,
+        agyHooksPath: this.options.agyHooksPath,
+        piExtensionPath: this.options.piExtensionPath,
+        safetyGuardCwd: this.options.safetyGuardCwd,
+        openArtifactsHome: this.options.openArtifactsHome,
+        openArtifactsRuntimeVersion:
+          this.options.openArtifactsRuntimeVersion ?? null,
+      }),
+    )
   }
 
   manageOpenArtifacts(
