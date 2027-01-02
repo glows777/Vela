@@ -15,13 +15,22 @@ export function openPrivateHerdrWalDb(
     mkdirSync(dirname(dbPath), { recursive: true })
   }
   const db = new DatabaseSync(dbPath)
-  if (dbPath !== ':memory:') {
-    db.exec('PRAGMA journal_mode = WAL;')
+  try {
+    db.exec('PRAGMA busy_timeout = 1500;')
+    if (dbPath !== ':memory:') {
+      db.exec('PRAGMA journal_mode = WAL;')
+    }
+    db.exec(`
+      PRAGMA synchronous = NORMAL;
+      ${schemaSql}
+    `)
+    return db
+  } catch (error) {
+    try {
+      db.close()
+    } catch {
+      // Ignore close errors after failed initialization.
+    }
+    throw error
   }
-  db.exec(`
-    PRAGMA synchronous = NORMAL;
-    PRAGMA busy_timeout = 1500;
-    ${schemaSql}
-  `)
-  return db
 }

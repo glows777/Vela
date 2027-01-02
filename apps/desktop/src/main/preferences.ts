@@ -495,7 +495,8 @@ export function savePreferences(
       ? patch.skillExtractionEnabled
       : current.skillExtractionEnabled
   const skillExtractionMinToolCalls =
-    patch.skillExtractionMinToolCalls !== undefined
+    typeof patch.skillExtractionMinToolCalls === 'number' &&
+    Number.isFinite(patch.skillExtractionMinToolCalls)
       ? normalizeSkillExtractionMinToolCallsPreference(
           patch.skillExtractionMinToolCalls,
         )

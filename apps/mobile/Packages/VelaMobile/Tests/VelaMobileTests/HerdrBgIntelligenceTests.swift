@@ -69,6 +69,19 @@ struct HerdrBgIntelligenceTests {
         } else {
             Issue.record("Expected .event(.stepSummary)")
         }
+
+        let skillEvent = try BridgeWireParser.parseServerText(
+            #"{"type":"event","event":"skillSuggestion","data":{"terminal":"t-codex","suggestion":{"id":"skill_1","sessionKey":"codex:s1","terminal":"t-codex","turnId":"m1","status":"pending","action":"created","skillName":"deploy-staging","skillDescription":"Deploy staging safely.","reasoning":"Reusable steps.","content":"---\nname: deploy-staging\ndescription: Deploy staging safely.\n---\n\n# Steps\n","createdAt":1700000000000,"updatedAt":1700000000000}}}"#
+        )
+        if case .event(.skillSuggestion(let update)) = skillEvent {
+            #expect(update.terminal == "t-codex")
+            #expect(update.suggestion.id == "skill_1")
+            #expect(update.suggestion.skillName == "deploy-staging")
+            #expect(update.suggestion.status == .pending)
+            #expect(update.suggestion.action == .created)
+        } else {
+            Issue.record("Expected .event(.skillSuggestion)")
+        }
     }
 
     @Test("HerdrScopeRequest encodes getReplySuggestions and getStepSummaries matching host contract")
@@ -87,6 +100,20 @@ struct HerdrBgIntelligenceTests {
         #expect(sumReq["method"] as? String == "getStepSummaries")
         #expect(sumReq["terminal"] as? String == "t-codex")
         #expect(sumReq["keys"] as? [String] == ["herdr:1111222233334444"])
+
+        let skillGetReq = try encodeDict(.getSkillSuggestions(terminal: "t-codex"))
+        #expect(skillGetReq["method"] as? String == "getSkillSuggestions")
+        #expect(skillGetReq["terminal"] as? String == "t-codex")
+
+        let skillAcceptReq = try encodeDict(.acceptSkillSuggestion(terminal: "t-codex", id: "skill_1"))
+        #expect(skillAcceptReq["method"] as? String == "acceptSkillSuggestion")
+        #expect(skillAcceptReq["terminal"] as? String == "t-codex")
+        #expect(skillAcceptReq["id"] as? String == "skill_1")
+
+        let skillDismissReq = try encodeDict(.dismissSkillSuggestion(terminal: "t-codex", id: "skill_1"))
+        #expect(skillDismissReq["method"] as? String == "dismissSkillSuggestion")
+        #expect(skillDismissReq["terminal"] as? String == "t-codex")
+        #expect(skillDismissReq["id"] as? String == "skill_1")
     }
 
     @Test("VelaL10n.stepGroupSummary picks locale for settled groups, ignores running groups, and falls back gracefully")

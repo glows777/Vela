@@ -141,16 +141,38 @@ export function suggestionRowToRecord(
   }
 }
 
-export function readMetaInt(db: DatabaseSync, key: string): number {
+export function runImmediateTransaction<T>(db: DatabaseSync, fn: () => T): T {
+  db.exec('BEGIN IMMEDIATE;')
+  try {
+    const result = fn()
+    db.exec('COMMIT;')
+    return result
+  } catch (error) {
+    try {
+      db.exec('ROLLBACK;')
+    } catch {
+      // Ignore rollback errors if transaction already aborted.
+    }
+    throw error
+  }
+}
+
+export function readMetaInt(
+  db: DatabaseSync,
+  key: string,
+): { ok: true; value: number } | { ok: false } {
   try {
     const row = db
       .prepare('SELECT value FROM meta WHERE key = ? LIMIT 1')
       .get(key) as { value?: string } | undefined
-    if (!row?.value) return 0
+    if (!row?.value) return { ok: true, value: 0 }
     const parsed = Number.parseInt(row.value, 10)
-    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0
+    return {
+      ok: true,
+      value: Number.isFinite(parsed) && parsed > 0 ? parsed : 0,
+    }
   } catch {
-    return 0
+    return { ok: false }
   }
 }
 
@@ -168,8 +190,10 @@ export function writeMetaInt(
 export function readSessionState(
   db: DatabaseSync,
   sessionKey: string,
-): { lastAnalyzedTools: number; silenced: boolean } {
-  if (!sessionKey) return { lastAnalyzedTools: 0, silenced: false }
+): { ok: true; lastAnalyzedTools: number; silenced: boolean } | { ok: false } {
+  if (!sessionKey) {
+    return { ok: true, lastAnalyzedTools: 0, silenced: false }
+  }
   try {
     const row = db
       .prepare(
@@ -177,11 +201,12 @@ export function readSessionState(
       )
       .get(sessionKey) as SessionStateRow | undefined
     return {
+      ok: true,
       lastAnalyzedTools: Number(row?.last_analyzed_tools ?? 0),
       silenced: Number(row?.silenced ?? 0) !== 0,
     }
   } catch {
-    return { lastAnalyzedTools: 0, silenced: false }
+    return { ok: false }
   }
 }
 

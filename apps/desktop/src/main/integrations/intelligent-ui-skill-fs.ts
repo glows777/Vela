@@ -422,6 +422,7 @@ export function writeManagedSkillDirAtomic(
   appVersion: string | null,
   allowOverwriteExisting: boolean,
   skillId: string = INTELLIGENT_UI_SKILL_NAME,
+  writeSidecar = true,
 ): void {
   if (hasUnsafeParentChain(targetDir, rootBoundary)) {
     throw new Error(
@@ -465,11 +466,13 @@ export function writeManagedSkillDirAtomic(
       encoding: 'utf8',
       mode: 0o644,
     })
-    writeFileSync(
-      join(stageDir, INTELLIGENT_UI_SKILL_META_FILE),
-      `${JSON.stringify(meta, null, 2)}\n`,
-      { encoding: 'utf8', mode: 0o644 },
-    )
+    if (writeSidecar) {
+      writeFileSync(
+        join(stageDir, INTELLIGENT_UI_SKILL_META_FILE),
+        `${JSON.stringify(meta, null, 2)}\n`,
+        { encoding: 'utf8', mode: 0o644 },
+      )
+    }
     if (!existing) {
       renameSync(stageDir, targetDir)
     } else {
@@ -508,6 +511,7 @@ export function linkOrCopyToEngine(
   bundled: { content: string; hash: string },
   appVersion: string | null,
   skillId: string = INTELLIGENT_UI_SKILL_NAME,
+  writeSidecar = true,
 ): void {
   if (hasUnsafeParentChain(targetPath, rootBoundary)) {
     throw new Error(
@@ -536,6 +540,7 @@ export function linkOrCopyToEngine(
         appVersion,
         false,
         skillId,
+        writeSidecar,
       )
       return
     }

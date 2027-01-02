@@ -26,6 +26,7 @@ import { herdrRpcContract } from '../../shared/protocol/herdr-contract.ts'
 import { workspaceRpcContract } from '../../shared/protocol/workspace-contract.ts'
 import type { RemoteHostId } from '../../shared/remote-hosts.ts'
 import type { HerdrIpcSender } from '../herdr/ipc-dispatch.ts'
+import { isRecord } from '../herdr/model.ts'
 import type { HerdrRuntime } from '../herdr/runtime.ts'
 import { RemoteAttachRegistry } from './attach-proxy.ts'
 import {
@@ -561,6 +562,20 @@ export function createRemoteHerdrProxy(
         ),
         client.on('skillSuggestion', (update) => {
           if (disposed) return
+          if (
+            !isRecord(update) ||
+            typeof update.terminal !== 'string' ||
+            !update.terminal.trim() ||
+            !isRecord(update.suggestion) ||
+            typeof update.suggestion.terminal !== 'string' ||
+            !update.suggestion.terminal.trim()
+          ) {
+            emitError(
+              'herdr-proxy:skillSuggestion',
+              new Error('Ignored malformed remote skillSuggestion event frame'),
+            )
+            return
+          }
           const prefixed: SkillSuggestionUpdate = {
             terminal: prefixRemoteTerminalAddress(hostId, update.terminal),
             suggestion: {
@@ -569,7 +584,7 @@ export function createRemoteHerdrProxy(
                 hostId,
                 update.suggestion.terminal,
               ),
-            },
+            } as SkillSuggestionUpdate['suggestion'],
           }
           for (const listener of [...listeners.skillSuggestion]) {
             try {

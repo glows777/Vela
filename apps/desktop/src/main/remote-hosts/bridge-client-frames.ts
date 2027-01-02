@@ -513,7 +513,14 @@ function dispatchBridgeServerEvent(
       }
       return
     case 'skillSuggestion':
-      if (isRecord(frame.data)) {
+      if (
+        isRecord(frame.data) &&
+        typeof frame.data.terminal === 'string' &&
+        frame.data.terminal.trim().length > 0 &&
+        isRecord(frame.data.suggestion) &&
+        typeof frame.data.suggestion.terminal === 'string' &&
+        frame.data.suggestion.terminal.trim().length > 0
+      ) {
         emit('skillSuggestion', frame.data as unknown as SkillSuggestionUpdate)
       }
       return

@@ -21,6 +21,7 @@ public enum BridgePushEvent: Sendable, Equatable {
     case livePreview(HerdrLivePreview)
     case replySuggestions(HerdrReplySuggestionsState)
     case stepSummary(HerdrStepSummaryUpdate)
+    case skillSuggestion(SkillSuggestionUpdate)
     case interaction(HerdrInteractionState)
     case attachEvent(streamId: String, event: HerdrAttachEvent)
     case project(ProjectBridgeEvent)

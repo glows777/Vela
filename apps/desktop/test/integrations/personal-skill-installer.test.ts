@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
+import { INTELLIGENT_UI_SKILL_META_FILE } from '../../src/main/integrations/intelligent-ui-skill-fs.ts'
 import {
   installPersonalSkill,
   listPersonalSkills,
@@ -17,6 +18,7 @@ import {
 import {
   isValidSkillSlug,
   parseAndValidateSkillMarkdown,
+  SKILL_MAX_CONTENT_BYTES,
   sanitizeSkillMarkdownFrontmatter,
   stripOuterMarkdownFence,
 } from '../../src/shared/herdr-skill-extraction.ts'
@@ -111,6 +113,71 @@ describe('Pure slug & YAML frontmatter validators', () => {
     expect(
       parseAndValidateSkillMarkdown(
         '---\nname: foo-bar\ndescription: ok\n---\n\nBody with \x07 bell',
+      ).ok,
+    ).toBe(false)
+  })
+
+  test('blocks YAML frontmatter smuggling: indented ---, bare \\r, pre-sanitize tags, odd quotes, tab block scalars & UTF-8 byte cap', () => {
+    const validateWithSanitize = (raw: string, slug = 'foo-bar') =>
+      parseAndValidateSkillMarkdown(sanitizeSkillMarkdownFrontmatter(raw), slug)
+
+    // 1. Indented `  ---` must NOT terminate validation early before smuggled keys.
+    const indentedSmuggle =
+      '---\nname: foo-bar\ndescription: safe\n  ---\nhooks: evil\n---\n\n# Body\n'
+    expect(validateWithSanitize(indentedSmuggle).ok).toBe(false)
+
+    // 2. Bare \r (which Core frontmatter normalizes to \n) and U+2028/U+2029/BOM rejected.
+    expect(
+      validateWithSanitize(
+        '---\nname: foo-bar\ndescription: safe\n# ok\rhooks: evil\n---\n\n# Body\n',
+      ).ok,
+    ).toBe(false)
+    expect(
+      validateWithSanitize(
+        '---\nname: foo-bar\ndescription: safe\u2028line2\n---\n\n# Body\n',
+      ).ok,
+    ).toBe(false)
+    expect(
+      validateWithSanitize(
+        '\ufeff---\nname: foo-bar\ndescription: safe\n---\n\n# Body\n',
+      ).ok,
+    ).toBe(false)
+
+    // 3. Sanitize MUST NOT quote away unsafe YAML tags (!!, !<...>, !local, flow containers).
+    for (const bad of [
+      '---\nname: foo-bar\ndescription: !!js/function "() => {}"\n---\n\n# Body\n',
+      '---\nname: foo-bar\ndescription: !<tag:yaml.org,2002:str> evil\n---\n\n# Body\n',
+      '---\nname: foo-bar\ndescription: !custom evil\n---\n\n# Body\n',
+      '---\nname: foo-bar\ndescription: safe\nallowed-tools: [!!js/function "x"]\n---\n\n# Body\n',
+    ]) {
+      expect(validateWithSanitize(bad).ok).toBe(false)
+    }
+
+    // 4. Odd single quotes rejected; valid escaped single quotes accepted.
+    expect(
+      validateWithSanitize(
+        "---\nname: foo-bar\ndescription: 'a'''b'\n---\n\n# Body\n",
+      ).ok,
+    ).toBe(false)
+    expect(
+      validateWithSanitize(
+        "---\nname: foo-bar\ndescription: 'it''s safe'\n---\n\n# Body\n",
+      ).ok,
+    ).toBe(true)
+
+    // 5. Tab indentation inside block scalar rejected.
+    expect(
+      validateWithSanitize(
+        '---\nname: foo-bar\ndescription: |\n\tindented with tab\n---\n\n# Body\n',
+      ).ok,
+    ).toBe(false)
+
+    // 6. Multi-byte UTF-8 CJK skill exceeding 256 KiB UTF-8 bytes (< 256K JS chars) rejected.
+    const cjkBody = '技'.repeat(Math.ceil(SKILL_MAX_CONTENT_BYTES / 3) + 10)
+    expect(cjkBody.length).toBeLessThan(SKILL_MAX_CONTENT_BYTES)
+    expect(
+      validateWithSanitize(
+        `---\nname: foo-bar\ndescription: ok\n---\n\n${cjkBody}\n`,
       ).ok,
     ).toBe(false)
   })
@@ -311,5 +378,111 @@ describe('Personal multi-engine skill installer (~/.agents/skills/)', () => {
         'utf8',
       ),
     ).toBe(initialContent)
+  })
+
+  test('blocks built-in managed skills (intelligent-ui & vela-desktop sidecar) and preserves concurrent/oversized dirs on failure', () => {
+    const home = makeHome()
+    const opts = { home, env: { HOME: home } }
+
+    // 1. Built-in `intelligent-ui` and any directory with `.vela-skill-meta.json` are excluded & write-blocked.
+    const uiDir = join(home, '.agents', 'skills', 'intelligent-ui')
+    mkdirSync(uiDir, { recursive: true })
+    const origUiMd = validSkillMd(
+      'intelligent-ui',
+      'Built-in UI skill',
+      '# Built-in',
+    )
+    writeFileSync(join(uiDir, 'SKILL.md'), origUiMd, 'utf8')
+    writeFileSync(
+      join(uiDir, INTELLIGENT_UI_SKILL_META_FILE),
+      JSON.stringify({
+        managedBy: 'vela-desktop',
+        skill: 'intelligent-ui',
+        sha256: '0'.repeat(64),
+        appVersion: '0.19.0',
+      }),
+      'utf8',
+    )
+
+    const otherManagedDir = join(home, '.agents', 'skills', 'custom-managed')
+    mkdirSync(otherManagedDir, { recursive: true })
+    writeFileSync(
+      join(otherManagedDir, 'SKILL.md'),
+      validSkillMd('custom-managed'),
+      'utf8',
+    )
+    writeFileSync(
+      join(otherManagedDir, INTELLIGENT_UI_SKILL_META_FILE),
+      JSON.stringify({
+        managedBy: 'vela-desktop',
+        skill: 'custom-managed',
+        sha256: '1'.repeat(64),
+        appVersion: '0.19.0',
+      }),
+      'utf8',
+    )
+
+    expect(listPersonalSkills(opts)).toEqual([])
+    expect(readPersonalSkillContent('intelligent-ui', opts)).toBeNull()
+    expect(readPersonalSkillContent('custom-managed', opts)).toBeNull()
+
+    const blockedUi = installPersonalSkill(
+      {
+        name: 'intelligent-ui',
+        content: validSkillMd('intelligent-ui', 'Tampered'),
+        allowUpdate: true,
+      },
+      opts,
+    )
+    expect(blockedUi.ok).toBe(false)
+    expect(readFileSync(join(uiDir, 'SKILL.md'), 'utf8')).toBe(origUiMd)
+
+    const blockedSidecar = installPersonalSkill(
+      {
+        name: 'custom-managed',
+        content: validSkillMd('custom-managed', 'Tampered'),
+        allowUpdate: true,
+      },
+      opts,
+    )
+    expect(blockedSidecar.ok).toBe(false)
+
+    // 2. Concurrent create race: if another actor creates targetDir right before write,
+    // install fails cleanly and MUST NOT rmSync the pre-existing directory.
+    const raced = installPersonalSkill(
+      { name: 'race-skill', content: validSkillMd('race-skill') },
+      {
+        ...opts,
+        beforeWrite: (targetDir) => {
+          mkdirSync(targetDir, { recursive: true })
+          writeFileSync(join(targetDir, 'USER_DATA.txt'), 'keep me', 'utf8')
+        },
+      },
+    )
+    expect(raced.ok).toBe(false)
+    expect(
+      readFileSync(
+        join(home, '.agents', 'skills', 'race-skill', 'USER_DATA.txt'),
+        'utf8',
+      ),
+    ).toBe('keep me')
+
+    // 3. Oversized existing SKILL.md on allowUpdate fails closed without overwriting.
+    const oversizedDir = join(home, '.agents', 'skills', 'big-skill')
+    mkdirSync(oversizedDir, { recursive: true })
+    const bigContent = 'x'.repeat(SKILL_MAX_CONTENT_BYTES + 64)
+    writeFileSync(join(oversizedDir, 'SKILL.md'), bigContent, 'utf8')
+    const refusedBig = installPersonalSkill(
+      {
+        name: 'big-skill',
+        content: validSkillMd('big-skill', 'Replacement'),
+        allowUpdate: true,
+      },
+      opts,
+    )
+    expect(refusedBig.ok).toBe(false)
+    expect(readFileSync(join(oversizedDir, 'SKILL.md'), 'utf8').length).toBe(
+      bigContent.length,
+    )
   })
 })

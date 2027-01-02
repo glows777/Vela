@@ -12,7 +12,9 @@ import type { ProviderDefinition } from '@glows777/vela'
 import { applyDesktopPreferences } from '../../src/main/desktop-maintenance.ts'
 import { createHerdrIntelligenceServices } from '../../src/main/herdr/intelligence-wiring.ts'
 import {
+  buildSkillAnalysisPrompt,
   buildSkillConversationSummary,
+  buildSkillGenerationPrompt,
   countSettledToolCalls,
   SKILL_SUMMARY_TOTAL_MAX_CHARS,
 } from '../../src/main/herdr/skill-extraction-prompts.ts'
@@ -69,6 +71,26 @@ function makeMessagesWithTools(toolCount: number, prefix = 'msg'): Message[] {
       createdAt: '2027-01-02T00:01:00.000Z',
     },
   ]
+}
+
+function makeTurn(
+  sessionKey: string,
+  tools: number,
+  extra?: Partial<{
+    terminal: string
+    turnId: string
+    isAgent: boolean
+    isSubagent: boolean
+  }>,
+) {
+  return {
+    terminal: extra?.terminal ?? 't1',
+    sessionKey,
+    turnId: extra?.turnId ?? 'turn-1',
+    messages: makeMessagesWithTools(tools),
+    isAgent: extra?.isAgent ?? true,
+    ...(extra?.isSubagent ? { isSubagent: true } : {}),
+  }
 }
 
 function makeSkillMd(
@@ -192,6 +214,57 @@ describe('Utility model opt-in ceiling and bounded conversation summarizer', () 
     })
 
     expect(capturedTokens).toEqual([220, 4_096, 4_096])
+
+    // Timeout clamping fires abort cleanly on stalled provider + prompt builders bound inventory & existing content.
+    const slowRunner = createDirectUtilityModelRunner({
+      agentDir,
+      userDataDir: agentDir,
+      env: {},
+      getUtilityModelPreference: () => 'custom/fast',
+      extraProviders: {
+        custom: {
+          ...customProvider,
+          createModel: () =>
+            ({
+              doGenerate: async (opts: { abortSignal?: AbortSignal }) =>
+                await new Promise((_r, reject) =>
+                  opts.abortSignal?.addEventListener('abort', () =>
+                    reject(opts.abortSignal?.reason ?? new Error('aborted')),
+                  ),
+                ),
+            }) as unknown as ReturnType<ProviderDefinition['createModel']>,
+        },
+      },
+    })
+    const timedOut = await slowRunner.generateDetailed({
+      system: 's',
+      prompt: 'p',
+      timeoutMs: 50,
+    })
+    expect(timedOut.ok).toBe(false)
+    if (!timedOut.ok) expect(timedOut.reason).toBe('timeout')
+
+    const many = Array.from({ length: 80 }, (_, idx) => ({
+      name: `skill-${idx}`,
+      description: `L1\nL2 ${'d'.repeat(250)}`,
+      path: `/tmp/skill-${idx}`,
+    }))
+    const ap = buildSkillAnalysisPrompt({
+      summary: 's',
+      toolCallCount: 5,
+      existingSkills: many,
+    })
+    expect(ap.prompt.length).toBeLessThan(6_000)
+    expect(ap.prompt).not.toContain('L1\nL2')
+    const gp = buildSkillGenerationPrompt({
+      summary: 's',
+      skillName: 'skill-0',
+      skillDescription: 'd',
+      existingSkillToUpdate: 'skill-0',
+      existingContent: 'A'.repeat(20_000),
+    })
+    expect(gp.prompt.length).toBeLessThan(13_500)
+    expect(gp.prompt).toContain('...(truncated)')
   })
 
   test('builds bounded summary <= 18,000 chars and collapses tools to [Tool: name]', () => {
@@ -255,114 +328,39 @@ describe('HerdrSkillExtractionService gates, 2-phase pipeline, backoff, circuit 
     activeServices.push(svc)
 
     // 1. Disabled -> 0 calls.
-    expect(
-      await svc.analyzeTurn({
-        terminal: 't1',
-        sessionKey: 'claude:s1',
-        turnId: 'turn-1',
-        messages: makeMessagesWithTools(6),
-        isAgent: true,
-      }),
-    ).toBeNull()
+    expect(await svc.analyzeTurn(makeTurn('claude:s1', 6))).toBeNull()
     expect(calls).toHaveLength(0)
 
     enabled = true
 
     // 2. Non-agent shell & subagent -> 0 calls.
-    await svc.analyzeTurn({
-      terminal: 't1',
-      sessionKey: 'claude:s1',
-      turnId: 'turn-1',
-      messages: makeMessagesWithTools(6),
-      isAgent: false,
-    })
-    await svc.analyzeTurn({
-      terminal: 't1',
-      sessionKey: 'claude:s1',
-      turnId: 'turn-1',
-      messages: makeMessagesWithTools(6),
-      isAgent: true,
-      isSubagent: true,
-    })
+    await svc.analyzeTurn(makeTurn('claude:s1', 6, { isAgent: false }))
+    await svc.analyzeTurn(makeTurn('claude:s1', 6, { isSubagent: true }))
     expect(calls).toHaveLength(0)
 
     // 3. Below minToolCalls (4 < 5) -> 0 calls.
-    await svc.analyzeTurn({
-      terminal: 't1',
-      sessionKey: 'claude:s1',
-      turnId: 'turn-1',
-      messages: makeMessagesWithTools(4),
-      isAgent: true,
-    })
+    await svc.analyzeTurn(makeTurn('claude:s1', 4))
     expect(calls).toHaveLength(0)
 
     // 4. Reaches minToolCalls (5 >= 5) -> 1 Judge call (worthy=false, no Author call).
-    await svc.analyzeTurn({
-      terminal: 't1',
-      sessionKey: 'claude:s1',
-      turnId: 'turn-1',
-      messages: makeMessagesWithTools(5),
-      isAgent: true,
-    })
+    await svc.analyzeTurn(makeTurn('claude:s1', 5))
     expect(calls).toHaveLength(1)
 
-    // 5. Doubling gate: 9 tools (4 fresh < max(5, 5) = 5) -> skipped.
-    await svc.analyzeTurn({
-      terminal: 't1',
-      sessionKey: 'claude:s1',
-      turnId: 'turn-2',
-      messages: makeMessagesWithTools(9),
-      isAgent: true,
-    })
+    // 5-8. Doubling gate: 9 skipped (4 < 5), 10 runs (5 >= 5), 19 skipped (9 < 10), 20 runs (10 >= 10).
+    await svc.analyzeTurn(makeTurn('claude:s1', 9, { turnId: 'turn-2' }))
     expect(calls).toHaveLength(1)
-
-    // 6. Doubling gate: 10 tools (5 fresh >= 5) -> analyzed (stamps 10).
-    await svc.analyzeTurn({
-      terminal: 't1',
-      sessionKey: 'claude:s1',
-      turnId: 'turn-3',
-      messages: makeMessagesWithTools(10),
-      isAgent: true,
-    })
+    await svc.analyzeTurn(makeTurn('claude:s1', 10, { turnId: 'turn-3' }))
     expect(calls).toHaveLength(2)
-
-    // 7. Doubling gate: 19 tools (9 fresh < max(5, 10) = 10) -> skipped.
-    await svc.analyzeTurn({
-      terminal: 't1',
-      sessionKey: 'claude:s1',
-      turnId: 'turn-4',
-      messages: makeMessagesWithTools(19),
-      isAgent: true,
-    })
+    await svc.analyzeTurn(makeTurn('claude:s1', 19, { turnId: 'turn-4' }))
     expect(calls).toHaveLength(2)
-
-    // 8. Doubling gate: 20 tools (10 fresh >= 10) -> analyzed.
-    await svc.analyzeTurn({
-      terminal: 't1',
-      sessionKey: 'claude:s1',
-      turnId: 'turn-5',
-      messages: makeMessagesWithTools(20),
-      isAgent: true,
-    })
+    await svc.analyzeTurn(makeTurn('claude:s1', 20, { turnId: 'turn-5' }))
     expect(calls).toHaveLength(3)
 
     // 9. minToolCalls clamping: 1 clamps to 3.
     minToolCalls = 1
-    await svc.analyzeTurn({
-      terminal: 't2',
-      sessionKey: 'codex:s2',
-      turnId: 'turn-1',
-      messages: makeMessagesWithTools(2),
-      isAgent: true,
-    })
+    await svc.analyzeTurn(makeTurn('codex:s2', 2, { terminal: 't2' }))
     expect(calls).toHaveLength(3)
-    await svc.analyzeTurn({
-      terminal: 't2',
-      sessionKey: 'codex:s2',
-      turnId: 'turn-1',
-      messages: makeMessagesWithTools(3),
-      isAgent: true,
-    })
+    await svc.analyzeTurn(makeTurn('codex:s2', 3, { terminal: 't2' }))
     expect(calls).toHaveLength(4)
 
     // 10. Unconfigured utility model -> 0 LLM calls.
@@ -372,14 +370,49 @@ describe('HerdrSkillExtractionService gates, 2-phase pipeline, backoff, circuit 
       utilityModel: unconfigured.runner,
     })
     activeServices.push(svcOff)
-    await svcOff.analyzeTurn({
-      terminal: 't3',
-      sessionKey: 'pi:s3',
-      turnId: 'turn-1',
-      messages: makeMessagesWithTools(10),
-      isAgent: true,
-    })
+    await svcOff.analyzeTurn(makeTurn('pi:s3', 10, { terminal: 't3' }))
     expect(unconfigured.calls).toHaveLength(0)
+
+    // 11. Mid-flight opt-out: disabling enabled while Author LLM is in flight prevents persistence/install.
+    let midFlightEnabled = true
+    const midRunner: UtilityModelRunner = {
+      isConfigured: () => true,
+      resolveTarget: () => ({
+        provider: 'deepseek',
+        model: 'deepseek-flash',
+        ref: 'deepseek/deepseek-flash',
+      }),
+      generateDetailed: async (inp) => {
+        if (inp.prompt.includes('Respond with JSON only')) {
+          return {
+            ok: true,
+            text: JSON.stringify({
+              worthy: true,
+              skillName: 'mid-flight',
+              skillDescription: 'Mid-flight test.',
+              reasoning: 'Good',
+              existingSkillToUpdate: null,
+            }),
+            model: 'deepseek/deepseek-flash',
+          }
+        }
+        midFlightEnabled = false
+        return {
+          ok: true,
+          text: makeSkillMd('mid-flight', 'Mid-flight test.'),
+          model: 'deepseek/deepseek-flash',
+        }
+      },
+      generate: async () => null,
+    }
+    const midSvc = new HerdrSkillExtractionService({
+      dbPath: ':memory:',
+      utilityModel: midRunner,
+      getSettings: () => ({ enabled: midFlightEnabled, autoSave: true }),
+    })
+    activeServices.push(midSvc)
+    expect(await midSvc.analyzeTurn(makeTurn('claude:mid', 6))).toBeNull()
+    expect(midSvc.suggestionRowCount()).toBe(0)
   })
 
   test('runs 2-phase Judge + Author, supports existing skill update detection, and respects exponential backoff [1,3,7,14,30] + accept reset', async () => {
@@ -523,6 +556,56 @@ describe('HerdrSkillExtractionService gates, 2-phase pipeline, backoff, circuit 
     expect(calls[callsBeforeInventory]!.system).not.toContain(
       acceptedCandidate!.skillName,
     )
+
+    // Phase 2 update flow: existingSkillToUpdate -> action='updated' + cross-terminal ownership enforcement.
+    const existingSlug = acceptedCandidate!.skillName
+    const updateRunner = createScriptedRunner([
+      {
+        ok: true,
+        text: JSON.stringify({
+          worthy: true,
+          skillName: existingSlug,
+          skillDescription: 'Updated workflow.',
+          reasoning: 'Adds smoke check.',
+          existingSkillToUpdate: existingSlug,
+        }),
+      },
+      { ok: true, text: makeSkillMd(existingSlug, 'Updated workflow.') },
+    ])
+    const updateSvc = new HerdrSkillExtractionService({
+      dbPath: ':memory:',
+      utilityModel: updateRunner.runner,
+      installerOptions: { home, env: { HOME: home } },
+    })
+    activeServices.push(updateSvc)
+    const updSug = await updateSvc.analyzeTurn({
+      terminal: 't-upd',
+      sessionKey: 'claude:upd-1',
+      turnId: 'turn-upd',
+      messages: makeMessagesWithTools(6),
+      isAgent: true,
+    })
+    expect(updSug?.action).toBe('updated')
+    expect(updateRunner.calls[1]!.prompt).toContain(
+      '## Existing Skill Content:',
+    )
+    expect(
+      updateSvc.acceptSuggestion(updSug!.id, { terminal: 't-wrong' }).ok,
+    ).toBe(false)
+    expect(
+      updateSvc.dismissSuggestion(updSug!.id, { terminal: 't-wrong' }).ok,
+    ).toBe(false)
+    const acceptedUpd = updateSvc.acceptSuggestion(updSug!.id, {
+      terminal: 't-upd',
+    })
+    expect(acceptedUpd.ok).toBe(true)
+    expect(acceptedUpd.suggestion?.action).toBe('updated')
+    expect(
+      readFileSync(
+        join(home, '.agents', 'skills', existingSlug, 'SKILL.md'),
+        'utf8',
+      ),
+    ).toContain('Updated workflow.')
     expect(updates.length).toBeGreaterThan(0)
   })
 
@@ -554,37 +637,19 @@ describe('HerdrSkillExtractionService gates, 2-phase pipeline, backoff, circuit 
     activeServices.push(svc)
 
     for (let i = 0; i < 3; i++) {
-      await svc.analyzeTurn({
-        terminal: 't1',
-        sessionKey: `vela:err-${i}`,
-        turnId: 't',
-        messages: makeMessagesWithTools(6),
-        isAgent: true,
-      })
+      await svc.analyzeTurn(makeTurn(`vela:err-${i}`, 6, { turnId: 't' }))
     }
     expect(calls).toHaveLength(3)
     expect(svc.isBreakerOpen()).toBe(true)
 
     // Open breaker skips with 0 LLM calls.
-    await svc.analyzeTurn({
-      terminal: 't1',
-      sessionKey: 'vela:err-4',
-      turnId: 't',
-      messages: makeMessagesWithTools(6),
-      isAgent: true,
-    })
+    await svc.analyzeTurn(makeTurn('vela:err-4', 6, { turnId: 't' }))
     expect(calls).toHaveLength(3)
 
     // After breaker pause, resumes cleanly.
     nowMs += 60_001
     expect(svc.isBreakerOpen()).toBe(false)
-    await svc.analyzeTurn({
-      terminal: 't1',
-      sessionKey: 'vela:err-5',
-      turnId: 't',
-      messages: makeMessagesWithTools(6),
-      isAgent: true,
-    })
+    await svc.analyzeTurn(makeTurn('vela:err-5', 6, { turnId: 't' }))
     expect(calls).toHaveLength(4)
 
     // Repeated Judge-succeeds + Author-fails cycles preserve failure streak and trip breaker after 3 failures.
@@ -620,23 +685,15 @@ describe('HerdrSkillExtractionService gates, 2-phase pipeline, backoff, circuit 
     })
     activeServices.push(authorBreakerSvc)
     for (let i = 0; i < 3; i++) {
-      await authorBreakerSvc.analyzeTurn({
-        terminal: 't1',
-        sessionKey: 'vela:author-fail',
-        turnId: `t-${i}`,
-        messages: makeMessagesWithTools(6),
-        isAgent: true,
-      })
+      await authorBreakerSvc.analyzeTurn(
+        makeTurn('vela:author-fail', 6, { turnId: `t-${i}` }),
+      )
     }
     expect(authorFailRunner.calls).toHaveLength(6)
     expect(authorBreakerSvc.isBreakerOpen()).toBe(true)
-    await authorBreakerSvc.analyzeTurn({
-      terminal: 't1',
-      sessionKey: 'vela:author-fail',
-      turnId: 't-blocked',
-      messages: makeMessagesWithTools(6),
-      isAgent: true,
-    })
+    await authorBreakerSvc.analyzeTurn(
+      makeTurn('vela:author-fail', 6, { turnId: 't-blocked' }),
+    )
     expect(authorFailRunner.calls).toHaveLength(6)
 
     // Corrupt SQLite DB fails closed with onError and 0 LLM calls.
@@ -654,13 +711,7 @@ describe('HerdrSkillExtractionService gates, 2-phase pipeline, backoff, circuit 
       onError: (_err, dbPath) => dbErrors.push(dbPath),
     })
     activeServices.push(corruptSvc)
-    await corruptSvc.analyzeTurn({
-      terminal: 't1',
-      sessionKey: 'claude:c1',
-      turnId: 't',
-      messages: makeMessagesWithTools(10),
-      isAgent: true,
-    })
+    await corruptSvc.analyzeTurn(makeTurn('claude:c1', 10, { turnId: 't' }))
     expect(dbErrors).toHaveLength(1)
     expect(corruptRunner.calls).toHaveLength(0)
   })
@@ -893,6 +944,12 @@ describe('Preferences, intelligence-wiring working->idle, remote SSH cooldown & 
     expect(settings.skillExtractionMinToolCalls).toBe(15)
     expect(settings.skillExtractionAutoSave).toBe(true)
 
+    // Invalid NaN minToolCalls preserves existing saved value instead of resetting to default 5.
+    expect(
+      savePreferences({ skillExtractionMinToolCalls: Number.NaN }, dir)
+        .skillExtractionMinToolCalls,
+    ).toBe(15)
+
     // Resetting back to defaults omits optional keys from desktop-preferences.json.
     const reset = savePreferences(
       {
@@ -1070,5 +1127,43 @@ describe('Preferences, intelligence-wiring working->idle, remote SSH cooldown & 
     )
     expect(dismissed.ok).toBe(true)
     expect(dismissed.suggestion?.status).toBe('dismissed')
+
+    // Pre-check gate: silenced/quiet or disabled sessions perform 0 getTranscript fetches.
+    const fetchesBefore = transcriptFetchCalls
+    watched = false
+    nowMs += 30_000
+    fireWorkingToIdle(5)
+    await new Promise((r) => setTimeout(r, 40))
+    expect(transcriptFetchCalls).toBe(fetchesBefore)
+
+    let disabledFetches = 0
+    const disabledIntel = createHerdrIntelligenceServices({
+      client: fakeClient as never,
+      transcriptService: {
+        ...fakeTranscriptService,
+        getTranscript: async () => {
+          disabledFetches++
+          return fakeTranscriptService.getTranscript('macb/t1', false, true)
+        },
+      } as never,
+      userDataDir: makeTempDir('vela-disabled-wiring-'),
+      home,
+      env: { HOME: home },
+      utilityModel: runner,
+      getSkillExtractionSettings: () => ({ enabled: false }),
+      skillExtractionDebounceMs: 10,
+      now: () => nowMs,
+    })
+    activeServices.push(disabledIntel)
+    disabledIntel.observeLifecycleEvent({
+      type: 'phase_changed',
+      address: 'macb/t1',
+      previousPhase: 'working',
+      phase: 'idle',
+      isBaseline: false,
+      current: { raw: remoteTerm, turn: 1 },
+    } as unknown as TerminalLifecycleEvent)
+    await new Promise((r) => setTimeout(r, 40))
+    expect(disabledFetches).toBe(0)
   })
 })

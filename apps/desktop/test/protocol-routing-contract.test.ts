@@ -85,6 +85,10 @@ function createStubRegistry(
   const calls: StubHostCall[] = []
   const summaries = new Map<string, RemoteHostSummary>()
   const clients = new Map<string, RemoteHostBridgeClient>()
+  const eventListeners = new Map<
+    string,
+    Map<string, Set<(payload: unknown) => void>>
+  >()
 
   for (const host of hosts) {
     const connected = host.connected ?? true
@@ -107,7 +111,22 @@ function createStubRegistry(
     clients.set(host.id, {
       isConnected: () => connected,
       getSnapshot: () => null,
-      on: () => () => {},
+      on: (event: string, fn: (payload: unknown) => void) => {
+        let map = eventListeners.get(host.id)
+        if (!map) {
+          map = new Map()
+          eventListeners.set(host.id, map)
+        }
+        let set = map.get(event)
+        if (!set) {
+          set = new Set()
+          map.set(event, set)
+        }
+        set.add(fn)
+        return () => {
+          set?.delete(fn)
+        }
+      },
       request: async (scope: string, payload: Record<string, unknown>) => {
         calls.push({ hostId: host.id, scope, payload })
         if (host.handler) return await host.handler(scope, payload)
@@ -124,7 +143,15 @@ function createStubRegistry(
     subscribe: () => () => {},
   } as unknown as RemoteHostRegistry
 
-  return { registry, calls }
+  return {
+    registry,
+    calls,
+    emitHostEvent: (hostId: string, event: string, payload: unknown) => {
+      for (const fn of eventListeners.get(hostId)?.get(event) ?? []) {
+        fn(payload)
+      }
+    },
+  }
 }
 
 const dummySender: HerdrIpcSender = {
@@ -455,7 +482,7 @@ describe('Declarative RPC contract routing metadata and compile-time exhaustiven
 
 describe('Contract-driven multi-host Herdr, Workspace, and Projects routing security boundaries', () => {
   test('auto-routes by-terminal methods (including restartTerminal, label, applyModelChange, executeRewind), rewrites responses idempotently, and fails closed on local-only or invalid bridge targets', async () => {
-    const { registry, calls } = createStubRegistry([
+    const { registry, calls, emitHostEvent } = createStubRegistry([
       {
         id: 'macb',
         name: 'Mac Studio B',
@@ -502,7 +529,11 @@ describe('Contract-driven multi-host Herdr, Workspace, and Projects routing secu
       },
     ])
 
-    const proxy = createRemoteHerdrProxy({ registry })
+    const proxyErrors: string[] = []
+    const proxy = createRemoteHerdrProxy({
+      registry,
+      onError: (ctx) => proxyErrors.push(ctx),
+    })
     activeProxies.push(proxy)
     const localCalls: unknown[] = []
     const dispatchLocal = async (req: unknown) => {
@@ -591,6 +622,32 @@ describe('Contract-driven multi-host Herdr, Workspace, and Projects routing secu
       dispatchLocal,
     )) as { suggestion: { terminal: string } }
     expect(skillAccepted.suggestion.terminal).toBe('bridge:macb:t1')
+
+    // Malformed remote skillSuggestion push frames are dropped cleanly via onError; valid frames prefix both terminals.
+    const receivedSkillUpdates: unknown[] = []
+    proxy.subscribeSkillSuggestion((u) => receivedSkillUpdates.push(u))
+    emitHostEvent('macb', 'skillSuggestion', {
+      terminal: '',
+      suggestion: { terminal: 't1' },
+    })
+    emitHostEvent('macb', 'skillSuggestion', {
+      terminal: 't1',
+      suggestion: null,
+    })
+    emitHostEvent('macb', 'skillSuggestion', {
+      terminal: 't1',
+      suggestion: { id: 's1', terminal: 't1' },
+    })
+    expect(proxyErrors).toEqual([
+      'herdr-proxy:skillSuggestion',
+      'herdr-proxy:skillSuggestion',
+    ])
+    expect(receivedSkillUpdates).toEqual([
+      {
+        terminal: 'bridge:macb:t1',
+        suggestion: { id: 's1', terminal: 'bridge:macb:t1' },
+      },
+    ])
 
     expect(localCalls).toHaveLength(0)
 

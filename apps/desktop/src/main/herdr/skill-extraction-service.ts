@@ -60,6 +60,7 @@ import {
   readMetaInt,
   readSessionState,
   readSuggestionRow,
+  runImmediateTransaction,
   stampAnalyzedTools,
   suggestionRowToRecord,
   writeMetaInt,
@@ -83,6 +84,11 @@ export type SkillExtractionTurnInput = {
   messages: readonly Message[]
   isAgent: boolean
   isSubagent?: boolean
+}
+
+export type SkillSuggestionActionScope = {
+  terminal?: string
+  sessionKey?: string
 }
 
 export type HerdrSkillExtractionServiceOptions = {
@@ -177,12 +183,36 @@ export class HerdrSkillExtractionService {
     return this.db
   }
 
+  /**
+   * Synchronous zero-I/O-network pre-check used by `intelligence-wiring.ts`
+   * before scheduling timers or fetching unwatched local/SSH transcripts.
+   */
+  canEvaluate(sessionKey?: string): boolean {
+    if (this.disposed || this.isBreakerOpen()) return false
+    const settings = this.resolveSettings()
+    if (!settings.enabled || !this.utilityModel.isConfigured()) return false
+    const db = this.getDb()
+    if (!db) return false
+    const quiet = readMetaInt(db, META_KEY_QUIET_UNTIL_MS)
+    if (!quiet.ok) return false
+    if (quiet.value > 0 && this.now() < quiet.value) return false
+    const key = sessionKey?.trim()
+    if (key) {
+      if (this.inFlightSessions.has(key)) return false
+      const state = readSessionState(db, key)
+      if (!state.ok || state.silenced) return false
+    }
+    return true
+  }
+
   getBackoffState(): { dismissStreak: number; quietUntilMs: number } {
     const db = this.getDb()
     if (!db) return { dismissStreak: 0, quietUntilMs: 0 }
+    const streak = readMetaInt(db, META_KEY_DISMISS_STREAK)
+    const quiet = readMetaInt(db, META_KEY_QUIET_UNTIL_MS)
     return {
-      dismissStreak: readMetaInt(db, META_KEY_DISMISS_STREAK),
-      quietUntilMs: readMetaInt(db, META_KEY_QUIET_UNTIL_MS),
+      dismissStreak: streak.ok ? streak.value : 0,
+      quietUntilMs: quiet.ok ? quiet.value : 0,
     }
   }
 
@@ -226,16 +256,17 @@ export class HerdrSkillExtractionService {
         suggestions: [],
       }
     }
-    const quietUntilMs = readMetaInt(db, META_KEY_QUIET_UNTIL_MS)
+    const quiet = readMetaInt(db, META_KEY_QUIET_UNTIL_MS)
+    const quietUntilMs = quiet.ok ? quiet.value : 0
     const rows = querySuggestionsForTerminal(db, terminalAddress, sessionKey)
     const effectiveSessionKey = sessionKey || rows[0]?.session_key || ''
     const sessionState = effectiveSessionKey
       ? readSessionState(db, effectiveSessionKey)
-      : { lastAnalyzedTools: 0, silenced: false }
+      : { ok: true as const, lastAnalyzedTools: 0, silenced: false }
     return {
       terminal: terminalAddress,
       sessionKey: effectiveSessionKey,
-      silenced: sessionState.silenced,
+      silenced: sessionState.ok ? sessionState.silenced : true,
       quietUntilMs,
       suggestions: rows.map(suggestionRowToRecord),
     }
@@ -263,10 +294,10 @@ export class HerdrSkillExtractionService {
 
     const nowMs = this.now()
     const sessionState = readSessionState(db, sessionKey)
-    if (sessionState.silenced) return null
+    if (!sessionState.ok || sessionState.silenced) return null
 
-    const quietUntilMs = readMetaInt(db, META_KEY_QUIET_UNTIL_MS)
-    if (quietUntilMs > 0 && nowMs < quietUntilMs) return null
+    const quiet = readMetaInt(db, META_KEY_QUIET_UNTIL_MS)
+    if (!quiet.ok || (quiet.value > 0 && nowMs < quiet.value)) return null
 
     const totalTools = countSettledToolCalls(input.messages)
     if (totalTools < settings.minToolCalls) return null
@@ -395,22 +426,30 @@ export class HerdrSkillExtractionService {
         return null
       }
 
-      // Re-check silence / quiet window in case the user dismissed while LLM ran.
-      if (readSessionState(db, sessionKey).silenced) return null
+      // Re-read settings and session/backoff state after async LLM calls so
+      // mid-flight opt-out or dismissal is honored strictly before writing.
+      const latestSettings = this.resolveSettings()
+      if (!latestSettings.enabled) return null
+      const freshSession = readSessionState(db, sessionKey)
+      if (!freshSession.ok || freshSession.silenced) return null
       const freshQuiet = readMetaInt(db, META_KEY_QUIET_UNTIL_MS)
-      if (freshQuiet > 0 && this.now() < freshQuiet) return null
+      if (
+        !freshQuiet.ok ||
+        (freshQuiet.value > 0 && this.now() < freshQuiet.value)
+      ) {
+        return null
+      }
 
       const createdAt = this.now()
-      stampAnalyzedTools(db, sessionKey, totalTools, createdAt)
-
       const id = `skill_${randomUUID()}`
       let status: SkillSuggestionStatus = 'pending'
       let finalAction: SkillSuggestionAction = action
       let existingPath: string | null = existingRead?.path ?? null
       let syncedEngines: string[] | undefined
       let installError: string | null = null
+      let resetBackoff = false
 
-      if (settings.autoSave) {
+      if (latestSettings.autoSave) {
         const installed = installPersonalSkill(
           {
             name: targetSlug,
@@ -424,35 +463,41 @@ export class HerdrSkillExtractionService {
           finalAction = installed.action
           existingPath = installed.path
           syncedEngines = installed.syncedEngines
-          writeMetaInt(db, META_KEY_DISMISS_STREAK, 0)
-          writeMetaInt(db, META_KEY_QUIET_UNTIL_MS, 0)
+          resetBackoff = true
         } else {
           status = 'pending'
           installError = installed.error ?? 'Failed to install personal skill.'
         }
       }
 
-      const record = insertSuggestionAndPrune(
-        db,
-        {
-          id,
-          sessionKey,
-          terminal: input.terminal,
-          turnId: input.turnId,
-          status,
-          action: finalAction,
-          skillName: validated.name,
-          skillDescription: validated.description,
-          reasoning,
-          content: sanitized,
-          existingPath,
-          syncedEngines,
-          error: installError,
-          createdAt,
-          updatedAt: createdAt,
-        },
-        this.maxSuggestions,
-      )
+      const record = runImmediateTransaction(db, () => {
+        stampAnalyzedTools(db, sessionKey, totalTools, createdAt)
+        if (resetBackoff) {
+          writeMetaInt(db, META_KEY_DISMISS_STREAK, 0)
+          writeMetaInt(db, META_KEY_QUIET_UNTIL_MS, 0)
+        }
+        return insertSuggestionAndPrune(
+          db,
+          {
+            id,
+            sessionKey,
+            terminal: input.terminal,
+            turnId: input.turnId,
+            status,
+            action: finalAction,
+            skillName: validated.name,
+            skillDescription: validated.description,
+            reasoning,
+            content: sanitized,
+            existingPath,
+            syncedEngines,
+            error: installError,
+            createdAt,
+            updatedAt: createdAt,
+          },
+          this.maxSuggestions,
+        )
+      })
 
       this.onSuggestionUpdate?.({
         terminal: input.terminal,
@@ -465,11 +510,15 @@ export class HerdrSkillExtractionService {
     }
   }
 
-  private loadSuggestionForAction(id: string):
+  private loadSuggestionForAction(
+    id: string,
+    scope?: SkillSuggestionActionScope,
+  ):
     | {
         ok: true
         db: DatabaseSync
         row: NonNullable<ReturnType<typeof readSuggestionRow>>
+        targetTerminal: string
       }
     | { ok: false; result: SkillSuggestionActionResult } {
     const db = this.getDb()
@@ -486,16 +535,69 @@ export class HerdrSkillExtractionService {
         result: { ok: false, error: `Skill suggestion "${id}" was not found.` },
       }
     }
-    return { ok: true, db, row }
+    const reqTerminal = scope?.terminal?.trim()
+    const reqSessionKey = scope?.sessionKey?.trim()
+    if (reqTerminal || reqSessionKey) {
+      const terminalMatches = Boolean(
+        reqTerminal && row.terminal_address === reqTerminal,
+      )
+      const sessionMatches = Boolean(
+        reqSessionKey && row.session_key === reqSessionKey,
+      )
+      if (!terminalMatches && !sessionMatches) {
+        return {
+          ok: false,
+          result: {
+            ok: false,
+            error: `Skill suggestion "${id}" does not belong to terminal "${reqTerminal ?? ''}".`,
+          },
+        }
+      }
+    }
+    return {
+      ok: true,
+      db,
+      row,
+      targetTerminal: reqTerminal || row.terminal_address,
+    }
+  }
+
+  private commitSuggestionMutation(
+    db: DatabaseSync,
+    id: string,
+    fallbackRow: NonNullable<ReturnType<typeof readSuggestionRow>>,
+    mutate: () => void,
+    ok = true,
+    errorText?: string,
+  ): SkillSuggestionActionResult {
+    try {
+      const record = runImmediateTransaction(db, () => {
+        mutate()
+        return suggestionRowToRecord(readSuggestionRow(db, id) ?? fallbackRow)
+      })
+      this.onSuggestionUpdate?.({
+        terminal: record.terminal,
+        suggestion: record,
+      })
+      return ok
+        ? { ok: true, suggestion: record }
+        : { ok: false, suggestion: record, error: errorText }
+    } catch (error) {
+      return {
+        ok: false,
+        error:
+          error instanceof Error ? error.message : (errorText ?? String(error)),
+      }
+    }
   }
 
   acceptSuggestion(
     id: string,
-    terminalAddress?: string,
+    scope?: SkillSuggestionActionScope,
   ): SkillSuggestionActionResult {
-    const loaded = this.loadSuggestionForAction(id)
+    const loaded = this.loadSuggestionForAction(id, scope)
     if (!loaded.ok) return loaded.result
-    const { db, row } = loaded
+    const { db, row, targetTerminal } = loaded
     if (row.status === 'accepted') {
       return { ok: true, suggestion: suggestionRowToRecord(row) }
     }
@@ -516,56 +618,55 @@ export class HerdrSkillExtractionService {
       this.installerOptions,
     )
     const updatedAt = this.now()
-    const targetTerminal = terminalAddress?.trim() || row.terminal_address
     if (!installed.ok) {
       const errMsg = installed.error ?? 'Failed to install personal skill.'
-      db.prepare(
-        `UPDATE suggestions SET error = ?, updated_at = ? WHERE id = ?`,
-      ).run(errMsg, updatedAt, id)
-      const updated = readSuggestionRow(db, id)
-      const record = suggestionRowToRecord(updated ?? row)
-      this.onSuggestionUpdate?.({
-        terminal: targetTerminal,
-        suggestion: record,
-      })
-      return { ok: false, suggestion: record, error: errMsg }
+      return this.commitSuggestionMutation(
+        db,
+        id,
+        row,
+        () => {
+          db.prepare(
+            `UPDATE suggestions
+             SET terminal_address = ?, error = ?, updated_at = ?
+             WHERE id = ?`,
+          ).run(targetTerminal, errMsg, updatedAt, id)
+        },
+        false,
+        errMsg,
+      )
     }
 
-    db.prepare(
-      `UPDATE suggestions
-       SET status = 'accepted',
-           action = ?,
-           existing_path = ?,
-           synced_engines_json = ?,
-           error = NULL,
-           updated_at = ?
-       WHERE id = ?`,
-    ).run(
-      installed.action,
-      installed.path,
-      JSON.stringify(installed.syncedEngines),
-      updatedAt,
-      id,
-    )
-    writeMetaInt(db, META_KEY_DISMISS_STREAK, 0)
-    writeMetaInt(db, META_KEY_QUIET_UNTIL_MS, 0)
-
-    const updated = readSuggestionRow(db, id)
-    const record = suggestionRowToRecord(updated ?? row)
-    this.onSuggestionUpdate?.({
-      terminal: targetTerminal,
-      suggestion: record,
+    return this.commitSuggestionMutation(db, id, row, () => {
+      db.prepare(
+        `UPDATE suggestions
+         SET terminal_address = ?,
+             status = 'accepted',
+             action = ?,
+             existing_path = ?,
+             synced_engines_json = ?,
+             error = NULL,
+             updated_at = ?
+         WHERE id = ?`,
+      ).run(
+        targetTerminal,
+        installed.action,
+        installed.path,
+        JSON.stringify(installed.syncedEngines),
+        updatedAt,
+        id,
+      )
+      writeMetaInt(db, META_KEY_DISMISS_STREAK, 0)
+      writeMetaInt(db, META_KEY_QUIET_UNTIL_MS, 0)
     })
-    return { ok: true, suggestion: record }
   }
 
   dismissSuggestion(
     id: string,
-    terminalAddress?: string,
+    scope?: SkillSuggestionActionScope,
   ): SkillSuggestionActionResult {
-    const loaded = this.loadSuggestionForAction(id)
+    const loaded = this.loadSuggestionForAction(id, scope)
     if (!loaded.ok) return loaded.result
-    const { db, row } = loaded
+    const { db, row, targetTerminal } = loaded
     if (row.status === 'dismissed') {
       return { ok: true, suggestion: suggestionRowToRecord(row) }
     }
@@ -578,32 +679,32 @@ export class HerdrSkillExtractionService {
     }
 
     const updatedAt = this.now()
-    db.prepare(
-      `UPDATE suggestions SET status = 'dismissed', updated_at = ? WHERE id = ?`,
-    ).run(updatedAt, id)
+    return this.commitSuggestionMutation(db, id, row, () => {
+      const prevSession = readSessionState(db, row.session_key)
+      const alreadySilenced = prevSession.ok && prevSession.silenced
+      db.prepare(
+        `UPDATE suggestions
+         SET terminal_address = ?, status = 'dismissed', updated_at = ?
+         WHERE id = ?`,
+      ).run(targetTerminal, updatedAt, id)
 
-    markSessionSilenced(db, row.session_key, updatedAt)
+      markSessionSilenced(db, row.session_key, updatedAt)
 
-    const prevStreak = readMetaInt(db, META_KEY_DISMISS_STREAK)
-    const nextStreak = prevStreak + 1
-    const backoffDays =
-      SKILL_EXTRACTION_QUIET_DAYS[
-        Math.min(nextStreak, SKILL_EXTRACTION_QUIET_DAYS.length) - 1
-      ]!
-    writeMetaInt(db, META_KEY_DISMISS_STREAK, nextStreak)
-    writeMetaInt(
-      db,
-      META_KEY_QUIET_UNTIL_MS,
-      updatedAt + backoffDays * MS_PER_DAY,
-    )
-
-    const updated = readSuggestionRow(db, id)
-    const record = suggestionRowToRecord(updated ?? row)
-    this.onSuggestionUpdate?.({
-      terminal: terminalAddress?.trim() || record.terminal,
-      suggestion: record,
+      if (!alreadySilenced) {
+        const prevStreak = readMetaInt(db, META_KEY_DISMISS_STREAK)
+        const nextStreak = (prevStreak.ok ? prevStreak.value : 0) + 1
+        const backoffDays =
+          SKILL_EXTRACTION_QUIET_DAYS[
+            Math.min(nextStreak, SKILL_EXTRACTION_QUIET_DAYS.length) - 1
+          ]!
+        writeMetaInt(db, META_KEY_DISMISS_STREAK, nextStreak)
+        writeMetaInt(
+          db,
+          META_KEY_QUIET_UNTIL_MS,
+          updatedAt + backoffDays * MS_PER_DAY,
+        )
+      }
     })
-    return { ok: true, suggestion: record }
   }
 
   dispose(): void {

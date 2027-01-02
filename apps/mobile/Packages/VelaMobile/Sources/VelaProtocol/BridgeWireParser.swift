@@ -111,6 +111,8 @@ public enum BridgeWireParser {
                     self = .event(.replySuggestions(try container.decode(HerdrReplySuggestionsState.self, forKey: .data)))
                 case "stepSummary":
                     self = .event(.stepSummary(try container.decode(HerdrStepSummaryUpdate.self, forKey: .data)))
+                case "skillSuggestion":
+                    self = .event(.skillSuggestion(try container.decode(SkillSuggestionUpdate.self, forKey: .data)))
                 case "interaction":
                     self = .event(.interaction(try container.decode(HerdrInteractionState.self, forKey: .data)))
                 case "attach":

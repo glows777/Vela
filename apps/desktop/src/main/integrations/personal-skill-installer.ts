@@ -2,10 +2,12 @@
  * Electron-free cross-engine personal skill installer for `~/.agents/skills/`.
  *
  * Writes validated `SKILL.md` files atomically to `~/.agents/skills/<slug>/`
- * (refusing path traversal, symlink escapes, or overwriting unmanaged/conflicting
- * paths unless `allowUpdate === true` on a safe shared directory; rolls back on
- * verification failure) and mirrors symlinks to enabled/installed engines
- * (`claude`, `agy`, `pi`; `vela` and `codex` discover `~/.agents/skills/` natively).
+ * (blocking reserved built-in managed skills such as `intelligent-ui` and any
+ * Vela built-in sidecar directories, refusing path traversal, symlink escapes,
+ * or overwriting unmanaged/conflicting paths unless `allowUpdate === true` on a
+ * safe shared directory; rolling back only post-mutation failures) and mirrors
+ * symlinks to enabled/installed engines (`claude`, `agy`, `pi`; `vela` and
+ * `codex` discover `~/.agents/skills/` natively).
  */
 
 import { createHash, randomUUID } from 'node:crypto'
@@ -21,7 +23,7 @@ import { dirname, join, resolve } from 'node:path'
 import {
   isValidSkillSlug,
   parseAndValidateSkillMarkdown,
-  SKILL_MAX_CONTENT_CHARS,
+  SKILL_MAX_CONTENT_BYTES,
   sanitizeSkillMarkdownFrontmatter,
 } from '../../shared/herdr-skill-extraction.ts'
 import type { IntelligentUiEngineId } from '../../shared/integrations.ts'
@@ -47,6 +49,8 @@ export type PersonalSkillInstallerOptions = Pick<
 > & {
   /** Optional post-write verification hook (used in rollback tests). */
   verifyAfterWrite?: (skillFilePath: string, name: string) => boolean
+  /** Optional pre-write hook (used in concurrency/race tests). */
+  beforeWrite?: (targetDir: string, name: string) => void
 }
 
 export type PersonalSkillSummary = {
@@ -71,11 +75,11 @@ export type InstallPersonalSkillResult = {
   error?: string
 }
 
-const MANAGED_ONLY_ENTRIES = new Set([
-  'SKILL.md',
-  INTELLIGENT_UI_SKILL_META_FILE,
-  '.DS_Store',
+const RESERVED_BUILTIN_SKILL_IDS: ReadonlySet<string> = new Set([
+  'intelligent-ui',
 ])
+
+const PERSONAL_ONLY_ENTRIES = new Set(['SKILL.md', '.DS_Store'])
 
 function sha256Hex(content: string): string {
   return createHash('sha256').update(content, 'utf8').digest('hex')
@@ -89,6 +93,36 @@ function resolveSharedSkillsRoot(options?: PersonalSkillInstallerOptions): {
   return {
     homeDir,
     sharedRoot: join(homeDir, '.agents', 'skills'),
+  }
+}
+
+/**
+ * Returns true if `slug` is a reserved Vela built-in skill ID or `dirPath`
+ * carries a Vela built-in integration sidecar (`.vela-skill-meta.json`),
+ * failing closed when the sidecar path cannot be safely inspected.
+ */
+function isReservedBuiltinSkill(slug: string, dirPath?: string): boolean {
+  if (RESERVED_BUILTIN_SKILL_IDS.has(slug)) return true
+  if (!dirPath) return false
+  const metaPath = join(dirPath, INTELLIGENT_UI_SKILL_META_FILE)
+  const metaStat = lstatSafe(metaPath)
+  if (!metaStat.ok) return true
+  if (!metaStat.stat) return false
+  if (metaStat.stat.isSymbolicLink() || !metaStat.stat.isFile()) return true
+  const raw = readLocalBoundedNoFollow(metaPath, 16 * 1024, {
+    rejectOversize: true,
+  })
+  if (raw === null) return true
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    return Boolean(
+      parsed &&
+        typeof parsed === 'object' &&
+        !Array.isArray(parsed) &&
+        parsed.managedBy === 'vela-desktop',
+    )
+  } catch {
+    return true
   }
 }
 
@@ -167,7 +201,8 @@ function ensureSafeSharedRoot(
 
 /**
  * Safely scans `~/.agents/skills/<slug>/SKILL.md` for installed personal skills
- * (used by Phase-1 Judge for deduplication and update detection).
+ * (used by Phase-1 Judge for deduplication and update detection), excluding
+ * reserved Vela built-in managed skills (`intelligent-ui` and sidecar dirs).
  */
 export function listPersonalSkills(
   options?: PersonalSkillInstallerOptions,
@@ -190,9 +225,10 @@ export function listPersonalSkills(
     const skillDir = join(sharedRoot, entry.name)
     const realDir = realpathOrNull(skillDir)
     if (!realDir || !isStrictlyInside(rootCheck.realRoot, realDir)) continue
+    if (isReservedBuiltinSkill(entry.name, skillDir)) continue
     const raw = readLocalBoundedNoFollow(
       join(skillDir, 'SKILL.md'),
-      SKILL_MAX_CONTENT_CHARS,
+      SKILL_MAX_CONTENT_BYTES,
       { rejectOversize: true },
     )
     if (!raw) continue
@@ -217,6 +253,7 @@ export function readPersonalSkillContent(
   options?: PersonalSkillInstallerOptions,
 ): { content: string; path: string } | null {
   if (!isValidSkillSlug(name)) return null
+  if (RESERVED_BUILTIN_SKILL_IDS.has(name)) return null
   const { homeDir, sharedRoot } = resolveSharedSkillsRoot(options)
   const rootCheck = ensureSafeSharedRoot(sharedRoot, homeDir, false)
   if (!rootCheck.ok) return null
@@ -232,9 +269,10 @@ export function readPersonalSkillContent(
   }
   const realDir = realpathOrNull(skillDir)
   if (!realDir || !isStrictlyInside(rootCheck.realRoot, realDir)) return null
+  if (isReservedBuiltinSkill(name, skillDir)) return null
   const content = readLocalBoundedNoFollow(
     join(skillDir, 'SKILL.md'),
-    SKILL_MAX_CONTENT_CHARS,
+    SKILL_MAX_CONTENT_BYTES,
     { rejectOversize: true },
   )
   return content !== null ? { content, path: skillDir } : null
@@ -242,8 +280,9 @@ export function readPersonalSkillContent(
 
 /**
  * Validates slug & YAML frontmatter, writes `~/.agents/skills/<name>/SKILL.md`
- * atomically with verification and rollback on failure, and mirrors symlinks
- * to enabled/installed engines (`claude`, `agy`, `pi`; `vela`/`codex` native).
+ * atomically with verification and post-mutation rollback on failure, and
+ * mirrors symlinks to enabled/installed engines (`claude`, `agy`, `pi`;
+ * `vela`/`codex` native).
  */
 export function installPersonalSkill(
   input: InstallPersonalSkillInput,
@@ -273,6 +312,12 @@ export function installPersonalSkill(
     )
   }
 
+  if (RESERVED_BUILTIN_SKILL_IDS.has(rawName)) {
+    return fail(
+      `Refusing to modify reserved built-in managed skill "${rawName}".`,
+    )
+  }
+
   const sanitizedContent = sanitizeSkillMarkdownFrontmatter(input.content)
   const validated = parseAndValidateSkillMarkdown(sanitizedContent, rawName)
   if (!validated.ok) {
@@ -297,7 +342,6 @@ export function installPersonalSkill(
   const existing = existingRes.stat
   let action: 'created' | 'updated' = 'created'
   let previousSkillContent: string | null = null
-  let previousMetaContent: string | null = null
   let preserveExistingDir = false
 
   if (existing) {
@@ -312,6 +356,12 @@ export function installPersonalSkill(
         `Existing path ${targetDir} resolves outside ${sharedRoot}; refusing to write.`,
       )
     }
+    if (isReservedBuiltinSkill(rawName, targetDir)) {
+      return fail(
+        `Refusing to overwrite Vela built-in managed skill directory at ${targetDir}.`,
+        'updated',
+      )
+    }
     if (!input.allowUpdate) {
       return fail(
         `Skill "${rawName}" already exists at ${targetDir} (pass allowUpdate: true to update).`,
@@ -321,24 +371,26 @@ export function installPersonalSkill(
     const skillFileRes = lstatSafe(join(targetDir, 'SKILL.md'))
     if (
       !skillFileRes.ok ||
-      (skillFileRes.stat &&
-        (skillFileRes.stat.isSymbolicLink() || !skillFileRes.stat.isFile()))
+      !skillFileRes.stat ||
+      skillFileRes.stat.isSymbolicLink() ||
+      !skillFileRes.stat.isFile()
     ) {
       return fail(
-        `Refusing to overwrite non-regular SKILL.md at ${join(targetDir, 'SKILL.md')}.`,
+        `Refusing to overwrite missing or non-regular SKILL.md at ${join(targetDir, 'SKILL.md')}.`,
         'updated',
       )
     }
     previousSkillContent = readLocalBoundedNoFollow(
       join(targetDir, 'SKILL.md'),
-      SKILL_MAX_CONTENT_CHARS,
+      SKILL_MAX_CONTENT_BYTES,
       { rejectOversize: true },
     )
-    previousMetaContent = readLocalBoundedNoFollow(
-      join(targetDir, INTELLIGENT_UI_SKILL_META_FILE),
-      16 * 1024,
-      { rejectOversize: true },
-    )
+    if (previousSkillContent === null) {
+      return fail(
+        `Cannot safely read existing SKILL.md at ${join(targetDir, 'SKILL.md')} for backup; refusing to overwrite.`,
+        'updated',
+      )
+    }
     let entries: string[]
     try {
       entries = readdirSync(targetDir)
@@ -348,7 +400,7 @@ export function installPersonalSkill(
         'updated',
       )
     }
-    preserveExistingDir = !entries.every((e) => MANAGED_ONLY_ENTRIES.has(e))
+    preserveExistingDir = !entries.every((e) => PERSONAL_ONLY_ENTRIES.has(e))
     action = 'updated'
   }
 
@@ -368,20 +420,13 @@ export function installPersonalSkill(
       if (previousSkillContent !== null) {
         writeFileAtomicInsideDir(skillFilePath, previousSkillContent)
       }
-      if (previousMetaContent !== null) {
-        writeFileAtomicInsideDir(
-          join(targetDir, INTELLIGENT_UI_SKILL_META_FILE),
-          previousMetaContent,
-        )
-      } else {
-        rmSync(join(targetDir, INTELLIGENT_UI_SKILL_META_FILE), { force: true })
-      }
     } catch {
       // Best-effort rollback.
     }
   }
 
   try {
+    options?.beforeWrite?.(targetDir, rawName)
     if (preserveExistingDir) {
       writeFileAtomicInsideDir(skillFilePath, normalizedContent)
     } else {
@@ -393,10 +438,13 @@ export function installPersonalSkill(
         appVersion,
         action === 'updated',
         rawName,
+        false,
       )
     }
   } catch (error) {
-    rollbackShared()
+    // Both write paths are atomic and clean up their own staging files;
+    // never call rollbackShared() here so a concurrent/existing directory
+    // that caused writeManagedSkillDirAtomic to refuse is never deleted.
     return fail(error instanceof Error ? error.message : String(error), action)
   }
 
@@ -405,7 +453,7 @@ export function installPersonalSkill(
   try {
     const readBack = readLocalBoundedNoFollow(
       skillFilePath,
-      SKILL_MAX_CONTENT_CHARS,
+      SKILL_MAX_CONTENT_BYTES,
       { rejectOversize: true },
     )
     const parsedBack =
@@ -468,6 +516,7 @@ export function installPersonalSkill(
         { content: normalizedContent, hash: contentHash },
         appVersion,
         rawName,
+        false,
       )
       createdLinks.push(spec.primaryPath)
       syncedEngines.push(spec.id)

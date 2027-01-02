@@ -15,6 +15,10 @@ const SKILL_SUMMARY_EARLIER_PART_MAX_CHARS = 300
 const SKILL_SUMMARY_EARLIER_SECTION_MAX_CHARS = 3_000
 const SKILL_SUMMARY_RECENT_PART_MAX_CHARS = 3_000
 export const SKILL_SUMMARY_TOTAL_MAX_CHARS = 18_000
+const MAX_EXISTING_SKILLS_IN_PROMPT = 50
+const MAX_EXISTING_SKILLS_PROMPT_CHARS = 4_000
+const MAX_EXISTING_SKILL_DESC_CHARS = 200
+const MAX_EXISTING_SKILL_CONTENT_CHARS = 12_000
 
 const SKILL_ANALYSIS_SYSTEM_PROMPT = `You are a skill extraction analyst. Your task is to analyze a completed AI conversation and determine if it contains a reusable workflow pattern worth extracting as a reusable "Skill".
 
@@ -249,12 +253,33 @@ export function buildSkillAnalysisPrompt(input: {
   toolCallCount: number
   existingSkills: readonly PersonalSkillSummary[]
 }): { system: string; prompt: string } {
-  const existingList =
-    input.existingSkills.length > 0
-      ? input.existingSkills
-          .map((skill) => `- ${skill.name}: ${skill.description}`)
-          .join('\n')
-      : '(none)'
+  let existingList = '(none)'
+  if (input.existingSkills.length > 0) {
+    const lines: string[] = []
+    let chars = 0
+    const limit = Math.min(
+      input.existingSkills.length,
+      MAX_EXISTING_SKILLS_IN_PROMPT,
+    )
+    for (let i = 0; i < limit; i++) {
+      const skill = input.existingSkills[i]!
+      const cleanDesc = truncateSafe(
+        skill.description.replace(/\s+/g, ' ').trim(),
+        MAX_EXISTING_SKILL_DESC_CHARS,
+        '...',
+      )
+      const line = `- ${skill.name}: ${cleanDesc}`
+      if (chars + line.length + 1 > MAX_EXISTING_SKILLS_PROMPT_CHARS) break
+      lines.push(line)
+      chars += line.length + 1
+    }
+    if (input.existingSkills.length > lines.length) {
+      lines.push(`...(+${input.existingSkills.length - lines.length} more)`)
+    }
+    if (lines.length > 0) {
+      existingList = lines.join('\n')
+    }
+  }
   const prompt = `The following conversation involved ${input.toolCallCount} tool calls. Analyze whether it contains a reusable workflow worth extracting as a skill.\n\n## Existing Skills\n\n${existingList}\n\n## Conversation:\n\n${input.summary}\n\nRespond with JSON only.`
   return { system: SKILL_ANALYSIS_SYSTEM_PROMPT, prompt }
 }
@@ -266,14 +291,20 @@ export function buildSkillGenerationPrompt(input: {
   existingSkillToUpdate?: string | null
   existingContent?: string | null
 }): { system: string; prompt: string } {
+  const cleanDesc = input.skillDescription.replace(/\s+/g, ' ').trim()
   if (input.existingContent && input.existingSkillToUpdate) {
+    const boundedExisting = truncateSafe(
+      input.existingContent,
+      MAX_EXISTING_SKILL_CONTENT_CHARS,
+      '\n\n...(truncated)',
+    )
     return {
       system: SKILL_GENERATION_SYSTEM_PROMPT,
-      prompt: `Based on this conversation, UPDATE the existing skill "${input.existingSkillToUpdate}".\n\n## Existing Skill Content:\n${input.existingContent}\n\n## New Conversation (contains improvements/additions):\n${input.summary}\n\n## Skill Details:\n- Name: ${input.skillName}\n- Description: ${input.skillDescription}\n\nGenerate the complete updated SKILL.md content. Merge the new knowledge with the existing skill, keeping what's still valid and adding what's new.`,
+      prompt: `Based on this conversation, UPDATE the existing skill "${input.existingSkillToUpdate}".\n\n## Existing Skill Content:\n${boundedExisting}\n\n## New Conversation (contains improvements/additions):\n${input.summary}\n\n## Skill Details:\n- Name: ${input.skillName}\n- Description: ${cleanDesc}\n\nGenerate the complete updated SKILL.md content. Merge the new knowledge with the existing skill, keeping what's still valid and adding what's new.`,
     }
   }
   return {
     system: SKILL_GENERATION_SYSTEM_PROMPT,
-    prompt: `Based on this conversation, create a new skill.\n\n## Conversation:\n${input.summary}\n\n## Skill Details:\n- Name: ${input.skillName}\n- Description: ${input.skillDescription}\n\nGenerate the complete SKILL.md content.`,
+    prompt: `Based on this conversation, create a new skill.\n\n## Conversation:\n${input.summary}\n\n## Skill Details:\n- Name: ${input.skillName}\n- Description: ${cleanDesc}\n\nGenerate the complete SKILL.md content.`,
   }
 }

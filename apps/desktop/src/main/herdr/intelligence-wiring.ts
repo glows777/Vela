@@ -320,6 +320,11 @@ export function createHerdrIntelligenceServices(params: {
       return
     }
 
+    const knownSessionKey = resolveSessionKeyForTerminal(address) || undefined
+    if (!skillExtractionService.canEvaluate(knownSessionKey)) {
+      return
+    }
+
     inFlightSkillTerminals.add(address)
     try {
       const isWatched = transcriptService.isWatched?.(address) === true
@@ -345,6 +350,17 @@ export function createHerdrIntelligenceServices(params: {
         }
       }
       if (disposed || !state || state.messages.length === 0) return
+
+      // Re-verify terminal is still live & idle after async transcript fetch
+      // so a removed/restarted terminal never poisons lastSessionKeyByTerminal.
+      const latestTerminal = findTerminal(address)
+      if (
+        latestTerminal?.state !== 'live' ||
+        latestTerminal.status?.state === 'working' ||
+        latestTerminal.status?.state === 'blocked'
+      ) {
+        return
+      }
 
       const sessionKey =
         extractSessionKeyFromTranscript(state) ??
@@ -519,7 +535,11 @@ export function createHerdrIntelligenceServices(params: {
     if (disposed) {
       return { ok: false, error: 'Herdr intelligence service is disposed.' }
     }
-    return skillExtractionService.acceptSuggestion(id, terminal)
+    const sessionKey = resolveSessionKeyForTerminal(terminal) || undefined
+    return skillExtractionService.acceptSuggestion(id, {
+      terminal,
+      sessionKey,
+    })
   }
 
   const dismissSkillSuggestion = (
@@ -529,7 +549,11 @@ export function createHerdrIntelligenceServices(params: {
     if (disposed) {
       return { ok: false, error: 'Herdr intelligence service is disposed.' }
     }
-    return skillExtractionService.dismissSuggestion(id, terminal)
+    const sessionKey = resolveSessionKeyForTerminal(terminal) || undefined
+    return skillExtractionService.dismissSuggestion(id, {
+      terminal,
+      sessionKey,
+    })
   }
 
   const observeSnapshot = (snapshot: HerdrSnapshot): void => {
@@ -579,7 +603,10 @@ export function createHerdrIntelligenceServices(params: {
           terminal &&
           terminal.state === 'live' &&
           !isSubagentTerminal(terminal) &&
-          resolveTerminalAgentEngine(terminal)
+          resolveTerminalAgentEngine(terminal) &&
+          skillExtractionService.canEvaluate(
+            resolveSessionKeyForTerminal(event.address) || undefined,
+          )
         ) {
           scheduleSkillExtraction(event.address, event.current.turn)
         }
