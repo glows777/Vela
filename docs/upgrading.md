@@ -85,9 +85,11 @@ Personal builds use an ad-hoc signature to seal the app. It does not authenticat
 
 Before a writable open migrates an existing database, Vela saves a consistent SQLite snapshot beside it as `vela.db.bak-<timestamp>-<id>-schema<old>`. Vela creates the snapshot in a private temporary directory on the same filesystem and publishes it with owner-only file permissions (`0600`). The snapshot includes committed changes in the write-ahead log. If the backup fails, startup stops before applying the migration.
 
+After startup, Vela Desktop asynchronously compresses settled migration backups (older than 5 minutes) into `vela.db.bak-<timestamp>-<id>-schema<old>.gz`—verifying gzip integrity and preserving `0600` permissions before removing the raw snapshot—and prunes compressed backups older than 14 days while always retaining at least the newest compressed backup.
+
 To try a checkout alongside a release, clear inherited directory and socket overrides and run `bun run start`. [Vela Dev](cli.md#development-and-verification) selects a separate directory before opening any database. It does not migrate or copy your release data.
 
-If an older CLI reports a newer schema, use the Vela build that performed the migration or install a release that supports the reported version. To return to the older CLI, stop `vela lark` and close other processes using the database. Move `vela.db` and any `vela.db-wal` and `vela.db-shm` files together to a safe directory, then copy a compatible pre-upgrade backup into place as `vela.db` with owner-only permissions. Changes made after the snapshot are available only in the newer database.
+If an older CLI reports a newer schema, use the Vela build that performed the migration or install a release that supports the reported version. To return to the older CLI, stop `vela lark` and close other processes using the database. Move `vela.db` and any `vela.db-wal` and `vela.db-shm` files together to a safe directory, then restore a compatible pre-upgrade backup into place as `vela.db` with owner-only (`0600`) permissions: copy an uncompressed `vela.db.bak-...-schema<old>` file directly, or decompress a `.gz` backup first (for example, `gzip -dc vela.db.bak-...-schema<old>.gz > vela.db && chmod 600 vela.db`). Changes made after the snapshot are available only in the newer database.
 
 ## Updating an existing installation
 

@@ -70,6 +70,7 @@ import {
   setupSingleCoreDesktopSubsystems,
 } from './projects/ipc.ts'
 import { createShutdownController } from './shutdown.ts'
+import { scheduleVelaDbBackupCompaction } from './storage-maintenance.ts'
 import { setupUpdates } from './updates/controller.ts'
 import {
   attachMainWindowEvents,
@@ -167,8 +168,11 @@ const trace = (message: string) => {
 
 const closeLayerCoordinator = createCloseLayerCoordinator()
 let detachIpcListeners: (() => void) | undefined
+let cancelStorageMaintenance: (() => Promise<void>) | undefined
 
 const disposeDesktopSubsystems = async () => {
+  await cancelStorageMaintenance?.()
+  cancelStorageMaintenance = undefined
   detachIpcListeners?.()
   detachIpcListeners = undefined
   closeLayerCoordinator.dispose()
@@ -433,6 +437,12 @@ async function startDesktop() {
       deliverOpenSettings(showOrCreateMainWindow(), EVENT, section),
   })
   app.on('activate', () => showOrCreateMainWindow())
+  cancelStorageMaintenance = scheduleVelaDbBackupCompaction({
+    velaAgentDir: resolvedAgentDir,
+    onError: (error) => {
+      console.error('Background vela.db backup compaction failed:', error)
+    },
+  })
 }
 
 if (!primary) app.quit()

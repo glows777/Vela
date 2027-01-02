@@ -11,7 +11,10 @@ import path from 'node:path'
 import type { HerdrLaunchClient } from '../../src/main/herdr/launch.ts'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import { ProjectRuntime } from '../../src/main/projects/runtime.ts'
-import { DEFAULT_WORKTREE_GC_GRACE_MS } from '../../src/main/projects/worktree-gc.ts'
+import {
+  DEFAULT_LANDED_WORKTREE_GC_GRACE_MS,
+  DEFAULT_WORKTREE_GC_GRACE_MS,
+} from '../../src/main/projects/worktree-gc.ts'
 import type {
   HerdrRunInput,
   HerdrSnapshot,
@@ -359,6 +362,14 @@ function createWorktreeGcRuntime(
   home: string,
   agentDir: string,
   now: () => number,
+  worktreeGcOptions: {
+    graceMs?: number
+    landedGraceMs?: number
+    sweepIntervalMs?: number
+  } = {
+    graceMs: DEFAULT_WORKTREE_GC_GRACE_MS,
+    sweepIntervalMs: 0,
+  },
 ) {
   const worktreeService = new GitWorktreeService({
     home,
@@ -370,10 +381,7 @@ function createWorktreeGcRuntime(
     paths: { agentDir },
     launchOptions: { home, env: { PATH: process.env.PATH, HOME: home } },
     now,
-    worktreeGcOptions: {
-      graceMs: DEFAULT_WORKTREE_GC_GRACE_MS,
-      sweepIntervalMs: 0,
-    },
+    worktreeGcOptions,
     sleepPolicyOptions: { sweepIntervalMs: 0 },
   })
   return { worktreeService, fake, runtime }
@@ -970,4 +978,194 @@ describe('Projects v2 lazy 7-day GC, manual cleanup, same-path reopen/steer, and
     await runtime.dispose()
     worktreeService.dispose()
   }, 25_000)
+
+  test('Two-tier default GC (24h landed / 7d missing) and batch inspectCleanableLandedWorktrees + cleanupLandedWorktrees enforce safety gates, scoping, and symlink-safe byte estimates', async () => {
+    const root = makeTempDir('vela-proj-two-tier-batch-')
+    const home = path.join(root, 'home')
+    const agentDir = path.join(home, '.vela')
+    mkdirSync(agentDir, { recursive: true })
+    const { repoDir } = initRepoWithOrigin(root)
+
+    const outsidePayload = path.join(root, 'huge-outside.bin')
+    writeFileSync(outsidePayload, Buffer.alloc(64 * 1024, 0x41))
+
+    let nowMs = 1_800_400_000_000
+    // Omit graceMs & landedGraceMs to exercise production defaults (24h landed / 7d unknown-missing).
+    const { worktreeService, fake, runtime } = createWorktreeGcRuntime(
+      home,
+      agentDir,
+      () => nowMs,
+      { sweepIntervalMs: 0 },
+    )
+    await runtime.start()
+
+    const projA = await runtime.createProject({
+      name: 'Two-Tier Project A',
+      repos: [
+        { id: 'repo-1', path: repoDir, machine: null, defaultBranch: 'main' },
+      ],
+    })
+    const projB = await runtime.createProject({
+      name: 'Two-Tier Project B',
+      repos: [
+        { id: 'repo-1', path: repoDir, machine: null, defaultBranch: 'main' },
+      ],
+    })
+
+    const spawn = (slug: string, title: string, branchName: string) =>
+      runtime.launchWorkerThread(slug, {
+        title,
+        branchName,
+        runSetupScript: false,
+      })
+    const landed24h = await spawn(projA.slug, 'Landed 24h', 'feat/landed-24h')
+    const dirty = await spawn(projA.slug, 'Dirty', 'feat/dirty-24h')
+    const unmerged = await spawn(projA.slug, 'Unmerged', 'feat/unmerged-24h')
+    const missing = await spawn(projA.slug, 'Missing 7d', 'feat/missing-7d')
+
+    // Real commit on `landed24h`, merged into main and pushed to origin/main.
+    writeFileSync(
+      path.join(landed24h.worktree.worktreePath, 'shipped.txt'),
+      'shipped\n',
+    )
+    git(landed24h.worktree.worktreePath, 'add', 'shipped.txt')
+    git(landed24h.worktree.worktreePath, 'commit', '-q', '-m', 'Shipped work')
+    git(repoDir, 'merge', '--ff-only', '-q', 'feat/landed-24h')
+    git(repoDir, 'push', '-q', 'origin', 'main')
+
+    writeFileSync(path.join(dirty.worktree.worktreePath, 'wip.txt'), 'dirty\n')
+    writeFileSync(
+      path.join(unmerged.worktree.worktreePath, 'local.txt'),
+      'unmerged\n',
+    )
+    git(unmerged.worktree.worktreePath, 'add', 'local.txt')
+    git(unmerged.worktree.worktreePath, 'commit', '-q', '-m', 'Local only')
+
+    for (const w of [landed24h, dirty, unmerged, missing]) {
+      await runtime.resolveThread(projA.slug, w.thread.id)
+    }
+    await worktreeService.removeWorktree({
+      worktreePath: missing.worktree.worktreePath,
+      deleteBranch: false,
+      force: true,
+    })
+
+    // 1. At 23h (< 24h landed grace), nothing is swept.
+    nowMs += DEFAULT_LANDED_WORKTREE_GC_GRACE_MS - 60 * 60_000
+    expect((await runtime.sweepCleanableWorktrees()).cleaned).toHaveLength(0)
+    expect(existsSync(landed24h.worktree.worktreePath)).toBe(true)
+
+    // 2. At 25h (>= 24h landed grace, < 7d conservative grace): ONLY landed24h is reclaimed; missing waits for 7d.
+    nowMs += 2 * 60 * 60_000
+    const at25h = await runtime.sweepCleanableWorktrees()
+    expect(at25h.cleaned.map((c) => c.threadId)).toEqual([landed24h.thread.id])
+    expect(existsSync(landed24h.worktree.worktreePath)).toBe(false)
+    expect(at25h.skipped).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ threadId: dirty.thread.id, reason: 'dirty' }),
+        expect.objectContaining({
+          threadId: unmerged.thread.id,
+          reason: 'unmerged',
+        }),
+        expect.objectContaining({
+          threadId: missing.thread.id,
+          reason: 'grace_period',
+        }),
+      ]),
+    )
+    const missingPre7d = (await runtime.listThreads(projA.slug)).find(
+      (t) => t.id === missing.thread.id,
+    )!
+    expect(missingPre7d.worktreeCleanedAt).toBeUndefined()
+
+    // 3. Past 7d grace: missing worktree metadata is stamped cleaned; dirty & unmerged remain protected.
+    nowMs += DEFAULT_WORKTREE_GC_GRACE_MS
+    const at7d = await runtime.sweepCleanableWorktrees()
+    expect(at7d.cleaned.map((c) => c.threadId)).toEqual([missing.thread.id])
+    expect(existsSync(dirty.worktree.worktreePath)).toBe(true)
+    expect(existsSync(unmerged.worktree.worktreePath)).toBe(true)
+
+    // 4. Batch inspectCleanableLandedWorktrees & cleanupLandedWorktrees (with project scoping, symlink safety, & in_use guard).
+    const landedA = await spawn(projA.slug, 'Landed A', 'feat/batch-landed-a')
+    const liveDoneA = await spawn(projA.slug, 'Live Done A', 'feat/batch-live')
+    const landedB = await spawn(projB.slug, 'Landed B', 'feat/batch-landed-b')
+
+    writeFileSync(
+      path.join(landedA.worktree.worktreePath, 'payload.bin'),
+      Buffer.alloc(16 * 1024, 0x42),
+    )
+    writeFileSync(
+      path.join(landedA.worktree.worktreePath, '.gitignore'),
+      'outside-link\n',
+    )
+    git(landedA.worktree.worktreePath, 'add', 'payload.bin', '.gitignore')
+    git(landedA.worktree.worktreePath, 'commit', '-q', '-m', 'Add payload')
+    git(repoDir, 'merge', '--ff-only', '-q', 'feat/batch-landed-a')
+    git(repoDir, 'push', '-q', 'origin', 'main')
+    symlinkSync(
+      outsidePayload,
+      path.join(landedA.worktree.worktreePath, 'outside-link'),
+    )
+
+    await runtime.resolveThread(projA.slug, landedA.thread.id)
+    await runtime.resolveThread(projA.slug, liveDoneA.thread.id)
+    await runtime.resolveThread(projB.slug, landedB.thread.id)
+    fake.terminals.push({ ...liveDoneA.terminal, state: 'live' })
+
+    const allInspect = await runtime.inspectCleanableLandedWorktrees()
+    expect(allInspect.count).toBe(2)
+    expect(allInspect.items.map((i) => i.threadId).sort()).toEqual(
+      [landedA.thread.id, landedB.thread.id].sort(),
+    )
+
+    const scopedInspect = await runtime.inspectCleanableLandedWorktrees(
+      projA.slug,
+    )
+    expect(scopedInspect.count).toBe(1)
+    expect(scopedInspect.items[0]).toMatchObject({
+      projectSlug: projA.slug,
+      threadId: landedA.thread.id,
+      worktreePath: landedA.worktree.worktreePath,
+      branch: 'feat/batch-landed-a',
+    })
+    expect(scopedInspect.estimatedBytes).toBeGreaterThanOrEqual(16 * 1024)
+    expect(scopedInspect.estimatedBytes).toBeLessThan(64 * 1024)
+
+    const batchA = await runtime.cleanupLandedWorktrees(projA.slug)
+    expect(batchA.cleanedCount).toBe(1)
+    expect(batchA.errorCount).toBe(0)
+    expect(batchA.reclaimedBytes).toBeGreaterThanOrEqual(16 * 1024)
+    expect(batchA.cleaned[0]?.threadId).toBe(landedA.thread.id)
+    expect(batchA.skipped).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ threadId: dirty.thread.id, reason: 'dirty' }),
+        expect.objectContaining({
+          threadId: unmerged.thread.id,
+          reason: 'unmerged',
+        }),
+        expect.objectContaining({
+          threadId: liveDoneA.thread.id,
+          reason: 'in_use',
+        }),
+      ]),
+    )
+    expect(existsSync(landedA.worktree.worktreePath)).toBe(false)
+    expect(existsSync(dirty.worktree.worktreePath)).toBe(true)
+    expect(existsSync(unmerged.worktree.worktreePath)).toBe(true)
+    expect(existsSync(liveDoneA.worktree.worktreePath)).toBe(true)
+    expect(existsSync(landedB.worktree.worktreePath)).toBe(true)
+    expect(existsSync(outsidePayload)).toBe(true)
+
+    const batchAll = await runtime.cleanupLandedWorktrees()
+    expect(batchAll.cleanedCount).toBe(1)
+    expect(batchAll.cleaned[0]?.threadId).toBe(landedB.thread.id)
+    expect(existsSync(landedB.worktree.worktreePath)).toBe(false)
+
+    await expect(
+      runtime.inspectCleanableLandedWorktrees('nonexistent-project-slug'),
+    ).rejects.toThrow(/does not exist/i)
+
+    await runtime.dispose()
+    worktreeService.dispose()
+  }, 30_000)
 })
