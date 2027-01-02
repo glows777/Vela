@@ -17,6 +17,7 @@ import type {
   OpenArtifactsStatus,
 } from '../../shared/open-artifacts.ts'
 import { AgentIcon, type AgentIconEngine } from '../components/agent-icon.tsx'
+import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { velaMotion } from '../ui/motion.ts'
 import { hubStyles } from './settings-integrations-styles.ts'
@@ -69,6 +70,98 @@ export function DisclosureChevron({ open }: { open: boolean }) {
     >
       <ChevronRight size={14} />
     </span>
+  )
+}
+
+export function IntegrationsMissingBar({
+  text,
+  actionLabel,
+  loading,
+  disabled,
+  onAction,
+  barAttr,
+  buttonAttr,
+}: {
+  text: string
+  actionLabel: string
+  loading: boolean
+  disabled: boolean
+  onAction: () => void
+  barAttr: Record<string, string>
+  buttonAttr: Record<string, string>
+}) {
+  return (
+    <div {...barAttr} className={hubStyles.subRow}>
+      <span className={styles.cardSub}>{text}</span>
+      <Button
+        variant="secondary"
+        size="sm"
+        loading={loading}
+        disabled={disabled}
+        onClick={onAction}
+        {...buttonAttr}
+      >
+        {actionLabel}
+      </Button>
+    </div>
+  )
+}
+
+export function IntegrationsDisclosureLead({
+  open,
+  onToggle,
+  title,
+  subtitle,
+}: {
+  open: boolean
+  onToggle: () => void
+  title: ReactNode
+  subtitle: ReactNode
+}) {
+  return (
+    <button
+      type="button"
+      className="flex flex-1 flex-col gap-[2px] min-w-0 border-0 bg-transparent p-0 text-left cursor-default"
+      aria-expanded={open}
+      onClick={onToggle}
+    >
+      <div className={styles.cardTitle}>{title}</div>
+      <span className={styles.cardSub}>{subtitle}</span>
+    </button>
+  )
+}
+
+export function IntegrationsChipControls({
+  ariaLabel,
+  expandAriaLabel,
+  open,
+  onToggleOpen,
+  children,
+}: {
+  ariaLabel: string
+  expandAriaLabel: string
+  open: boolean
+  onToggleOpen: () => void
+  children: ReactNode
+}) {
+  return (
+    <div className={styles.rowActions}>
+      <fieldset
+        className={cn(hubStyles.chipStrip, 'm-0 p-0 border-0')}
+        aria-label={ariaLabel}
+      >
+        {children}
+      </fieldset>
+      <button
+        type="button"
+        className={hubStyles.disclosureIconBtn}
+        aria-expanded={open}
+        aria-label={expandAriaLabel}
+        onClick={onToggleOpen}
+      >
+        <DisclosureChevron open={open} />
+      </button>
+    </div>
   )
 }
 
@@ -321,6 +414,14 @@ export function formatUpdateItemLabel(
     )
   }
   if (entry.category === 'hooks') {
+    if (entry.id.startsWith('safety-guard:')) {
+      const engineTitle =
+        snapshot.safetyGuards?.engines.find((item) => item.id === suffix)
+          ?.title ?? suffix
+      return t('settings.integrations.safetyGuards.updateLabel', {
+        engine: engineTitle,
+      })
+    }
     if (suffix === 'agy') {
       return t('settings.integrations.hooks.agyTitle', { agy: 'agy' })
     }

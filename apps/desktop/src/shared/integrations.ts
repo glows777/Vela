@@ -158,6 +158,60 @@ export type SafetyGuardSnapshot = {
   hasOutdatedManaged: boolean
 }
 
+type HarnessDiagnosticsSeverity = 'warning' | 'error'
+
+export type HarnessDiagnosticsCategory =
+  | 'skills'
+  | 'safety_guards'
+  | 'integrations'
+
+export type HarnessDiagnosticsSkillDirId = 'shared' | SafetyGuardEngineId
+
+type HarnessDiagnosticsFindingCode =
+  | 'skill_broken_symlink'
+  | 'skill_dir_unreadable'
+  | 'skill_cross_engine_drift'
+  | 'safety_guard_invalid_json'
+  | 'safety_guard_outdated'
+  | 'safety_guard_unmanaged'
+  | 'safety_guard_absent'
+  | 'safety_guard_untrusted_repo_skipped'
+  | 'integration_skill_outdated'
+  | 'integration_hook_outdated'
+  | 'integration_hook_invalid_json'
+  | 'integration_open_artifacts_outdated'
+  | 'integration_open_artifacts_broken'
+
+export type HarnessDiagnosticsEngineSkillCount = {
+  id: HarnessDiagnosticsSkillDirId
+  title: string
+  path: string
+  exists: boolean
+  skillCount: number
+  brokenSymlinkCount: number
+}
+
+export type HarnessDiagnosticsFinding = {
+  id: string
+  severity: HarnessDiagnosticsSeverity
+  category: HarnessDiagnosticsCategory
+  engine?: SafetyGuardEngineId
+  path?: string
+  code: HarnessDiagnosticsFindingCode
+  params?: Record<string, string | number>
+}
+
+export type HarnessDiagnosticsSnapshot = {
+  checkedAt: number
+  counts: {
+    healthy: number
+    warning: number
+    error: number
+  }
+  engineSkillCounts: HarnessDiagnosticsEngineSkillCount[]
+  findings: HarnessDiagnosticsFinding[]
+}
+
 type ManagedInternalScriptId = 'pi-telemetry' | 'herdr-shell-rest'
 
 export type ManagedInternalScriptItem = {
@@ -260,6 +314,15 @@ export interface IntegrationsBridge {
     id: DesktopEngineHookId,
     action: DesktopEngineHookAction,
   ): Promise<IntegrationsActionResult>
+  manageSafetyGuard(
+    target: SafetyGuardTarget,
+    action: SafetyGuardAction,
+  ): Promise<IntegrationsActionResult>
+  setSafetyGuardRepoTrust(
+    repoPath: string,
+    trusted: boolean,
+  ): Promise<IntegrationsActionResult>
+  getHarnessDiagnostics(): Promise<HarnessDiagnosticsSnapshot>
   manageOpenArtifacts(
     id: OpenArtifactsInstallableAgentId,
     action: OpenArtifactsAgentAction,

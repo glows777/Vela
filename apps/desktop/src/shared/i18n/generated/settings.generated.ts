@@ -89,8 +89,31 @@ export type SimpleMessageKey =
   | "settings.herdr.suppressHerdrSub" | "settings.herdr.unmuteAll"
   | "settings.integrations.actionDone" | "settings.integrations.actionFailed"
   | "settings.integrations.cli.devOnlyBadge" | "settings.integrations.cli.devOnlyDetail"
-  | "settings.integrations.cliDone" | "settings.integrations.hooks.agyDetailAbsent"
-  | "settings.integrations.hooks.agyDetailInstalled"
+  | "settings.integrations.cliDone" | "settings.integrations.diagnostics.badgeReadOnly"
+  | "settings.integrations.diagnostics.categoryIntegrations"
+  | "settings.integrations.diagnostics.categorySafetyGuards"
+  | "settings.integrations.diagnostics.categorySkills" | "settings.integrations.diagnostics.copied"
+  | "settings.integrations.diagnostics.copiedFeedback" | "settings.integrations.diagnostics.copy"
+  | "settings.integrations.diagnostics.desc" | "settings.integrations.diagnostics.emptyHealthy"
+  | "settings.integrations.diagnostics.finding.integrationHookInvalidJsonGuide"
+  | "settings.integrations.diagnostics.finding.integrationHookOutdatedGuide"
+  | "settings.integrations.diagnostics.finding.integrationOpenArtifactsBrokenGuide"
+  | "settings.integrations.diagnostics.finding.integrationOpenArtifactsOutdatedGuide"
+  | "settings.integrations.diagnostics.finding.integrationSkillOutdatedGuide"
+  | "settings.integrations.diagnostics.finding.safetyGuardInvalidJsonGuide"
+  | "settings.integrations.diagnostics.finding.safetyGuardUnmanagedGuide"
+  | "settings.integrations.diagnostics.finding.safetyGuardUntrustedRepoSkippedGuide"
+  | "settings.integrations.diagnostics.finding.skillBrokenSymlinkNoTargetGuide"
+  | "settings.integrations.diagnostics.finding.skillCrossEngineDriftGuide"
+  | "settings.integrations.diagnostics.finding.skillDirUnreadableGuide"
+  | "settings.integrations.diagnostics.group" | "settings.integrations.diagnostics.groupHint"
+  | "settings.integrations.diagnostics.loading" | "settings.integrations.diagnostics.notFound"
+  | "settings.integrations.diagnostics.reportHeader" | "settings.integrations.diagnostics.rescan"
+  | "settings.integrations.diagnostics.severityError"
+  | "settings.integrations.diagnostics.severityWarning"
+  | "settings.integrations.diagnostics.sharedDirTitle"
+  | "settings.integrations.diagnostics.skillDirsLabel" | "settings.integrations.diagnostics.title"
+  | "settings.integrations.hooks.agyDetailAbsent" | "settings.integrations.hooks.agyDetailInstalled"
   | "settings.integrations.hooks.agyDetailUnmanaged" | "settings.integrations.hooks.badgeCustom"
   | "settings.integrations.hooks.badgeInstalled" | "settings.integrations.hooks.badgeInvalidJson"
   | "settings.integrations.hooks.badgeNotInstalled" | "settings.integrations.hooks.badgeOutdated"
@@ -116,10 +139,30 @@ export type SimpleMessageKey =
   | "settings.integrations.prompt.offBadge" | "settings.integrations.prompt.previewHide"
   | "settings.integrations.prompt.previewHint" | "settings.integrations.prompt.previewShow"
   | "settings.integrations.prompt.zeroDiskReady" | "settings.integrations.refreshDone"
-  | "settings.integrations.scripts.desc" | "settings.integrations.scripts.group"
-  | "settings.integrations.scripts.herdrShellRestTitle" | "settings.integrations.scripts.notCreated"
-  | "settings.integrations.scripts.piTelemetryTitle" | "settings.integrations.skill.awaitingSource"
-  | "settings.integrations.skill.badgeAbsent" | "settings.integrations.skill.badgeExternalCurrent"
+  | "settings.integrations.safetyGuards.badgeAbsent"
+  | "settings.integrations.safetyGuards.badgeInstalled"
+  | "settings.integrations.safetyGuards.badgeInvalidJson"
+  | "settings.integrations.safetyGuards.badgeOutdated"
+  | "settings.integrations.safetyGuards.badgeUnmanaged"
+  | "settings.integrations.safetyGuards.browseFolder"
+  | "settings.integrations.safetyGuards.customTitle" | "settings.integrations.safetyGuards.desc"
+  | "settings.integrations.safetyGuards.enterPathError"
+  | "settings.integrations.safetyGuards.expandAria" | "settings.integrations.safetyGuards.group"
+  | "settings.integrations.safetyGuards.groupHint"
+  | "settings.integrations.safetyGuards.invalidJsonFallback"
+  | "settings.integrations.safetyGuards.legendHint"
+  | "settings.integrations.safetyGuards.repoInputAria"
+  | "settings.integrations.safetyGuards.repoInputPlaceholder"
+  | "settings.integrations.safetyGuards.repoRevokedFeedback"
+  | "settings.integrations.safetyGuards.repoTrustedFeedback"
+  | "settings.integrations.safetyGuards.revoke" | "settings.integrations.safetyGuards.title"
+  | "settings.integrations.safetyGuards.trustedEmpty"
+  | "settings.integrations.safetyGuards.trustRepo"
+  | "settings.integrations.safetyGuards.unmanagedFallback" | "settings.integrations.scripts.desc"
+  | "settings.integrations.scripts.group" | "settings.integrations.scripts.herdrShellRestTitle"
+  | "settings.integrations.scripts.notCreated" | "settings.integrations.scripts.piTelemetryTitle"
+  | "settings.integrations.skill.awaitingSource" | "settings.integrations.skill.badgeAbsent"
+  | "settings.integrations.skill.badgeExternalCurrent"
   | "settings.integrations.skill.badgeExternalOutdated"
   | "settings.integrations.skill.badgeInstalled" | "settings.integrations.skill.badgeLinked"
   | "settings.integrations.skill.badgeNative" | "settings.integrations.skill.badgeOutdated"
@@ -285,6 +328,29 @@ export interface ParameterizedMessageParams {
   readonly "settings.herdr.mutedSpaceItem": { readonly label: string | number }
   readonly "settings.herdr.unmuteAgentTitle": { readonly address: string | number; readonly label: string | number }
   readonly "settings.herdr.unmuteSpaceTitle": { readonly label: string | number }
+  readonly "settings.integrations.diagnostics.checkedAt": { readonly time: string | number }
+  readonly "settings.integrations.diagnostics.errorsPill": { readonly count: number }
+  readonly "settings.integrations.diagnostics.finding.integrationHookInvalidJson": { readonly engine: string | number }
+  readonly "settings.integrations.diagnostics.finding.integrationHookOutdated": { readonly engine: string | number }
+  readonly "settings.integrations.diagnostics.finding.integrationOpenArtifactsBroken": { readonly engine: string | number }
+  readonly "settings.integrations.diagnostics.finding.integrationOpenArtifactsOutdated": { readonly engine: string | number }
+  readonly "settings.integrations.diagnostics.finding.integrationSkillOutdated": { readonly target: string | number }
+  readonly "settings.integrations.diagnostics.finding.safetyGuardAbsent": { readonly engine: string | number }
+  readonly "settings.integrations.diagnostics.finding.safetyGuardAbsentGuide": { readonly engine: string | number }
+  readonly "settings.integrations.diagnostics.finding.safetyGuardInvalidJson": { readonly engine: string | number }
+  readonly "settings.integrations.diagnostics.finding.safetyGuardOutdated": { readonly engine: string | number; readonly version: string | number }
+  readonly "settings.integrations.diagnostics.finding.safetyGuardOutdatedGuide": { readonly engine: string | number }
+  readonly "settings.integrations.diagnostics.finding.safetyGuardUnmanaged": { readonly engine: string | number }
+  readonly "settings.integrations.diagnostics.finding.safetyGuardUntrustedRepoSkipped": { readonly count: number }
+  readonly "settings.integrations.diagnostics.finding.skillBrokenSymlink": { readonly skill: string | number }
+  readonly "settings.integrations.diagnostics.finding.skillBrokenSymlinkGuide": { readonly target: string | number }
+  readonly "settings.integrations.diagnostics.finding.skillCrossEngineDrift": { readonly engine: string | number; readonly missingCount: string | number; readonly sample: string | number; readonly sharedCount: string | number }
+  readonly "settings.integrations.diagnostics.finding.skillDirUnreadable": { readonly target: string | number }
+  readonly "settings.integrations.diagnostics.healthyPill": { readonly count: string | number }
+  readonly "settings.integrations.diagnostics.loadError": { readonly error: string | number }
+  readonly "settings.integrations.diagnostics.skillBrokenCount": { readonly count: number }
+  readonly "settings.integrations.diagnostics.skillCount": { readonly count: number }
+  readonly "settings.integrations.diagnostics.warningsPill": { readonly count: number }
   readonly "settings.integrations.hooks.agyDetailOutdated": { readonly installed: string | number; readonly latest: string | number }
   readonly "settings.integrations.hooks.agyDetailOutdatedUnknown": { readonly latest: string | number }
   readonly "settings.integrations.hooks.agyTitle": { readonly agy: string | number }
@@ -308,6 +374,20 @@ export interface ParameterizedMessageParams {
   readonly "settings.integrations.mcp.projectMcpDesc": { readonly dirMode: string | number; readonly secretMode: string | number }
   readonly "settings.integrations.mcp.projectMcpReady": { readonly count: string | number }
   readonly "settings.integrations.prompt.readyCount": { readonly ready: string | number; readonly total: string | number }
+  readonly "settings.integrations.safetyGuards.activeCount": { readonly active: string | number; readonly total: string | number }
+  readonly "settings.integrations.safetyGuards.attentionCount": { readonly count: number }
+  readonly "settings.integrations.safetyGuards.chipAbsentTitle": { readonly engine: string | number }
+  readonly "settings.integrations.safetyGuards.chipAttentionTitle": { readonly engine: string | number }
+  readonly "settings.integrations.safetyGuards.chipInstalledTitle": { readonly engine: string | number }
+  readonly "settings.integrations.safetyGuards.chipOutdatedTitle": { readonly engine: string | number }
+  readonly "settings.integrations.safetyGuards.customActiveCount": { readonly count: number }
+  readonly "settings.integrations.safetyGuards.customDesc": { readonly allowlist: string | number; readonly globalDir: string | number }
+  readonly "settings.integrations.safetyGuards.installMissing": { readonly count: string | number }
+  readonly "settings.integrations.safetyGuards.missingBar": { readonly count: number }
+  readonly "settings.integrations.safetyGuards.skippedTitle": { readonly count: number }
+  readonly "settings.integrations.safetyGuards.switchAria": { readonly engine: string | number }
+  readonly "settings.integrations.safetyGuards.trustedCount": { readonly count: number }
+  readonly "settings.integrations.safetyGuards.updateLabel": { readonly engine: string | number }
   readonly "settings.integrations.scripts.toggle": { readonly count: number }
   readonly "settings.integrations.skill.chipAbsentTitle": { readonly engine: string | number }
   readonly "settings.integrations.skill.chipLinkedTitle": { readonly engine: string | number }

@@ -28,6 +28,9 @@ import {
   type EngineChipState,
   INTEGRATIONS_OA_ORDER,
   type IntegrationBadgeTone,
+  IntegrationsChipControls,
+  IntegrationsDisclosureLead,
+  IntegrationsMissingBar,
   integrationBadgeClass,
   oaAgentToIconEngine,
   orderById,
@@ -242,69 +245,57 @@ function OpenArtifactsIntegrationsSection({
       ) : (
         <>
           <div className={hubStyles.disclosureRow}>
-            <button
-              type="button"
-              className="flex flex-1 flex-col gap-[2px] min-w-0 border-0 bg-transparent p-0 text-left cursor-default"
-              aria-expanded={open}
-              onClick={() => setOpen((cur) => !cur)}
-            >
-              <div className={styles.cardTitle}>
-                <span>{t('settings.integrations.mcp.oaTitle')}</span>
-                {attentionCount > 0 ? (
-                  <span className={integrationBadgeClass('attention')}>
-                    {t('settings.integrations.mcp.oaUpdateCount', {
-                      count: attentionCount,
-                    })}
-                  </span>
-                ) : (
-                  <StatusDotText live={readyCount > 0}>
-                    {t('settings.integrations.mcp.oaConnectedCount', {
-                      ready: readyCount,
-                      total: orderedAgents.length || 5,
-                    })}
-                  </StatusDotText>
-                )}
-              </div>
-              <span className={styles.cardSub}>
-                {t('settings.integrations.mcp.oaDesc')}
-              </span>
-            </button>
+            <IntegrationsDisclosureLead
+              open={open}
+              onToggle={() => setOpen((cur) => !cur)}
+              title={
+                <>
+                  <span>{t('settings.integrations.mcp.oaTitle')}</span>
+                  {attentionCount > 0 ? (
+                    <span className={integrationBadgeClass('attention')}>
+                      {t('settings.integrations.mcp.oaUpdateCount', {
+                        count: attentionCount,
+                      })}
+                    </span>
+                  ) : (
+                    <StatusDotText live={readyCount > 0}>
+                      {t('settings.integrations.mcp.oaConnectedCount', {
+                        ready: readyCount,
+                        total: orderedAgents.length || 5,
+                      })}
+                    </StatusDotText>
+                  )}
+                </>
+              }
+              subtitle={t('settings.integrations.mcp.oaDesc')}
+            />
 
-            <div className={styles.rowActions}>
-              <fieldset
-                className={cn(hubStyles.chipStrip, 'm-0 p-0 border-0')}
-                aria-label={t('settings.integrations.mcp.oaTitle')}
-              >
-                {orderedAgents.map((agent) => {
-                  const spec = oaChipSpec(agent, t)
-                  return (
-                    <EngineChip
-                      key={agent.id}
-                      engine={oaAgentToIconEngine(agent.id)}
-                      state={spec.chipState}
-                      title={spec.title}
-                      pressed={spec.pressed}
-                      disabled={anyBusy}
-                      dataAttr={{ 'data-oa-chip': agent.id }}
-                      onClick={
-                        spec.action
-                          ? () => onAction(agent.id, spec.action!)
-                          : undefined
-                      }
-                    />
-                  )
-                })}
-              </fieldset>
-              <button
-                type="button"
-                className={hubStyles.disclosureIconBtn}
-                aria-expanded={open}
-                aria-label={t('settings.integrations.mcp.oaExpandAria')}
-                onClick={() => setOpen((cur) => !cur)}
-              >
-                <DisclosureChevron open={open} />
-              </button>
-            </div>
+            <IntegrationsChipControls
+              ariaLabel={t('settings.integrations.mcp.oaTitle')}
+              expandAriaLabel={t('settings.integrations.mcp.oaExpandAria')}
+              open={open}
+              onToggleOpen={() => setOpen((cur) => !cur)}
+            >
+              {orderedAgents.map((agent) => {
+                const spec = oaChipSpec(agent, t)
+                return (
+                  <EngineChip
+                    key={agent.id}
+                    engine={oaAgentToIconEngine(agent.id)}
+                    state={spec.chipState}
+                    title={spec.title}
+                    pressed={spec.pressed}
+                    disabled={anyBusy}
+                    dataAttr={{ 'data-oa-chip': agent.id }}
+                    onClick={
+                      spec.action
+                        ? () => onAction(agent.id, spec.action!)
+                        : undefined
+                    }
+                  />
+                )
+              })}
+            </IntegrationsChipControls>
           </div>
 
           <Collapsible open={open}>
@@ -325,28 +316,19 @@ function OpenArtifactsIntegrationsSection({
                 </div>
               ) : null}
               {missingInstallable.length > 0 && onInstallMissing ? (
-                <div
-                  data-oa-install-missing-bar="true"
-                  className={hubStyles.subRow}
-                >
-                  <span className={styles.cardSub}>
-                    {t('settings.integrations.mcp.oaMissingBar', {
-                      count: missingInstallable.length,
-                    })}
-                  </span>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    data-oa-install-missing="true"
-                    loading={busyKey === 'oa:install-missing'}
-                    disabled={anyBusy}
-                    onClick={onInstallMissing}
-                  >
-                    {t('settings.integrations.mcp.oaInstallMissing', {
-                      count: missingInstallable.length,
-                    })}
-                  </Button>
-                </div>
+                <IntegrationsMissingBar
+                  barAttr={{ 'data-oa-install-missing-bar': 'true' }}
+                  buttonAttr={{ 'data-oa-install-missing': 'true' }}
+                  text={t('settings.integrations.mcp.oaMissingBar', {
+                    count: missingInstallable.length,
+                  })}
+                  actionLabel={t('settings.integrations.mcp.oaInstallMissing', {
+                    count: missingInstallable.length,
+                  })}
+                  loading={busyKey === 'oa:install-missing'}
+                  disabled={anyBusy}
+                  onAction={onInstallMissing}
+                />
               ) : null}
 
               {orderedAgents.map((agent) => {

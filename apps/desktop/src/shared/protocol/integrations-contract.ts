@@ -43,6 +43,33 @@ const TerminalActionSchema = z.enum(['status', 'install', 'remove'], {
   error: 'Invalid integrations CLI launcher action',
 })
 
+const SafetyGuardTargetSchema = z.enum(
+  ['claude', 'codex', 'agy', 'vela', 'pi', 'all'],
+  { error: 'Invalid integrations safety guard target' },
+)
+
+const SafetyGuardActionSchema = z.enum(['install', 'update', 'remove'], {
+  error: 'Invalid integrations safety guard action',
+})
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code < 0x20 || code === 0x7f) return true
+  }
+  return false
+}
+
+const SafetyGuardRepoPathSchema = z
+  .string({ error: 'Invalid integrations safety guard repo path' })
+  .refine((value) => !hasControlChar(value), {
+    error: 'Invalid integrations safety guard repo path',
+  })
+  .transform((value) => value.trim())
+  .refine((value) => value.length >= 1 && value.length <= 4096, {
+    error: 'Invalid integrations safety guard repo path',
+  })
+
 export const integrationsRpcContract = defineRpcContract({
   scope: 'integrations',
   channel: INTEGRATIONS_REQUEST,
@@ -83,6 +110,31 @@ export const integrationsRpcContract = defineRpcContract({
         id: DesktopEngineHookIdSchema,
         action: DesktopEngineHookActionSchema,
       }),
+      result: z.unknown(),
+    },
+    manageSafetyGuard: {
+      exposure: 'local-electron-only' as const,
+      params: z.object({
+        method: z.literal('manageSafetyGuard'),
+        target: SafetyGuardTargetSchema,
+        action: SafetyGuardActionSchema,
+      }),
+      result: z.unknown(),
+    },
+    setSafetyGuardRepoTrust: {
+      exposure: 'local-electron-only' as const,
+      params: z.object({
+        method: z.literal('setSafetyGuardRepoTrust'),
+        repoPath: SafetyGuardRepoPathSchema,
+        trusted: z.boolean({
+          error: 'Invalid integrations safety guard trusted flag',
+        }),
+      }),
+      result: z.unknown(),
+    },
+    getHarnessDiagnostics: {
+      exposure: 'local-electron-only' as const,
+      params: z.object({ method: z.literal('getHarnessDiagnostics') }),
       result: z.unknown(),
     },
     manageOpenArtifacts: {

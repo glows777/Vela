@@ -244,13 +244,33 @@ function readTrustedGuardRepos(
   }
 }
 
+const MAX_REPO_PATH_LENGTH = 4096
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code < 0x20 || code === 0x7f) return true
+  }
+  return false
+}
+
 function canonicalizeRepoTarget(
   rawRepoPath: string,
   requireExistingOwnedDir: boolean,
 ): { ok: true; canonical: string } | { ok: false; error: string } {
+  if (typeof rawRepoPath !== 'string' || hasControlChar(rawRepoPath)) {
+    return {
+      ok: false,
+      error: 'Repository path contains invalid control characters.',
+    }
+  }
   const trimmed = rawRepoPath.trim()
-  if (!trimmed)
-    return { ok: false, error: 'Repository path must be non-empty.' }
+  if (!trimmed || trimmed.length > MAX_REPO_PATH_LENGTH) {
+    return {
+      ok: false,
+      error: 'Repository path must be between 1 and 4096 characters.',
+    }
+  }
   const resolved = resolve(trimmed)
   const info = lstatSafe(resolved)
   if (!info.ok || !info.stat) {
@@ -270,7 +290,28 @@ function canonicalizeRepoTarget(
     }
   }
   const gitRoot = findGitBoundaryRoot(resolved)
+  if (requireExistingOwnedDir && !gitRoot) {
+    return {
+      ok: false,
+      error: `Directory is not inside a Git repository (.git not found): ${resolved}`,
+    }
+  }
   const targetDir = gitRoot ?? resolved
+  if (requireExistingOwnedDir && gitRoot && gitRoot !== resolved) {
+    const gitRootInfo = lstatSafe(gitRoot)
+    if (
+      !gitRootInfo.ok ||
+      !gitRootInfo.stat ||
+      gitRootInfo.stat.isSymbolicLink() ||
+      !gitRootInfo.stat.isDirectory() ||
+      !isPosixOwnedSafe(gitRootInfo.stat)
+    ) {
+      return {
+        ok: false,
+        error: `Refusing to trust Git repository root with unsafe ownership or permissions: ${gitRoot}`,
+      }
+    }
+  }
   const real = realpathOrNull(targetDir)
   if (!real) {
     return { ok: false, error: `Cannot resolve realpath for ${targetDir}.` }

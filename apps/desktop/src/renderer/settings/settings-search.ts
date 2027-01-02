@@ -312,6 +312,14 @@ const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
       'inject host context prompt append_system developer_instructions agy antigravity 宿主上下文 注入 提示词',
   },
   {
+    rowId: 'row-safety-guards',
+    section: 'integrations',
+    titleKey: 'settings.integrations.safetyGuards.title',
+    descKey: 'settings.integrations.safetyGuards.desc',
+    keywords:
+      'safety guard guards pre-execution bash git trusted repos .vela/guards claude codex agy pi vela 安全守卫 守卫 信任仓库 保护',
+  },
+  {
     rowId: 'row-hooks',
     section: 'integrations',
     titleKey: 'settings.integrations.hooks.extTitle',
@@ -323,6 +331,14 @@ const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
     section: 'integrations',
     titleKey: 'settings.terminal.launcher',
     keywords: 'vela cli launcher local bin path terminal command 命令行 启动器',
+  },
+  {
+    rowId: 'row-harness-diagnostics',
+    section: 'integrations',
+    titleKey: 'settings.integrations.diagnostics.title',
+    descKey: 'settings.integrations.diagnostics.desc',
+    keywords:
+      'diagnostics doctor harness read-only symlink broken drift skills health 诊断 体检 只读 软链 漂移 健康检查',
   },
 
   // About & Data

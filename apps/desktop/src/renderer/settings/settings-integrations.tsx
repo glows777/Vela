@@ -14,11 +14,14 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type {
   DesktopEngineHookAction,
   DesktopEngineHookId,
+  HarnessDiagnosticsSnapshot,
   IntegrationsBatchResult,
   IntegrationsSnapshot,
   IntelligentUiSkillAction,
   IntelligentUiSkillTarget,
   ManagedSkillId,
+  SafetyGuardAction,
+  SafetyGuardTarget,
 } from '../../shared/integrations.ts'
 import type {
   OpenArtifactsAgentAction,
@@ -44,6 +47,7 @@ import {
   getIntegrationsAttentionCount,
   syncIntegrationsBadge,
 } from './integrations-badge-store.ts'
+import { HarnessDiagnosticsSection } from './settings-integrations-diagnostics.tsx'
 import {
   CliLauncherSection,
   HostHooksSection,
@@ -51,6 +55,10 @@ import {
 } from './settings-integrations-hooks.tsx'
 import { ManagedMcpSection } from './settings-integrations-mcp.tsx'
 import { HostContextPromptSection } from './settings-integrations-prompt.tsx'
+import {
+  type RepoTrustOutcome,
+  SafetyGuardsSection,
+} from './settings-integrations-safety-guards.tsx'
 import {
   ActionFeedbackIcon,
   FloatingStatusToast,
@@ -322,6 +330,78 @@ export function SettingsIntegrations({
     [runAction, t],
   )
 
+  const handleSafetyGuardAction = useCallback(
+    (target: SafetyGuardTarget, action: SafetyGuardAction) => {
+      const api = vela?.integrations
+      if (!api || typeof api.manageSafetyGuard !== 'function') return
+      runAction(
+        `safety-guard:${target}:${action}`,
+        () => api.manageSafetyGuard(target, action),
+        t('settings.integrations.actionDone'),
+      )
+    },
+    [runAction, t],
+  )
+
+  const handleSetSafetyGuardRepoTrust = useCallback(
+    async (repoPath: string, trusted: boolean): Promise<RepoTrustOutcome> => {
+      const api = vela?.integrations
+      if (!api || typeof api.setSafetyGuardRepoTrust !== 'function') {
+        return { ok: false, error: t('settings.integrations.unavailable') }
+      }
+      const key = trusted
+        ? 'safety-guard:trust:add'
+        : `safety-guard:trust:revoke:${repoPath}`
+      const gen = ++requestGenRef.current
+      const mutGen = ++mutationGenRef.current
+      setLoading(false)
+      setBusyKey(key)
+      try {
+        const result = await api.setSafetyGuardRepoTrust(repoPath, trusted)
+        if (gen === requestGenRef.current) {
+          syncIntegrationsBadge(result.snapshot.badge)
+        }
+        if (!mountedRef.current || gen !== requestGenRef.current) {
+          return { ok: result.ok, error: result.error }
+        }
+        setSnapshot(result.snapshot)
+        if (!result.ok) {
+          const message =
+            result.error || t('settings.integrations.actionFailed')
+          showToast('error', message)
+          return { ok: false, error: message }
+        }
+        showToast(
+          'notice',
+          trusted
+            ? t('settings.integrations.safetyGuards.repoTrustedFeedback')
+            : t('settings.integrations.safetyGuards.repoRevokedFeedback'),
+        )
+        return { ok: true }
+      } catch (cause) {
+        const message = errorMessage(cause)
+        if (mountedRef.current && gen === requestGenRef.current) {
+          showToast('error', message)
+        }
+        return { ok: false, error: message }
+      } finally {
+        if (mountedRef.current && mutGen === mutationGenRef.current) {
+          setBusyKey(null)
+        }
+      }
+    },
+    [showToast, t],
+  )
+
+  const handleFetchHarnessDiagnostics =
+    useCallback(async (): Promise<HarnessDiagnosticsSnapshot> => {
+      const api = vela?.integrations
+      if (!api || typeof api.getHarnessDiagnostics !== 'function') {
+        throw new Error(t('settings.integrations.unavailable'))
+      }
+      return api.getHarnessDiagnostics()
+    }, [t])
+
   const handleOpenArtifactsAction = useCallback(
     (id: OpenArtifactsInstallableAgentId, action: OpenArtifactsAgentAction) => {
       const api = vela?.integrations
@@ -581,7 +661,20 @@ export function SettingsIntegrations({
             t={t}
           />
 
-          {/* Group 4 · External Terminal Hooks, CLI & Scripts */}
+          {/* Group 4 · Safety Guards (5-engine matrix + custom `.vela/guards/` trusted repos) */}
+          {snapshot.safetyGuards ? (
+            <SafetyGuardsSection
+              snapshot={snapshot.safetyGuards}
+              busyKey={busyKey}
+              anyBusy={anyBusy}
+              onAction={handleSafetyGuardAction}
+              onSetRepoTrust={handleSetSafetyGuardRepoTrust}
+              highlighted={highlightRowId === 'row-safety-guards'}
+              t={t}
+            />
+          ) : null}
+
+          {/* Group 5 · External Terminal Hooks, CLI & Scripts */}
           <p className={styles.groupLabel}>
             {t('settings.integrations.hooks.group')}
           </p>
@@ -612,6 +705,14 @@ export function SettingsIntegrations({
               t={t}
             />
           </div>
+
+          {/* Group 6 · Read-Only Cross-Engine Harness Diagnostics */}
+          <HarnessDiagnosticsSection
+            onFetchDiagnostics={handleFetchHarnessDiagnostics}
+            onNotify={showToast}
+            highlighted={highlightRowId === 'row-harness-diagnostics'}
+            t={t}
+          />
         </>
       )}
 
