@@ -208,6 +208,30 @@ const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
       'background utility model deepseek flash reply chips summaries 后台 辅助模型',
   },
   {
+    rowId: 'row-skill-extraction',
+    section: 'agents',
+    titleKey: 'settings.skillExtraction.enabledLabel',
+    descKey: 'settings.skillExtraction.enabledSub',
+    keywords:
+      'skill auto extraction afterturn extract skills SKILL.md ~/.agents/skills utility model 技能 自动提炼 自动提取 技能建议',
+  },
+  {
+    rowId: 'row-skill-extraction-min-tools',
+    section: 'agents',
+    titleKey: 'settings.skillExtraction.minToolCallsLabel',
+    descKey: 'settings.skillExtraction.minToolCallsSub',
+    keywords:
+      'skill extraction minimum tool calls threshold 3 5 15 技能 提炼 最少 工具调用 阈值',
+  },
+  {
+    rowId: 'row-skill-extraction-auto-save',
+    section: 'agents',
+    titleKey: 'settings.skillExtraction.autoSaveLabel',
+    descKey: 'settings.skillExtraction.autoSaveSub',
+    keywords:
+      'skill extraction auto save review first install ~/.agents/skills 技能 自动保存 跳过审查 审查优先',
+  },
+  {
     rowId: 'row-herdr-runtime',
     section: 'agents',
     titleKey: 'settings.agents.runtimeLabel',

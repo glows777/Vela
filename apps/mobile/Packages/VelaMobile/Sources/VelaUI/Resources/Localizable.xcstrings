@@ -4041,6 +4041,22 @@
         }
       }
     },
+    "Could not dismiss suggestion.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not dismiss suggestion."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "忽略技能建议失败。"
+          }
+        }
+      }
+    },
     "Could not inspect Git status for this workspace.": {
       "localizations": {
         "en": {
@@ -4057,6 +4073,22 @@
         }
       }
     },
+    "Could not load skill suggestions: %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not load skill suggestions: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法加载技能建议：%@"
+          }
+        }
+      }
+    },
     "Could not reconnect this session. Open Terminal to inspect the shell.": {
       "localizations": {
         "en": {
@@ -4069,6 +4101,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法重新连接此会话，请打开终端查看 Shell 状态。"
+          }
+        }
+      }
+    },
+    "Could not save skill.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not save skill."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存技能失败。"
           }
         }
       }
@@ -4869,6 +4917,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "已忽略"
+          }
+        }
+      }
+    },
+    "Dismissing silences skill suggestions for this session.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dismissing silences skill suggestions for this session."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "忽略后本会话将不再提示技能建议。"
           }
         }
       }
@@ -5963,6 +6027,22 @@
         }
       }
     },
+    "Hide preview": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide preview"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "收起预览"
+          }
+        }
+      }
+    },
     "Hide shortcut bar": {
       "localizations": {
         "en": {
@@ -5975,6 +6055,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "收起快捷键栏"
+          }
+        }
+      }
+    },
+    "Hide skill confirmation": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hide skill confirmation"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "隐藏技能确认卡片"
           }
         }
       }
@@ -8379,6 +8475,22 @@
         }
       }
     },
+    "New Skill": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "New Skill"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "新建技能"
+          }
+        }
+      }
+    },
     "New Thread": {
       "localizations": {
         "en": {
@@ -10391,6 +10503,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "预览"
+          }
+        }
+      }
+    },
+    "Preview SKILL.md": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preview SKILL.md"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "预览 SKILL.md"
           }
         }
       }
@@ -12414,6 +12542,22 @@
         }
       }
     },
+    "Save Skill": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Save Skill"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存技能"
+          }
+        }
+      }
+    },
     "Save changes": {
       "localizations": {
         "en": {
@@ -12458,6 +12602,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "设置已保存。"
+          }
+        }
+      }
+    },
+    "Saved skill": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved skill"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存技能"
+          }
+        }
+      }
+    },
+    "Saved to %@": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved to %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已保存到 %@"
           }
         }
       }
@@ -15841,6 +16017,38 @@
           "stringUnit": {
             "state": "translated",
             "value": "未暂存 (%lld)"
+          }
+        }
+      }
+    },
+    "Update Skill": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Update Skill"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新技能"
+          }
+        }
+      }
+    },
+    "Updated skill": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updated skill"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已更新技能"
           }
         }
       }

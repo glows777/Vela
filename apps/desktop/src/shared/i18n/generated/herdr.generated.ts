@@ -149,21 +149,29 @@ export type SimpleMessageKey =
   | "herdr.sideChat.foldAria" | "herdr.sideChat.followUpAria" | "herdr.sideChat.followUpPlaceholder"
   | "herdr.sideChat.sendFollowUpAria" | "herdr.sideChat.showLess" | "herdr.sideChat.showMore"
   | "herdr.sideChat.slash.btwDesc" | "herdr.sideChat.slash.sideDesc" | "herdr.sideChat.thinking"
-  | "herdr.sideChat.title" | "herdr.sideChat.viaSummary" | "herdr.slashEcho.copied"
-  | "herdr.slashEcho.copy" | "herdr.slashEcho.dismiss" | "herdr.slashEcho.emptyOutput"
-  | "herdr.slashEcho.openTerminal" | "herdr.slashEcho.terminalOutput" | "herdr.sleeping.banner"
-  | "herdr.sleeping.wake" | "herdr.sleeping.wakeFailed" | "herdr.sleeping.waking"
-  | "herdr.snooze.autoResumeFailed" | "herdr.snooze.bannerAutoResumeFailed"
-  | "herdr.snooze.bannerResumingSoon" | "herdr.snooze.cancel" | "herdr.snooze.cancelAria"
-  | "herdr.snooze.countdown.soon" | "herdr.snooze.resumeNow" | "herdr.snooze.resumingSoon"
-  | "herdr.snooze.shelfAria" | "herdr.snooze.shelfTitle" | "herdr.sort.ariaLabel"
-  | "herdr.sort.bucket.earlier" | "herdr.sort.bucket.pinned" | "herdr.sort.bucket.today"
-  | "herdr.sort.bucket.yesterday" | "herdr.sort.option.name" | "herdr.sort.option.space"
-  | "herdr.sort.option.status" | "herdr.sort.option.time" | "herdr.sort.short.name"
-  | "herdr.sort.short.space" | "herdr.sort.short.status" | "herdr.sort.short.time"
-  | "herdr.sort.status.idle" | "herdr.sort.status.running" | "herdr.sort.status.unread"
-  | "herdr.sort.status.waiting" | "herdr.sort.time.now" | "herdr.spaceMenu.copyFolderPath"
-  | "herdr.spaceMenu.newAgent" | "herdr.spaceMenu.newAgentWorktree" | "herdr.spaceMenu.newTerminal"
+  | "herdr.sideChat.title" | "herdr.sideChat.viaSummary" | "herdr.skillSuggestion.acceptedCreated"
+  | "herdr.skillSuggestion.acceptedUpdated" | "herdr.skillSuggestion.actionCreate"
+  | "herdr.skillSuggestion.actionUpdate" | "herdr.skillSuggestion.closeAria"
+  | "herdr.skillSuggestion.copyAria" | "herdr.skillSuggestion.dismissButton"
+  | "herdr.skillSuggestion.dismissFailed" | "herdr.skillSuggestion.dismissHint"
+  | "herdr.skillSuggestion.previewHide" | "herdr.skillSuggestion.previewShow"
+  | "herdr.skillSuggestion.saveButton" | "herdr.skillSuggestion.saveFailed"
+  | "herdr.skillSuggestion.syncedTo" | "herdr.skillSuggestion.updateButton"
+  | "herdr.slashEcho.copied" | "herdr.slashEcho.copy" | "herdr.slashEcho.dismiss"
+  | "herdr.slashEcho.emptyOutput" | "herdr.slashEcho.openTerminal"
+  | "herdr.slashEcho.terminalOutput" | "herdr.sleeping.banner" | "herdr.sleeping.wake"
+  | "herdr.sleeping.wakeFailed" | "herdr.sleeping.waking" | "herdr.snooze.autoResumeFailed"
+  | "herdr.snooze.bannerAutoResumeFailed" | "herdr.snooze.bannerResumingSoon"
+  | "herdr.snooze.cancel" | "herdr.snooze.cancelAria" | "herdr.snooze.countdown.soon"
+  | "herdr.snooze.resumeNow" | "herdr.snooze.resumingSoon" | "herdr.snooze.shelfAria"
+  | "herdr.snooze.shelfTitle" | "herdr.sort.ariaLabel" | "herdr.sort.bucket.earlier"
+  | "herdr.sort.bucket.pinned" | "herdr.sort.bucket.today" | "herdr.sort.bucket.yesterday"
+  | "herdr.sort.option.name" | "herdr.sort.option.space" | "herdr.sort.option.status"
+  | "herdr.sort.option.time" | "herdr.sort.short.name" | "herdr.sort.short.space"
+  | "herdr.sort.short.status" | "herdr.sort.short.time" | "herdr.sort.status.idle"
+  | "herdr.sort.status.running" | "herdr.sort.status.unread" | "herdr.sort.status.waiting"
+  | "herdr.sort.time.now" | "herdr.spaceMenu.copyFolderPath" | "herdr.spaceMenu.newAgent"
+  | "herdr.spaceMenu.newAgentWorktree" | "herdr.spaceMenu.newTerminal"
   | "herdr.spaceMenu.renameFieldLabel" | "herdr.spaceMenu.renameFieldNote"
   | "herdr.spaceMenu.renamePlaceholder" | "herdr.spaceMenu.renameSpace"
   | "herdr.spaceMenu.renameTitle" | "herdr.stage.loadingTranscript" | "herdr.startup.cardAria"
@@ -325,6 +333,8 @@ export interface ParameterizedMessageParams {
   readonly "herdr.sidebar.worktreeDirtyTitle": { readonly branch: string | number; readonly count: number }
   readonly "herdr.sidebar.worktreeLandedTitle": { readonly base: string | number; readonly branch: string | number }
   readonly "herdr.sidebar.worktreeUnmergedTitle": { readonly branch: string | number }
+  readonly "herdr.skillSuggestion.loadFailed": { readonly error: string | number }
+  readonly "herdr.skillSuggestion.savedAt": { readonly path: string | number }
   readonly "herdr.slashEcho.ariaLabel": { readonly command: string | number }
   readonly "herdr.snooze.attempt": { readonly attempt: string | number; readonly max: string | number }
   readonly "herdr.snooze.bannerResumesIn": { readonly countdown: string | number }

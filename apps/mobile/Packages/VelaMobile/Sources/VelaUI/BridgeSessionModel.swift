@@ -53,6 +53,7 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
     public private(set) var rootStage: RootPresentationStage = .welcome
     internal var recentlyCreatedTerminals: [String: HerdrTerminal] = [:]
     internal var optimisticScheduledSends: [String: HerdrScheduledSend] = [:]
+    public internal(set) var skillSuggestions = SkillSuggestionStore()
     private var transcriptWatchGuard = KeyedGenerationGuard<String>()
     private var transcriptUnwatchTasks: [String: Task<Void, Never>] = [:]
     public internal(set) var cachedIntelligentUiRuntime: String?
@@ -196,6 +197,7 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
         self.credentials = newCredentials
         self.snapshot = nil
         self.recentlyCreatedTerminals.removeAll()
+        self.resetSkillSuggestions()
         self.projects.reset()
         self.remoteScreen.disconnectAndDismiss()
         self.cachedIntelligentUiRuntime = nil
@@ -284,6 +286,7 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
         snapshot = nil
         recentlyCreatedTerminals.removeAll()
         optimisticScheduledSends.removeAll()
+        resetSkillSuggestions()
         projects.reset()
         remoteScreen.disconnectAndDismiss()
         cachedIntelligentUiRuntime = nil
@@ -570,6 +573,9 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
         case .connectionChanged(let status):
             let effective: BridgeConnectionStatus = credentials == nil ? .disconnected : status
             connectionStatus = effective
+            if effective == .disconnected {
+                resetSkillSuggestions()
+            }
             projects.handleConnectionStatusChanged(effective)
         case .snapshot(let incoming):
             guard credentials != nil else { return }
@@ -588,7 +594,10 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
         case .project(let projectEvent):
             guard credentials != nil else { return }
             projects.apply(projectEvent)
-        case .transcript, .livePreview, .replySuggestions, .stepSummary, .skillSuggestion, .interaction, .attachEvent, .ptyFrame:
+        case .skillSuggestion(let update):
+            guard credentials != nil else { return }
+            applySkillSuggestionUpdate(update)
+        case .transcript, .livePreview, .replySuggestions, .stepSummary, .interaction, .attachEvent, .ptyFrame:
             break
         }
     }
