@@ -20,6 +20,10 @@ const checks: CheckCommand[] = [
     cmd: [process.execPath, '../../scripts/i18n-status.ts', '--check'],
   },
   {
+    label: 'licenses --check',
+    cmd: [process.execPath, '../../scripts/generate-licenses.ts', '--check'],
+  },
+  {
     label: 'tsc main',
     cmd: [
       process.execPath,

@@ -317,6 +317,14 @@ const SETTINGS_SEARCH_ENTRIES: readonly SettingsSearchEntry[] = [
       'local data storage folder vela_dir config.json auth.json vela.db database logs 数据 存储 目录 数据库',
   },
   {
+    rowId: 'row-open-source',
+    section: 'about',
+    titleKey: 'settings.about.openSourceRowTitle',
+    descKey: 'settings.licenses.description',
+    keywords:
+      'open source licenses acknowledgements third party mit apache bsd ofl spdx credits special thanks pi herdr alma 开源 许可 协议 致谢 第三方 版权 字体',
+  },
+  {
     rowId: 'row-runtime',
     section: 'about',
     titleKey: 'settings.about.diagGroup',

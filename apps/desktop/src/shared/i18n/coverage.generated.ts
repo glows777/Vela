@@ -17,8 +17,8 @@ export interface LocaleCoverageSnapshot {
 
 export const LOCALE_COVERAGE: Readonly<Record<SupportedLocale, LocaleCoverageSnapshot>> = {
   "en": {
-    translated: 2870,
-    total: 2870,
+    translated: 2901,
+    total: 2901,
     percent: 100,
     domains: {
       common: { translated: 38, total: 38, percent: 100 },
@@ -28,13 +28,13 @@ export const LOCALE_COVERAGE: Readonly<Record<SupportedLocale, LocaleCoverageSna
       inspector: { translated: 97, total: 97, percent: 100 },
       artifacts: { translated: 151, total: 151, percent: 100 },
       projects: { translated: 550, total: 550, percent: 100 },
-      settings: { translated: 588, total: 588, percent: 100 },
+      settings: { translated: 619, total: 619, percent: 100 },
       main: { translated: 180, total: 180, percent: 100 },
     },
   },
   "zh-Hans": {
-    translated: 2870,
-    total: 2870,
+    translated: 2901,
+    total: 2901,
     percent: 100,
     domains: {
       common: { translated: 38, total: 38, percent: 100 },
@@ -44,7 +44,7 @@ export const LOCALE_COVERAGE: Readonly<Record<SupportedLocale, LocaleCoverageSna
       inspector: { translated: 97, total: 97, percent: 100 },
       artifacts: { translated: 151, total: 151, percent: 100 },
       projects: { translated: 550, total: 550, percent: 100 },
-      settings: { translated: 588, total: 588, percent: 100 },
+      settings: { translated: 619, total: 619, percent: 100 },
       main: { translated: 180, total: 180, percent: 100 },
     },
   },

@@ -4,15 +4,17 @@ export type SimpleMessageKey =
   | "settings.about.configFileLabel" | "settings.about.copiedBadge"
   | "settings.about.copyDiagnostics" | "settings.about.dataDirLabel" | "settings.about.diagGroup"
   | "settings.about.diagTitle" | "settings.about.directory" | "settings.about.expandRuntimeAria"
-  | "settings.about.openGithubAria" | "settings.about.openWebsiteAria" | "settings.about.platform"
-  | "settings.about.storageGroup" | "settings.about.tagline" | "settings.about.updateLatestBadge"
-  | "settings.agents.copySocketAria" | "settings.agents.defaultsGroup"
-  | "settings.agents.detailsBtn" | "settings.agents.note" | "settings.agents.runtimeGroup"
-  | "settings.agents.runtimeLabel" | "settings.agents.title" | "settings.agents.velaModelDesc"
-  | "settings.agents.velaModelLabel" | "settings.agents.velaModelsGroup"
-  | "settings.appearance.customAccentBtn" | "settings.appearance.customAccentClose"
-  | "settings.appearance.customAccentOff" | "settings.appearance.modeAuto"
-  | "settings.appearance.modeDark" | "settings.appearance.modeLight" | "settings.appearance.note"
+  | "settings.about.openGithubAria" | "settings.about.openSourceGroup"
+  | "settings.about.openSourceLink" | "settings.about.openSourceRowTitle"
+  | "settings.about.openWebsiteAria" | "settings.about.platform" | "settings.about.storageGroup"
+  | "settings.about.tagline" | "settings.about.updateLatestBadge" | "settings.agents.copySocketAria"
+  | "settings.agents.defaultsGroup" | "settings.agents.detailsBtn" | "settings.agents.note"
+  | "settings.agents.runtimeGroup" | "settings.agents.runtimeLabel" | "settings.agents.title"
+  | "settings.agents.velaModelDesc" | "settings.agents.velaModelLabel"
+  | "settings.agents.velaModelsGroup" | "settings.appearance.customAccentBtn"
+  | "settings.appearance.customAccentClose" | "settings.appearance.customAccentOff"
+  | "settings.appearance.modeAuto" | "settings.appearance.modeDark"
+  | "settings.appearance.modeLight" | "settings.appearance.note"
   | "settings.appearance.readingGroup" | "settings.appearance.themeGroup"
   | "settings.appearance.title" | "settings.artifacts.agentCheckFailed"
   | "settings.artifacts.agentNotDetected" | "settings.artifacts.agentPlugin"
@@ -145,6 +147,17 @@ export type SimpleMessageKey =
   | "settings.integrations.skill.sharedDefaultDesc" | "settings.integrations.skill.sharedTitle"
   | "settings.integrations.skill.unavailable" | "settings.integrations.title"
   | "settings.integrations.unavailable" | "settings.integrations.updateAllNoop"
+  | "settings.licenses.aboutSection" | "settings.licenses.category.all"
+  | "settings.licenses.category.core" | "settings.licenses.category.desktop"
+  | "settings.licenses.category.fonts" | "settings.licenses.category.native"
+  | "settings.licenses.clearSearchAria" | "settings.licenses.copiedLicense"
+  | "settings.licenses.copyLicense" | "settings.licenses.description" | "settings.licenses.emptySub"
+  | "settings.licenses.emptyTitle" | "settings.licenses.filterCategoriesAria"
+  | "settings.licenses.footerHint" | "settings.licenses.loadError" | "settings.licenses.openLink"
+  | "settings.licenses.openSourceLibraries" | "settings.licenses.resetFilters"
+  | "settings.licenses.searchAria" | "settings.licenses.searchPlaceholder"
+  | "settings.licenses.specialThanks" | "settings.licenses.thanks.alma"
+  | "settings.licenses.thanks.herdrCore" | "settings.licenses.thanks.pi" | "settings.licenses.title"
   | "settings.logs.authHint" | "settings.logs.authLabel" | "settings.logs.copiedBadge"
   | "settings.logs.databaseLabel" | "settings.logs.dbCalculating" | "settings.logs.dbNotCreated"
   | "settings.logs.reveal" | "settings.logs.velaFolderHint" | "settings.mobile.barkDisabledFeedback"
@@ -239,6 +252,7 @@ export type SimpleMessageKey =
 export interface ParameterizedMessageParams {
   readonly "settings.about.diagSummary": { readonly arch: string | number; readonly chrome: string | number; readonly electron: string | number; readonly node: string | number; readonly platform: string | number }
   readonly "settings.about.license": { readonly copyright: string | number; readonly license: string | number }
+  readonly "settings.about.openSourceRowSub": { readonly count: number }
   readonly "settings.about.updateBundledCore": { readonly core: string | number }
   readonly "settings.about.updateCurrentTitle": { readonly version: string | number }
   readonly "settings.agents.connectedSummary": { readonly terminals: string | number; readonly version: string | number }
@@ -307,6 +321,8 @@ export interface ParameterizedMessageParams {
   readonly "settings.integrations.updateAllDone": { readonly count: number }
   readonly "settings.integrations.updateAllError": { readonly details: string | number }
   readonly "settings.integrations.updateAllPartialError": { readonly details: string | number; readonly failed: string | number; readonly updated: string | number }
+  readonly "settings.licenses.footerSummary": { readonly count: number }
+  readonly "settings.licenses.openRepoAria": { readonly name: string | number }
   readonly "settings.logs.dbError": { readonly error: string | number }
   readonly "settings.logs.dbSizeWithWal": { readonly size: string | number }
   readonly "settings.mobile.barkDesc": { readonly deepLink: string | number }

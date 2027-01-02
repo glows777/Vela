@@ -512,6 +512,24 @@
       }
     },
     "settings.herdr.machines.renameFieldLabel",
+    "settings.licenses.aboutSection",
+    "settings.licenses.copyLicense",
+    "settings.licenses.emptyTitle",
+    {
+      "desktopKey": "settings.licenses.footerSummary",
+      "placeholders": {
+        "count": "%lld"
+      }
+    },
+    "settings.licenses.loadError",
+    "settings.licenses.openLink",
+    "settings.licenses.openSourceLibraries",
+    "settings.licenses.searchPlaceholder",
+    "settings.licenses.specialThanks",
+    "settings.licenses.thanks.alma",
+    "settings.licenses.thanks.herdrCore",
+    "settings.licenses.thanks.pi",
+    "settings.licenses.title",
     "main.hud.state.error"
   ]
 }
