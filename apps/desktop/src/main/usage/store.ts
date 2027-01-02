@@ -8,7 +8,7 @@
 import { randomUUID } from 'node:crypto'
 import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import type {
   UsageEngine,
   UsageFilterOptions,
@@ -46,6 +46,9 @@ import type {
 const USAGE_DB_FILENAME = 'usage-index-v1.sqlite'
 const INCLUDED_ENGINES_KEY = 'included_engines_json'
 const REMOTE_HOSTS_KEY = 'remote_hosts_json'
+const BACKFILL_CURSOR_AGY_CWD_KEY = 'backfill_cursor_agy_cwd'
+const BACKFILL_CURSOR_LOCAL_CWD_KEY = 'backfill_cursor_local_cwd'
+const BACKFILL_CURSOR_AGY_PROJECT_KEY = 'backfill_cursor_agy_project'
 const DEFAULT_BACKFILL_MAX_UPDATES = 500
 const DEFAULT_BACKFILL_MAX_SCAN_KEYS = 5000
 
@@ -320,8 +323,73 @@ export class UsageStore {
       .run(host, engine)
   }
 
+  private runPaginatedBackfillPhase<T>(input: {
+    selectSql: string
+    updateSql: string
+    cursorKey: string
+    maxUpdates: number
+    maxScanKeys: number
+    isDisposed?: () => boolean
+    resolveUpdate: (key: string) => T | null
+    toParams: (item: T) => readonly SQLInputValue[]
+  }): number {
+    if (input.isDisposed?.()) return 0
+
+    const prevCursor = this.getMeta(input.cursorKey) ?? ''
+    const selectStmt = this.db.prepare(input.selectSql)
+    let rows = selectStmt.all(prevCursor, input.maxScanKeys) as Array<{
+      key: string
+    }>
+    if (rows.length === 0 && prevCursor !== '') {
+      rows = selectStmt.all('', input.maxScanKeys) as Array<{ key: string }>
+    }
+
+    const updates: T[] = []
+    let lastExaminedKey = ''
+    let stoppedAtUpdateCap = false
+
+    for (const row of rows) {
+      lastExaminedKey = row.key
+      const resolved = input.resolveUpdate(row.key)
+      if (!resolved) continue
+      updates.push(resolved)
+      if (updates.length >= input.maxUpdates) {
+        stoppedAtUpdateCap = true
+        break
+      }
+    }
+
+    if (input.isDisposed?.()) return 0
+
+    let updatedRows = 0
+    if (updates.length > 0) {
+      updatedRows = this.runInTransaction(() => {
+        const stmt = this.db.prepare(input.updateSql)
+        let changed = 0
+        for (const item of updates) {
+          const res = stmt.run(...input.toParams(item))
+          changed += Number(res.changes ?? 0)
+        }
+        return changed
+      })
+    }
+
+    if (input.isDisposed?.()) return updatedRows
+
+    const nextCursor =
+      stoppedAtUpdateCap || rows.length >= input.maxScanKeys
+        ? lastExaminedKey
+        : ''
+    if (nextCursor !== prevCursor) {
+      this.setMeta(input.cursorKey, nextCursor)
+    }
+
+    return updatedRows
+  }
+
   /**
-   * Bounded, idempotent local backfill:
+   * Bounded, idempotent local backfill with persistent cursor pagination and
+   * wraparound so permanently unresolvable prefixes never starve later keys:
    * 1) Populates `cwd` (+ `project_slug` when matched) on local `agy` rows
    *    missing `cwd` via `conversation_summaries.db`.
    * 2) Re-attributes `project_slug` on local rows with `cwd IS NOT NULL` and
@@ -355,97 +423,60 @@ export class UsageStore {
       Boolean(options.resolveProjectMatch) &&
       (options.hasProjectRoots?.() ?? true)
 
+    const resolveAgySessionUpdate = (
+      sessionId: string,
+      requireProjectSlug: boolean,
+    ) => {
+      const candidates = options.resolveAgyWorkspaces!(sessionId)
+      const best = selectBestAgyWorkspace(
+        candidates,
+        options.resolveProjectMatch,
+        'local',
+      )
+      if (!best || (requireProjectSlug && !best.projectSlug)) return null
+      return { sessionId, cwd: best.cwd, projectSlug: best.projectSlug }
+    }
+
     if (canResolveAgy && !options.isDisposed?.()) {
-      const rows = this.db
-        .prepare(SELECT_LOCAL_AGY_MISSING_CWD_SESSIONS_SQL)
-        .all(maxScanKeys) as Array<{ session_id: string }>
-      const updates: Array<{
-        sessionId: string
-        cwd: string
-        projectSlug: string | null
-      }> = []
-      for (const row of rows) {
-        const candidates = options.resolveAgyWorkspaces!(row.session_id)
-        const best = selectBestAgyWorkspace(
-          candidates,
-          options.resolveProjectMatch,
-          'local',
-        )
-        if (!best) continue
-        updates.push({
-          sessionId: row.session_id,
-          cwd: best.cwd,
-          projectSlug: best.projectSlug,
-        })
-        if (updates.length >= maxUpdates) break
-      }
-      if (updates.length > 0 && !options.isDisposed?.()) {
-        this.runInTransaction(() => {
-          const stmt = this.db.prepare(BACKFILL_LOCAL_AGY_CWD_SQL)
-          for (const item of updates) {
-            const res = stmt.run(item.cwd, item.projectSlug, item.sessionId)
-            updatedAgyCwdRows += Number(res.changes ?? 0)
-          }
-        })
-      }
+      updatedAgyCwdRows += this.runPaginatedBackfillPhase({
+        selectSql: SELECT_LOCAL_AGY_MISSING_CWD_SESSIONS_SQL,
+        updateSql: BACKFILL_LOCAL_AGY_CWD_SQL,
+        cursorKey: BACKFILL_CURSOR_AGY_CWD_KEY,
+        maxUpdates,
+        maxScanKeys,
+        isDisposed: options.isDisposed,
+        resolveUpdate: (sessionId) => resolveAgySessionUpdate(sessionId, false),
+        toParams: (item) => [item.cwd, item.projectSlug, item.sessionId],
+      })
     }
 
     if (canResolveProject && !options.isDisposed?.()) {
-      const cwdRows = this.db
-        .prepare(SELECT_LOCAL_MISSING_PROJECT_CWDS_SQL)
-        .all(maxScanKeys) as Array<{ cwd: string }>
-      const cwdUpdates: Array<{ cwd: string; projectSlug: string }> = []
-      for (const row of cwdRows) {
-        const match = options.resolveProjectMatch!(row.cwd, 'local')
-        if (!match?.slug) continue
-        cwdUpdates.push({ cwd: row.cwd, projectSlug: match.slug })
-        if (cwdUpdates.length >= maxUpdates) break
-      }
-      if (cwdUpdates.length > 0 && !options.isDisposed?.()) {
-        this.runInTransaction(() => {
-          const stmt = this.db.prepare(BACKFILL_LOCAL_PROJECT_BY_CWD_SQL)
-          for (const item of cwdUpdates) {
-            const res = stmt.run(item.projectSlug, item.cwd)
-            updatedProjectSlugRows += Number(res.changes ?? 0)
-          }
-        })
-      }
+      updatedProjectSlugRows += this.runPaginatedBackfillPhase({
+        selectSql: SELECT_LOCAL_MISSING_PROJECT_CWDS_SQL,
+        updateSql: BACKFILL_LOCAL_PROJECT_BY_CWD_SQL,
+        cursorKey: BACKFILL_CURSOR_LOCAL_CWD_KEY,
+        maxUpdates,
+        maxScanKeys,
+        isDisposed: options.isDisposed,
+        resolveUpdate: (cwd) => {
+          const match = options.resolveProjectMatch!(cwd, 'local')
+          return match?.slug ? { cwd, projectSlug: match.slug } : null
+        },
+        toParams: (item) => [item.projectSlug, item.cwd],
+      })
 
       if (canResolveAgy && !options.isDisposed?.()) {
-        const agyRows = this.db
-          .prepare(SELECT_LOCAL_AGY_MISSING_PROJECT_SESSIONS_SQL)
-          .all(maxScanKeys) as Array<{ session_id: string }>
-        const agyUpdates: Array<{
-          sessionId: string
-          cwd: string
-          projectSlug: string
-        }> = []
-        for (const row of agyRows) {
-          const candidates = options.resolveAgyWorkspaces!(row.session_id)
-          const best = selectBestAgyWorkspace(
-            candidates,
-            options.resolveProjectMatch,
-            'local',
-          )
-          if (!best?.projectSlug) continue
-          agyUpdates.push({
-            sessionId: row.session_id,
-            cwd: best.cwd,
-            projectSlug: best.projectSlug,
-          })
-          if (agyUpdates.length >= maxUpdates) break
-        }
-        if (agyUpdates.length > 0 && !options.isDisposed?.()) {
-          this.runInTransaction(() => {
-            const stmt = this.db.prepare(
-              BACKFILL_LOCAL_AGY_WORKSPACE_PROJECT_SQL,
-            )
-            for (const item of agyUpdates) {
-              const res = stmt.run(item.cwd, item.projectSlug, item.sessionId)
-              updatedProjectSlugRows += Number(res.changes ?? 0)
-            }
-          })
-        }
+        updatedProjectSlugRows += this.runPaginatedBackfillPhase({
+          selectSql: SELECT_LOCAL_AGY_MISSING_PROJECT_SESSIONS_SQL,
+          updateSql: BACKFILL_LOCAL_AGY_WORKSPACE_PROJECT_SQL,
+          cursorKey: BACKFILL_CURSOR_AGY_PROJECT_KEY,
+          maxUpdates,
+          maxScanKeys,
+          isDisposed: options.isDisposed,
+          resolveUpdate: (sessionId) =>
+            resolveAgySessionUpdate(sessionId, true),
+          toParams: (item) => [item.cwd, item.projectSlug, item.sessionId],
+        })
       }
     }
 

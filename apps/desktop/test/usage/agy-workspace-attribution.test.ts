@@ -895,4 +895,138 @@ describe('UsageService agy scanning + historical NULL backfill + byProject rollu
       true,
     )
   })
+
+  test('backfillLocalAttribution paginates past permanently unresolvable prefixes and wraps around to retry later', () => {
+    const store = trackStore(new UsageStore(':memory:'))
+    const baseTs = 1_766_900_000_000
+    store.applyBatchDeltas({
+      events: [
+        // Phase 1 (agy cwd IS NULL): 2 unresolvable sessions followed by 1 resolvable session.
+        ...['a-unres-1', 'a-unres-2', 'z-resolvable'].map((sid, idx) => ({
+          id: `agy:${sid}:main:1:${baseTs + idx}`,
+          host: 'local',
+          engine: 'agy' as const,
+          sourceKind: 'main',
+          sessionId: sid,
+          filePath: null,
+          cwd: null,
+          projectSlug: null,
+          model: 'gemini-4-neon',
+          tsMs: baseTs + idx,
+          inputTokens: 100,
+          outputTokens: 10,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+          costUsdRaw: null,
+        })),
+        // Phase 2a (local cwd IS NOT NULL, project_slug IS NULL): 2 standalone cwds followed by 1 project cwd.
+        ...['/a/standalone-1', '/a/standalone-2', '/m/project/repo'].map(
+          (cwd, idx) => ({
+            id: `claude:c-${idx}:m1`,
+            host: 'local',
+            engine: 'claude' as const,
+            sourceKind: 'main',
+            sessionId: `c-${idx}`,
+            filePath: null,
+            cwd,
+            projectSlug: null,
+            model: 'claude-sonnet-4-6',
+            tsMs: baseTs + 100 + idx,
+            inputTokens: 100,
+            outputTokens: 10,
+            cacheReadTokens: 0,
+            cacheWriteTokens: 0,
+            reasoningTokens: 0,
+            costUsdRaw: null,
+          }),
+        ),
+        // Phase 2b (agy cwd IS NOT NULL, project_slug IS NULL): 2 unresolvable sessions followed by 1 multi-URI match.
+        ...['b-unres-1', 'b-unres-2', 'z-multi-match'].map((sid, idx) => ({
+          id: `agy:${sid}:main:2:${baseTs + 200 + idx}`,
+          host: 'local',
+          engine: 'agy' as const,
+          sourceKind: 'main',
+          sessionId: sid,
+          filePath: null,
+          cwd: `/z-scratch/${sid}`,
+          projectSlug: null,
+          model: 'gemini-4-neon',
+          tsMs: baseTs + 200 + idx,
+          inputTokens: 100,
+          outputTokens: 10,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          reasoningTokens: 0,
+          costUsdRaw: null,
+        })),
+      ],
+    })
+
+    let newlyAddedProjectRoot: string | null = null
+    const runPass = () =>
+      store.backfillLocalAttribution({
+        resolveAgyWorkspaces: (sid) => {
+          if (sid === 'z-resolvable') return ['/m/project/repo']
+          if (sid === 'z-multi-match') {
+            return ['/z-scratch/z-multi-match', '/m/project/repo']
+          }
+          if (sid === 'a-unres-1' && newlyAddedProjectRoot) {
+            return [newlyAddedProjectRoot]
+          }
+          return []
+        },
+        resolveProjectMatch: (cwd) => {
+          if (cwd === '/m/project/repo') {
+            return { slug: 'z-proj', matchedRootLength: cwd.length }
+          }
+          if (newlyAddedProjectRoot && cwd === newlyAddedProjectRoot) {
+            return { slug: 'late-proj', matchedRootLength: cwd.length }
+          }
+          return null
+        },
+        maxUpdatesPerPhase: 2,
+        maxScanKeysPerPhase: 2,
+      })
+
+    // Pass 1 scans the first 2 unresolvable keys in each phase -> 0 updates, cursors advance past prefix.
+    expect(runPass()).toEqual({
+      updatedAgyCwdRows: 0,
+      updatedProjectSlugRows: 0,
+    })
+
+    // Pass 2 advances past the unresolvable prefixes and resolves all 3 trailing keys.
+    expect(runPass()).toEqual({
+      updatedAgyCwdRows: 1,
+      updatedProjectSlugRows: 2,
+    })
+
+    const afterPass2 = new Map(store.queryEvents().map((r) => [r.id, r]))
+    expect(
+      afterPass2.get(`agy:z-resolvable:main:1:${baseTs + 2}`)?.projectSlug,
+    ).toBe('z-proj')
+    expect(afterPass2.get('claude:c-2:m1')?.projectSlug).toBe('z-proj')
+    expect(
+      afterPass2.get(`agy:z-multi-match:main:2:${baseTs + 202}`)?.projectSlug,
+    ).toBe('z-proj')
+
+    // Pass 3 finishes the remaining trailing page for Phase 2a and wraps its cursor back to ''.
+    expect(runPass()).toEqual({
+      updatedAgyCwdRows: 0,
+      updatedProjectSlugRows: 0,
+    })
+
+    // Now previously-unresolvable prefix keys become resolvable; wrapped cursors pick them up on pass 4.
+    newlyAddedProjectRoot = '/a/standalone-1'
+    expect(runPass()).toEqual({
+      updatedAgyCwdRows: 1,
+      updatedProjectSlugRows: 1,
+    })
+
+    const afterPass4 = new Map(store.queryEvents().map((r) => [r.id, r]))
+    expect(afterPass4.get(`agy:a-unres-1:main:1:${baseTs}`)?.projectSlug).toBe(
+      'late-proj',
+    )
+    expect(afterPass4.get('claude:c-0:m1')?.projectSlug).toBe('late-proj')
+  })
 })

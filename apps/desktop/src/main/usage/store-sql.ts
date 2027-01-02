@@ -136,11 +136,12 @@ export const UPSERT_AUX_SQL = `
 `
 
 export const SELECT_LOCAL_AGY_MISSING_CWD_SESSIONS_SQL = `
-  SELECT DISTINCT session_id
+  SELECT DISTINCT session_id AS key
   FROM usage_events
   WHERE host = 'local'
     AND engine = 'agy'
     AND (cwd IS NULL OR cwd = '')
+    AND session_id > ?
   ORDER BY session_id ASC
   LIMIT ?
 `
@@ -156,12 +157,13 @@ export const BACKFILL_LOCAL_AGY_CWD_SQL = `
 `
 
 export const SELECT_LOCAL_MISSING_PROJECT_CWDS_SQL = `
-  SELECT DISTINCT cwd
+  SELECT DISTINCT cwd AS key
   FROM usage_events
   WHERE host = 'local'
     AND cwd IS NOT NULL
     AND cwd != ''
     AND (project_slug IS NULL OR project_slug = '')
+    AND cwd > ?
   ORDER BY cwd ASC
   LIMIT ?
 `
@@ -175,13 +177,14 @@ export const BACKFILL_LOCAL_PROJECT_BY_CWD_SQL = `
 `
 
 export const SELECT_LOCAL_AGY_MISSING_PROJECT_SESSIONS_SQL = `
-  SELECT DISTINCT session_id
+  SELECT DISTINCT session_id AS key
   FROM usage_events
   WHERE host = 'local'
     AND engine = 'agy'
     AND cwd IS NOT NULL
     AND cwd != ''
     AND (project_slug IS NULL OR project_slug = '')
+    AND session_id > ?
   ORDER BY session_id ASC
   LIMIT ?
 `
