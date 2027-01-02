@@ -168,10 +168,10 @@ const trace = (message: string) => {
 
 const closeLayerCoordinator = createCloseLayerCoordinator()
 let detachIpcListeners: (() => void) | undefined
-let cancelStorageMaintenance: (() => void) | undefined
+let cancelStorageMaintenance: (() => Promise<void>) | undefined
 
 const disposeDesktopSubsystems = async () => {
-  cancelStorageMaintenance?.()
+  await cancelStorageMaintenance?.()
   cancelStorageMaintenance = undefined
   detachIpcListeners?.()
   detachIpcListeners = undefined

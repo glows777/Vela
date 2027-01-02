@@ -1,5 +1,6 @@
 import { Database } from 'bun:sqlite'
 import { afterEach, describe, expect, test } from 'bun:test'
+import { randomBytes } from 'node:crypto'
 import {
   chmodSync,
   existsSync,
@@ -7,8 +8,10 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   symlinkSync,
   utimesSync,
+  watch,
   writeFileSync,
 } from 'node:fs'
 import path from 'node:path'
@@ -289,7 +292,7 @@ describe('storage-maintenance: vela.db.bak gzip compaction & pruning', () => {
       delayMs: 60_000,
       minAgeMs: 0,
     })
-    cancel()
+    await cancel()
     expect(existsSync(rawCancel)).toBe(true)
 
     // Short delay completes asynchronously via onCompleted.
@@ -376,4 +379,205 @@ describe('storage-maintenance: vela.db.bak gzip compaction & pruning', () => {
     }
     expect(await estimateLocalDirectoryBytes(manyDir, 4)).toBe(400)
   })
+
+  test('rejects symlink velaAgentDir without touching any files inside its target', async () => {
+    const root = dirs.makeTempDir('vela-storage-symlink-root-')
+    const realTarget = path.join(root, 'real-target')
+    mkdirSync(realTarget, { recursive: true })
+    const nowMs = 1_800_300_000_000
+    const rawName = 'vela.db.bak-target-schema12'
+    const rawPath = path.join(realTarget, rawName)
+    writeFileSync(rawPath, 'keep-untouched-target', 'utf8')
+    setMtime(rawPath, nowMs - DEFAULT_DB_BACKUP_MIN_AGE_MS - 60_000)
+
+    const symlinkDir = path.join(root, 'agent-symlink')
+    symlinkSync(realTarget, symlinkDir)
+
+    await expect(
+      compactVelaDbBackups({ velaAgentDir: symlinkDir, now: () => nowMs }),
+    ).rejects.toThrow(/real directory|symlink/i)
+
+    expect(readFileSync(rawPath, 'utf8')).toBe('keep-untouched-target')
+    expect(readdirSync(realTarget)).toEqual([rawName])
+  })
+
+  test('skips existing regular .gz without overwriting and handles concurrent runs cleanly', async () => {
+    const agentDir = dirs.makeTempDir('vela-storage-noclobber-')
+    const nowMs = 1_800_400_000_000
+    const settledMtime = nowMs - DEFAULT_DB_BACKUP_MIN_AGE_MS - 60_000
+
+    // 1. Existing regular `.gz` alongside raw backup (e.g. after `gunzip -k`) -> safe skip, zero overwrite.
+    const existingName = 'vela.db.bak-existing-schema12'
+    const existingRaw = path.join(agentDir, existingName)
+    const existingGz = `${existingRaw}.gz`
+    writeFileSync(existingRaw, 'raw-uncompressed-copy', 'utf8')
+    setMtime(existingRaw, settledMtime)
+    writeFileSync(existingGz, gzipSync(Buffer.from('existing-gz-sentinel')))
+    chmodSync(existingGz, 0o600)
+    setMtime(existingGz, settledMtime)
+
+    const skipRes = await compactVelaDbBackups({
+      velaAgentDir: agentDir,
+      now: () => nowMs,
+    })
+    expect(skipRes.errors).toEqual([])
+    expect(skipRes.compressedCount).toBe(0)
+    expect(skipRes.skipped).toEqual([
+      { name: existingName, reason: 'target_exists' },
+    ])
+    expect(readFileSync(existingRaw, 'utf8')).toBe('raw-uncompressed-copy')
+    expect(gunzipSync(readFileSync(existingGz)).toString('utf8')).toBe(
+      'existing-gz-sentinel',
+    )
+
+    // 2. Concurrent invocations race cleanly via no-clobber link with 0 errors and 0 `.tmp` leftovers.
+    const raceDir = dirs.makeTempDir('vela-storage-concurrent-')
+    const raceName = 'vela.db.bak-race-schema12'
+    const raceRaw = path.join(raceDir, raceName)
+    const payload = Buffer.from('concurrent-sqlite-payload-'.repeat(40_000))
+    writeFileSync(raceRaw, payload)
+    setMtime(raceRaw, settledMtime)
+
+    const [resA, resB] = await Promise.all([
+      compactVelaDbBackups({ velaAgentDir: raceDir, now: () => nowMs }),
+      compactVelaDbBackups({ velaAgentDir: raceDir, now: () => nowMs }),
+    ])
+    expect(resA.errors).toEqual([])
+    expect(resB.errors).toEqual([])
+    expect(resA.compressedCount + resB.compressedCount).toBe(1)
+    expect(existsSync(raceRaw)).toBe(false)
+    expect(existsSync(`${raceRaw}.gz`)).toBe(true)
+    expect(gunzipSync(readFileSync(`${raceRaw}.gz`)).equals(payload)).toBe(true)
+    expect(
+      readdirSync(raceDir).filter((n) => n.startsWith('.vela-bak-gz-')),
+    ).toEqual([])
+  })
+
+  test('aborts without deleting original if source backup changes mid-compression, awaits mid-flight cancel cleanly, and sweeps stale orphan .tmp files', async () => {
+    const root = dirs.makeTempDir('vela-storage-toctou-orphan-')
+    const nowMs = 1_800_500_000_000
+    const settledMtime = nowMs - DEFAULT_DB_BACKUP_MIN_AGE_MS - 60_000
+
+    // 1. Mid-compression same-size source replacement -> detected via (ino, mtimeMs, size), aborts & cleans .tmp.
+    const mutateDir = path.join(root, 'mutate')
+    mkdirSync(mutateDir, { recursive: true })
+    const mutateName = 'vela.db.bak-mutate-schema12'
+    const mutateRaw = path.join(mutateDir, mutateName)
+    const originalBuf = randomBytes(8 * 1024 * 1024)
+    const replacementBuf = Buffer.alloc(originalBuf.length, 0x5a)
+    writeFileSync(mutateRaw, originalBuf)
+    setMtime(mutateRaw, settledMtime)
+
+    let mutatedDuringRun = false
+    const watcher1 = watch(mutateDir, (_event, filename) => {
+      if (
+        !mutatedDuringRun &&
+        typeof filename === 'string' &&
+        filename.startsWith('.vela-bak-gz-')
+      ) {
+        mutatedDuringRun = true
+        const swapPath = path.join(root, 'swap-replacement.bin')
+        writeFileSync(swapPath, replacementBuf)
+        renameSync(swapPath, mutateRaw)
+      }
+    })
+    let mutateRes: CompactVelaDbBackupsResult
+    try {
+      mutateRes = await compactVelaDbBackups({
+        velaAgentDir: mutateDir,
+        now: () => nowMs,
+      })
+    } finally {
+      watcher1.close()
+    }
+    expect(mutatedDuringRun).toBe(true)
+    expect(mutateRes.errors).toEqual([])
+    expect(mutateRes.compressedCount).toBe(0)
+    expect(mutateRes.skipped).toEqual([
+      { name: mutateName, reason: 'source_changed' },
+    ])
+    expect(existsSync(`${mutateRaw}.gz`)).toBe(false)
+    expect(readFileSync(mutateRaw).equals(replacementBuf)).toBe(true)
+    expect(
+      readdirSync(mutateDir).filter((n) => n.startsWith('.vela-bak-gz-')),
+    ).toEqual([])
+
+    // 2. Mid-compression cancel -> `await cancel()` settles cleanup with 0 `.tmp` leftovers and original intact.
+    const abortDir = path.join(root, 'abort-midflight')
+    mkdirSync(abortDir, { recursive: true })
+    const abortName = 'vela.db.bak-abort-schema12'
+    const abortRaw = path.join(abortDir, abortName)
+    writeFileSync(abortRaw, randomBytes(8 * 1024 * 1024))
+    setMtime(abortRaw, settledMtime)
+
+    let sawTmp = false
+    let cancelPromise: Promise<void> | null = null
+    let resolveSawTmp!: () => void
+    const sawTmpPromise = new Promise<void>((r) => {
+      resolveSawTmp = r
+    })
+    let cancelFn!: () => Promise<void>
+    const watcher2 = watch(abortDir, (_event, filename) => {
+      if (
+        !sawTmp &&
+        typeof filename === 'string' &&
+        filename.startsWith('.vela-bak-gz-')
+      ) {
+        sawTmp = true
+        cancelPromise = cancelFn()
+        resolveSawTmp()
+      }
+    })
+    try {
+      cancelFn = scheduleVelaDbBackupCompaction({
+        velaAgentDir: abortDir,
+        delayMs: 0,
+        minAgeMs: 0,
+        now: () => nowMs,
+      })
+      await sawTmpPromise
+      await cancelPromise
+    } finally {
+      watcher2.close()
+    }
+    expect(sawTmp).toBe(true)
+    expect(existsSync(abortRaw)).toBe(true)
+    expect(existsSync(`${abortRaw}.gz`)).toBe(false)
+    expect(
+      readdirSync(abortDir).filter((n) => n.startsWith('.vela-bak-gz-')),
+    ).toEqual([])
+
+    // 3. Stale orphan `.vela-bak-gz-*.tmp` files (>= 1h) are swept while fresh `.tmp` and symlink `.tmp` are preserved.
+    const orphanDir = path.join(root, 'orphan-tmp')
+    mkdirSync(orphanDir, { recursive: true })
+    const staleTmpName = '.vela-bak-gz-11111111-1111-1111-1111-111111111111.tmp'
+    const freshTmpName = '.vela-bak-gz-22222222-2222-2222-2222-222222222222.tmp'
+    const symlinkTmpName =
+      '.vela-bak-gz-33333333-3333-3333-3333-333333333333.tmp'
+    const staleTmp = path.join(orphanDir, staleTmpName)
+    const freshTmp = path.join(orphanDir, freshTmpName)
+    const symlinkTmp = path.join(orphanDir, symlinkTmpName)
+    const outsideTmpTarget = path.join(root, 'outside-tmp-target.bin')
+    writeFileSync(staleTmp, Buffer.alloc(4096, 0x33))
+    setMtime(staleTmp, nowMs - 2 * 60 * 60_000)
+    writeFileSync(freshTmp, Buffer.alloc(1024, 0x44))
+    setMtime(freshTmp, nowMs - 10 * 60_000)
+    writeFileSync(outsideTmpTarget, 'do-not-delete', 'utf8')
+    symlinkSync(outsideTmpTarget, symlinkTmp)
+
+    const orphanRes = await compactVelaDbBackups({
+      velaAgentDir: orphanDir,
+      now: () => nowMs,
+    })
+    expect(orphanRes.errors).toEqual([])
+    expect(orphanRes.cleanedTmpCount).toBe(1)
+    expect(orphanRes.cleanedTmp).toEqual([
+      { name: staleTmpName, reclaimedBytes: 4096 },
+    ])
+    expect(orphanRes.reclaimedBytes).toBe(4096)
+    expect(existsSync(staleTmp)).toBe(false)
+    expect(existsSync(freshTmp)).toBe(true)
+    expect(lstatSync(symlinkTmp).isSymbolicLink()).toBe(true)
+    expect(readFileSync(outsideTmpTarget, 'utf8')).toBe('do-not-delete')
+  }, 20_000)
 })
