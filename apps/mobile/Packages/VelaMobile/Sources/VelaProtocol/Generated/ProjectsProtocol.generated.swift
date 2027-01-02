@@ -807,6 +807,7 @@ public extension GeneratedProtocol {
         public var pendingProposals: [ProjectThreadProposal]
         public var pendingP2PApprovals: [ProjectP2PApprovalRequest]
         public var p2pGrants: [ProjectP2PGrant]
+        public var pendingDecisions: [ProjectMessage]?
         public var memoryFiles: [ProjectMemoryFileSummary]?
         public var memoryOverviewError: String?
         public var libraryTree: ProjectLibraryTreeResult?
@@ -819,6 +820,7 @@ public extension GeneratedProtocol {
             pendingProposals: [ProjectThreadProposal],
             pendingP2PApprovals: [ProjectP2PApprovalRequest],
             p2pGrants: [ProjectP2PGrant],
+            pendingDecisions: [ProjectMessage]? = nil,
             memoryFiles: [ProjectMemoryFileSummary]? = nil,
             memoryOverviewError: String? = nil,
             libraryTree: ProjectLibraryTreeResult? = nil,
@@ -830,6 +832,7 @@ public extension GeneratedProtocol {
             self.pendingProposals = pendingProposals
             self.pendingP2PApprovals = pendingP2PApprovals
             self.p2pGrants = p2pGrants
+            self.pendingDecisions = pendingDecisions
             self.memoryFiles = memoryFiles
             self.memoryOverviewError = memoryOverviewError
             self.libraryTree = libraryTree

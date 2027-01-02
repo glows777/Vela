@@ -357,7 +357,7 @@ describe('Projects v3 structured 80/20 decision cards (MCP, ChannelStore, Runtim
     expect(threadRes.json.error?.message).toContain('target="channel"')
   })
 
-  test('submitProjectDecision validates strictly, rejects concurrent double-submit idempotently, posts verbatim human reply, emits events, and wakes Coordinator', async () => {
+  async function createDecisionRuntimeFixture() {
     const agentDir = dirs.makeTempDir('vela-dec-rt-')
     const repoDir = initProjectGitRepo(dirs, 'vela-dec-repo-')
     const { herdr, sentDeliveries } = createMockRuntimeHerdrHost()
@@ -387,6 +387,12 @@ describe('Projects v3 structured 80/20 decision cards (MCP, ChannelStore, Runtim
     const router = createHostServiceRouter()
     const domainHandle = registerProjectsDomain(router, runtime)
     cleanups.push(() => domainHandle.dispose())
+    return { runtime, project, launched, router, sentDeliveries }
+  }
+
+  test('submitProjectDecision validates strictly, rejects concurrent double-submit idempotently, posts verbatim human reply, emits events, and wakes Coordinator', async () => {
+    const { runtime, project, launched, router, sentDeliveries } =
+      await createDecisionRuntimeFixture()
 
     const events: ProjectRuntimeEvent[] = []
     const unsub = runtime.subscribe((ev) => events.push(ev))
@@ -608,5 +614,63 @@ describe('Projects v3 structured 80/20 decision cards (MCP, ChannelStore, Runtim
         selections: [{ decisionId: '1', optionKeys: ['1B'] }],
       },
     })
+  })
+
+  test('info RPC returns unresolved pendingDecisions older than the default 50-message page window', async () => {
+    const { runtime, project, launched, router } =
+      await createDecisionRuntimeFixture()
+
+    const oldDecision = await runtime.channelStore.appendMessage(project.slug, {
+      target: 'channel',
+      author: { kind: 'coordinator', threadId: launched.threadId },
+      content: 'Old unresolved decision:',
+      decisions: SAMPLE_DECISIONS,
+    })
+
+    for (let i = 0; i < 60; i++) {
+      await runtime.channelStore.appendMessage(project.slug, {
+        target: 'channel',
+        author: { kind: 'coordinator', threadId: launched.threadId },
+        content: `Follow-up status message #${i + 1}`,
+      })
+    }
+
+    const latestPage = await runtime.channelStore.readMessages(
+      project.slug,
+      'channel',
+    )
+    expect(latestPage.messages).toHaveLength(50)
+    expect(latestPage.hasMore).toBe(true)
+    expect(latestPage.messages.some((m) => m.id === oldDecision.id)).toBe(false)
+
+    const infoBefore = (await router.dispatch(
+      'projects',
+      { method: 'info', projectSlug: project.slug },
+      { caller: 'bridge' },
+    )) as { pendingDecisions?: Array<{ id: string }> }
+    expect(infoBefore.pendingDecisions?.map((m) => m.id)).toEqual([
+      oldDecision.id,
+    ])
+
+    await router.dispatch(
+      'projects',
+      {
+        method: 'submitProjectDecision',
+        projectSlug: project.slug,
+        messageId: oldDecision.id,
+        selections: [
+          { decisionId: '1', optionKeys: ['1A'] },
+          { decisionId: '2', optionKeys: ['2B'] },
+        ],
+      },
+      { caller: 'bridge' },
+    )
+
+    const infoAfter = (await router.dispatch(
+      'projects',
+      { method: 'info', projectSlug: project.slug },
+      { caller: 'bridge' },
+    )) as { pendingDecisions?: Array<{ id: string }> }
+    expect(infoAfter.pendingDecisions).toEqual([])
   })
 })

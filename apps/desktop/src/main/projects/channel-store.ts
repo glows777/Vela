@@ -267,6 +267,18 @@ export class ProjectChannelStore {
     return null
   }
 
+  /** Returns all unresolved channel decision messages independent of pagination limits. */
+  async listPendingDecisions(slug: string): Promise<ProjectMessage[]> {
+    const layout = await this.requireProjectLayout(slug)
+    const messages = await this.readLogMessages(
+      layout,
+      layout.channelMessagesFile,
+    )
+    return messages.filter(
+      (m) => (m.decisions?.length ?? 0) > 0 && !m.decisionResolution,
+    )
+  }
+
   /** Clears cached presence summaries for a project slug. */
   invalidatePresenceCache(slug: string): void {
     const keys = this.cacheKeysBySlug.get(slug)

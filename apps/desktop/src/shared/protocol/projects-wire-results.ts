@@ -1,8 +1,4 @@
-/**
- * Zod v4 RPC result DTOs and secret-free live `ProjectBridgeEvent` wire schemas
- * for Vela Projects (`scope: 'projects'`).
- * Split from `projects-wire-schemas.ts` so every protocol module stays strictly `< 550`L.
- */
+/** Zod v4 RPC result DTOs & ProjectBridgeEvent wire schemas (`scope: 'projects'`, `< 550`L). */
 
 import { z } from 'zod'
 import { ChatMessageSchema } from './canonical-models.ts'
@@ -50,6 +46,7 @@ const ProjectInfoResultSchema = z
     pendingProposals: z.array(ProjectThreadProposalSchema),
     pendingP2PApprovals: z.array(ProjectP2PApprovalRequestSchema),
     p2pGrants: z.array(ProjectP2PGrantSchema),
+    pendingDecisions: z.array(ProjectMessageSchema).optional(),
     memoryFiles: z.array(ProjectMemoryFileSummarySchema).optional(),
     memoryOverviewError: z.string().optional(),
     libraryTree: ProjectLibraryTreeResultSchema.optional(),

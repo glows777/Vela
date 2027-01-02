@@ -448,6 +448,16 @@ public struct ProjectsLiveState: Sendable, Equatable {
         let key = ProjectsMessagesHelpers.streamKey(slug: projectSlug, target: target)
         let current = messagesByKey[key] ?? []
         messagesByKey[key] = ProjectsMessagesHelpers.appendMessage(existing: current, message: message)
+        if target == ProjectsMessagesHelpers.channelTarget,
+           !(message.decisions?.isEmpty ?? true) || message.decisionResolution != nil,
+           var info = infoBySlug[projectSlug]
+        {
+            info.pendingDecisions = ProjectsMessagesHelpers.mergePendingDecisionMessages(
+                infoPending: info.pendingDecisions ?? [],
+                channelMessages: [message]
+            )
+            infoBySlug[projectSlug] = info
+        }
     }
 
     public mutating func setSubscriptions(_ subscriptions: [ProjectSubscriptionSummary], for slug: String) {

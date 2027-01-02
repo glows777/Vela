@@ -106,10 +106,18 @@ extension ProjectsLiveState {
         target: String
     ) {
         let key = ProjectsMessagesHelpers.streamKey(slug: projectSlug, target: target)
-        messagesByKey[key] = ProjectsMessagesHelpers.mergeMessages(existing: [], incoming: messages)
+        let merged = ProjectsMessagesHelpers.mergeMessages(existing: [], incoming: messages)
+        messagesByKey[key] = merged
         hasMoreMessagesByKey[key] = hasMore
         turnStatusByKey.removeValue(forKey: key)
         queueByKey.removeValue(forKey: key)
+        if target == ProjectsMessagesHelpers.channelTarget, var info = infoBySlug[projectSlug] {
+            info.pendingDecisions = ProjectsMessagesHelpers.mergePendingDecisionMessages(
+                infoPending: hasMore ? (info.pendingDecisions ?? []) : [],
+                channelMessages: merged
+            )
+            infoBySlug[projectSlug] = info
+        }
     }
 
     internal mutating func syncQueueFromPage(
@@ -121,9 +129,10 @@ extension ProjectsLiveState {
     }
 
     public func unresolvedDecisionMessages(for slug: String) -> [ProjectMessage] {
-        messages(for: slug, target: ProjectsMessagesHelpers.channelTarget)
-            .filter { !($0.decisions?.isEmpty ?? true) && $0.decisionResolution == nil }
-            .sorted { $0.timestamp > $1.timestamp }
+        ProjectsMessagesHelpers.mergePendingDecisionMessages(
+            infoPending: infoBySlug[slug]?.pendingDecisions ?? [],
+            channelMessages: messages(for: slug, target: ProjectsMessagesHelpers.channelTarget)
+        )
     }
 
     public func pendingDecisions(
@@ -135,6 +144,7 @@ extension ProjectsLiveState {
         let projectP2P = (info?.pendingP2PApprovals ?? [])
             + extraPendingP2P.filter { $0.fromProjectSlug == slug || $0.toProjectSlug == slug }
         return ProjectsMessagesHelpers.pendingDecisions(
+            infoPendingDecisions: info?.pendingDecisions ?? [],
             channelMessages: messages(for: slug, target: ProjectsMessagesHelpers.channelTarget),
             proposals: info?.pendingProposals ?? [],
             p2pApprovals: projectP2P,

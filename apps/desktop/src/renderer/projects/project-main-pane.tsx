@@ -52,6 +52,7 @@ import { collectProjectMessagesInlineCardIds } from './project-message-helpers.t
 import { ProjectMessageStream } from './project-message-stream.tsx'
 import {
   EMPTY_MESSAGE_FEED,
+  ensureProjectMessageLoaded,
   loadProjectMessages,
   projectMessageFeedKey,
   useProjectMessagesSelector,
@@ -195,17 +196,26 @@ export function ProjectMainPane(
     if (!req || req.seq === appliedJumpMsgSeqRef.current) return
     appliedJumpMsgSeqRef.current = req.seq
     setPaneMode('messages')
-    requestAnimationFrame(() => {
-      const escapedId =
-        typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-          ? CSS.escape(req.messageId)
-          : req.messageId
-      const target = mainRef.current?.querySelector<HTMLElement>(
-        `[data-project-message="${escapedId}"]`,
-      )
-      target?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    })
-  }, [props.jumpMessageRequest])
+    let cancelled = false
+    void (async () => {
+      await ensureProjectMessageLoaded(projectKey, 'channel', req.messageId)
+      if (cancelled) return
+      requestAnimationFrame(() => {
+        if (cancelled) return
+        const escapedId =
+          typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+            ? CSS.escape(req.messageId)
+            : req.messageId
+        const target = mainRef.current?.querySelector<HTMLElement>(
+          `[data-project-message="${escapedId}"]`,
+        )
+        target?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      })
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [props.jumpMessageRequest, projectKey])
 
   const handleChangePaneMode = useCallback(
     (next: ProjectConversationViewMode) => {

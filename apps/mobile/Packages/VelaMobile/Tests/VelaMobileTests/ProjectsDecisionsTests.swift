@@ -160,4 +160,90 @@ struct ProjectsDecisionsTests {
         #expect(feed[1].id == "msg_reply_2")
         #expect(feed[1].quotedMessageId == "msg_dec_open")
     }
+
+    @Test("ProjectsLiveState surfaces older info.pendingDecisions outside loaded message window and clears on resolution")
+    func infoPendingDecisionsIndependentOfPagination() {
+        var state = ProjectsLiveState()
+        let prompts: [ProjectDecisionPrompt] = [
+            ProjectDecisionPrompt(
+                id: "1",
+                question: "Keep old decision visible?",
+                options: [
+                    ProjectDecisionOption(key: "1A", label: "Yes", recommended: true),
+                    ProjectDecisionOption(key: "1B", label: "No")
+                ]
+            )
+        ]
+        let oldDecision = ProjectMessage(
+            id: "msg_old_decision",
+            projectSlug: "vela-core",
+            target: "channel",
+            author: .coordinator(threadId: "main_1"),
+            content: "Older unresolved question",
+            timestamp: 1_000,
+            decisions: prompts
+        )
+        let recentMessage = ProjectMessage(
+            id: "msg_recent_51",
+            projectSlug: "vela-core",
+            target: "channel",
+            author: .coordinator(threadId: "main_1"),
+            content: "Recent message on latest page",
+            timestamp: 51_000
+        )
+        let project = ProjectRecord(
+            schemaVersion: 1,
+            id: "proj_1",
+            slug: "vela-core",
+            name: "Vela Core",
+            goal: "Ship decision cards",
+            repos: [],
+            engineDefaults: ProjectEngineDefaults(
+                coordinator: ProjectEngineTarget(engine: .claude),
+                defaultThread: ProjectEngineTarget(engine: .codex)
+            ),
+            useAccountMemory: false,
+            p2pEnabled: false,
+            autoSleepIdleThreads: false,
+            worktreeSetupScript: "",
+            pinned: false,
+            archived: false,
+            createdAt: 500,
+            updatedAt: 51_000
+        )
+        state.setInfo(
+            ProjectInfoResult(
+                project: project,
+                instructions: "",
+                threads: [],
+                pendingProposals: [],
+                pendingP2PApprovals: [],
+                p2pGrants: [],
+                pendingDecisions: [oldDecision]
+            )
+        )
+        state.setMessagesPage(
+            ProjectMessagesPageResult(
+                projectSlug: "vela-core",
+                target: "channel",
+                messages: [recentMessage],
+                hasMore: true
+            ),
+            loadEarlier: false
+        )
+
+        #expect(state.unresolvedDecisionMessages(for: "vela-core").map(\.id) == ["msg_old_decision"])
+        #expect(state.pendingDecisions(for: "vela-core", snapshot: nil).decisionMessages.map(\.id) == ["msg_old_decision"])
+
+        var settled = oldDecision
+        settled.decisionResolution = ProjectDecisionResolution(
+            selections: ["1": ["1A"]],
+            replyMessageId: "msg_reply_52",
+            resolvedAt: 52_000
+        )
+        state.appendMessage(settled, projectSlug: "vela-core", target: "channel")
+
+        #expect(state.unresolvedDecisionMessages(for: "vela-core").isEmpty)
+        #expect(state.pendingDecisions(for: "vela-core", snapshot: nil).decisionMessages.isEmpty)
+    }
 }

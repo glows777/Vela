@@ -35,6 +35,8 @@ public struct ProjectMainView: View {
     @State private var channelVisitToken: UInt64?
     @State private var previewLibraryNode: ProjectLibraryNode?
     @State private var channelUiActions = ProjectIntelligentUiActionQueue()
+    @State private var jumpMessageSeq = 0
+    @State private var jumpMessageRequest: ProjectJumpMessageRequest?
 
     public init(
         session: BridgeSessionModel,
@@ -167,6 +169,7 @@ public struct ProjectMainView: View {
                     terminalAddress: project?.mainTerminalAddress,
                     workspaceRoot: mainWorkspaceRoot,
                     projectInlineHandlers: inlineHandlers,
+                    jumpMessageRequest: jumpMessageRequest,
                     onSendToAgent: session.connectionStatus.isConnected
                         ? { text in enqueueChannelIntelligentUiMessage(text) }
                         : nil,
@@ -279,6 +282,15 @@ public struct ProjectMainView: View {
                 onSelectThread: { threadId in
                     showOverviewSheet = false
                     onOpenThread(threadId)
+                },
+                onJumpToChannelMessage: { messageId in
+                    showOverviewSheet = false
+                    conversationMode = .messages
+                    jumpMessageSeq += 1
+                    jumpMessageRequest = ProjectJumpMessageRequest(
+                        seq: jumpMessageSeq,
+                        messageId: messageId
+                    )
                 }
             )
         }

@@ -55,6 +55,7 @@ import {
   submitProjectDecisionV3,
   useProjectMessagesSelector,
 } from './project-messages-store.ts'
+import { mergePendingDecisionMessages } from './project-store-reducers.ts'
 import { projectStyles as styles } from './project-styles.ts'
 import {
   NewThreadDialog,
@@ -243,12 +244,11 @@ export function ProjectWorkspacePage(props: {
     (snap) => (snap.feedsByKey[channelFeedKey] ?? EMPTY_MESSAGE_FEED).messages,
     Object.is,
   )
+  const infoPendingDecisions = storeSlice.detail?.pendingDecisions
   const pendingDecisionMessages = useMemo(
     () =>
-      channelMessages.filter(
-        (m) => (m.decisions?.length ?? 0) > 0 && !m.decisionResolution,
-      ),
-    [channelMessages],
+      mergePendingDecisionMessages(infoPendingDecisions ?? [], channelMessages),
+    [infoPendingDecisions, channelMessages],
   )
   const handleSubmitDecision = useCallback(
     async (messageId: string, selections: ProjectDecisionSelection[]) => {

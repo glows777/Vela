@@ -78,6 +78,15 @@ extension ProjectsSessionModel {
         messagesState.sendingKeys.contains(ProjectsMessagesHelpers.streamKey(slug: slug, target: target))
     }
 
+    public func hasLoadedMessages(
+        for slug: String,
+        target: String = ProjectsMessagesHelpers.channelTarget
+    ) -> Bool {
+        messagesState.loadedKeys.contains(
+            ProjectsMessagesHelpers.streamKey(slug: slug, target: target)
+        )
+    }
+
     public func isSubmittingDecision(messageId: String) -> Bool {
         messagesState.busyDecisionMessageIds.contains(messageId)
     }

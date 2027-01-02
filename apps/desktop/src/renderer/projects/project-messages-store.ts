@@ -514,6 +514,38 @@ export async function sendProjectMessageV3(
   ).message!
 }
 
+export async function ensureProjectMessageLoaded(
+  projectKey: ProjectKey,
+  target: string,
+  messageId: string,
+  maxPages = 20,
+): Promise<boolean> {
+  if (!projectKey || !target || !messageId) return false
+  const { key: normalizedKey } = splitProjectKey(projectKey)
+  const feedKey = projectMessageFeedKey(normalizedKey, target)
+  const hasMessage = () =>
+    (store.get().feedsByKey[feedKey]?.messages ?? []).some(
+      (m) => m.id === messageId,
+    )
+  if (hasMessage()) return true
+  if (!store.get().feedsByKey[feedKey]?.loaded) {
+    await loadProjectMessages(projectKey, target)
+    if (hasMessage()) return true
+  }
+  for (let page = 0; page < maxPages; page++) {
+    const feed = store.get().feedsByKey[feedKey]
+    if (!feed?.hasMore || feed.messages.length === 0) break
+    const oldestId = feed.messages[0]!.id
+    await loadProjectMessages(projectKey, target, {
+      beforeMessageId: oldestId,
+    })
+    if (hasMessage()) return true
+    const nextOldestId = store.get().feedsByKey[feedKey]?.messages[0]?.id
+    if (!nextOldestId || nextOldestId === oldestId) break
+  }
+  return hasMessage()
+}
+
 export async function submitProjectDecisionV3(
   projectKey: ProjectKey,
   messageId: string,

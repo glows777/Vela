@@ -6,11 +6,13 @@ import { applyLocalePreference } from '../../src/renderer/i18n.tsx'
 import { OverviewPendingDecisions } from '../../src/renderer/projects/overview-pending-decisions.tsx'
 import { ProjectDecisionCard } from '../../src/renderer/projects/project-decision-card.tsx'
 import {
+  ensureProjectMessageLoaded,
   getProjectMessagesSnapshotForTest,
   projectMessageFeedKey,
   resetProjectMessagesStoreForTest,
   submitProjectDecisionV3,
 } from '../../src/renderer/projects/project-messages-store.ts'
+import { mergePendingDecisionMessages } from '../../src/renderer/projects/project-store-reducers.ts'
 import type {
   ProjectDecisionPrompt,
   ProjectDecisionSelection,
@@ -342,4 +344,66 @@ describe('Projects v3 interactive Decision Cards Electron renderer flow', () => 
       .waitFor({ state: 'visible' })
     await overviewDecision.waitFor({ state: 'detached' })
   }, 30_000)
+
+  test('mergePendingDecisionMessages retains older info pendingDecisions beyond latest page and ensureProjectMessageLoaded paginates to it', async () => {
+    const oldDecision = makeDecisionMessage('msg_old_dec', { timestamp: 1_000 })
+    const newerPlain: ProjectMessage = {
+      id: 'msg_recent_60',
+      projectSlug: 'vela-core',
+      target: 'channel',
+      author: { kind: 'coordinator', threadId: 'main_1' },
+      content: 'Latest message',
+      timestamp: 60_000,
+    }
+    const merged = mergePendingDecisionMessages([oldDecision], [newerPlain])
+    expect(merged.map((m) => m.id)).toEqual(['msg_old_dec'])
+
+    const resolvedOld: ProjectMessage = {
+      ...oldDecision,
+      decisionResolution: {
+        selections: { '1': ['1A'], '2': ['2A'] },
+        resolvedAt: 61_000,
+      },
+    }
+    expect(mergePendingDecisionMessages([oldDecision], [resolvedOld])).toEqual(
+      [],
+    )
+
+    const requestedBeforeIds: Array<string | undefined> = []
+    installMockProjectsBridge({
+      listMessages: async (params) => {
+        requestedBeforeIds.push(params.beforeMessageId)
+        if (!params.beforeMessageId) {
+          return {
+            projectSlug: 'vela-core',
+            target: 'channel',
+            messages: [newerPlain],
+            hasMore: true,
+          }
+        }
+        return {
+          projectSlug: 'vela-core',
+          target: 'channel',
+          messages: [oldDecision],
+          hasMore: false,
+        }
+      },
+    })
+
+    const found = await ensureProjectMessageLoaded(
+      'vela-core',
+      'channel',
+      'msg_old_dec',
+    )
+    expect(found).toBe(true)
+    expect(requestedBeforeIds).toEqual([undefined, 'msg_recent_60'])
+    const feed =
+      getProjectMessagesSnapshotForTest().feedsByKey[
+        projectMessageFeedKey('vela-core', 'channel')
+      ]
+    expect(feed?.messages.map((m) => m.id)).toEqual([
+      'msg_old_dec',
+      'msg_recent_60',
+    ])
+  })
 })
