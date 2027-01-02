@@ -47,6 +47,44 @@ struct ProjectsMaintenanceTests {
         #expect(activeWork.totalLines == 12)
         #expect(activeWork.preview.contains("Wave B3b"))
 
+        let infoWithErrorJson = """
+        {
+          "project": {
+            "schemaVersion": 3,
+            "id": "proj_1",
+            "slug": "vela-core",
+            "name": "Vela Core",
+            "goal": "",
+            "repos": [],
+            "engineDefaults": {
+              "coordinator": { "engine": "claude" },
+              "defaultThread": { "engine": "codex" }
+            },
+            "useAccountMemory": true,
+            "p2pEnabled": true,
+            "autoSleepIdleThreads": true,
+            "worktreeSetupScript": ".vela/worktree-setup.sh",
+            "pinned": false,
+            "archived": false,
+            "mainTerminalAddress": null,
+            "createdAt": 1000,
+            "updatedAt": 1000
+          },
+          "instructions": "",
+          "threads": [],
+          "pendingProposals": [],
+          "pendingP2PApprovals": [],
+          "p2pGrants": [],
+          "activeWorkError": "Refusing symbolic link inside memory directory"
+        }
+        """
+        let infoWithError = try JSONDecoder().decode(
+            ProjectInfoResult.self,
+            from: Data(infoWithErrorJson.utf8)
+        )
+        #expect(infoWithError.activeWork == nil)
+        #expect(infoWithError.activeWorkError == "Refusing symbolic link inside memory directory")
+
         let inspectJson = """
         {
           "projectSlug": "vela-core",

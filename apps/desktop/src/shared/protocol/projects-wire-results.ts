@@ -56,6 +56,7 @@ const ProjectInfoResultSchema = z
     libraryTree: ProjectLibraryTreeResultSchema.optional(),
     libraryOverviewError: z.string().optional(),
     activeWork: ProjectActiveWorkProjectionSchema.optional(),
+    activeWorkError: z.string().optional(),
   })
   .meta({ id: 'ProjectInfoResult' })
 

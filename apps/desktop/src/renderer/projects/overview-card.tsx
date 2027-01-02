@@ -107,6 +107,7 @@ export function OverviewCard(
     worktreeMetaById: ReadonlyMap<string, ProjectThreadWorktreeMeta>
     worktreeCleanupBanner?: ProjectWorktreeCleanupBannerState
     activeWork?: ProjectActiveWorkProjection
+    activeWorkError?: string
     onOpenMemory?: () => void
     librarySlot?: ReactNode
     routinesSlot?: ReactNode
@@ -142,6 +143,7 @@ export function OverviewCard(
     worktreeMetaById,
     worktreeCleanupBanner,
     activeWork,
+    activeWorkError,
     onOpenMemory,
     librarySlot,
     routinesSlot,
@@ -447,6 +449,7 @@ export function OverviewCard(
                             }
                             worktreeCleanupBanner={worktreeCleanupBanner}
                             activeWork={activeWork}
+                            activeWorkError={activeWorkError}
                             onOpenMemory={onOpenMemory}
                           />
                         </div>

@@ -161,6 +161,7 @@ export function OverviewThreadsTab(
     onCleanupWorktree?: (thread: ProjectThreadRef) => void
     worktreeCleanupBanner?: ProjectWorktreeCleanupBannerState
     activeWork?: ProjectActiveWorkProjection
+    activeWorkError?: string
     onOpenMemory?: () => void
   },
 ) {
@@ -177,6 +178,7 @@ export function OverviewThreadsTab(
     onCleanupWorktree,
     worktreeCleanupBanner,
     activeWork,
+    activeWorkError,
     onOpenMemory,
     ...decisionProps
   } = props
@@ -322,7 +324,11 @@ export function OverviewThreadsTab(
 
       <OverviewWorktreeCleanupBanner state={worktreeCleanupBanner} />
 
-      <OverviewActiveWork activeWork={activeWork} onOpenMemory={onOpenMemory} />
+      <OverviewActiveWork
+        activeWork={activeWork}
+        activeWorkError={activeWorkError}
+        onOpenMemory={onOpenMemory}
+      />
 
       <OverviewPendingDecisions
         {...decisionProps}

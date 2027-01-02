@@ -954,6 +954,7 @@ public extension GeneratedProtocol {
         public var libraryTree: ProjectLibraryTreeResult?
         public var libraryOverviewError: String?
         public var activeWork: ProjectActiveWorkProjection?
+        public var activeWorkError: String?
 
         public init(
             project: ProjectRecord,
@@ -967,7 +968,8 @@ public extension GeneratedProtocol {
             memoryOverviewError: String? = nil,
             libraryTree: ProjectLibraryTreeResult? = nil,
             libraryOverviewError: String? = nil,
-            activeWork: ProjectActiveWorkProjection? = nil
+            activeWork: ProjectActiveWorkProjection? = nil,
+            activeWorkError: String? = nil
         ) {
             self.project = project
             self.instructions = instructions
@@ -981,6 +983,7 @@ public extension GeneratedProtocol {
             self.libraryTree = libraryTree
             self.libraryOverviewError = libraryOverviewError
             self.activeWork = activeWork
+            self.activeWorkError = activeWorkError
         }
     }
 

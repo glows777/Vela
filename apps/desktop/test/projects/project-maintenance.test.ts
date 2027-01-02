@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { execFileSync } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
-import { writeFile } from 'node:fs/promises'
+import { symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { GitWorktreeService } from '../../src/main/herdr/worktree-service.ts'
 import { registerProjectsDomain } from '../../src/main/projects/router-domain.ts'
@@ -520,6 +520,18 @@ describe('Projects v3 Maintenance RPCs & Active Work Projection', () => {
     expect(exactInfo.activeWork?.preview).toBe(
       '- Shipping Wave B3b\n- Verifying iOS 26',
     )
+
+    // 4. Unreadable/symlink failure inside memory dir surfaces actionable `activeWorkError` loudly instead of hiding
+    const outsideFile = join(dirs.makeTempDir('vela-maint-outside-'), 'leak.md')
+    await writeFile(outsideFile, 'outside')
+    await symlink(outsideFile, join(memLoc.memoryDir, 'rogue-link.md'))
+    const errInfo = (await router.dispatch(
+      'projects',
+      { method: 'info', projectSlug: project.slug },
+      { caller: 'bridge' },
+    )) as { activeWork?: unknown; activeWorkError?: string }
+    expect(errInfo.activeWork).toBeUndefined()
+    expect(errInfo.activeWorkError).toContain('symbolic link')
   })
 
   test('host-aware projects router routes all 3 maintenance RPCs by-project-key to remote hosts', async () => {

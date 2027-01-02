@@ -7,6 +7,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { HerdrTerminal } from '../../shared/herdr.ts'
 import {
   createTranslator,
   type TranslateFn,
@@ -34,6 +35,7 @@ import {
   inspectCleanableLandedWorktrees,
 } from './projects-actions.ts'
 import { formatLibraryBytes } from './projects-resources-actions.ts'
+import type { ProjectThreadWorktreeMeta } from './projects-worktree-meta.ts'
 
 export const LANDED_WORKTREE_BANNER_THRESHOLD = 3
 
@@ -220,9 +222,19 @@ export type ProjectWorktreeCleanupBannerState = {
 export function useProjectMaintenance(params: {
   projectKey: ProjectKey
   threads: readonly ProjectThreadRef[]
+  terminalsByAddress?: ReadonlyMap<string, HerdrTerminal>
+  worktreeMetaById?: ReadonlyMap<string, ProjectThreadWorktreeMeta>
+  detailLoadedAt?: number
   isRemoteOffline: boolean
 }) {
-  const { projectKey, threads, isRemoteOffline } = params
+  const {
+    projectKey,
+    threads,
+    terminalsByAddress,
+    worktreeMetaById,
+    detailLoadedAt = 0,
+    isRemoteOffline,
+  } = params
   const { t } = useI18n()
   const [cleanable, setCleanable] =
     useState<ProjectInspectCleanableLandedWorktreesResult | null>(null)
@@ -255,19 +267,24 @@ export function useProjectMaintenance(params: {
   }
 
   const doneUncleanedSig = useMemo(() => {
-    const ids = threads
+    const entries = threads
       .filter(
         (th) =>
           th.status === 'done' &&
           Boolean(th.worktreePath?.trim()) &&
           th.worktreeCleanedAt === undefined,
       )
-      .map((th) => th.id)
+      .map((th) => {
+        const term = terminalsByAddress?.get(th.terminalAddress)
+        const termState = term?.state ?? 'none'
+        const prState = worktreeMetaById?.get(th.id)?.pr?.state ?? ''
+        return `${th.id}:${th.updatedAt}:${termState}:${prState}`
+      })
       .sort()
-    return `${ids.length}:${ids.join(',')}`
-  }, [threads])
+    return `${entries.length}|${detailLoadedAt}|${entries.join(',')}`
+  }, [threads, terminalsByAddress, worktreeMetaById, detailLoadedAt])
 
-  const doneUncleanedCount = Number(doneUncleanedSig.split(':', 1)[0] ?? 0)
+  const doneUncleanedCount = Number(doneUncleanedSig.split('|', 1)[0] ?? 0)
 
   const refreshCleanable = useCallback(async () => {
     const seq = ++inspectSeqRef.current

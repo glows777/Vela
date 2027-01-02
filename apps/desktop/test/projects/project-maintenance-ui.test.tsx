@@ -132,6 +132,19 @@ describe('Projects v3 Overview Maintenance UI (SSR & formatters)', () => {
     )
     expect(absent).toBe('')
 
+    const errorHtml = renderToStaticMarkup(
+      createElement(OverviewActiveWork, {
+        activeWork: undefined,
+        activeWorkError: 'Refusing symbolic link inside memory directory',
+        onOpenMemory: () => {},
+      }),
+    )
+    expect(errorHtml).toContain('data-overview-active-work-error="true"')
+    expect(errorHtml).toContain(
+      'Refusing symbolic link inside memory directory',
+    )
+    expect(errorHtml).toContain('Open in Memory')
+
     const presentEn = renderToStaticMarkup(
       createElement(OverviewActiveWork, {
         activeWork: SAMPLE_ACTIVE_WORK,
@@ -342,7 +355,7 @@ describe('Projects v3 Overview Maintenance Interactive E2E (Playwright)', () => 
     await openRenderer()
     await page.locator('[data-sidebar-project="vela-core"]').click()
 
-    // 1. Landed worktree cleanup banner appears when count >= 3
+    // 1. Landed worktree cleanup banner re-inspects when done threads settle (e.g. after thread_slept reload)
     const banner = page.locator(
       '[data-overview-worktree-cleanup-banner="true"]',
     )
@@ -350,6 +363,28 @@ describe('Projects v3 Overview Maintenance Interactive E2E (Playwright)', () => 
     expect(await banner.textContent()).toContain(
       '3 landed worktrees can be cleaned',
     )
+
+    // Verify re-inspection fires on thread_slept detail reload even when candidate thread IDs are unchanged
+    await page.evaluate(() => {
+      const m = (
+        window as unknown as {
+          __maintCalls: { setCleanableCount: (n: number) => void }
+        }
+      ).__maintCalls
+      m.setCleanableCount(4)
+      window.__projectsE2E!.emitProjectEvent({
+        type: 'thread_slept',
+        projectSlug: 'vela-core',
+        threadId: 'thr_done_1',
+        terminalAddress: 'local/done-1',
+        mode: 'zero_pty',
+      })
+    })
+    await page
+      .locator(
+        '[data-overview-worktree-cleanup-banner="true"][data-cleanable-count="4"]',
+      )
+      .waitFor({ state: 'visible' })
 
     // Click Clean Up -> feedback shows cleaned count, reclaimed size & skipped detail, banner clears
     await page.locator('[data-overview-cleanup-landed-btn="true"]').click()

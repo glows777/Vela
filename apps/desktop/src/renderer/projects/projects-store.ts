@@ -499,6 +499,7 @@ async function loadProjectDetailInternal(
           libraryScope.libraryRootPath ?? prevDetail?.libraryRootPath,
         linkedFolders: libraryScope.linkedFolders ?? prevDetail?.linkedFolders,
         activeWork: info.activeWork,
+        activeWorkError: info.activeWorkError,
         loadedAt: Date.now(),
         loading: false,
         error: null,

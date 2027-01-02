@@ -14,6 +14,7 @@ import type {
   HostServiceRouter,
 } from '../protocol-router/router.ts'
 import {
+  captureOverviewResult,
   handleProjectsLibraryRpc,
   handleProjectsMemoryRpc,
   handleProjectsRoutinesRpc,
@@ -116,27 +117,17 @@ async function dispatchProjectsRequest(
         runtime.listP2PGrants(slug),
         runtime.listPendingDecisions(slug),
         req.includeOverview === true
-          ? runtime.memoryService
-              .listFiles(slug)
-              .then((files) => ({ ok: true as const, files }))
-              .catch((cause: unknown) => ({
-                ok: false as const,
-                error: cause instanceof Error ? cause.message : String(cause),
-              }))
+          ? captureOverviewResult(runtime.memoryService.listFiles(slug))
           : Promise.resolve(null),
         req.includeOverview === true
-          ? runtime.libraryService
-              .listTree(slug, {
+          ? captureOverviewResult(
+              runtime.libraryService.listTree(slug, {
                 maxDepth: 1,
                 includeLinkedContents: false,
-              })
-              .then((tree) => ({ ok: true as const, tree }))
-              .catch((cause: unknown) => ({
-                ok: false as const,
-                error: cause instanceof Error ? cause.message : String(cause),
-              }))
+              }),
+            )
           : Promise.resolve(null),
-        runtime.readActiveWorkProjection(slug).catch(() => undefined),
+        captureOverviewResult(runtime.readActiveWorkProjection(slug)),
       ])
       return {
         project,
@@ -148,15 +139,19 @@ async function dispatchProjectsRequest(
         pendingDecisions,
         ...(memoryOverview
           ? memoryOverview.ok
-            ? { memoryFiles: memoryOverview.files }
+            ? { memoryFiles: memoryOverview.value }
             : { memoryOverviewError: memoryOverview.error }
           : {}),
         ...(libraryOverview
           ? libraryOverview.ok
-            ? { libraryTree: libraryOverview.tree }
+            ? { libraryTree: libraryOverview.value }
             : { libraryOverviewError: libraryOverview.error }
           : {}),
-        ...(activeWork ? { activeWork } : {}),
+        ...(activeWork.ok
+          ? activeWork.value
+            ? { activeWork: activeWork.value }
+            : {}
+          : { activeWorkError: activeWork.error }),
       }
     }
     case 'listProjects':

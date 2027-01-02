@@ -18,15 +18,44 @@ import { Collapsible } from '../ui/collapsible.tsx'
 
 export function OverviewActiveWork({
   activeWork,
+  activeWorkError,
   onOpenMemory,
 }: {
   activeWork?: ProjectActiveWorkProjection
+  activeWorkError?: string
   onOpenMemory?: () => void
 }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
 
-  if (!activeWork) return null
+  if (!activeWork) {
+    if (!activeWorkError) return null
+    return (
+      <section
+        role="alert"
+        className="rounded-[10px] border border-need-ring bg-need-soft px-3 py-2 flex items-start justify-between gap-2 text-[11.5px] leading-[1.4] text-accent-ink"
+        data-overview-active-work-error="true"
+        aria-label={t('projects.activeWork.heading')}
+      >
+        <div className="min-w-0 flex flex-col gap-0.5">
+          <span className="font-semibold">
+            {t('projects.activeWork.heading')}
+          </span>
+          <span className="break-words">{activeWorkError}</span>
+        </div>
+        {onOpenMemory ? (
+          <button
+            type="button"
+            className="vela-tactile flex-none inline-flex items-center justify-center h-[23px] px-2 border border-need-ring rounded-[6px] bg-paper text-accent-ink text-[11.5px] font-medium whitespace-nowrap cursor-default hover:bg-fill-quiet"
+            data-overview-active-work-open-memory="true"
+            onClick={onOpenMemory}
+          >
+            {t('projects.activeWork.openInMemory')}
+          </button>
+        ) : null}
+      </section>
+    )
+  }
 
   return (
     <section

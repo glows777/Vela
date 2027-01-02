@@ -242,11 +242,6 @@ export function ProjectWorkspacePage(props: {
     storeSlice.detail?.project ??
     storeSlice.projects.find((item) => projectRecordKey(item) === projectKey)
   const threads = storeSlice.detail?.threads ?? []
-  const maintenance = useProjectMaintenance({
-    projectKey,
-    threads,
-    isRemoteOffline,
-  })
   const todosByThreadId = storeSlice.detail?.todosByThreadId ?? {}
   const channelFeedKey = projectMessageFeedKey(projectKey, 'channel')
   const { channelMessages, pagePendingDecisions, submittingDecisionKeys } =
@@ -325,6 +320,14 @@ export function ProjectWorkspacePage(props: {
     herdrSnapshot,
     isRemote,
   )
+  const maintenance = useProjectMaintenance({
+    projectKey,
+    threads,
+    terminalsByAddress,
+    worktreeMetaById,
+    detailLoadedAt: storeSlice.detail?.loadedAt,
+    isRemoteOffline,
+  })
   const mainTerminal = project?.mainTerminalAddress
     ? terminalsByAddress.get(project.mainTerminalAddress)
     : undefined
@@ -634,6 +637,7 @@ export function ProjectWorkspacePage(props: {
           worktreeMetaById={worktreeMetaById}
           worktreeCleanupBanner={maintenance.worktreeBanner}
           activeWork={storeSlice.detail?.activeWork}
+          activeWorkError={storeSlice.detail?.activeWorkError}
           onOpenMemory={
             props.onOpenProjectSettings
               ? () => props.onOpenProjectSettings!(projectKey, 'memory')

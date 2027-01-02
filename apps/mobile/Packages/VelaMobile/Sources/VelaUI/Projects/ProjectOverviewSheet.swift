@@ -73,6 +73,19 @@ public struct ProjectOverviewSheet: View {
         .live(session: session, projectSlug: projectSlug, onSelectThread: onSelectThread)
     }
 
+    private var cleanupInspectionKey: String {
+        let doneCandidates = threads.filter { thread in
+            thread.status == .done
+                && thread.worktreeCleanedAt == nil
+                && !(thread.worktreePath?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+        }
+        let parts = doneCandidates.map { thread in
+            let state = session.terminal(for: thread.terminalAddress)?.state ?? "none"
+            return "\(thread.id):\(thread.updatedAt):\(state)"
+        }.sorted()
+        return "\(projectSlug)|\(doneCandidates.count)|\(parts.joined(separator: ","))"
+    }
+
     public var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
 
@@ -176,6 +189,8 @@ public struct ProjectOverviewSheet: View {
         .presentationDragIndicator(.visible)
         .task(id: projectSlug) {
             await projectsModel.refreshProjectInfo(slug: projectSlug)
+        }
+        .task(id: cleanupInspectionKey) {
             await projectsModel.refreshCleanableLandedWorktrees(slug: projectSlug)
         }
         .sheet(isPresented: $showSpawnSheet) {
@@ -238,6 +253,8 @@ public struct ProjectOverviewSheet: View {
                     ProjectOverviewActiveWorkCard(activeWork: activeWork) {
                         showMemorySettingsSheet = true
                     }
+                } else if let activeWorkError = projectsModel.info(for: projectSlug)?.activeWorkError {
+                    VelaErrorBanner(message: activeWorkError, layout: .compactCard)
                 }
 
                 if !pendingDecisions.isEmpty && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

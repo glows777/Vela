@@ -46,6 +46,7 @@ export type ProjectDetailState = {
   libraryRootPath?: string
   linkedFolders?: LibraryLinkedFolder[]
   activeWork?: ProjectActiveWorkProjection
+  activeWorkError?: string
   loadedAt: number
   loading: boolean
   error: string | null
