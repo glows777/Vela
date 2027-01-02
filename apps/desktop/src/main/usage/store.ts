@@ -15,12 +15,19 @@ import type {
   UsageRemoteHostMeta,
   UsageTrackedEngine,
 } from '../../shared/usage.ts'
+import { selectBestAgyWorkspace } from './agy-workspace-resolver.ts'
 import {
+  BACKFILL_LOCAL_AGY_CWD_SQL,
+  BACKFILL_LOCAL_AGY_WORKSPACE_PROJECT_SQL,
+  BACKFILL_LOCAL_PROJECT_BY_CWD_SQL,
   buildUsageWhereClause,
   INIT_EVENTS_AND_WATERMARKS_SQL,
   INIT_META_AND_AUX_SQL,
   mapRawUsageRow,
   type RawQueryRow,
+  SELECT_LOCAL_AGY_MISSING_CWD_SESSIONS_SQL,
+  SELECT_LOCAL_AGY_MISSING_PROJECT_SESSIONS_SQL,
+  SELECT_LOCAL_MISSING_PROJECT_CWDS_SQL,
   sanitizeIncludedEnginesMap,
   UPSERT_AUX_SQL,
   UPSERT_EVENT_SQL,
@@ -32,12 +39,30 @@ import type {
   AuxUsageInput,
   FileWatermark,
   NormalizedUsageEvent,
+  ProjectRootMatcher,
   UsageEventRow,
 } from './types.ts'
 
 const USAGE_DB_FILENAME = 'usage-index-v1.sqlite'
 const INCLUDED_ENGINES_KEY = 'included_engines_json'
 const REMOTE_HOSTS_KEY = 'remote_hosts_json'
+const DEFAULT_BACKFILL_MAX_UPDATES = 500
+const DEFAULT_BACKFILL_MAX_SCAN_KEYS = 5000
+
+type LocalAttributionBackfillOptions = {
+  resolveAgyWorkspaces?: (conversationId: string) => readonly string[]
+  hasAgyWorkspaces?: () => boolean
+  resolveProjectMatch?: ProjectRootMatcher
+  hasProjectRoots?: () => boolean
+  maxUpdatesPerPhase?: number
+  maxScanKeysPerPhase?: number
+  isDisposed?: () => boolean
+}
+
+type LocalAttributionBackfillResult = {
+  updatedAgyCwdRows: number
+  updatedProjectSlugRows: number
+}
 
 export function resolveUsageDbPath(userDataDir: string): string {
   const trimmed = userDataDir.trim()
@@ -293,6 +318,138 @@ export class UsageStore {
     this.db
       .prepare('DELETE FROM usage_events WHERE host = ? AND engine = ?')
       .run(host, engine)
+  }
+
+  /**
+   * Bounded, idempotent local backfill:
+   * 1) Populates `cwd` (+ `project_slug` when matched) on local `agy` rows
+   *    missing `cwd` via `conversation_summaries.db`.
+   * 2) Re-attributes `project_slug` on local rows with `cwd IS NOT NULL` and
+   *    `project_slug IS NULL`, including multi-workspace `agy` conversations
+   *    whose fallback `cwd` was recorded before the project root was indexed.
+   */
+  backfillLocalAttribution(
+    options: LocalAttributionBackfillOptions,
+  ): LocalAttributionBackfillResult {
+    this.assertOpen()
+    if (options.isDisposed?.()) {
+      return { updatedAgyCwdRows: 0, updatedProjectSlugRows: 0 }
+    }
+
+    const maxUpdates = Math.max(
+      1,
+      Math.trunc(options.maxUpdatesPerPhase ?? DEFAULT_BACKFILL_MAX_UPDATES),
+    )
+    const maxScanKeys = Math.max(
+      maxUpdates,
+      Math.trunc(options.maxScanKeysPerPhase ?? DEFAULT_BACKFILL_MAX_SCAN_KEYS),
+    )
+
+    let updatedAgyCwdRows = 0
+    let updatedProjectSlugRows = 0
+
+    const canResolveAgy =
+      Boolean(options.resolveAgyWorkspaces) &&
+      (options.hasAgyWorkspaces?.() ?? true)
+    const canResolveProject =
+      Boolean(options.resolveProjectMatch) &&
+      (options.hasProjectRoots?.() ?? true)
+
+    if (canResolveAgy && !options.isDisposed?.()) {
+      const rows = this.db
+        .prepare(SELECT_LOCAL_AGY_MISSING_CWD_SESSIONS_SQL)
+        .all(maxScanKeys) as Array<{ session_id: string }>
+      const updates: Array<{
+        sessionId: string
+        cwd: string
+        projectSlug: string | null
+      }> = []
+      for (const row of rows) {
+        const candidates = options.resolveAgyWorkspaces!(row.session_id)
+        const best = selectBestAgyWorkspace(
+          candidates,
+          options.resolveProjectMatch,
+          'local',
+        )
+        if (!best) continue
+        updates.push({
+          sessionId: row.session_id,
+          cwd: best.cwd,
+          projectSlug: best.projectSlug,
+        })
+        if (updates.length >= maxUpdates) break
+      }
+      if (updates.length > 0 && !options.isDisposed?.()) {
+        this.runInTransaction(() => {
+          const stmt = this.db.prepare(BACKFILL_LOCAL_AGY_CWD_SQL)
+          for (const item of updates) {
+            const res = stmt.run(item.cwd, item.projectSlug, item.sessionId)
+            updatedAgyCwdRows += Number(res.changes ?? 0)
+          }
+        })
+      }
+    }
+
+    if (canResolveProject && !options.isDisposed?.()) {
+      const cwdRows = this.db
+        .prepare(SELECT_LOCAL_MISSING_PROJECT_CWDS_SQL)
+        .all(maxScanKeys) as Array<{ cwd: string }>
+      const cwdUpdates: Array<{ cwd: string; projectSlug: string }> = []
+      for (const row of cwdRows) {
+        const match = options.resolveProjectMatch!(row.cwd, 'local')
+        if (!match?.slug) continue
+        cwdUpdates.push({ cwd: row.cwd, projectSlug: match.slug })
+        if (cwdUpdates.length >= maxUpdates) break
+      }
+      if (cwdUpdates.length > 0 && !options.isDisposed?.()) {
+        this.runInTransaction(() => {
+          const stmt = this.db.prepare(BACKFILL_LOCAL_PROJECT_BY_CWD_SQL)
+          for (const item of cwdUpdates) {
+            const res = stmt.run(item.projectSlug, item.cwd)
+            updatedProjectSlugRows += Number(res.changes ?? 0)
+          }
+        })
+      }
+
+      if (canResolveAgy && !options.isDisposed?.()) {
+        const agyRows = this.db
+          .prepare(SELECT_LOCAL_AGY_MISSING_PROJECT_SESSIONS_SQL)
+          .all(maxScanKeys) as Array<{ session_id: string }>
+        const agyUpdates: Array<{
+          sessionId: string
+          cwd: string
+          projectSlug: string
+        }> = []
+        for (const row of agyRows) {
+          const candidates = options.resolveAgyWorkspaces!(row.session_id)
+          const best = selectBestAgyWorkspace(
+            candidates,
+            options.resolveProjectMatch,
+            'local',
+          )
+          if (!best?.projectSlug) continue
+          agyUpdates.push({
+            sessionId: row.session_id,
+            cwd: best.cwd,
+            projectSlug: best.projectSlug,
+          })
+          if (agyUpdates.length >= maxUpdates) break
+        }
+        if (agyUpdates.length > 0 && !options.isDisposed?.()) {
+          this.runInTransaction(() => {
+            const stmt = this.db.prepare(
+              BACKFILL_LOCAL_AGY_WORKSPACE_PROJECT_SQL,
+            )
+            for (const item of agyUpdates) {
+              const res = stmt.run(item.cwd, item.projectSlug, item.sessionId)
+              updatedProjectSlugRows += Number(res.changes ?? 0)
+            }
+          })
+        }
+      }
+    }
+
+    return { updatedAgyCwdRows, updatedProjectSlugRows }
   }
 
   recordAuxUsage(input: AuxUsageInput): string {

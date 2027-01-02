@@ -107,6 +107,16 @@ export type ProjectSlugResolver = (
   host?: string,
 ) => string | null
 
+export type ProjectRootMatch = {
+  slug: string
+  matchedRootLength: number
+}
+
+export type ProjectRootMatcher = (
+  cwd: string | null | undefined,
+  host?: string,
+) => ProjectRootMatch | null
+
 export type RemoteMachineExec = (input: {
   on: string
   argv: string[]

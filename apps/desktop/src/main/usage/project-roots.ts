@@ -1,5 +1,6 @@
+import { join } from 'node:path'
 import type { ProjectRuntime } from '../projects/runtime.ts'
-import type { ProjectSlugResolver } from './types.ts'
+import type { ProjectRootMatch, ProjectSlugResolver } from './types.ts'
 
 const PROJECT_ROOTS_TTL_MS = 10_000
 
@@ -19,7 +20,7 @@ function matchProjectRoot(
   cwd: string | null | undefined,
   host: string,
   roots: readonly CachedProjectRoot[],
-): string | null {
+): ProjectRootMatch | null {
   if (!cwd) return null
   const norm = normalizePosixRoot(cwd)
   if (!norm) return null
@@ -37,7 +38,32 @@ function matchProjectRoot(
       }
     }
   }
-  return bestSlug
+  return bestSlug !== null
+    ? { slug: bestSlug, matchedRootLength: bestLen }
+    : null
+}
+
+function resolveProjectWorkspaceDir(
+  runtime: ProjectRuntime,
+  slug: string,
+  fallbackAgentDir?: string,
+): string | null {
+  try {
+    const layoutDir = runtime.store?.layoutFor?.(slug)?.workspaceDir
+    if (layoutDir) return normalizePosixRoot(layoutDir)
+  } catch {
+    // Fall through to root/agentDir path derivation.
+  }
+  const projectsRoot = runtime.root?.projectsRoot
+  if (projectsRoot) {
+    return normalizePosixRoot(join(projectsRoot, slug, 'workspace'))
+  }
+  if (fallbackAgentDir) {
+    return normalizePosixRoot(
+      join(fallbackAgentDir, 'projects', slug, 'workspace'),
+    )
+  }
+  return null
 }
 
 /** TTL-cached longest-prefix project attribution matcher for local and remote cwds. */
@@ -51,10 +77,29 @@ export class ProjectRootsCache {
       | undefined,
     private readonly explicitResolver: ProjectSlugResolver | undefined,
     private readonly now: () => number,
+    private readonly fallbackAgentDir?: string,
   ) {}
+
+  hasAttributionSource(): boolean {
+    return Boolean(this.explicitResolver) || this.roots.length > 0
+  }
 
   resolve(cwd: string | null | undefined, host = 'local'): string | null {
     if (this.explicitResolver) return this.explicitResolver(cwd, host)
+    return matchProjectRoot(cwd, host, this.roots)?.slug ?? null
+  }
+
+  resolveMatch(
+    cwd: string | null | undefined,
+    host = 'local',
+  ): ProjectRootMatch | null {
+    if (!cwd) return null
+    const norm = normalizePosixRoot(cwd)
+    if (!norm) return null
+    if (this.explicitResolver) {
+      const slug = this.explicitResolver(cwd, host)
+      return slug ? { slug, matchedRootLength: norm.length } : null
+    }
     return matchProjectRoot(cwd, host, this.roots)
   }
 
@@ -67,15 +112,40 @@ export class ProjectRootsCache {
     try {
       const projects = await runtime.listProjects({ includeArchived: true })
       const next: CachedProjectRoot[] = []
+      const seen = new Set<string>()
+      const addRoot = (slug: string, host: string, rawPath: string): void => {
+        const rootPath = normalizePosixRoot(rawPath)
+        if (!rootPath) return
+        const key = `${host}\0${rootPath}\0${slug}`
+        if (seen.has(key)) return
+        seen.add(key)
+        next.push({ slug, host, rootPath })
+      }
+
       for (const proj of projects) {
         for (const repo of proj.repos) {
-          const rootPath = normalizePosixRoot(repo.path)
-          if (!rootPath) continue
-          next.push({
-            slug: proj.slug,
-            host: repo.machine ?? 'local',
-            rootPath,
-          })
+          addRoot(proj.slug, repo.machine ?? 'local', repo.path)
+        }
+
+        const workspaceDir = resolveProjectWorkspaceDir(
+          runtime,
+          proj.slug,
+          this.fallbackAgentDir,
+        )
+        if (workspaceDir) {
+          addRoot(proj.slug, 'local', workspaceDir)
+        }
+
+        if (typeof runtime.listThreads === 'function') {
+          try {
+            const threads = await runtime.listThreads(proj.slug)
+            for (const thread of threads) {
+              if (!thread.worktreePath) continue
+              addRoot(proj.slug, thread.machine ?? 'local', thread.worktreePath)
+            }
+          } catch {
+            // Best-effort per-project thread indexing; never block other projects.
+          }
         }
       }
       this.roots = next

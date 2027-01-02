@@ -6,16 +6,17 @@
  * and preserves incomplete trailing UTF-8 lines until newline.
  */
 
-import {
-  closeSync,
-  lstatSync,
-  openSync,
-  readdirSync,
-  readSync,
-  realpathSync,
-} from 'node:fs'
+import { closeSync, openSync, readdirSync, readSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import {
+  AgyWorkspaceResolver,
+  isSafeDir,
+  isSafePathChain,
+  safeLstat,
+  safeRealpath,
+  selectBestAgyWorkspace,
+} from './agy-workspace-resolver.ts'
 import {
   decodeCarryState,
   encodeCarryState,
@@ -26,6 +27,7 @@ import type { UsageStore } from './store.ts'
 import type {
   FileWatermark,
   NormalizedUsageEvent,
+  ProjectRootMatcher,
   ProjectSlugResolver,
 } from './types.ts'
 import { syncLocalVelaDb } from './vela-sync.ts'
@@ -44,7 +46,9 @@ export type LocalScanOptions = {
   homeDir?: string
   agyDataDir?: string
   velaAgentDir?: string
+  agyWorkspaceResolver?: AgyWorkspaceResolver
   resolveProjectSlug?: ProjectSlugResolver
+  resolveProjectMatch?: ProjectRootMatcher
   isDisposed?: () => boolean
   now?: () => number
 }
@@ -65,37 +69,6 @@ function safeReaddir(dir: string): string[] {
   } catch {
     return []
   }
-}
-
-function safeLstat(filePath: string) {
-  try {
-    return lstatSync(filePath)
-  } catch {
-    return null
-  }
-}
-
-function safeRealpath(dirPath: string): string {
-  try {
-    return realpathSync(dirPath)
-  } catch {
-    return dirPath
-  }
-}
-
-function isSafeDir(dirPath: string): boolean {
-  const st = safeLstat(dirPath)
-  return Boolean(st && !st.isSymbolicLink() && st.isDirectory())
-}
-
-function isSafePathChain(base: string, segments: readonly string[]): boolean {
-  let cur = base
-  if (!isSafeDir(cur)) return false
-  for (const seg of segments) {
-    cur = join(cur, seg)
-    if (!isSafeDir(cur)) return false
-  }
-  return true
 }
 
 function collectJsonlFilesRecursive(
@@ -313,6 +286,24 @@ export async function scanLocalUsage(
     homeDir: options?.homeDir,
     agyDataDir: options?.agyDataDir,
   })
+  const agyWorkspaceResolver =
+    options?.agyWorkspaceResolver ??
+    new AgyWorkspaceResolver({
+      homeDir: options?.homeDir,
+      agyDataDir: options?.agyDataDir,
+      now,
+    })
+  const projectMatcher: ProjectRootMatcher | undefined =
+    options?.resolveProjectMatch ??
+    (options?.resolveProjectSlug
+      ? (cwd, host = 'local') => {
+          const slug = options.resolveProjectSlug!(cwd, host)
+          if (!slug) return null
+          const normalized =
+            cwd?.trim().replace(/\\/g, '/').replace(/\/+$/, '') ?? ''
+          return { slug, matchedRootLength: normalized.length }
+        }
+      : undefined)
   const watermarks = store.listWatermarks('local')
 
   let scannedFiles = 0
@@ -375,8 +366,35 @@ export async function scanLocalUsage(
             }
           }
           for (const ev of parsed.events) {
-            if (options?.resolveProjectSlug) {
-              ev.projectSlug = options.resolveProjectSlug(ev.cwd, 'local')
+            if (ev.engine === 'agy') {
+              if (!ev.cwd) {
+                const resolved = selectBestAgyWorkspace(
+                  agyWorkspaceResolver.resolveWorkspaces(ev.sessionId),
+                  projectMatcher,
+                  'local',
+                )
+                if (resolved) {
+                  ev.cwd = resolved.cwd
+                  ev.projectSlug = resolved.projectSlug
+                }
+              } else {
+                const directMatch = projectMatcher?.(ev.cwd, 'local') ?? null
+                if (directMatch) {
+                  ev.projectSlug = directMatch.slug
+                } else {
+                  const resolved = selectBestAgyWorkspace(
+                    agyWorkspaceResolver.resolveWorkspaces(ev.sessionId),
+                    projectMatcher,
+                    'local',
+                  )
+                  if (resolved?.projectSlug) {
+                    ev.cwd = resolved.cwd
+                    ev.projectSlug = resolved.projectSlug
+                  }
+                }
+              }
+            } else if (projectMatcher) {
+              ev.projectSlug = projectMatcher(ev.cwd, 'local')?.slug ?? null
             }
             fileEvents.push(ev)
           }

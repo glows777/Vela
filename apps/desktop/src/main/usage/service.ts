@@ -22,6 +22,7 @@ import {
   heatmapQueryStartTsMs,
   resolvePeriodWindow,
 } from './aggregate.ts'
+import { AgyWorkspaceResolver } from './agy-workspace-resolver.ts'
 import { UsagePricer } from './pricing.ts'
 import { ProjectRootsCache } from './project-roots.ts'
 import { UsageQuotasService, type UsageQuotasServiceOptions } from './quotas.ts'
@@ -72,6 +73,7 @@ export class UsageService {
   private readonly quotas: UsageQuotasService
   private readonly remoteSyncer: RemoteUsageSyncer | null
   private readonly projectRoots: ProjectRootsCache
+  private readonly agyWorkspaceResolver: AgyWorkspaceResolver
   private readonly timeZone?: string
   private readonly now: () => number
   private readonly remoteCatchUpDelayMs: number
@@ -109,7 +111,13 @@ export class UsageService {
       options.getProjectRuntime,
       options.resolveProjectSlug,
       this.now,
+      this.velaAgentDir,
     )
+    this.agyWorkspaceResolver = new AgyWorkspaceResolver({
+      homeDir: this.explicitHomeDir,
+      agyDataDir: this.agyDataDir,
+      now: this.now,
+    })
 
     const dbPath =
       options.dbPath ??
@@ -354,13 +362,30 @@ export class UsageService {
     await this.projectRoots.ensureFresh(true)
     if (this.disposed) return this.disposedRefreshResult(startedMs)
 
+    this.agyWorkspaceResolver.refresh()
+
     const local = await scanLocalUsage(this.store, {
       homeDir: this.explicitHomeDir,
       agyDataDir: this.agyDataDir,
       velaAgentDir: this.velaAgentDir,
+      agyWorkspaceResolver: this.agyWorkspaceResolver,
       resolveProjectSlug: (cwd, host) => this.resolveProject(cwd, host),
+      resolveProjectMatch: (cwd, host) =>
+        this.projectRoots.resolveMatch(cwd, host),
       isDisposed,
       now: this.now,
+    })
+
+    if (this.disposed) return this.disposedRefreshResult(startedMs, local)
+
+    this.store.backfillLocalAttribution({
+      resolveAgyWorkspaces: (convId) =>
+        this.agyWorkspaceResolver.resolveWorkspaces(convId),
+      hasAgyWorkspaces: () => this.agyWorkspaceResolver.hasEntries(),
+      resolveProjectMatch: (cwd, host) =>
+        this.projectRoots.resolveMatch(cwd, host),
+      hasProjectRoots: () => this.projectRoots.hasAttributionSource(),
+      isDisposed,
     })
 
     if (this.disposed) return this.disposedRefreshResult(startedMs, local)
