@@ -526,7 +526,7 @@ export function SidebarProjects({
                       {isConnected && onOpenRemoteScreen ? (
                         <button
                           type="button"
-                          className="grid flex-none place-items-center size-[20px] p-0 border-0 rounded-[5px] bg-transparent text-subtle opacity-0 group-hover/host:opacity-100 focus-visible:opacity-100 hover:bg-sidebar-selected hover:text-ink cursor-default [transition:opacity_120ms_var(--vela-ease-standard),background-color_120ms_var(--vela-ease-standard)]"
+                          className="grid flex-none place-items-center size-[20px] p-0 border-0 rounded-[5px] bg-transparent text-subtle opacity-65 group-hover/host:opacity-100 focus-visible:opacity-100 hover:bg-sidebar-selected hover:text-ink cursor-default [transition:opacity_120ms_var(--vela-ease-standard),background-color_120ms_var(--vela-ease-standard)]"
                           aria-label={t('projects.remote.openScreenAria', {
                             host: host.name,
                           })}

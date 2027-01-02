@@ -93,6 +93,48 @@ type WindowSummary struct {
 	Bounds    Rect   `json:"bounds"`
 	DisplayID uint32 `json:"displayId"`
 	Focused   bool   `json:"focused"`
+	Icon      string `json:"icon,omitempty"`
+}
+
+// TrimWindowsToFrameBudget ensures a HostEnvelope carrying WindowsMessage fits
+// within maxJSONBytes by stripping trailing Icon payloads deterministically
+// when many windows are open, preventing IPC frame overflows without poll thrash.
+func TrimWindowsToFrameBudget(wins []WindowSummary, maxJSONBytes int) []WindowSummary {
+	if len(wins) == 0 || maxJSONBytes <= 0 {
+		return wins
+	}
+	env := HostEnvelope{
+		Type:    "msg",
+		Message: WindowsMessage{Type: "windows", Windows: wins},
+	}
+	raw, err := json.Marshal(env)
+	if err != nil || len(raw) <= maxJSONBytes {
+		return wins
+	}
+	trimmed := append([]WindowSummary(nil), wins...)
+	idx := len(trimmed) - 1
+	for len(raw) > maxJSONBytes && idx >= 0 {
+		excess := len(raw) - maxJSONBytes
+		stripped := 0
+		for idx >= 0 && stripped < excess {
+			if trimmed[idx].Icon != "" {
+				// Clearing an icon removes at least `,"icon":"<value>"` (10 + len bytes).
+				stripped += len(trimmed[idx].Icon) + 10
+				trimmed[idx].Icon = ""
+			}
+			idx--
+		}
+		if stripped == 0 {
+			break
+		}
+		env.Message = WindowsMessage{Type: "windows", Windows: trimmed}
+		nextRaw, err := json.Marshal(env)
+		if err != nil {
+			break
+		}
+		raw = nextRaw
+	}
+	return trimmed
 }
 
 // PhoneDisplayState mirrors ScreenPhoneDisplayState.

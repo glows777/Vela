@@ -322,6 +322,48 @@ struct ScreenLiveTests {
         #expect(ScreenHudFormatter.summaryLine(stats: stats) == "60 fps · 8.6 Mbps · 25 ms · H.264 High")
     }
 
+    @Test("ScreenWindowIconDecoder accepts valid base64 PNGs and rejects non-PNG, malformed, or oversized icons")
+    func windowIconDecoderValidation() throws {
+        let validPngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        let decoded = try #require(ScreenWindowIconDecoder.decodePNGData(from: validPngBase64))
+        #expect(decoded.starts(with: ScreenWindowIconDecoder.pngSignature))
+
+        let svgBase64 = Data("<svg xmlns='http://www.w3.org/2000/svg'></svg>".utf8).base64EncodedString()
+        let jpegBase64 = Self.sampleJpeg.base64EncodedString()
+        let oversized = Data(ScreenWindowIconDecoder.pngSignature + [UInt8](repeating: 0, count: ScreenWindowIconDecoder.maxDecodedBytes))
+            .base64EncodedString()
+
+        func makePngHeader(width: UInt32, height: UInt32, chunk: [UInt8] = ScreenWindowIconDecoder.ihdrChunkType) -> String {
+            var bytes = ScreenWindowIconDecoder.pngSignature
+            bytes.append(contentsOf: [0x00, 0x00, 0x00, 0x0D])
+            bytes.append(contentsOf: chunk)
+            bytes.append(contentsOf: [
+                UInt8((width >> 24) & 0xFF), UInt8((width >> 16) & 0xFF),
+                UInt8((width >> 8) & 0xFF), UInt8(width & 0xFF),
+                UInt8((height >> 24) & 0xFF), UInt8((height >> 16) & 0xFF),
+                UInt8((height >> 8) & 0xFF), UInt8(height & 0xFF),
+            ])
+            return Data(bytes).base64EncodedString()
+        }
+
+        let shortPng = Data(ScreenWindowIconDecoder.pngSignature + [0, 0, 0, 0]).base64EncodedString()
+
+        #expect(ScreenWindowIconDecoder.decodePNGData(from: nil) == nil)
+        #expect(ScreenWindowIconDecoder.decodePNGData(from: "") == nil)
+        #expect(ScreenWindowIconDecoder.decodePNGData(from: svgBase64) == nil)
+        #expect(ScreenWindowIconDecoder.decodePNGData(from: jpegBase64) == nil)
+        #expect(ScreenWindowIconDecoder.decodePNGData(from: "data:image/png;base64,\(validPngBase64)") == nil)
+        #expect(ScreenWindowIconDecoder.decodePNGData(from: "\(validPngBase64)\n") == nil)
+        #expect(ScreenWindowIconDecoder.decodePNGData(from: oversized) == nil)
+        #expect(ScreenWindowIconDecoder.decodePNGData(from: shortPng) == nil)
+        #expect(ScreenWindowIconDecoder.decodePNGData(from: makePngHeader(width: 48, height: 48, chunk: [0x74, 0x45, 0x58, 0x74])) == nil)
+        #expect(ScreenWindowIconDecoder.decodePNGData(from: makePngHeader(width: 0, height: 48)) == nil)
+        #expect(ScreenWindowIconDecoder.decodePNGData(from: makePngHeader(width: 257, height: 48)) == nil)
+        #expect(ScreenWindowIconDecoder.decodePNGData(from: makePngHeader(width: 48, height: 257)) == nil)
+        #expect(ScreenWindowIconDecoder.decodePNGData(from: makePngHeader(width: 4096, height: 4096)) == nil)
+        #expect(ScreenWindowIconDecoder.decodePNGData(from: makePngHeader(width: 256, height: 256)) != nil)
+    }
+
     // MARK: - Loopback ScreenWebSocketClient Tests
 
     @Test("ScreenWebSocketClient authenticates via Bearer header, decodes binary JPEG frames, and detects pulse stalls")

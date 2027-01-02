@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Improved
+
+- **Remote Screen Control real macOS app icons, always-discoverable quiet sidebar entry, & `<= 0.17.6 -> >= 0.18.0` manual upgrade note**: populated cached 48×48 PNG base64 macOS app icons (`bundleId ?? "pid:<pid>"`, bounded 128-entry thread-safe cache, 8 KiB per-icon PNG cap) on `WindowSummaryDTO` in `vela-screen-control`, forwarded `Icon` through `vela-screen-host` with deterministic IPC frame-budget trimming and diff-poll stability, and rendered validated `data:image/png;base64,...` app icons in `RemoteScreenToolbar`'s window popover (and cropped-window trigger) with monochrome fallback; kept the connected remote host `<Monitor />` entry quietly visible at rest (`opacity-65`) in `SidebarProjects` while preserving zero chrome when 0 remote hosts are configured; and documented the one-time `<= 0.17.6 -> >= 0.18.0` manual `.tar.gz` upgrade note in `docs/upgrading.md`. [#1525](https://github.com/glows777/Vela/issues/1525)
+
 ## [0.19.0] - 2027-01-01
 
 ### Added

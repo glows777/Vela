@@ -12,7 +12,6 @@ import {
   AppWindow,
   ArrowLeft,
   CornerUpLeft,
-  Crop,
   Lock,
   Maximize2,
   Minimize2,
@@ -39,7 +38,9 @@ import {
   DESKTOP_QUALITY_PRESET_IDS,
   type DesktopQualityPresetId,
 } from './codec-capabilities.ts'
+import { RemoteScreenWindowList } from './remote-screen-window-list.tsx'
 import type { RemoteScreenStatusSnapshot } from './use-remote-screen-session.ts'
+import { toSafeWindowIconDataUrl } from './window-icon.ts'
 
 const ICON_BTN =
   'app-no-drag inline-flex items-center justify-center gap-1.5 h-[26px] px-2 rounded-[7px] border-0 bg-transparent text-[12px] font-medium text-muted cursor-default [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)] hover:bg-fill-quiet hover:text-ink disabled:opacity-40'
@@ -176,6 +177,11 @@ export function RemoteScreenToolbar({
       : t('projects.remoteScreen.statusConnected')
   }, [connectionState, locked, t])
 
+  const activeWindowIconUrl = useMemo(
+    () => toSafeWindowIconDataUrl(status?.window?.icon),
+    [status?.window?.icon],
+  )
+
   const privacyTitle = !privacySupported
     ? t('projects.remoteScreen.privacyUnsupported')
     : privacyState === 'on'
@@ -288,7 +294,20 @@ export function RemoteScreenToolbar({
               data-remote-screen-windows-trigger="true"
               onClick={() => setWinPopoverOpen(!winPopover.open)}
             >
-              <AppWindow size={13} aria-hidden="true" />
+              {activeWindowIconUrl ? (
+                <img
+                  src={activeWindowIconUrl}
+                  alt=""
+                  width={14}
+                  height={14}
+                  decoding="async"
+                  draggable={false}
+                  className="size-[14px] flex-none rounded-[3px] object-contain"
+                  data-remote-screen-active-window-icon="true"
+                />
+              ) : (
+                <AppWindow size={13} aria-hidden="true" />
+              )}
               <span className="hidden md:inline max-w-[110px] truncate">
                 {status.window?.app || t('projects.remoteScreen.windowsButton')}
               </span>
@@ -338,85 +357,19 @@ export function RemoteScreenToolbar({
                 </div>
 
                 <div className="overflow-y-auto p-1.5 flex flex-col gap-0.5">
-                  {windows.length === 0 ? (
-                    <p className="m-0 px-2 py-4 text-center text-[12px] text-subtle">
-                      {t('projects.remoteScreen.windowsEmpty')}
-                    </p>
-                  ) : (
-                    windows.map((win) => {
-                      const isCropped = status.window?.id === win.id
-                      const label = win.title || win.app
-                      return (
-                        <div
-                          key={win.id}
-                          className={cn(
-                            'group flex items-center gap-1 rounded-[7px] px-2 py-1.5 text-[12px] hover:bg-fill-quiet',
-                            isCropped && 'bg-nav-selected text-on-nav-selected',
-                          )}
-                        >
-                          <button
-                            type="button"
-                            className="flex min-w-0 flex-1 flex-col items-start border-0 bg-transparent p-0 text-left text-inherit cursor-default"
-                            aria-label={t(
-                              'projects.remoteScreen.windowsFocusAria',
-                              { title: label },
-                            )}
-                            onClick={() => {
-                              onFocusWindow(win.id)
-                              setWinPopoverOpen(false)
-                            }}
-                          >
-                            <span className="w-full truncate font-medium">
-                              {win.app}
-                            </span>
-                            {win.title ? (
-                              <span
-                                className={cn(
-                                  'w-full truncate text-[11px]',
-                                  isCropped
-                                    ? 'text-on-nav-selected-hint'
-                                    : 'text-subtle',
-                                )}
-                              >
-                                {win.title}
-                              </span>
-                            ) : null}
-                          </button>
-                          <button
-                            type="button"
-                            className="grid size-6 flex-none place-items-center rounded-[5px] border-0 bg-transparent text-subtle hover:bg-sidebar-selected hover:text-ink cursor-default"
-                            aria-label={t(
-                              'projects.remoteScreen.windowsCropAria',
-                              { title: label },
-                            )}
-                            title={t('projects.remoteScreen.windowsCropAria', {
-                              title: label,
-                            })}
-                            onClick={() => {
-                              onSelectWindow(isCropped ? null : win.id)
-                              setWinPopoverOpen(false)
-                            }}
-                          >
-                            <Crop size={12} aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
-                            className="grid size-6 flex-none place-items-center rounded-[5px] border-0 bg-transparent text-subtle hover:bg-accent-soft hover:text-accent-ink cursor-default"
-                            aria-label={t(
-                              'projects.remoteScreen.windowsCloseAria',
-                              { title: label },
-                            )}
-                            title={t('projects.remoteScreen.windowsCloseAria', {
-                              title: label,
-                            })}
-                            onClick={() => onCloseWindow(win.id)}
-                          >
-                            <X size={12} aria-hidden="true" />
-                          </button>
-                        </div>
-                      )
-                    })
-                  )}
+                  <RemoteScreenWindowList
+                    windows={windows}
+                    croppedWindowId={status.window?.id ?? null}
+                    onFocusWindow={(windowId) => {
+                      onFocusWindow(windowId)
+                      setWinPopoverOpen(false)
+                    }}
+                    onToggleCropWindow={(windowId, isCropped) => {
+                      onSelectWindow(isCropped ? null : windowId)
+                      setWinPopoverOpen(false)
+                    }}
+                    onCloseWindow={onCloseWindow}
+                  />
                 </div>
               </div>
             ) : null}

@@ -67,16 +67,18 @@ private func runStdioBridgeLoop() {
     var droppingOversize = false
 
     let processLine: () -> Void = {
-        defer { wipeBytes(&lineBuf) }
-        if droppingOversize {
-            droppingOversize = false
-            writeLineToStdout(BridgeRouter.oversizeErrorResponseData)
-            return
+        autoreleasepool {
+            defer { wipeBytes(&lineBuf) }
+            if droppingOversize {
+                droppingOversize = false
+                writeLineToStdout(BridgeRouter.oversizeErrorResponseData)
+                return
+            }
+            if lineBuf.isEmpty { return }
+            let lineData = Data(lineBuf)
+            let response = router.handleLineData(lineData)
+            writeLineToStdout(response)
         }
-        if lineBuf.isEmpty { return }
-        let lineData = Data(lineBuf)
-        let response = router.handleLineData(lineData)
-        writeLineToStdout(response)
     }
 
     while true {

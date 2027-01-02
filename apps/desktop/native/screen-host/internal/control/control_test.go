@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/glows777/vela/apps/desktop/native/screen-host/internal/ipc"
 )
 
 // TestHelperProcess acts as a deterministic fake `vela-screen-control --stdio-bridge`
@@ -49,7 +51,21 @@ func TestHelperProcess(t *testing.T) {
 			_ = enc.Encode(bridgeResponse{
 				ID: req.ID,
 				OK: true,
-				Data: &bridgeResponseData{},
+				Data: &bridgeResponseData{
+					Windows: []ipc.WindowSummary{
+						{
+							ID:        101,
+							PID:       500,
+							App:       "Safari",
+							BundleID:  "com.apple.Safari",
+							Title:     "Vela",
+							Bounds:    ipc.Rect{X: 0, Y: 0, Width: 1200, Height: 800},
+							DisplayID: 1,
+							Focused:   true,
+							Icon:      "iVBORw0KGgo=",
+						},
+					},
+				},
 			})
 		case "clipboard_get":
 			txt := "mac-text"
@@ -182,6 +198,10 @@ func TestStdioClientRoundTripAutoRestartAndSecretRedaction(t *testing.T) {
 
 	if err := c.Pointer(ctx, PointerRequest{Action: "click", X: 0.5, Y: 0.5, Fresh: true}); err != nil {
 		t.Fatalf("Pointer: %v", err)
+	}
+	wins, err := c.WindowsList(ctx)
+	if err != nil || len(wins) != 1 || wins[0].Icon != "iVBORw0KGgo=" {
+		t.Fatalf("WindowsList icon round-trip failed: wins=%+v err=%v", wins, err)
 	}
 	cc, err := c.ClipboardSet(ctx, "copied-from-viewer")
 	if err != nil || cc != 11 {

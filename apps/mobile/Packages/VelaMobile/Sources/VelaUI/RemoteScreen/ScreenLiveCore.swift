@@ -393,6 +393,68 @@ public enum ScreenWindowHelpers {
     }
 }
 
+/// Validates and decodes base64 PNG app icons attached to `ScreenWindowSummary.icon`.
+public enum ScreenWindowIconDecoder {
+    public static let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    public static let ihdrChunkType: [UInt8] = [0x49, 0x48, 0x44, 0x52]
+    public static let minDecodedBytes: Int = 24
+    public static let maxDecodedBytes: Int = 16 * 1024
+    public static let maxPixelDimension: UInt32 = 256
+    public static let minBase64Length: Int = 32
+    public static let maxBase64Length: Int = ((maxDecodedBytes + 2) / 3) * 4
+
+    public static func decodePNGData(from base64: String?) -> Data? {
+        guard let raw = base64 else { return nil }
+        let utf8 = raw.utf8
+        let utf8Count = utf8.count
+        guard utf8Count >= minBase64Length,
+              utf8Count <= maxBase64Length,
+              utf8Count % 4 == 0
+        else {
+            return nil
+        }
+        guard utf8.allSatisfy({ b in
+            (b >= 65 && b <= 90)
+                || (b >= 97 && b <= 122)
+                || (b >= 48 && b <= 57)
+                || b == 43
+                || b == 47
+                || b == 61
+        }) else {
+            return nil
+        }
+        guard let data = Data(base64Encoded: raw),
+              data.count >= minDecodedBytes,
+              data.count <= maxDecodedBytes,
+              data.starts(with: pngSignature)
+        else {
+            return nil
+        }
+        let base = data.startIndex
+        guard data[data.index(base, offsetBy: 12)..<data.index(base, offsetBy: 16)]
+            .elementsEqual(ihdrChunkType)
+        else {
+            return nil
+        }
+        let width = readUInt32BE(data, offset: 16)
+        let height = readUInt32BE(data, offset: 20)
+        guard width >= 1, width <= maxPixelDimension,
+              height >= 1, height <= maxPixelDimension
+        else {
+            return nil
+        }
+        return data
+    }
+
+    private static func readUInt32BE(_ data: Data, offset: Int) -> UInt32 {
+        let idx = data.index(data.startIndex, offsetBy: offset)
+        return (UInt32(data[idx]) << 24)
+            | (UInt32(data[data.index(idx, offsetBy: 1)]) << 16)
+            | (UInt32(data[data.index(idx, offsetBy: 2)]) << 8)
+            | UInt32(data[data.index(idx, offsetBy: 3)])
+    }
+}
+
 public enum ScreenHudFormatter {
     public static func bitrate(_ kbps: Double) -> String {
         guard kbps.isFinite, kbps > 0 else { return "0 kbps" }

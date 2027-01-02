@@ -996,3 +996,215 @@ func TestHostBoundaryValidationClipboardDedupAndLockCaptureRace(t *testing.T) {
 	_ = wr.WriteJSON(ipc.AdapterEnvelope{Type: "shutdown"})
 	<-done
 }
+
+func TestHostWindowIconsForwardingDiffStabilityAndFrameBudget(t *testing.T) {
+	serverConn, clientConn := newLoopbackPair(t)
+	defer serverConn.Close()
+	defer clientConn.Close()
+
+	ctrl := newMockController()
+	ctrl.windows[0].Icon = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+	ctrl.windows[1].Icon = ""
+
+	h := New(clientConn, Config{
+		Token:               "icon-diff-token",
+		Version:             "0.19.0-test",
+		Backend:             &fakeBackend{},
+		Controller:          ctrl,
+		PulseInterval:       500 * time.Millisecond,
+		StatsInterval:       500 * time.Millisecond,
+		WindowsPollInterval: 20 * time.Millisecond,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- h.Run(ctx) }()
+
+	rd := ipc.NewReader(serverConn)
+	wr := ipc.NewWriter(serverConn)
+
+	var rxMu sync.Mutex
+	var windowsPayloads []string
+	go func() {
+		for {
+			fr, err := rd.ReadFrame()
+			if err != nil {
+				return
+			}
+			if fr.Kind == ipc.FrameKindJSON && strings.Contains(string(fr.Payload), `"type":"windows"`) {
+				rxMu.Lock()
+				windowsPayloads = append(windowsPayloads, string(fr.Payload))
+				rxMu.Unlock()
+			}
+		}
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		rxMu.Lock()
+		n := len(windowsPayloads)
+		rxMu.Unlock()
+		if n >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Identical cached icons across multiple poll ticks MUST NOT trigger duplicate broadcasts.
+	time.Sleep(80 * time.Millisecond)
+	rxMu.Lock()
+	initialCount := len(windowsPayloads)
+	firstPayload := ""
+	if initialCount > 0 {
+		firstPayload = windowsPayloads[0]
+	}
+	rxMu.Unlock()
+	if initialCount != 1 {
+		t.Fatalf("expected exactly 1 windows broadcast for unchanged cached icons, got %d", initialCount)
+	}
+	if !strings.Contains(firstPayload, ctrl.windows[0].Icon) {
+		t.Fatalf("expected windows broadcast to carry Icon base64, got: %s", firstPayload)
+	}
+
+	// Updating an icon triggers a single fresh diff broadcast.
+	ctrl.mu.Lock()
+	ctrl.windows[1].Icon = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2Z0AAAAASUVORK5CYII="
+	ctrl.mu.Unlock()
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		rxMu.Lock()
+		n := len(windowsPayloads)
+		rxMu.Unlock()
+		if n >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	rxMu.Lock()
+	updatedCount := len(windowsPayloads)
+	lastPayload := ""
+	if updatedCount > 0 {
+		lastPayload = windowsPayloads[updatedCount-1]
+	}
+	rxMu.Unlock()
+	if updatedCount != 2 || !strings.Contains(lastPayload, ctrl.windows[1].Icon) {
+		t.Fatalf("expected single updated broadcast carrying new icon, count=%d payload=%s", updatedCount, lastPayload)
+	}
+
+	// Verify TrimWindowsToFrameBudget keeps frontmost icons and stays within IPC frame cap.
+	bigIcon := strings.Repeat("A", 10_000)
+	many := make([]ipc.WindowSummary, 40)
+	for i := range many {
+		many[i] = ipc.WindowSummary{
+			ID: uint32(i + 1), PID: int32(100 + i), App: "App", Title: "Win",
+			Bounds: ipc.Rect{Width: 800, Height: 600}, DisplayID: 1, Icon: bigIcon,
+		}
+	}
+	trimmed := ipc.TrimWindowsToFrameBudget(many, ipc.MaxJSONFrameBytes)
+	raw, err := json.Marshal(ipc.HostEnvelope{
+		Type:    "msg",
+		Message: ipc.WindowsMessage{Type: "windows", Windows: trimmed},
+	})
+	if err != nil {
+		t.Fatalf("marshal trimmed windows: %v", err)
+	}
+	if len(raw) > ipc.MaxJSONFrameBytes {
+		t.Fatalf("trimmed windows frame %d exceeds MaxJSONFrameBytes %d", len(raw), ipc.MaxJSONFrameBytes)
+	}
+	if trimmed[0].Icon == "" {
+		t.Fatal("expected frontmost window to retain its icon after frame budget trim")
+	}
+	if trimmed[len(trimmed)-1].Icon != "" {
+		t.Fatal("expected trailing window icon to be trimmed to fit IPC frame budget")
+	}
+
+	// Regression: JSON-escaped characters (`<`, `>`, `&` expand 6x in Go json.Marshal)
+	// must never bypass frame-budget trimming.
+	escapedIcon := strings.Repeat("A", 8_000)
+	escapedTitle := strings.Repeat("<", 60)
+	escapedWins := make([]ipc.WindowSummary, 31)
+	for i := range escapedWins {
+		escapedWins[i] = ipc.WindowSummary{
+			ID: uint32(i + 1), PID: int32(200 + i), App: "App", Title: escapedTitle,
+			Bounds: ipc.Rect{Width: 800, Height: 600}, DisplayID: 1, Icon: escapedIcon,
+		}
+	}
+	trimmedEscaped := ipc.TrimWindowsToFrameBudget(escapedWins, ipc.MaxJSONFrameBytes)
+	rawEscaped, err := json.Marshal(ipc.HostEnvelope{
+		Type:    "msg",
+		Message: ipc.WindowsMessage{Type: "windows", Windows: trimmedEscaped},
+	})
+	if err != nil {
+		t.Fatalf("marshal trimmed escaped windows: %v", err)
+	}
+	if len(rawEscaped) > ipc.MaxJSONFrameBytes {
+		t.Fatalf("trimmed escaped windows frame %d exceeds MaxJSONFrameBytes %d", len(rawEscaped), ipc.MaxJSONFrameBytes)
+	}
+	if trimmedEscaped[0].Icon == "" {
+		t.Fatal("expected frontmost escaped window to retain its icon")
+	}
+	if trimmedEscaped[len(trimmedEscaped)-1].Icon != "" {
+		t.Fatal("expected trailing escaped window icon to be trimmed")
+	}
+
+	_ = wr.WriteJSON(ipc.AdapterEnvelope{Type: "shutdown"})
+	<-done
+}
+
+type failingOnceRW struct {
+	mu      sync.Mutex
+	failW   bool
+	written []byte
+}
+
+func (f *failingOnceRW) Read([]byte) (int, error) { return 0, errors.New("eof") }
+func (f *failingOnceRW) Write(p []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failW {
+		return 0, errors.New("transient ipc write failure")
+	}
+	f.written = append(f.written, p...)
+	return len(p), nil
+}
+
+func TestHostRefreshWindowsRetriesAfterSendFailure(t *testing.T) {
+	rw := &failingOnceRW{failW: true}
+	ctrl := newMockController()
+	h := New(rw, Config{
+		Token:      "retry-send-fail-token",
+		Version:    "0.19.0-test",
+		Backend:    &fakeBackend{},
+		Controller: ctrl,
+	})
+
+	// First diff poll fails to write: must NOT commit lastWindows.
+	h.refreshWindows(context.Background(), true)
+	h.mu.Lock()
+	committedAfterFailure := h.hasLastWindows
+	h.mu.Unlock()
+	if committedAfterFailure {
+		t.Fatal("expected hasLastWindows to stay false when sendHostMessage fails")
+	}
+
+	// Once transport recovers, the next diff poll MUST retry and commit lastWindows.
+	rw.mu.Lock()
+	rw.failW = false
+	rw.mu.Unlock()
+
+	h.refreshWindows(context.Background(), true)
+	h.mu.Lock()
+	committedAfterSuccess := h.hasLastWindows
+	h.mu.Unlock()
+	if !committedAfterSuccess {
+		t.Fatal("expected hasLastWindows to become true after sendHostMessage succeeds")
+	}
+	rw.mu.Lock()
+	gotBytes := len(rw.written)
+	rw.mu.Unlock()
+	if gotBytes == 0 {
+		t.Fatal("expected retry refreshWindows to write windows frame after recovery")
+	}
+}
