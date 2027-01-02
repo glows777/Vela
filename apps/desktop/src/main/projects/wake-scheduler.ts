@@ -359,35 +359,42 @@ export class ProjectWakeScheduler {
     slug: string,
     target: F.ProjectWakeTarget,
     item: F.QueuedWakeItem | readonly F.QueuedWakeItem[],
+    opts?: { deferDrain?: boolean },
   ): Promise<void> {
     this.assertUsable()
     const slot = this.slotFor(slug, target)
     if (Array.isArray(item)) slot.pending.push(...item)
     else slot.pending.push(item as F.QueuedWakeItem)
-    await this.drainSlot(slot)
+    if (!opts?.deferDrain) await this.drainSlot(slot)
   }
 
   async enqueueUserMessageWake(input: EnqueueUserWakeInput): Promise<void> {
     this.assertUsable()
-    const timestamp = input.timestamp ?? this.cfg.now()
-    this.presence.recordHumanMessage(input.projectSlug, {
-      target: F.wakeTargetId(input.target),
-      messageId: input.messageId,
+    const { deferDrain, ...rest } = input
+    const timestamp = rest.timestamp ?? this.cfg.now()
+    this.presence.recordHumanMessage(rest.projectSlug, {
+      target: F.wakeTargetId(rest.target),
+      messageId: rest.messageId,
       timestamp,
     })
     const absorbed =
-      input.target.role === 'coordinator'
-        ? this.holdMgr.absorbForUserMessage(input.projectSlug)
+      rest.target.role === 'coordinator'
+        ? this.holdMgr.absorbForUserMessage(rest.projectSlug)
         : undefined
-    await this.enqueueWake(input.projectSlug, input.target, {
-      ...input,
-      reason: 'user_message',
-      timestamp,
-      absorbedHeldSinceMs: absorbed?.heldSince,
-      absorbedHeldUpdateCount: absorbed?.heldUpdateCount,
-    })
-    if (input.target.role === 'thread') {
-      await this.holdMgr.rearmIfIdle(input.projectSlug)
+    await this.enqueueWake(
+      rest.projectSlug,
+      rest.target,
+      {
+        ...rest,
+        reason: 'user_message',
+        timestamp,
+        absorbedHeldSinceMs: absorbed?.heldSince,
+        absorbedHeldUpdateCount: absorbed?.heldUpdateCount,
+      },
+      deferDrain ? { deferDrain: true } : undefined,
+    )
+    if (rest.target.role === 'thread') {
+      await this.holdMgr.rearmIfIdle(rest.projectSlug)
     }
   }
 

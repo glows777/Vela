@@ -227,13 +227,28 @@ struct ProjectsDecisionsTests {
                 projectSlug: "vela-core",
                 target: "channel",
                 messages: [recentMessage],
-                hasMore: true
+                hasMore: true,
+                pendingDecisionMessages: [oldDecision]
             ),
             loadEarlier: false
         )
 
         #expect(state.unresolvedDecisionMessages(for: "vela-core").map(\.id) == ["msg_old_decision"])
         #expect(state.pendingDecisions(for: "vela-core", snapshot: nil).decisionMessages.map(\.id) == ["msg_old_decision"])
+
+        // Even without prior setInfo, setMessagesPage.pendingDecisionMessages surfaces older decisions
+        var pageOnlyState = ProjectsLiveState()
+        pageOnlyState.setMessagesPage(
+            ProjectMessagesPageResult(
+                projectSlug: "vela-core",
+                target: "channel",
+                messages: [recentMessage],
+                hasMore: true,
+                pendingDecisionMessages: [oldDecision]
+            ),
+            loadEarlier: false
+        )
+        #expect(pageOnlyState.unresolvedDecisionMessages(for: "vela-core").map(\.id) == ["msg_old_decision"])
 
         var settled = oldDecision
         settled.decisionResolution = ProjectDecisionResolution(
@@ -242,8 +257,10 @@ struct ProjectsDecisionsTests {
             resolvedAt: 52_000
         )
         state.appendMessage(settled, projectSlug: "vela-core", target: "channel")
+        pageOnlyState.appendMessage(settled, projectSlug: "vela-core", target: "channel")
 
         #expect(state.unresolvedDecisionMessages(for: "vela-core").isEmpty)
         #expect(state.pendingDecisions(for: "vela-core", snapshot: nil).decisionMessages.isEmpty)
+        #expect(pageOnlyState.unresolvedDecisionMessages(for: "vela-core").isEmpty)
     }
 }

@@ -87,8 +87,8 @@ extension ProjectsSessionModel {
         )
     }
 
-    public func isSubmittingDecision(messageId: String) -> Bool {
-        messagesState.busyDecisionMessageIds.contains(messageId)
+    public func isSubmittingDecision(slug: String, messageId: String) -> Bool {
+        messagesState.busyDecisionMessageIds.contains("\(slug)::\(messageId)")
     }
 
     public func messagesError(
@@ -252,14 +252,15 @@ extension ProjectsSessionModel {
         selections: [ProjectDecisionSelection]
     ) async throws -> ProjectSubmitDecisionResult {
         guard let session else { throw BridgeClientError.notConnected }
-        guard !messagesState.busyDecisionMessageIds.contains(messageId) else {
+        let busyKey = "\(slug)::\(messageId)"
+        guard !messagesState.busyDecisionMessageIds.contains(busyKey) else {
             throw BridgeClientError.rpcError(
                 code: "invalid_request",
                 message: "Decision submission is already in progress."
             )
         }
-        messagesState.busyDecisionMessageIds.insert(messageId)
-        defer { messagesState.busyDecisionMessageIds.remove(messageId) }
+        messagesState.busyDecisionMessageIds.insert(busyKey)
+        defer { messagesState.busyDecisionMessageIds.remove(busyKey) }
         let result = try await session.submitProjectDecision(
             slug: slug,
             messageId: messageId,

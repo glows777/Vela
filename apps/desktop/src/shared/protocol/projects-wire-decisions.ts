@@ -16,6 +16,8 @@ import {
   PROJECT_DECISION_OPTION_KEY_MAX_CHARS,
 } from './methods.ts'
 
+const FORBIDDEN_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
 const DecisionIdParamSchema = z
   .string()
   .trim()
@@ -27,6 +29,10 @@ const DecisionIdParamSchema = z
   .refine(
     (v) => !PROTOCOL_CONTROL_CHARS_RE.test(v),
     'Control characters are not allowed',
+  )
+  .refine(
+    (v) => !FORBIDDEN_RECORD_KEYS.has(v),
+    'Reserved property names are not allowed',
   )
 
 const DecisionOptionKeyParamSchema = z

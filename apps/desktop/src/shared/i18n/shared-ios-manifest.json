@@ -399,6 +399,7 @@
       }
     },
     "projects.v3.decisions.selectPrompt",
+    "projects.v3.decisions.submitError",
     "projects.v3.messages.silentBadge",
     "projects.v3.mode.messages",
     "projects.v3.mode.session",

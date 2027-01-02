@@ -29,6 +29,8 @@ import {
 } from './atomic-fs.ts'
 import {
   applyDecisionResolutionToChannelMessages,
+  clearRewoundDecisionResolutions,
+  filterPendingDecisionMessages,
   validateProjectDecisions,
 } from './channel-decisions.ts'
 import {
@@ -39,6 +41,7 @@ import {
 import {
   assertSafeChannelId,
   SAFE_CHANNEL_ID_RE,
+  sliceChannelMessagesPage,
   validateAttachedOutputs,
   validateChannelClockState,
   validateChannelMessageAuthor,
@@ -79,11 +82,13 @@ export type ReadProjectMessagesOptions = {
   limit?: number
   beforeMessageId?: string
   aroundMessageId?: string
+  includePendingDecisions?: boolean
 }
 
 export type ReadProjectMessagesResult = {
   messages: ProjectMessage[]
   hasMore: boolean
+  pendingDecisionMessages?: ProjectMessage[]
 }
 
 export type ProjectPresenceMetrics = {
@@ -270,12 +275,8 @@ export class ProjectChannelStore {
   /** Returns all unresolved channel decision messages independent of pagination limits. */
   async listPendingDecisions(slug: string): Promise<ProjectMessage[]> {
     const layout = await this.requireProjectLayout(slug)
-    const messages = await this.readLogMessages(
-      layout,
-      layout.channelMessagesFile,
-    )
-    return messages.filter(
-      (m) => (m.decisions?.length ?? 0) > 0 && !m.decisionResolution,
+    return filterPendingDecisionMessages(
+      await this.readLogMessages(layout, layout.channelMessagesFile),
     )
   }
 
@@ -340,6 +341,9 @@ export class ProjectChannelStore {
         ? undefined
         : assertSafeChannelId(input.proposalId, 'proposalId')
     const decisions = validateProjectDecisions(input.decisions)
+    if (decisions && resolvedTarget.target !== 'channel') {
+      throw new Error('decisions are only supported on target="channel".')
+    }
     const content = validateChannelMessageContent(
       input.content,
       undefined,
@@ -570,45 +574,19 @@ export class ProjectChannelStore {
         : assertSafeChannelId(opts.aroundMessageId, 'aroundMessageId')
 
     const all = await this.readLogMessages(layout, resolvedTarget.filePath)
-
-    if (beforeId !== undefined) {
-      const idx = all.findIndex((msg) => msg.id === beforeId)
-      if (idx === -1) {
-        throw new Error(
-          `Message "${beforeId}" not found in "${resolvedTarget.target}" log for project "${layout.slug}".`,
-        )
-      }
-      const start = Math.max(0, idx - limit)
-      return { messages: all.slice(start, idx), hasMore: start > 0 }
+    const page = sliceChannelMessagesPage(all, {
+      limit,
+      beforeId,
+      aroundId,
+      target: resolvedTarget.target,
+      slug: layout.slug,
+    })
+    return {
+      ...page,
+      ...(opts.includePendingDecisions && resolvedTarget.target === 'channel'
+        ? { pendingDecisionMessages: filterPendingDecisionMessages(all) }
+        : {}),
     }
-
-    if (aroundId !== undefined) {
-      const idx = all.findIndex((msg) => msg.id === aroundId)
-      if (idx === -1) {
-        throw new Error(
-          `Message "${aroundId}" not found in "${resolvedTarget.target}" log for project "${layout.slug}".`,
-        )
-      }
-      const beforeCount = Math.floor((limit - 1) / 2)
-      const afterCount = limit - 1 - beforeCount
-      let start = idx - beforeCount
-      let end = idx + afterCount + 1
-      if (start < 0) {
-        end = Math.min(all.length, end - start)
-        start = 0
-      }
-      if (end > all.length) {
-        start = Math.max(0, start - (end - all.length))
-        end = all.length
-      }
-      return {
-        messages: all.slice(start, end),
-        hasMore: start > 0 || end < all.length,
-      }
-    }
-
-    const start = Math.max(0, all.length - limit)
-    return { messages: all.slice(start), hasMore: start > 0 }
   }
 
   /** Searches channel and thread logs safely for a specific message ID. */
@@ -652,8 +630,16 @@ export class ProjectChannelStore {
           )
         }
         const targetMessage = msgs[idx]!
-        const kept = msgs.slice(0, idx)
-        const removedCount = msgs.length - kept.length
+        const removed = msgs.slice(idx)
+        const kept =
+          resolvedTarget.target === 'channel'
+            ? clearRewoundDecisionResolutions(
+                msgs.slice(0, idx),
+                removed,
+                targetMessage.timestamp,
+              )
+            : msgs.slice(0, idx)
+        const removedCount = removed.length
         const serialized =
           kept.length === 0
             ? ''

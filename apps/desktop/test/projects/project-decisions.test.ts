@@ -141,7 +141,7 @@ function createMockRuntimeHerdrHost() {
     },
   }
 
-  return { herdr, terminals, sentDeliveries }
+  return { herdr, terminals, sentDeliveries, emitSnapshot }
 }
 
 describe('Projects v3 structured 80/20 decision cards (MCP, ChannelStore, Runtime & Multi-host)', () => {
@@ -360,7 +360,8 @@ describe('Projects v3 structured 80/20 decision cards (MCP, ChannelStore, Runtim
   async function createDecisionRuntimeFixture() {
     const agentDir = dirs.makeTempDir('vela-dec-rt-')
     const repoDir = initProjectGitRepo(dirs, 'vela-dec-repo-')
-    const { herdr, sentDeliveries } = createMockRuntimeHerdrHost()
+    const { herdr, terminals, sentDeliveries, emitSnapshot } =
+      createMockRuntimeHerdrHost()
     let clock = Date.UTC(2027, 0, 2, 12, 0, 0)
 
     const runtime = new ProjectRuntime({
@@ -387,7 +388,15 @@ describe('Projects v3 structured 80/20 decision cards (MCP, ChannelStore, Runtim
     const router = createHostServiceRouter()
     const domainHandle = registerProjectsDomain(router, runtime)
     cleanups.push(() => domainHandle.dispose())
-    return { runtime, project, launched, router, sentDeliveries }
+    return {
+      runtime,
+      project,
+      launched,
+      router,
+      terminals,
+      sentDeliveries,
+      emitSnapshot,
+    }
   }
 
   test('submitProjectDecision validates strictly, rejects concurrent double-submit idempotently, posts verbatim human reply, emits events, and wakes Coordinator', async () => {
@@ -652,6 +661,20 @@ describe('Projects v3 structured 80/20 decision cards (MCP, ChannelStore, Runtim
       oldDecision.id,
     ])
 
+    const listBefore = (await router.dispatch(
+      'projects',
+      { method: 'listMessages', projectSlug: project.slug, target: 'channel' },
+      { caller: 'bridge' },
+    )) as {
+      messages: Array<{ id: string }>
+      pendingDecisionMessages?: Array<{ id: string }>
+    }
+    expect(listBefore.messages).toHaveLength(50)
+    expect(listBefore.messages.some((m) => m.id === oldDecision.id)).toBe(false)
+    expect(listBefore.pendingDecisionMessages?.map((m) => m.id)).toEqual([
+      oldDecision.id,
+    ])
+
     await router.dispatch(
       'projects',
       {
@@ -672,5 +695,215 @@ describe('Projects v3 structured 80/20 decision cards (MCP, ChannelStore, Runtim
       { caller: 'bridge' },
     )) as { pendingDecisions?: Array<{ id: string }> }
     expect(infoAfter.pendingDecisions).toEqual([])
+    const listAfter = (await router.dispatch(
+      'projects',
+      { method: 'listMessages', projectSlug: project.slug, target: 'channel' },
+      { caller: 'bridge' },
+    )) as { pendingDecisionMessages?: Array<{ id: string }> }
+    expect(listAfter.pendingDecisionMessages).toEqual([])
+  })
+
+  test('Rewind clears decisionResolution when reply message is truncated so user can re-submit', async () => {
+    const { runtime, project, launched, router } =
+      await createDecisionRuntimeFixture()
+
+    const decisionMsg = await runtime.channelStore.appendMessage(project.slug, {
+      target: 'channel',
+      author: { kind: 'coordinator', threadId: launched.threadId },
+      content: 'Pick direction:',
+      decisions: SAMPLE_DECISIONS,
+    })
+
+    const first = (await router.dispatch(
+      'projects',
+      {
+        method: 'submitProjectDecision',
+        projectSlug: project.slug,
+        messageId: decisionMsg.id,
+        selections: [
+          { decisionId: '1', optionKeys: ['1A'] },
+          { decisionId: '2', optionKeys: ['2A'] },
+        ],
+      },
+      { caller: 'bridge' },
+    )) as { replyMessage: { id: string } }
+
+    const truncated = await runtime.channelStore.truncateBeforeMessage(
+      project.slug,
+      'channel',
+      first.replyMessage.id,
+    )
+    expect(truncated.remainingMessages).toHaveLength(1)
+    expect(truncated.remainingMessages[0]?.decisionResolution).toBeUndefined()
+    expect(
+      (await runtime.listPendingDecisions(project.slug)).map((m) => m.id),
+    ).toEqual([decisionMsg.id])
+
+    const second = (await router.dispatch(
+      'projects',
+      {
+        method: 'submitProjectDecision',
+        projectSlug: project.slug,
+        messageId: decisionMsg.id,
+        selections: [
+          { decisionId: '1', optionKeys: ['1B'] },
+          { decisionId: '2', optionKeys: ['2B'] },
+        ],
+      },
+      { caller: 'bridge' },
+    )) as {
+      message: {
+        decisionResolution?: { selections: Record<string, string[]> }
+      }
+    }
+    expect(second.message.decisionResolution?.selections).toEqual({
+      '1': ['1B'],
+      '2': ['2B'],
+    })
+  })
+
+  test('submitProjectDecision enforces blocked, paused, and working (inFlight === null) turn-control guards', async () => {
+    const {
+      runtime,
+      project,
+      launched,
+      router,
+      terminals,
+      sentDeliveries,
+      emitSnapshot,
+    } = await createDecisionRuntimeFixture()
+
+    const decisionMsg = await runtime.channelStore.appendMessage(project.slug, {
+      target: 'channel',
+      author: { kind: 'coordinator', threadId: launched.threadId },
+      content: 'Approve forks:',
+      decisions: SAMPLE_DECISIONS,
+    })
+
+    const mainTerm = terminals.get(launched.project.mainTerminalAddress!)!
+    const validSelections = [
+      { decisionId: '1', optionKeys: ['1A'] },
+      { decisionId: '2', optionKeys: ['2B'] },
+    ]
+    const submitDecisionRpc = () =>
+      router.dispatch(
+        'projects',
+        {
+          method: 'submitProjectDecision',
+          projectSlug: project.slug,
+          messageId: decisionMsg.id,
+          selections: validSelections,
+        },
+        { caller: 'bridge' },
+      )
+
+    // 1. Coordinator blocked on approval -> fails loudly without persisting resolution
+    mainTerm.status = { state: 'blocked', msg: 'Waiting on tool approval' }
+    emitSnapshot()
+    await expect(submitDecisionRpc()).rejects.toThrow('pending approval')
+    expect(sentDeliveries).toHaveLength(0)
+    expect(
+      (await runtime.listPendingDecisions(project.slug)).map((m) => m.id),
+    ).toEqual([decisionMsg.id])
+
+    // 2. Coordinator queue paused -> fails loudly without persisting resolution
+    mainTerm.status = { state: 'working', msg: 'Busy' }
+    emitSnapshot()
+    await router.dispatch(
+      'projects',
+      {
+        method: 'sendMessage',
+        projectSlug: project.slug,
+        target: 'channel',
+        content: 'Queued follow-up',
+      },
+      { caller: 'bridge' },
+    )
+    await router.dispatch(
+      'projects',
+      { method: 'stopTurn', projectSlug: project.slug, target: 'channel' },
+      { caller: 'bridge' },
+    )
+    mainTerm.status = { state: 'idle', msg: 'Ready' }
+    emitSnapshot()
+    await expect(submitDecisionRpc()).rejects.toThrow('paused')
+    expect(sentDeliveries).toHaveLength(0)
+    expect(
+      (await runtime.listPendingDecisions(project.slug)).map((m) => m.id),
+    ).toEqual([decisionMsg.id])
+
+    // Clear paused queue cleanly
+    await router.dispatch(
+      'projects',
+      {
+        method: 'cancelQueuedMessage',
+        projectSlug: project.slug,
+        target: 'channel',
+      },
+      { caller: 'bridge' },
+    )
+
+    // 3. Coordinator working with inFlight === null -> resolves and defers drain until idle
+    mainTerm.status = { state: 'working', msg: 'Running direct terminal task' }
+    emitSnapshot()
+    await submitDecisionRpc()
+    expect(sentDeliveries).toHaveLength(0)
+
+    // Returning to idle drains the deferred decision wake cleanly
+    mainTerm.status = { state: 'idle', msg: 'Ready' }
+    emitSnapshot()
+    const deadline = Date.now() + 2_000
+    while (sentDeliveries.length === 0 && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    expect(sentDeliveries).toHaveLength(1)
+    expect(sentDeliveries[0]?.text).toContain('1A (Paper & Ink Mono cards)')
+  })
+
+  test('prototype-pollution keys, control chars, and non-channel decisions are rejected at every boundary', async () => {
+    for (const badId of ['__proto__', 'constructor', 'prototype']) {
+      expect(() =>
+        parseMcpToolArgs('post_message', {
+          target: 'channel',
+          content: 'Bad id',
+          decisions: [
+            {
+              id: badId,
+              question: 'Pick one?',
+              options: [
+                { key: '1A', label: 'A' },
+                { key: '1B', label: 'B' },
+              ],
+            },
+          ],
+        }),
+      ).toThrow()
+    }
+    expect(() =>
+      parseMcpToolArgs('post_message', {
+        target: 'channel',
+        content: 'Control char in question',
+        decisions: [
+          {
+            id: '1',
+            question: 'Bad\u0007question?',
+            options: [
+              { key: '1A', label: 'A' },
+              { key: '1B', label: 'B' },
+            ],
+          },
+        ],
+      }),
+    ).toThrow()
+
+    const { runtime, project } = await createDecisionRuntimeFixture()
+    await expect(
+      runtime.channelStore.appendMessage(project.slug, {
+        target: 'thr_worker_1',
+        author: { kind: 'thread', threadId: 'thr_worker_1' },
+        content: 'Thread decisions rejected',
+        decisions: SAMPLE_DECISIONS,
+      }),
+    ).rejects.toThrow('target="channel"')
   })
 })

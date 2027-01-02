@@ -519,6 +519,7 @@
   "projects.v3.decisions.proposalBadge": "线程提案",
   "projects.v3.decisions.recommended": "推荐",
   "projects.v3.decisions.selectPrompt": "请选择一个选项后确认",
+  "projects.v3.decisions.submitError": "提交决策失败。",
   "projects.v3.messages.emptyChannel": "暂无频道消息，向 Coordinator 发消息即可开始。",
   "projects.v3.messages.emptyThread": "该 Thread 暂无消息。",
   "projects.v3.messages.jumpToBottom": "跳至最新消息",

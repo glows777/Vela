@@ -283,7 +283,7 @@ public struct ProjectMainView: View {
                     showOverviewSheet = false
                     onOpenThread(threadId)
                 },
-                onJumpToChannelMessage: { messageId in
+                onJumpToMessage: { messageId in
                     showOverviewSheet = false
                     conversationMode = .messages
                     jumpMessageSeq += 1

@@ -1459,6 +1459,7 @@ public extension GeneratedProtocol {
         public var target: String
         public var messages: [ProjectMessage]
         public var hasMore: Bool
+        public var pendingDecisionMessages: [ProjectMessage]?
         public var turnStatus: ProjectTurnStatus?
         public var queue: ProjectTargetQueueState?
 
@@ -1467,6 +1468,7 @@ public extension GeneratedProtocol {
             target: String,
             messages: [ProjectMessage],
             hasMore: Bool,
+            pendingDecisionMessages: [ProjectMessage]? = nil,
             turnStatus: ProjectTurnStatus? = nil,
             queue: ProjectTargetQueueState? = nil
         ) {
@@ -1474,6 +1476,7 @@ public extension GeneratedProtocol {
             self.target = target
             self.messages = messages
             self.hasMore = hasMore
+            self.pendingDecisionMessages = pendingDecisionMessages
             self.turnStatus = turnStatus
             self.queue = queue
         }

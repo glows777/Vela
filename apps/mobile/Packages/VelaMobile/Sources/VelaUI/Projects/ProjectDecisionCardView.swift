@@ -59,12 +59,18 @@ public struct ProjectDecisionCardView: View {
 
     public var body: some View {
         let colors = VelaMonoColors.palette(for: colorScheme)
-        if decisions.isEmpty {
-            EmptyView()
-        } else if let resolution {
-            settledCard(resolution: resolution, colors: colors)
-        } else {
-            pendingCard(colors: colors)
+        Group {
+            if decisions.isEmpty {
+                EmptyView()
+            } else if let resolution {
+                settledCard(resolution: resolution, colors: colors)
+            } else {
+                pendingCard(colors: colors)
+            }
+        }
+        .onChange(of: messageId) { _, _ in
+            selectedById = [:]
+            errorMessage = nil
         }
     }
 
@@ -121,7 +127,10 @@ public struct ProjectDecisionCardView: View {
     ) -> [(id: String, key: String, label: String)] {
         decisions.flatMap { prompt in
             let chosen = resolution.selections[prompt.id] ?? []
-            let byKey = Dictionary(uniqueKeysWithValues: prompt.options.map { ($0.key, $0) })
+            let byKey = Dictionary(
+                prompt.options.map { ($0.key, $0) },
+                uniquingKeysWith: { first, _ in first }
+            )
             return chosen.map { key in
                 (id: "\(prompt.id):\(key)", key: key, label: byKey[key]?.label ?? key)
             }
@@ -161,7 +170,11 @@ public struct ProjectDecisionCardView: View {
             HStack(spacing: 10) {
                 Group {
                     if !selectedKeysSummary.isEmpty {
-                        Text(verbatim: selectedKeysSummary)
+                        Text(
+                            verbatim: compact && decisions.count > 1 && !allAnswered
+                                ? "\(selectedKeysSummary) · \(answeredCount)/\(decisions.count)"
+                                : selectedKeysSummary
+                        )
                             .font(.caption.monospaced().weight(.medium))
                             .foregroundStyle(colors.inkSecondary)
                     } else if decisions.count > 1 {
@@ -245,6 +258,8 @@ public struct ProjectDecisionCardView: View {
                             Text(verbatim: option.key)
                                 .font(.caption2.monospaced().weight(.bold))
                                 .foregroundStyle(isSelected ? colors.onProminent : colors.inkSecondary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 3)
                                 .background(
@@ -264,6 +279,8 @@ public struct ProjectDecisionCardView: View {
                                 Text(VelaL10n.r("Recommended", locale: locale))
                                     .font(.caption2.weight(.medium))
                                     .foregroundStyle(colors.inkSecondary)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 2)
                                     .velaCapsulePill(
@@ -331,7 +348,10 @@ public struct ProjectDecisionCardView: View {
             try await onSubmit(messageId, payload)
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         } catch {
-            errorMessage = error.localizedDescription
+            let trimmed = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+            errorMessage = trimmed.isEmpty
+                ? VelaL10n.tr("Failed to submit decision.", locale: locale)
+                : trimmed
             UINotificationFeedbackGenerator().notificationOccurred(.error)
         }
     }

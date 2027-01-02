@@ -302,6 +302,7 @@ public struct ProjectsLiveState: Sendable, Equatable {
     public var hasMoreMessagesByKey: [String: Bool] = [:]
     public var turnStatusByKey: [String: ProjectTurnStatus] = [:]
     public var queueByKey: [String: ProjectTargetQueueState] = [:]
+    public var pendingDecisionsBySlug: [String: [ProjectMessage]] = [:]
     public var lastNotification: ProjectNotificationEvent?
 
     public init() {}
@@ -319,6 +320,12 @@ public struct ProjectsLiveState: Sendable, Equatable {
         }
         for approval in info.pendingP2PApprovals {
             p2pApprovalsById[approval.id] = approval
+        }
+        if let pending = info.pendingDecisions {
+            pendingDecisionsBySlug[slug] = ProjectsMessagesHelpers.mergePendingDecisionMessages(
+                infoPending: pending,
+                channelMessages: messages(for: slug, target: ProjectsMessagesHelpers.channelTarget)
+            )
         }
     }
 
@@ -381,6 +388,7 @@ public struct ProjectsLiveState: Sendable, Equatable {
             }
             syncQueueFromPage(page, loadEarlier: false)
         }
+        syncPendingDecisionsFromPage(page)
 
         if loadEarlier {
             messagesByKey[key] = ProjectsMessagesHelpers.mergeMessages(
@@ -448,16 +456,7 @@ public struct ProjectsLiveState: Sendable, Equatable {
         let key = ProjectsMessagesHelpers.streamKey(slug: projectSlug, target: target)
         let current = messagesByKey[key] ?? []
         messagesByKey[key] = ProjectsMessagesHelpers.appendMessage(existing: current, message: message)
-        if target == ProjectsMessagesHelpers.channelTarget,
-           !(message.decisions?.isEmpty ?? true) || message.decisionResolution != nil,
-           var info = infoBySlug[projectSlug]
-        {
-            info.pendingDecisions = ProjectsMessagesHelpers.mergePendingDecisionMessages(
-                infoPending: info.pendingDecisions ?? [],
-                channelMessages: [message]
-            )
-            infoBySlug[projectSlug] = info
-        }
+        syncPendingDecisionOnAppend(message, projectSlug: projectSlug, target: target)
     }
 
     public mutating func setSubscriptions(_ subscriptions: [ProjectSubscriptionSummary], for slug: String) {
@@ -472,6 +471,7 @@ public struct ProjectsLiveState: Sendable, Equatable {
         case .projectDeleted(let slug):
             projects.removeAll { $0.slug == slug }
             infoBySlug.removeValue(forKey: slug)
+            pendingDecisionsBySlug.removeValue(forKey: slug)
             routinesBySlug.removeValue(forKey: slug)
             subscriptionsBySlug.removeValue(forKey: slug)
             let prefix = "\(slug)::"

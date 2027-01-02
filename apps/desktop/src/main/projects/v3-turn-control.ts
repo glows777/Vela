@@ -610,7 +610,26 @@ export async function submitProjectDecision(
   selections: readonly ProjectDecisionSelection[],
 ): Promise<ProjectSubmitDecisionResult> {
   const resolved = await ctx.resolveTarget(slug, 'channel')
-  const { project } = resolved
+  const { project, wakeTarget } = resolved
+  if (resolved.isLiveAwake && resolved.terminal?.status?.state === 'blocked') {
+    throw new BridgeRpcError(
+      'invalid_request',
+      'Resolve the pending approval before submitting this decision.',
+    )
+  }
+  const queueState = ctx.wakeScheduler.getQueueState(project.slug, wakeTarget)
+  if (queueState.paused) {
+    throw new BridgeRpcError(
+      'invalid_request',
+      'Resume or clear the paused message queue before submitting this decision.',
+    )
+  }
+  const inFlight = ctx.wakeScheduler.getInFlightWake(project.slug, wakeTarget)
+  const deferDrain =
+    inFlight === null &&
+    resolved.isLiveAwake &&
+    resolved.terminal?.status?.state === 'working'
+
   const { message, replyMessage } =
     await ctx.channelStore.resolveMessageDecisions(
       project.slug,
@@ -632,11 +651,12 @@ export async function submitProjectDecision(
   })
   await ctx.wakeScheduler.enqueueUserMessageWake({
     projectSlug: project.slug,
-    target: { role: 'coordinator' },
+    target: wakeTarget,
     messageId: replyMessage.id,
     timestamp: replyMessage.timestamp,
     content: replyMessage.content,
     quotedMessageId: replyMessage.quotedMessageId,
+    ...(deferDrain ? { deferDrain: true } : {}),
   })
   return {
     projectSlug: project.slug,

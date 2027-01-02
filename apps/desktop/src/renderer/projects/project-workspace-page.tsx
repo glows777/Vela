@@ -34,7 +34,11 @@ import { buildProjectLibraryArtifactItem } from '../artifacts/project-message-ar
 import { useI18n } from '../i18n.tsx'
 import { Button } from '../ui/button.tsx'
 import { LibraryPreviewDialog } from './library-preview-dialog.tsx'
-import { OverviewCard, type OverviewTabId } from './overview-card.tsx'
+import {
+  OverviewCard,
+  type OverviewTabId,
+  PROJECT_OVERVIEW_OVERLAY_BREAKPOINT,
+} from './overview-card.tsx'
 import { OverviewLibraryTab } from './overview-library.tsx'
 import { OverviewRoutinesTab } from './overview-routines.tsx'
 import { useProjectDialogAsync } from './project-dialog-footer.tsx'
@@ -49,6 +53,7 @@ import {
   EMPTY_MESSAGE_FEED,
   loadProjectMessages,
   loadProjectSubscriptions,
+  projectDecisionBusyKey,
   projectMessageFeedKey,
   reportProjectPresenceView,
   setProjectMainMessagesDraft,
@@ -240,15 +245,31 @@ export function ProjectWorkspacePage(props: {
   const threads = storeSlice.detail?.threads ?? []
   const todosByThreadId = storeSlice.detail?.todosByThreadId ?? {}
   const channelFeedKey = projectMessageFeedKey(projectKey, 'channel')
-  const channelMessages = useProjectMessagesSelector(
-    (snap) => (snap.feedsByKey[channelFeedKey] ?? EMPTY_MESSAGE_FEED).messages,
-    Object.is,
-  )
+  const { channelMessages, pagePendingDecisions, submittingDecisionKeys } =
+    useProjectMessagesSelector((snap) => ({
+      channelMessages: (snap.feedsByKey[channelFeedKey] ?? EMPTY_MESSAGE_FEED)
+        .messages,
+      pagePendingDecisions: snap.pendingDecisionsByProjectKey[projectKey],
+      submittingDecisionKeys: snap.submittingDecisionKeys,
+    }))
   const infoPendingDecisions = storeSlice.detail?.pendingDecisions
   const pendingDecisionMessages = useMemo(
     () =>
-      mergePendingDecisionMessages(infoPendingDecisions ?? [], channelMessages),
-    [infoPendingDecisions, channelMessages],
+      mergePendingDecisionMessages(
+        mergePendingDecisionMessages(
+          infoPendingDecisions ?? [],
+          pagePendingDecisions ?? [],
+        ),
+        channelMessages,
+      ),
+    [infoPendingDecisions, pagePendingDecisions, channelMessages],
+  )
+  const isDecisionSubmitting = useCallback(
+    (messageId: string) =>
+      Boolean(
+        submittingDecisionKeys[projectDecisionBusyKey(projectKey, messageId)],
+      ),
+    [projectKey, submittingDecisionKeys],
   )
   const handleSubmitDecision = useCallback(
     async (messageId: string, selections: ProjectDecisionSelection[]) => {
@@ -256,10 +277,19 @@ export function ProjectWorkspacePage(props: {
     },
     [projectKey],
   )
-  const handleJumpToMessage = useCallback((messageId: string) => {
-    jumpMessageSeqRef.current += 1
-    setJumpMessageRequest({ messageId, seq: jumpMessageSeqRef.current })
-  }, [])
+  const handleJumpToMessage = useCallback(
+    (messageId: string) => {
+      if (
+        typeof window !== 'undefined' &&
+        window.innerWidth <= PROJECT_OVERVIEW_OVERLAY_BREAKPOINT
+      ) {
+        setProjectOverviewOpen(projectKey, false)
+      }
+      jumpMessageSeqRef.current += 1
+      setJumpMessageRequest({ messageId, seq: jumpMessageSeqRef.current })
+    },
+    [projectKey],
+  )
 
   const overviewOpen =
     storeSlice.overviewOpen ??
@@ -655,6 +685,7 @@ export function ProjectWorkspacePage(props: {
           onOpenPreviousMains={() => setAuxDialog('prev-mains')}
           onOpenSendP2P={() => setAuxDialog('send-p2p')}
           onMainDraftChange={setHasMainDraft}
+          isDecisionSubmitting={isDecisionSubmitting}
           onSubmitDecision={handleSubmitDecision}
           jumpMessageRequest={jumpMessageRequest}
           requestedLibraryArtifact={requestedMainLibraryArtifact}
@@ -679,6 +710,7 @@ export function ProjectWorkspacePage(props: {
           worktreeMetaById={worktreeMetaById}
           pendingDecisionMessages={pendingDecisionMessages}
           decisionDisabled={isRemoteOffline}
+          isDecisionSubmitting={isDecisionSubmitting}
           onSubmitDecision={handleSubmitDecision}
           onJumpToMessage={handleJumpToMessage}
           pendingProposals={storeSlice.detail?.pendingProposals ?? []}

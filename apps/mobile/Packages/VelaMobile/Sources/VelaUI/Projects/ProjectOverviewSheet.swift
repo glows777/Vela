@@ -21,7 +21,7 @@ public struct ProjectOverviewSheet: View {
     @Bindable private var session: BridgeSessionModel
     private let projectSlug: String
     private let onSelectThread: (String) -> Void
-    private let onJumpToChannelMessage: ((String) -> Void)?
+    private let onJumpToMessage: ((String) -> Void)?
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
@@ -39,12 +39,12 @@ public struct ProjectOverviewSheet: View {
         session: BridgeSessionModel,
         projectSlug: String,
         onSelectThread: @escaping (String) -> Void,
-        onJumpToChannelMessage: ((String) -> Void)? = nil
+        onJumpToMessage: ((String) -> Void)? = nil
     ) {
         self.session = session
         self.projectSlug = projectSlug
         self.onSelectThread = onSelectThread
-        self.onJumpToChannelMessage = onJumpToChannelMessage
+        self.onJumpToMessage = onJumpToMessage
     }
 
     private var projectsModel: ProjectsSessionModel {
@@ -211,7 +211,9 @@ public struct ProjectOverviewSheet: View {
                     ProjectPendingDecisionsSection(
                         decisions: pendingDecisions,
                         handlers: decisionHandlers,
-                        isDecisionSubmitting: { projectsModel.isSubmittingDecision(messageId: $0) },
+                        isDecisionSubmitting: {
+                            projectsModel.isSubmittingDecision(slug: projectSlug, messageId: $0)
+                        },
                         decisionDisabled: !session.connectionStatus.isConnected,
                         onSubmitDecision: { messageId, selections in
                             _ = try await projectsModel.submitDecision(
@@ -222,7 +224,7 @@ public struct ProjectOverviewSheet: View {
                         },
                         onJumpToMessage: { messageId in
                             dismiss()
-                            onJumpToChannelMessage?(messageId)
+                            onJumpToMessage?(messageId)
                         },
                         onSelectThread: onSelectThread
                     )

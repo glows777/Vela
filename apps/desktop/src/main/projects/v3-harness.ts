@@ -627,10 +627,19 @@ export class ProjectV3Harness {
     target: 'channel' | string = 'channel',
     opts?: ReadProjectMessagesOptions,
   ) {
-    const res = await this.channelStore.readMessages(slug, target, opts)
+    const res = await this.channelStore.readMessages(slug, target, {
+      ...opts,
+      ...(target === 'channel' ? { includePendingDecisions: true } : {}),
+    })
     const messages = await projectHostProjectMessages(res.messages, () =>
       this.context.store.listProposals(slug),
     )
+    const pendingDecisionMessages =
+      res.pendingDecisionMessages !== undefined
+        ? await projectHostProjectMessages(res.pendingDecisionMessages, () =>
+            this.context.store.listProposals(slug),
+          )
+        : undefined
     const wakeTarget = toProjectWakeTarget(target)
     const turnStatus = this.wakeScheduler.getTurnStatus(slug, wakeTarget)
     return {
@@ -638,6 +647,9 @@ export class ProjectV3Harness {
       target,
       messages,
       hasMore: res.hasMore,
+      ...(pendingDecisionMessages !== undefined
+        ? { pendingDecisionMessages }
+        : {}),
       ...(turnStatus ? { turnStatus } : {}),
       queue: this.wakeScheduler.getQueueState(slug, wakeTarget),
     }

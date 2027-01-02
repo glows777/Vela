@@ -25,11 +25,30 @@ import {
   isRecord,
 } from './store-schemas.ts'
 
+const FORBIDDEN_RECORD_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+function defineOwnRecordProp<T>(
+  record: Record<string, T>,
+  key: string,
+  value: T,
+): void {
+  Object.defineProperty(record, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  })
+}
+
 function assertBoundedString(
   raw: unknown,
   label: string,
   maxChars: number,
-  opts?: { filePath?: string; rejectControlChars?: boolean },
+  opts?: {
+    filePath?: string
+    rejectControlChars?: boolean
+    rejectForbiddenRecordKey?: boolean
+  },
 ): string {
   const filePath = opts?.filePath
   const value = assertNonEmptyString(raw, label, filePath)
@@ -41,6 +60,11 @@ function assertBoundedString(
   if (opts?.rejectControlChars && PROTOCOL_CONTROL_CHARS_RE.test(value)) {
     throw new Error(
       `Invalid ${label}${filePath ? ` in ${filePath}` : ''}: control characters are not allowed.`,
+    )
+  }
+  if (opts?.rejectForbiddenRecordKey && FORBIDDEN_RECORD_KEYS.has(value)) {
+    throw new Error(
+      `Invalid ${label}${filePath ? ` in ${filePath}` : ''}: reserved property name "${value}" is not allowed.`,
     )
   }
   return value
@@ -75,7 +99,7 @@ export function validateProjectDecisions(
       item.id,
       `${prefix}.id`,
       PROJECT_DECISION_ID_MAX_CHARS,
-      { filePath, rejectControlChars: true },
+      { filePath, rejectControlChars: true, rejectForbiddenRecordKey: true },
     )
     if (seenDecisionIds.has(id)) {
       throw new Error(
@@ -190,19 +214,23 @@ export function validateDecisionResolution(
       decisionId,
       'decisionResolution.selections key',
       PROJECT_DECISION_ID_MAX_CHARS,
-      { filePath, rejectControlChars: true },
+      { filePath, rejectControlChars: true, rejectForbiddenRecordKey: true },
     )
     if (!Array.isArray(rawKeys) || rawKeys.length === 0) {
       throw new Error(
         `Invalid decisionResolution.selections["${safeId}"] in ${filePath}: expected non-empty array.`,
       )
     }
-    selections[safeId] = rawKeys.map((k, idx) =>
-      assertBoundedString(
-        k,
-        `decisionResolution.selections["${safeId}"][${idx}]`,
-        PROJECT_DECISION_OPTION_KEY_MAX_CHARS,
-        { filePath, rejectControlChars: true },
+    defineOwnRecordProp(
+      selections,
+      safeId,
+      rawKeys.map((k, idx) =>
+        assertBoundedString(
+          k,
+          `decisionResolution.selections["${safeId}"][${idx}]`,
+          PROJECT_DECISION_OPTION_KEY_MAX_CHARS,
+          { filePath, rejectControlChars: true },
+        ),
       ),
     )
   }
@@ -257,6 +285,12 @@ function validateAndNormalizeDecisionSelections(
 
   for (const entry of selections) {
     const decisionId = entry.decisionId.trim()
+    if (FORBIDDEN_RECORD_KEYS.has(decisionId)) {
+      throw new BridgeRpcError(
+        'invalid_request',
+        `Reserved decisionId "${decisionId}" is not allowed.`,
+      )
+    }
     const prompt = promptById.get(decisionId)
     if (!prompt) {
       throw new BridgeRpcError(
@@ -303,7 +337,7 @@ function validateAndNormalizeDecisionSelections(
         `Single-select decision "${decisionId}" requires exactly 1 option (got ${normalizedKeys.length}).`,
       )
     }
-    selectionsRecord[decisionId] = normalizedKeys
+    defineOwnRecordProp(selectionsRecord, decisionId, normalizedKeys)
   }
 
   for (const prompt of decisions) {
@@ -392,4 +426,36 @@ export function applyDecisionResolutionToChannelMessages(params: {
   nextMessages[idx] = updatedOriginal
   nextMessages.push(replyMessage)
   return { nextMessages, message: updatedOriginal, replyMessage }
+}
+
+export function filterPendingDecisionMessages(
+  messages: readonly ProjectMessage[],
+): ProjectMessage[] {
+  return messages.filter(
+    (m) => (m.decisions?.length ?? 0) > 0 && !m.decisionResolution,
+  )
+}
+
+/**
+ * Strips persisted `decisionResolution` from surviving channel messages whose
+ * human reply (or resolution timestamp) was truncated by a Rewind operation,
+ * allowing the user to submit a fresh decision after rewinding.
+ */
+export function clearRewoundDecisionResolutions(
+  kept: readonly ProjectMessage[],
+  removed: readonly ProjectMessage[],
+  targetTimestamp: number,
+): ProjectMessage[] {
+  if (kept.length === 0 || removed.length === 0) return [...kept]
+  const removedIds = new Set(removed.map((m) => m.id))
+  return kept.map((msg) => {
+    const res = msg.decisionResolution
+    if (!res) return msg
+    const rewound = res.replyMessageId
+      ? removedIds.has(res.replyMessageId)
+      : res.resolvedAt >= targetTimestamp
+    if (!rewound) return msg
+    const { decisionResolution: _cleared, ...rest } = msg
+    return rest
+  })
 }

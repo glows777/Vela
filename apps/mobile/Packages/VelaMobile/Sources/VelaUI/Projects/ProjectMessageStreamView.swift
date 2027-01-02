@@ -36,6 +36,7 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.locale) private var locale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var lastReportedDraftNonEmpty = false
     @State var isPinnedToBottom = true
@@ -467,7 +468,10 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
                                 onRewindHumanMessage: {
                                     rewindSheetTarget = ProjectRewindSheetTarget(id: message.id)
                                 },
-                                isDecisionSubmitting: projectsModel.isSubmittingDecision(messageId: message.id),
+                                isDecisionSubmitting: projectsModel.isSubmittingDecision(
+                                    slug: projectSlug,
+                                    messageId: message.id
+                                ),
                                 decisionDisabled: !session.connectionStatus.isConnected,
                                 onSubmitDecision: { messageId, selections in
                                     _ = try await projectsModel.submitDecision(
@@ -542,8 +546,12 @@ public struct ProjectMessageStreamView<BottomOverlay: View>: View {
         guard messages.contains(where: { $0.id == req.messageId }) else { return }
         try? await Task.sleep(for: .milliseconds(50))
         guard !Task.isCancelled else { return }
-        withAnimation(.easeInOut(duration: 0.22)) {
+        if reduceMotion {
             proxy.scrollTo(req.messageId, anchor: .center)
+        } else {
+            withAnimation(.easeInOut(duration: 0.22)) {
+                proxy.scrollTo(req.messageId, anchor: .center)
+            }
         }
     }
 

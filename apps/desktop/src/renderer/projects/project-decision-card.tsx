@@ -28,6 +28,7 @@ export type ProjectDecisionCardProps = {
   resolution?: ProjectDecisionResolution
   compact?: boolean
   disabled?: boolean
+  submitting?: boolean
   onSubmit?: (
     messageId: string,
     selections: ProjectDecisionSelection[],
@@ -40,17 +41,25 @@ export function ProjectDecisionCard({
   resolution,
   compact = false,
   disabled = false,
+  submitting = false,
   onSubmit,
 }: ProjectDecisionCardProps) {
   const { t } = useI18n()
+  const [trackedMessageId, setTrackedMessageId] = useState(messageId)
   const [selectedById, setSelectedById] = useState<Record<string, string[]>>({})
   const [busy, setBusy] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const busyRef = useRef(false)
+  if (trackedMessageId !== messageId) {
+    setTrackedMessageId(messageId)
+    setSelectedById({})
+    setSubmitError(null)
+  }
+  const effectiveBusy = busy || submitting
 
   const handleToggleOption = useCallback(
     (prompt: ProjectDecisionPrompt, optionKey: string) => {
-      if (busyRef.current || disabled || resolution) return
+      if (busyRef.current || submitting || disabled || resolution) return
       setSubmitError(null)
       setSelectedById((prev) => {
         const current = prev[prompt.id] ?? []
@@ -64,7 +73,7 @@ export function ProjectDecisionCard({
         return { ...prev, [prompt.id]: [optionKey] }
       })
     },
-    [disabled, resolution],
+    [disabled, resolution, submitting],
   )
 
   const answeredCount = useMemo(
@@ -93,7 +102,8 @@ export function ProjectDecisionCard({
       !allAnswered ||
       disabled ||
       resolution ||
-      busyRef.current
+      busyRef.current ||
+      submitting
     ) {
       return
     }
@@ -107,7 +117,8 @@ export function ProjectDecisionCard({
     try {
       await onSubmit(messageId, selections)
     } catch (cause) {
-      setSubmitError(errorMessage(cause))
+      const msg = errorMessage(cause).trim()
+      setSubmitError(msg || t('projects.v3.decisions.submitError'))
     } finally {
       busyRef.current = false
       setBusy(false)
@@ -120,6 +131,8 @@ export function ProjectDecisionCard({
     onSubmit,
     resolution,
     selectedById,
+    submitting,
+    t,
   ])
 
   if (decisions.length === 0) return null
@@ -241,7 +254,7 @@ export function ProjectDecisionCard({
                     <button
                       key={option.key}
                       type="button"
-                      disabled={busy || disabled || !onSubmit}
+                      disabled={effectiveBusy || disabled || !onSubmit}
                       aria-pressed={isSelected}
                       data-decision-option={`${prompt.id}:${option.key}`}
                       data-selected={isSelected ? 'true' : undefined}
@@ -266,7 +279,7 @@ export function ProjectDecisionCard({
                       </span>
                       <span
                         className={cn(
-                          'flex-1 min-w-0 text-ink leading-[1.35]',
+                          'flex-1 min-w-0 break-words text-ink leading-[1.35]',
                           compact ? 'text-[12px]' : 'text-[12.5px]',
                         )}
                       >
@@ -314,22 +327,25 @@ export function ProjectDecisionCard({
         )}
       >
         <span className="text-[11.5px] text-subtle truncate font-mono">
-          {selectedKeysSummary ||
-            (decisions.length > 1
+          {selectedKeysSummary
+            ? compact && decisions.length > 1 && !allAnswered
+              ? `${selectedKeysSummary} · ${answeredCount}/${decisions.length}`
+              : selectedKeysSummary
+            : decisions.length > 1
               ? t('projects.v3.decisions.progress', {
                   answered: answeredCount,
                   total: decisions.length,
                 })
-              : t('projects.v3.decisions.selectPrompt'))}
+              : t('projects.v3.decisions.selectPrompt')}
         </span>
         <button
           type="button"
           className={compact ? styles.decisionSmallPrimary : styles.btnPrimary}
-          disabled={!allAnswered || busy || disabled || !onSubmit}
+          disabled={!allAnswered || effectiveBusy || disabled || !onSubmit}
           data-decision-confirm={messageId}
           onClick={() => void handleConfirm()}
         >
-          {busy ? <StatusMark state="loading" size={12} /> : null}
+          {effectiveBusy ? <StatusMark state="loading" size={12} /> : null}
           <span>{t('projects.v3.decisions.confirm')}</span>
         </button>
       </div>

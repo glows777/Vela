@@ -143,6 +143,7 @@ const ProjectMessagesPageResultSchema = z
     target: z.string(),
     messages: z.array(ProjectMessageSchema),
     hasMore: z.boolean(),
+    pendingDecisionMessages: z.array(ProjectMessageSchema).optional(),
     turnStatus: ProjectTurnStatusSchema.nullable().optional(),
     queue: ProjectTargetQueueStateSchema.nullable().optional(),
   })

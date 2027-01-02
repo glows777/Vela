@@ -5483,6 +5483,22 @@
         }
       }
     },
+    "Failed to submit decision.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Failed to submit decision."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "提交决策失败。"
+          }
+        }
+      }
+    },
     "Files": {
       "localizations": {
         "en": {

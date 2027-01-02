@@ -294,17 +294,50 @@ describe('Projects v3 interactive Decision Cards Electron renderer flow', () => 
       await overviewPanel.waitFor({ state: 'visible' })
     }
 
-    // Overview Pending Decisions surfaces the unresolved decision message
+    // Overview Pending Decisions surfaces the unresolved decision message without duplicating Q1 in heading
     const overviewDecision = page.locator(
       '[data-overview-pending-decisions="true"] [data-decision-message="msg_e2e_dec_1"]',
     )
     await overviewDecision.waitFor({ state: 'visible' })
+    expect(await overviewDecision.textContent()).toContain('Decision needed')
+
+    // Session -> Messages jump via Overview View button switches back to Messages cleanly
+    const sessionTab = page.locator(
+      '[data-project-mode-tab="session"], button:has-text("Session")',
+    )
+    if ((await sessionTab.count()) > 0) {
+      await sessionTab.first().click()
+      await overviewDecision
+        .locator('[data-decision-jump="msg_e2e_dec_1"]')
+        .click()
+      await channelCard.waitFor({ state: 'visible' })
+    }
+
+    // Narrow viewport <= 980px auto-closes Overview drawer on View jump
+    await page.setViewportSize({ width: 820, height: 700 })
+    if (!(await overviewPanel.isVisible())) {
+      await page.locator('[data-project-overview-toggle="true"]').click()
+      await overviewPanel.waitFor({ state: 'visible' })
+    }
+    await overviewDecision
+      .locator('[data-decision-jump="msg_e2e_dec_1"]')
+      .click()
+    await overviewPanel.waitFor({ state: 'hidden' })
+    await page.setViewportSize({ width: 1280, height: 820 })
+    if (!(await overviewPanel.isVisible())) {
+      await page.locator('[data-project-overview-toggle="true"]').click()
+      await overviewPanel.waitFor({ state: 'visible' })
+    }
 
     // Confirm starts disabled (never auto-submits on render)
     const confirmBtn = channelCard.locator(
       '[data-decision-confirm="msg_e2e_dec_1"]',
     )
     expect(await confirmBtn.isDisabled()).toBe(true)
+
+    // Pick Q1 in compact Overview card -> shows progress 1/2 alongside 1A so disabled Confirm is explained
+    await overviewDecision.locator('[data-decision-option="1:1A"]').click()
+    expect(await overviewDecision.textContent()).toContain('1A · 1/2')
 
     // Pick Q1 option 1B then switch to 1A — Confirm still disabled until Q2 answered
     await channelCard.locator('[data-decision-option="1:1B"]').click()
@@ -343,6 +376,43 @@ describe('Projects v3 interactive Decision Cards Electron renderer flow', () => 
       .locator('[data-project-message="msg_e2e_dec_reply"]')
       .waitFor({ state: 'visible' })
     await overviewDecision.waitFor({ state: 'detached' })
+
+    // Live cross-client resolution via project_message_appended immediately settles a mounted pending card
+    const liveDecisionMsg = makeDecisionMessage('msg_e2e_dec_2', {
+      timestamp: now + 5_000,
+    })
+    await page.evaluate((msg) => {
+      window.__projectsE2E!.emitProjectEvent({
+        type: 'project_message_appended',
+        projectSlug: 'vela-core',
+        target: 'channel',
+        message: msg,
+      })
+    }, liveDecisionMsg)
+    await page
+      .locator(
+        '[data-project-message="msg_e2e_dec_2"] [data-decision-state="pending"]',
+      )
+      .waitFor({ state: 'visible' })
+    await page.evaluate((msg) => {
+      window.__projectsE2E!.emitProjectEvent({
+        type: 'project_message_appended',
+        projectSlug: 'vela-core',
+        target: 'channel',
+        message: {
+          ...msg,
+          decisionResolution: {
+            selections: { '1': ['1B'], '2': ['2B'] },
+            resolvedAt: msg.timestamp + 1_000,
+          },
+        },
+      })
+    }, liveDecisionMsg)
+    await page
+      .locator(
+        '[data-project-message="msg_e2e_dec_2"] [data-decision-state="resolved"]',
+      )
+      .waitFor({ state: 'visible' })
   }, 30_000)
 
   test('mergePendingDecisionMessages retains older info pendingDecisions beyond latest page and ensureProjectMessageLoaded paginates to it', async () => {

@@ -32,7 +32,9 @@ import {
   mergeProjectMessagePage,
   mergeProjectMessages,
   type ProjectMessageFeedState,
+  projectDecisionBusyKey,
   projectMessageComposerDraftKey,
+  pruneProjectMessagesStateEntries,
   type QuotedRootSnapshot,
   resetTrackedProjectDraftsForTest,
   resolveQuotedRootMessage,
@@ -40,13 +42,14 @@ import {
   setProjectMessageDraft,
   trackProjectMessageDraftKey,
 } from './project-messages-helpers.ts'
-import { omitKeysMatching } from './project-store-reducers.ts'
+import { mergePendingDecisionMessages } from './project-store-reducers.ts'
 
 export type { ProjectMessageFeedState, QuotedRootSnapshot }
 export {
   getProjectMessageDraft,
   mergeProjectMessagePage,
   mergeProjectMessages,
+  projectDecisionBusyKey,
   projectMessageComposerDraftKey,
   resolveQuotedRootMessage,
   setProjectMainMessagesDraft,
@@ -63,6 +66,8 @@ type ProjectSubscriptionsState = {
 
 export type ProjectMessagesStoreState = {
   feedsByKey: Record<string, ProjectMessageFeedState>
+  pendingDecisionsByProjectKey: Record<ProjectKey, ProjectMessage[]>
+  submittingDecisionKeys: Record<string, true>
   subscriptionsByKey: Record<ProjectKey, ProjectSubscriptionsState>
   turnStatusByKey: Record<string, ProjectTurnStatus>
   queueByKey: Record<string, ProjectTargetQueueState>
@@ -86,6 +91,8 @@ export const EMPTY_SUBSCRIPTIONS: ProjectSubscriptionsState = {
 
 const INITIAL_STATE: ProjectMessagesStoreState = {
   feedsByKey: {},
+  pendingDecisionsByProjectKey: {},
+  submittingDecisionKeys: {},
   subscriptionsByKey: {},
   turnStatusByKey: {},
   queueByKey: {},
@@ -141,30 +148,6 @@ function patchSub(
   }
 }
 
-function pruneStateEntries(
-  prev: ProjectMessagesStoreState,
-  feedPrefix: string,
-  subPredicate: (key: string) => boolean,
-): ProjectMessagesStoreState {
-  const matchFeed = (k: string) => k.startsWith(feedPrefix)
-  const feedsByKey = omitKeysMatching(prev.feedsByKey, matchFeed)
-  const turnStatusByKey = omitKeysMatching(prev.turnStatusByKey, matchFeed)
-  const queueByKey = omitKeysMatching(prev.queueByKey, matchFeed)
-  const subscriptionsByKey = omitKeysMatching(
-    prev.subscriptionsByKey,
-    subPredicate,
-  )
-  if (
-    feedsByKey === prev.feedsByKey &&
-    turnStatusByKey === prev.turnStatusByKey &&
-    queueByKey === prev.queueByKey &&
-    subscriptionsByKey === prev.subscriptionsByKey
-  ) {
-    return prev
-  }
-  return { feedsByKey, subscriptionsByKey, turnStatusByKey, queueByKey }
-}
-
 export function projectMessageFeedKey(
   projectKey: ProjectKey,
   target: string,
@@ -178,7 +161,7 @@ function clearProjectMessageEntries(projectKey: ProjectKey): void {
   const prefix = `${projectKey}:`
   discardTrackedProjectDraftsWithPrefix(prefix)
   updateState((prev) =>
-    pruneStateEntries(prev, prefix, (k) => k === projectKey),
+    pruneProjectMessagesStateEntries(prev, prefix, (k) => k === projectKey),
   )
 }
 
@@ -192,7 +175,9 @@ export function clearProjectMessagesForHost(hostId: string): void {
     }
   }
   updateState((prev) =>
-    pruneStateEntries(prev, hostPrefix, (k) => k.startsWith(hostPrefix)),
+    pruneProjectMessagesStateEntries(prev, hostPrefix, (k) =>
+      k.startsWith(hostPrefix),
+    ),
   )
 }
 
@@ -231,31 +216,64 @@ export function applyProjectMessageEvent(event: ProjectsBridgeEvent): void {
 
   switch (event.type) {
     case 'project_message_appended': {
-      const key = feedKey(event.projectSlug, event.target)
+      const projectKey = formatProjectKey(event.hostId, event.projectSlug)
+      const key = projectMessageFeedKey(projectKey, event.target)
       updateState((prev) => {
         const cur = prev.feedsByKey[key] ?? EMPTY_MESSAGE_FEED
-        return patchFeed(prev, key, {
+        const next = patchFeed(prev, key, {
           messages: mergeProjectMessages(cur.messages, [event.message]),
         })
+        if (event.target !== 'channel') return next
+        const hasDecisionUpdate =
+          (event.message.decisions?.length ?? 0) > 0 ||
+          event.message.decisionResolution !== undefined
+        if (!hasDecisionUpdate) return next
+        const curPending = prev.pendingDecisionsByProjectKey[projectKey] ?? []
+        return {
+          ...next,
+          pendingDecisionsByProjectKey: {
+            ...next.pendingDecisionsByProjectKey,
+            [projectKey]: mergePendingDecisionMessages(curPending, [
+              event.message,
+            ]),
+          },
+        }
       })
       return
     }
     case 'project_messages_replaced': {
-      const key = feedKey(event.projectSlug, event.target)
-      updateState((prev) => ({
-        ...clearTurnAndQueue(prev, key),
-        feedsByKey: {
-          ...prev.feedsByKey,
-          [key]: {
-            messages: mergeProjectMessages([], event.messages),
-            hasMore: event.hasMore,
-            loading: false,
-            loadingEarlier: false,
-            loaded: true,
-            error: null,
+      const projectKey = formatProjectKey(event.hostId, event.projectSlug)
+      const key = projectMessageFeedKey(projectKey, event.target)
+      updateState((prev) => {
+        const replaced = mergeProjectMessages([], event.messages)
+        const pendingDecisionsByProjectKey =
+          event.target === 'channel'
+            ? {
+                ...prev.pendingDecisionsByProjectKey,
+                [projectKey]: mergePendingDecisionMessages(
+                  event.hasMore
+                    ? (prev.pendingDecisionsByProjectKey[projectKey] ?? [])
+                    : [],
+                  replaced,
+                ),
+              }
+            : prev.pendingDecisionsByProjectKey
+        return {
+          ...clearTurnAndQueue(prev, key),
+          pendingDecisionsByProjectKey,
+          feedsByKey: {
+            ...prev.feedsByKey,
+            [key]: {
+              messages: replaced,
+              hasMore: event.hasMore,
+              loading: false,
+              loadingEarlier: false,
+              loaded: true,
+              error: null,
+            },
           },
-        },
-      }))
+        }
+      })
       return
     }
     case 'project_queue_changed': {
@@ -401,8 +419,19 @@ export async function loadProjectMessages(
                 : { ...queueByKey, [key]: res.queue }
           }
         }
+        const pendingDecisionsByProjectKey =
+          target === 'channel' && Array.isArray(res?.pendingDecisionMessages)
+            ? {
+                ...prev.pendingDecisionsByProjectKey,
+                [normalizedKey]: mergePendingDecisionMessages(
+                  res.pendingDecisionMessages,
+                  nextPage.messages,
+                ),
+              }
+            : prev.pendingDecisionsByProjectKey
         return {
           ...prev,
+          pendingDecisionsByProjectKey,
           feedsByKey: {
             ...prev.feedsByKey,
             [key]: {
@@ -556,27 +585,44 @@ export async function submitProjectDecisionV3(
     throw new Error('Projects decision submission is unavailable.')
   }
   const { hostId, projectSlug } = splitProjectKey(projectKey)
-  const res = await bridge.submitProjectDecision({
-    projectSlug,
-    messageId,
-    selections,
-    ...(hostId ? { hostId } : {}),
-  })
-  applyProjectMessageEvent({
-    type: 'project_message_appended',
-    projectSlug,
-    target: 'channel',
-    message: res.message,
-    ...(hostId ? { hostId } : {}),
-  })
-  applyProjectMessageEvent({
-    type: 'project_message_appended',
-    projectSlug,
-    target: 'channel',
-    message: res.replyMessage,
-    ...(hostId ? { hostId } : {}),
-  })
-  return res
+  const busyKey = projectDecisionBusyKey(projectKey, messageId)
+  if (store.get().submittingDecisionKeys[busyKey]) {
+    throw new Error('Decision submission is already in progress.')
+  }
+  updateState((prev) => ({
+    ...prev,
+    submittingDecisionKeys: { ...prev.submittingDecisionKeys, [busyKey]: true },
+  }))
+  try {
+    const res = await bridge.submitProjectDecision({
+      projectSlug,
+      messageId,
+      selections,
+      ...(hostId ? { hostId } : {}),
+    })
+    applyProjectMessageEvent({
+      type: 'project_message_appended',
+      projectSlug,
+      target: 'channel',
+      message: res.message,
+      ...(hostId ? { hostId } : {}),
+    })
+    applyProjectMessageEvent({
+      type: 'project_message_appended',
+      projectSlug,
+      target: 'channel',
+      message: res.replyMessage,
+      ...(hostId ? { hostId } : {}),
+    })
+    return res
+  } finally {
+    updateState((prev) => {
+      const nextBusy = deleteKey(prev.submittingDecisionKeys, busyKey)
+      return nextBusy === prev.submittingDecisionKeys
+        ? prev
+        : { ...prev, submittingDecisionKeys: nextBusy }
+    })
+  }
 }
 
 export async function loadProjectSubscriptions(

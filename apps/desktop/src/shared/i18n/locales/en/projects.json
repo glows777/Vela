@@ -530,6 +530,7 @@
   "projects.v3.decisions.proposalBadge": "Proposal",
   "projects.v3.decisions.recommended": "Recommended",
   "projects.v3.decisions.selectPrompt": "Select an option to confirm",
+  "projects.v3.decisions.submitError": "Failed to submit decision.",
   "projects.v3.messages.emptyChannel": "No channel messages yet. Ask Coordinator to start working.",
   "projects.v3.messages.emptyThread": "No messages in this thread yet.",
   "projects.v3.messages.jumpToBottom": "Jump to latest",

@@ -25,6 +25,7 @@ import {
   type ProjectRepo,
   type ProjectRole,
 } from '../../shared/projects.ts'
+import { PROTOCOL_CONTROL_CHARS_RE } from '../../shared/protocol/common.ts'
 import {
   PRIVATE_FILE_MODE,
   readJsonStrict,
@@ -129,6 +130,12 @@ const ATTACHED_OUTPUT_SCHEMA = z
   })
   .strict()
 
+const FORBIDDEN_DECISION_IDS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+])
+
 const DECISION_OPTION_SCHEMA = z
   .object({
     key: z
@@ -136,12 +143,20 @@ const DECISION_OPTION_SCHEMA = z
       .trim()
       .min(1)
       .max(PROJECT_DECISION_OPTION_KEY_MAX_CHARS)
+      .refine(
+        (v) => !PROTOCOL_CONTROL_CHARS_RE.test(v),
+        'Control characters are not allowed in decision option key.',
+      )
       .describe('Short monospace option key such as "1A" or "1B".'),
     label: z
       .string()
       .trim()
       .min(1)
       .max(PROJECT_DECISION_OPTION_LABEL_MAX_CHARS)
+      .refine(
+        (v) => !PROTOCOL_CONTROL_CHARS_RE.test(v),
+        'Control characters are not allowed in decision option label.',
+      )
       .describe('Concise human-readable option label.'),
     recommended: z
       .boolean()
@@ -157,12 +172,24 @@ const DECISION_PROMPT_SCHEMA = z
       .trim()
       .min(1)
       .max(PROJECT_DECISION_ID_MAX_CHARS)
+      .refine(
+        (v) => !PROTOCOL_CONTROL_CHARS_RE.test(v),
+        'Control characters are not allowed in decision id.',
+      )
+      .refine(
+        (v) => !FORBIDDEN_DECISION_IDS.has(v),
+        'Reserved property names are not allowed in decision id.',
+      )
       .describe('Stable unique decision question identifier (e.g. "1").'),
     question: z
       .string()
       .trim()
       .min(1)
       .max(PROJECT_DECISION_QUESTION_MAX_CHARS)
+      .refine(
+        (v) => !PROTOCOL_CONTROL_CHARS_RE.test(v),
+        'Control characters are not allowed in decision question.',
+      )
       .describe('Concise question shown above the option pills.'),
     options: z
       .array(DECISION_OPTION_SCHEMA)

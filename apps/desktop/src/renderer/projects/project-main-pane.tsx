@@ -52,7 +52,6 @@ import { collectProjectMessagesInlineCardIds } from './project-message-helpers.t
 import { ProjectMessageStream } from './project-message-stream.tsx'
 import {
   EMPTY_MESSAGE_FEED,
-  ensureProjectMessageLoaded,
   loadProjectMessages,
   projectMessageFeedKey,
   useProjectMessagesSelector,
@@ -131,6 +130,7 @@ export function ProjectMainPane(
     onOpenPreviousMains: () => void
     onOpenSendP2P: () => void
     onMainDraftChange?: (hasDraft: boolean) => void
+    isDecisionSubmitting?: (messageId: string) => boolean
     onSubmitDecision?: (
       messageId: string,
       selections: ProjectDecisionSelection[],
@@ -169,11 +169,16 @@ export function ProjectMainPane(
   const modal = useProjectDualArtifactsState()
   const appliedLibrarySeqRef = useRef(0)
   const appliedJumpMsgSeqRef = useRef(0)
+  const [pendingJumpMessage, setPendingJumpMessage] = useState<{
+    messageId: string
+    seq: number
+  } | null>(null)
   const [trackedKey, setTrackedKey] = useState(projectKey)
   if (trackedKey !== projectKey) {
     setTrackedKey(projectKey)
     setPaneMode('messages')
     setSessionInitialView('chat')
+    setPendingJumpMessage(null)
     modal.reset()
   }
 
@@ -196,26 +201,12 @@ export function ProjectMainPane(
     if (!req || req.seq === appliedJumpMsgSeqRef.current) return
     appliedJumpMsgSeqRef.current = req.seq
     setPaneMode('messages')
-    let cancelled = false
-    void (async () => {
-      await ensureProjectMessageLoaded(projectKey, 'channel', req.messageId)
-      if (cancelled) return
-      requestAnimationFrame(() => {
-        if (cancelled) return
-        const escapedId =
-          typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
-            ? CSS.escape(req.messageId)
-            : req.messageId
-        const target = mainRef.current?.querySelector<HTMLElement>(
-          `[data-project-message="${escapedId}"]`,
-        )
-        target?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      })
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [props.jumpMessageRequest, projectKey])
+    setPendingJumpMessage(req)
+  }, [props.jumpMessageRequest])
+
+  const handleJumpMessageHandled = useCallback((seq: number) => {
+    setPendingJumpMessage((cur) => (cur?.seq === seq ? null : cur))
+  }, [])
 
   const handleChangePaneMode = useCallback(
     (next: ProjectConversationViewMode) => {
@@ -639,6 +630,11 @@ export function ProjectMainPane(
                 }
                 isWorking={isMainWorking}
                 decisionDisabled={isRemoteOffline}
+                isDecisionSubmitting={props.isDecisionSubmitting}
+                jumpMessageRequest={
+                  effectivePaneMode === 'messages' ? pendingJumpMessage : null
+                }
+                onJumpMessageHandled={handleJumpMessageHandled}
                 onLoadEarlier={handleLoadEarlier}
                 onSendFollowUp={
                   isRemoteOffline ? undefined : interactions.handleSend

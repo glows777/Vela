@@ -12,6 +12,67 @@ import {
   setEphemeralHerdrDraftAddress,
 } from '../components/composer-drafts.ts'
 
+import { splitProjectKey } from './project-key-helpers.ts'
+import { omitKeysMatching } from './project-store-reducers.ts'
+
+export function projectDecisionBusyKey(
+  projectKey: ProjectKey,
+  messageId: string,
+): string {
+  const { key } = splitProjectKey(projectKey)
+  return `${key}::${messageId}`
+}
+
+export function pruneProjectMessagesStateEntries<
+  T extends {
+    feedsByKey: Record<string, unknown>
+    pendingDecisionsByProjectKey: Record<string, unknown>
+    submittingDecisionKeys: Record<string, true>
+    subscriptionsByKey: Record<string, unknown>
+    turnStatusByKey: Record<string, unknown>
+    queueByKey: Record<string, unknown>
+  },
+>(prev: T, feedPrefix: string, subPredicate: (key: string) => boolean): T {
+  const matchFeed = (k: string) => k.startsWith(feedPrefix)
+  const feedsByKey = omitKeysMatching(prev.feedsByKey, matchFeed)
+  const pendingDecisionsByProjectKey = omitKeysMatching(
+    prev.pendingDecisionsByProjectKey,
+    subPredicate,
+  )
+  const submittingDecisionKeys = omitKeysMatching(
+    prev.submittingDecisionKeys,
+    (k) => {
+      const sep = k.indexOf('::')
+      return sep > 0 && subPredicate(k.slice(0, sep))
+    },
+  )
+  const turnStatusByKey = omitKeysMatching(prev.turnStatusByKey, matchFeed)
+  const queueByKey = omitKeysMatching(prev.queueByKey, matchFeed)
+  const subscriptionsByKey = omitKeysMatching(
+    prev.subscriptionsByKey,
+    subPredicate,
+  )
+  if (
+    feedsByKey === prev.feedsByKey &&
+    pendingDecisionsByProjectKey === prev.pendingDecisionsByProjectKey &&
+    submittingDecisionKeys === prev.submittingDecisionKeys &&
+    turnStatusByKey === prev.turnStatusByKey &&
+    queueByKey === prev.queueByKey &&
+    subscriptionsByKey === prev.subscriptionsByKey
+  ) {
+    return prev
+  }
+  return {
+    ...prev,
+    feedsByKey,
+    pendingDecisionsByProjectKey,
+    submittingDecisionKeys,
+    subscriptionsByKey,
+    turnStatusByKey,
+    queueByKey,
+  }
+}
+
 const PROJECT_MSG_DRAFT_PREFIX = 'project-msg:'
 const trackedProjectDraftKeys = new Set<string>()
 

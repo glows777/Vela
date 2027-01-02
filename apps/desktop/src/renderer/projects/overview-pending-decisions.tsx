@@ -44,6 +44,7 @@ export type OverviewDecisionProps = {
   pendingP2PApprovals?: readonly P2PApprovalRequest[]
   projectNameBySlug?: ReadonlyMap<string, string>
   decisionDisabled?: boolean
+  isDecisionSubmitting?: (messageId: string) => boolean
   onSubmitDecision?: (
     messageId: string,
     selections: ProjectDecisionSelection[],
@@ -65,6 +66,7 @@ export function OverviewPendingDecisions({
   waitingThreads,
   projectNameBySlug,
   decisionDisabled = false,
+  isDecisionSubmitting,
   onOpenThread,
   onSubmitDecision,
   onJumpToMessage,
@@ -157,8 +159,7 @@ export function OverviewPendingDecisions({
                     aria-hidden="true"
                   />
                   <span className="font-semibold text-ink truncate">
-                    {msg.decisions![0]?.question ||
-                      t('projects.v3.decisions.cardHeading')}
+                    {t('projects.v3.decisions.cardHeading')}
                   </span>
                 </span>
                 <div className="flex items-center gap-1.5 flex-none">
@@ -184,6 +185,7 @@ export function OverviewPendingDecisions({
                 resolution={msg.decisionResolution}
                 compact
                 disabled={decisionDisabled}
+                submitting={isDecisionSubmitting?.(msg.id)}
                 onSubmit={onSubmitDecision}
               />
             </div>
