@@ -85,6 +85,11 @@ public enum OpenSourceLicensesLoader {
     public static let resourceName = "open-source-licenses"
     public static let resourceExtension = "json"
 
+    /// Cached default bundled catalog so SwiftUI body re-renders never repeat disk I/O or JSON decoding.
+    public static let bundled: Result<OpenSourceLicensesCatalog, Error> = Result {
+        try load(from: VelaL10n.resourceBundle)
+    }
+
     static func validatedHTTPSURL(_ raw: String?) -> URL? {
         guard let raw,
               let parsed = URL(string: raw),
@@ -167,11 +172,18 @@ public struct OpenSourceLicensesView: View {
     private let catalog: OpenSourceLicensesCatalog?
     private let loadError: String?
 
-    public init(bundle: Bundle = VelaL10n.resourceBundle) {
-        do {
-            self.catalog = try OpenSourceLicensesLoader.load(from: bundle)
+    public init(bundle: Bundle? = nil) {
+        let result: Result<OpenSourceLicensesCatalog, Error>
+        if let bundle {
+            result = Result { try OpenSourceLicensesLoader.load(from: bundle) }
+        } else {
+            result = OpenSourceLicensesLoader.bundled
+        }
+        switch result {
+        case let .success(loaded):
+            self.catalog = loaded
             self.loadError = nil
-        } catch {
+        case let .failure(error):
             self.catalog = nil
             self.loadError = error.localizedDescription
         }

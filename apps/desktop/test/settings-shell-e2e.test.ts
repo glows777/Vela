@@ -640,6 +640,28 @@ describe('Global Settings Shell E2E', () => {
       await licensesDialog
         .locator('[data-licenses-special-thanks="true"]')
         .waitFor()
+      // Regression guard: package-list section must stay flex-none so all rows remain
+      // unclipped inside the parent scroll area instead of shrinking inside overflow-hidden.
+      const scrollMetrics = await licensesDialog.evaluate((dialog) => {
+        const list = dialog.querySelector<HTMLElement>(
+          '[data-licenses-list="true"]',
+        )
+        const scroller = list?.parentElement
+        if (!list || !scroller) return null
+        return {
+          listClientHeight: list.clientHeight,
+          listScrollHeight: list.scrollHeight,
+          scrollerClientHeight: scroller.clientHeight,
+          scrollerScrollHeight: scroller.scrollHeight,
+        }
+      })
+      expect(scrollMetrics).not.toBeNull()
+      expect(scrollMetrics!.listScrollHeight).toBeLessThanOrEqual(
+        scrollMetrics!.listClientHeight + 1,
+      )
+      expect(scrollMetrics!.scrollerScrollHeight).toBeGreaterThan(
+        scrollMetrics!.scrollerClientHeight,
+      )
       await licensesDialog.locator('[data-licenses-category="fonts"]').click()
       expect(await licensesDialog.locator('[data-license-row]').count()).toBe(3)
       await licensesDialog.locator('[data-licenses-category="all"]').click()

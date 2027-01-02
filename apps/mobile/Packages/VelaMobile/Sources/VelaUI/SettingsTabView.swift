@@ -451,7 +451,7 @@ public struct SettingsTabView: View {
     // MARK: - About Section
 
     private func aboutSection(colors: VelaMonoColors) -> some View {
-        let packageCount = (try? OpenSourceLicensesLoader.load().packages.count) ?? 0
+        let packageCount = (try? OpenSourceLicensesLoader.bundled.get().packages.count) ?? 0
 
         return Section(VelaL10n.r("About")) {
             NavigationLink {

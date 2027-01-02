@@ -512,7 +512,7 @@ export function OpenSourceLicensesDialog({
                 <section
                   aria-label={t('settings.licenses.specialThanks')}
                   data-licenses-special-thanks="true"
-                  className="flex flex-col gap-1.5"
+                  className="flex flex-none flex-col gap-1.5"
                 >
                   <h3 className="m-0 text-[11px] font-semibold tracking-[0.02em] text-subtle">
                     {t('settings.licenses.specialThanks')}
@@ -605,7 +605,7 @@ export function OpenSourceLicensesDialog({
                 <section
                   aria-label={t('settings.licenses.openSourceLibraries')}
                   data-licenses-list="true"
-                  className="overflow-hidden rounded-[10px] border-[0.5px] border-hairline bg-paper"
+                  className="flex-none overflow-hidden rounded-[10px] border-[0.5px] border-hairline bg-paper"
                 >
                   {filteredEntries.map((entry, index) => (
                     <LicensePackageRow
