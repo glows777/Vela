@@ -45,6 +45,10 @@ import {
   readPersonalSkillContent,
 } from '../integrations/personal-skill-installer.ts'
 import {
+  detectSessionFrictionSignals,
+  FRICTION_MIN_TOOL_CALLS,
+} from './skill-extraction-friction.ts'
+import {
   buildSkillAnalysisPrompt,
   buildSkillConversationSummary,
   buildSkillGenerationPrompt,
@@ -300,18 +304,23 @@ export class HerdrSkillExtractionService {
     if (!quiet.ok || (quiet.value > 0 && nowMs < quiet.value)) return null
 
     const totalTools = countSettledToolCalls(input.messages)
-    if (totalTools < settings.minToolCalls) return null
+    if (totalTools < FRICTION_MIN_TOOL_CALLS) return null
+    const friction = detectSessionFrictionSignals(input.messages)
+    const effectiveMinTools = friction.hasFriction
+      ? Math.min(settings.minToolCalls, FRICTION_MIN_TOOL_CALLS)
+      : settings.minToolCalls
+    if (totalTools < effectiveMinTools) return null
     if (sessionState.lastAnalyzedTools > 0) {
       const fresh = totalTools - sessionState.lastAnalyzedTools
-      const needed = Math.max(
-        settings.minToolCalls,
-        sessionState.lastAnalyzedTools,
-      )
+      const needed = Math.max(effectiveMinTools, sessionState.lastAnalyzedTools)
       if (fresh < needed) return null
     }
 
     const summary = buildSkillConversationSummary(input.messages)
     if (!summary) return null
+    const frictionHints = friction.hasFriction
+      ? friction.summaryLines
+      : undefined
 
     this.inFlightSessions.add(sessionKey)
     const abort = new AbortController()
@@ -323,6 +332,7 @@ export class HerdrSkillExtractionService {
         summary,
         toolCallCount: totalTools,
         existingSkills,
+        frictionHints,
       })
       const judgeRes = await this.utilityModel.generateDetailed({
         system: judgePrompt.system,
@@ -398,6 +408,7 @@ export class HerdrSkillExtractionService {
         skillDescription: rawDescription,
         existingSkillToUpdate: matchedExisting?.name ?? null,
         existingContent: existingRead?.content ?? null,
+        frictionHints,
       })
       const authorRes = await this.utilityModel.generateDetailed({
         system: authorPrompt.system,

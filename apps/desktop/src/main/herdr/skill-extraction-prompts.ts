@@ -19,6 +19,8 @@ const MAX_EXISTING_SKILLS_IN_PROMPT = 50
 const MAX_EXISTING_SKILLS_PROMPT_CHARS = 4_000
 const MAX_EXISTING_SKILL_DESC_CHARS = 200
 const MAX_EXISTING_SKILL_CONTENT_CHARS = 12_000
+const MAX_FRICTION_HINTS = 3
+const MAX_FRICTION_HINT_CHARS = 140
 
 const SKILL_ANALYSIS_SYSTEM_PROMPT = `You are a skill extraction analyst. Your task is to analyze a completed AI conversation and determine if it contains a reusable workflow pattern worth extracting as a reusable "Skill".
 
@@ -248,10 +250,30 @@ export function buildSkillConversationSummary(
   )
 }
 
+function formatFrictionHintsSection(frictionHints?: readonly string[]): string {
+  if (!frictionHints || frictionHints.length === 0) return ''
+  const lines: string[] = []
+  for (const raw of frictionHints) {
+    if (lines.length >= MAX_FRICTION_HINTS) break
+    const clean = truncateSafe(
+      raw
+        .replace(/[\r\n\t]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim(),
+      MAX_FRICTION_HINT_CHARS,
+      '...',
+    )
+    if (clean) lines.push(`- ${clean}`)
+  }
+  if (lines.length === 0) return ''
+  return `\n\n## Rework / Friction Signals\n\n${lines.join('\n')}`
+}
+
 export function buildSkillAnalysisPrompt(input: {
   summary: string
   toolCallCount: number
   existingSkills: readonly PersonalSkillSummary[]
+  frictionHints?: readonly string[]
 }): { system: string; prompt: string } {
   let existingList = '(none)'
   if (input.existingSkills.length > 0) {
@@ -280,7 +302,8 @@ export function buildSkillAnalysisPrompt(input: {
       existingList = lines.join('\n')
     }
   }
-  const prompt = `The following conversation involved ${input.toolCallCount} tool calls. Analyze whether it contains a reusable workflow worth extracting as a skill.\n\n## Existing Skills\n\n${existingList}\n\n## Conversation:\n\n${input.summary}\n\nRespond with JSON only.`
+  const frictionSection = formatFrictionHintsSection(input.frictionHints)
+  const prompt = `The following conversation involved ${input.toolCallCount} tool calls. Analyze whether it contains a reusable workflow worth extracting as a skill.\n\n## Existing Skills\n\n${existingList}${frictionSection}\n\n## Conversation:\n\n${input.summary}\n\nRespond with JSON only.`
   return { system: SKILL_ANALYSIS_SYSTEM_PROMPT, prompt }
 }
 
@@ -290,8 +313,10 @@ export function buildSkillGenerationPrompt(input: {
   skillDescription: string
   existingSkillToUpdate?: string | null
   existingContent?: string | null
+  frictionHints?: readonly string[]
 }): { system: string; prompt: string } {
   const cleanDesc = input.skillDescription.replace(/\s+/g, ' ').trim()
+  const frictionSection = formatFrictionHintsSection(input.frictionHints)
   if (input.existingContent && input.existingSkillToUpdate) {
     const boundedExisting = truncateSafe(
       input.existingContent,
@@ -300,11 +325,11 @@ export function buildSkillGenerationPrompt(input: {
     )
     return {
       system: SKILL_GENERATION_SYSTEM_PROMPT,
-      prompt: `Based on this conversation, UPDATE the existing skill "${input.existingSkillToUpdate}".\n\n## Existing Skill Content:\n${boundedExisting}\n\n## New Conversation (contains improvements/additions):\n${input.summary}\n\n## Skill Details:\n- Name: ${input.skillName}\n- Description: ${cleanDesc}\n\nGenerate the complete updated SKILL.md content. Merge the new knowledge with the existing skill, keeping what's still valid and adding what's new.`,
+      prompt: `Based on this conversation, UPDATE the existing skill "${input.existingSkillToUpdate}".\n\n## Existing Skill Content:\n${boundedExisting}\n\n## New Conversation (contains improvements/additions):\n${input.summary}${frictionSection}\n\n## Skill Details:\n- Name: ${input.skillName}\n- Description: ${cleanDesc}\n\nGenerate the complete updated SKILL.md content. Merge the new knowledge with the existing skill, keeping what's still valid and adding what's new.`,
     }
   }
   return {
     system: SKILL_GENERATION_SYSTEM_PROMPT,
-    prompt: `Based on this conversation, create a new skill.\n\n## Conversation:\n${input.summary}\n\n## Skill Details:\n- Name: ${input.skillName}\n- Description: ${cleanDesc}\n\nGenerate the complete SKILL.md content.`,
+    prompt: `Based on this conversation, create a new skill.\n\n## Conversation:\n${input.summary}${frictionSection}\n\n## Skill Details:\n- Name: ${input.skillName}\n- Description: ${cleanDesc}\n\nGenerate the complete SKILL.md content.`,
   }
 }
