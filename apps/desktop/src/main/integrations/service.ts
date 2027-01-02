@@ -29,6 +29,8 @@ import type {
   IntelligentUiSkillAction,
   IntelligentUiSkillTarget,
   ManagedSkillId,
+  SafetyGuardAction,
+  SafetyGuardTarget,
 } from '../../shared/integrations.ts'
 import type {
   OpenArtifactsAgentAction,
@@ -64,6 +66,15 @@ import {
   resolveUserHome,
   resolveVelaAgentDir,
 } from './intelligent-ui-skill-fs.ts'
+import {
+  inspectSafetyGuards,
+  manageSafetyGuard,
+  type SafetyGuardOptions,
+} from './safety-guard.ts'
+import {
+  evaluateSafetyGuardCommand,
+  type SafetyGuardDecision,
+} from './safety-guard-rules.ts'
 
 const EMPTY_OPEN_ARTIFACTS_SNAPSHOT: OpenArtifactsAgentIntegrationsSnapshot = {
   runtimeVersion: null,
@@ -85,6 +96,9 @@ export type IntegrationsServiceOptions = {
   appVersion?: string
   claudeSettingsPath?: string
   codexHooksPath?: string
+  agyHooksPath?: string
+  piExtensionPath?: string
+  safetyGuardCwd?: string
   velaAgentDir?: string
   userDataDir?: string
   openArtifactsHome?: string
@@ -141,6 +155,20 @@ export class IntegrationsService implements IntegrationsBridge {
     }
   }
 
+  private safetyGuardOptions(): SafetyGuardOptions {
+    return {
+      home: this.homeDir,
+      env: this.env,
+      platform: this.options.platform,
+      velaAgentDir: this.velaAgentDir,
+      claudeSettingsPath: this.options.claudeSettingsPath,
+      codexHooksPath: this.options.codexHooksPath,
+      agyHooksPath: this.options.agyHooksPath,
+      piExtensionPath: this.options.piExtensionPath,
+      cwd: this.options.safetyGuardCwd,
+    }
+  }
+
   private readCliLauncherState(): {
     cliLauncher: TerminalStatus | null
     cliLauncherError?: string
@@ -178,6 +206,7 @@ export class IntegrationsService implements IntegrationsBridge {
       this.skillOptions('intelligent-ui'),
     )
     const hooks = inspectDesktopEngineHooks(this.hookOptions())
+    const safetyGuards = inspectSafetyGuards(this.safetyGuardOptions())
     const openArtifacts =
       preloadedOpenArtifacts ??
       (this.options.openArtifactsAgents
@@ -196,6 +225,7 @@ export class IntegrationsService implements IntegrationsBridge {
     return {
       intelligentUi,
       hooks,
+      safetyGuards,
       openArtifacts,
       projectMcp: buildProjectMcpMetadata(this.velaAgentDir),
       hostContextPreview: VELA_DESKTOP_HOST_CONTEXT,
@@ -354,6 +384,25 @@ export class IntegrationsService implements IntegrationsBridge {
         ...(res.error ? { error: res.error } : {}),
       }
     })
+  }
+
+  manageSafetyGuard(
+    target: SafetyGuardTarget,
+    action: SafetyGuardAction,
+  ): Promise<IntegrationsActionResult> {
+    return this.queue.run(SERIAL_QUEUE_KEY, async () => {
+      const res = manageSafetyGuard(target, action, this.safetyGuardOptions())
+      const snapshot = await this.buildSnapshot()
+      return {
+        ok: res.ok,
+        snapshot,
+        ...(res.error ? { error: res.error } : {}),
+      }
+    })
+  }
+
+  evaluateSafetyGuardCommand(command: string): SafetyGuardDecision {
+    return evaluateSafetyGuardCommand(command)
   }
 
   manageOpenArtifacts(
@@ -579,6 +628,19 @@ export class IntegrationsService implements IntegrationsBridge {
         const res = manageDesktopEngineHook(ext.id, 'update', hookOpts)
         results.push({
           id: `hooks:${ext.id}`,
+          category: 'hooks',
+          ok: res.ok,
+          ...(res.error ? { error: res.error } : {}),
+        })
+      }
+
+      const safetyGuardOpts = this.safetyGuardOptions()
+      const safetyGuardsBefore = inspectSafetyGuards(safetyGuardOpts)
+      for (const engine of safetyGuardsBefore.engines) {
+        if (engine.state !== 'outdated') continue
+        const res = manageSafetyGuard(engine.id, 'update', safetyGuardOpts)
+        results.push({
+          id: `safety-guard:${engine.id}`,
           category: 'hooks',
           ok: res.ok,
           ...(res.error ? { error: res.error } : {}),
