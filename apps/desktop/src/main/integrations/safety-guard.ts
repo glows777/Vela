@@ -3,19 +3,11 @@
  *
  * Manages Vela's built-in minimal safety guard across `claude`, `codex`,
  * `agy`, `vela`, and `pi` while strictly preserving 100% of existing user
- * hooks, matchers, unrelated keys, and unmanaged files, and never touching
- * `~/.agents/`.
+ * hooks, matchers, unrelated keys, Antigravity `"enabled": false` overrides,
+ * and unmanaged files, and never touching `~/.agents/`.
  */
 
-import { randomUUID } from 'node:crypto'
-import {
-  chmodSync,
-  mkdirSync,
-  renameSync,
-  rmSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs'
+import { unlinkSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import type {
   SafetyGuardAction,
@@ -34,10 +26,28 @@ import {
   resolveVelaAgentDir,
 } from './intelligent-ui-skill-fs.ts'
 import {
+  assertSafeTargetFile,
+  discoverCustomGuards,
+  type TrustedRepoMutationResult,
+  updateTrustedGuardRepo,
+  writeFileAtomicSafe,
+} from './safety-guard-custom.ts'
+import {
+  errMessage,
+  filterOutSafetyGuardFromPreToolUse,
+  inspectClaudeOrCodexPreToolUse,
+  isExactAgyEntry,
+  isManagedAgyEntry,
+  isPlainRecord,
+  MAX_SAFETY_GUARD_CONFIG_BYTES,
+  makePreToolUseGroup,
+  readJsonConfigFile,
+  writeJsonFileAtomic,
+} from './safety-guard-json.ts'
+import {
   buildSafetyGuardExtensionSource,
   buildSafetyGuardMjsSource,
   buildSafetyGuardShSource,
-  discoverCustomGuards,
   SAFETY_GUARD_MJS_FILENAME,
   SAFETY_GUARD_MJS_HEADER,
   SAFETY_GUARD_SENTINEL,
@@ -48,8 +58,6 @@ import {
   SAFETY_GUARD_VERSION,
 } from './safety-guard-script.ts'
 
-const MAX_CONFIG_FILE_BYTES = 512 * 1024
-const HOOK_TIMEOUT_SECONDS = 5
 const ENGINE_ORDER: readonly SafetyGuardEngineId[] = [
   'claude',
   'codex',
@@ -105,12 +113,6 @@ type ResolvedContext = {
   cwd?: string
 }
 type ManagedScriptState = 'ready' | 'missing' | 'outdated' | 'unmanaged'
-
-const isPlainRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v)
-
-const errMessage = (err: unknown): string =>
-  err instanceof Error ? err.message : String(err)
 
 function buildHookCommand(
   ctx: ResolvedContext,
@@ -172,43 +174,6 @@ function resolveContext(options?: SafetyGuardOptions): ResolvedContext {
   }
 }
 
-function assertSafeTargetFile(filePath: string, rootBoundary: string): void {
-  if (hasUnsafeParentChain(filePath, rootBoundary)) {
-    throw new Error(
-      `${filePath}: parent directory contains a symlink or non-directory; refusing to access.`,
-    )
-  }
-  const info = lstatSafe(filePath)
-  if (!info.ok) {
-    throw new Error(`${filePath}: cannot inspect target path safely.`)
-  }
-  if (info.stat && (info.stat.isSymbolicLink() || !info.stat.isFile())) {
-    throw new Error(`${filePath}: target path is a symlink or non-file.`)
-  }
-}
-
-function writeFileAtomicSafe(
-  filePath: string,
-  content: string,
-  mode: number,
-  rootBoundary: string,
-): void {
-  assertSafeTargetFile(filePath, rootBoundary)
-  const parentDir = dirname(filePath)
-  mkdirSync(parentDir, { recursive: true })
-  assertSafeTargetFile(filePath, rootBoundary)
-  const staged = join(parentDir, `.sg.${process.pid}.${randomUUID()}.tmp`)
-  let moved = false
-  try {
-    writeFileSync(staged, content, { encoding: 'utf8', mode, flag: 'wx' })
-    chmodSync(staged, mode)
-    renameSync(staged, filePath)
-    moved = true
-  } finally {
-    if (!moved) rmSync(staged, { force: true })
-  }
-}
-
 function hasSentinelHeader(
   raw: string,
   expectedHeader: string,
@@ -236,9 +201,13 @@ function inspectManagedFile(
   if (!info.ok) return 'unmanaged'
   if (!info.stat) return 'missing'
   if (info.stat.isSymbolicLink() || !info.stat.isFile()) return 'unmanaged'
-  const raw = readLocalBoundedNoFollow(filePath, MAX_CONFIG_FILE_BYTES, {
-    rejectOversize: true,
-  })
+  const raw = readLocalBoundedNoFollow(
+    filePath,
+    MAX_SAFETY_GUARD_CONFIG_BYTES,
+    {
+      rejectOversize: true,
+    },
+  )
   if (raw === null || !hasSentinelHeader(raw, expectedHeader, allowShebang)) {
     return 'unmanaged'
   }
@@ -293,139 +262,26 @@ function ensureRunnerBundleWritten(ctx: ResolvedContext): void {
   }
 }
 
-const isManagedFileOk = (
-  info: ReturnType<typeof lstatSafe>,
-): info is {
-  ok: true
-  stat: NonNullable<Extract<ReturnType<typeof lstatSafe>, { ok: true }>['stat']>
-} =>
-  Boolean(
-    info.ok && info.stat && !info.stat.isSymbolicLink() && info.stat.isFile(),
-  )
-
 function removeRunnerBundleIfManaged(ctx: ResolvedContext): void {
   for (const [path, header] of [
     [ctx.scriptPath, SAFETY_GUARD_MJS_HEADER],
     [ctx.wrapperPath, SAFETY_GUARD_SH_HEADER],
   ] as const) {
     if (hasUnsafeParentChain(path, ctx.velaBoundary)) continue
-    if (!isManagedFileOk(lstatSafe(path))) continue
-    const raw = readLocalBoundedNoFollow(path, MAX_CONFIG_FILE_BYTES, {
+    const info = lstatSafe(path)
+    if (
+      !info.ok ||
+      !info.stat ||
+      info.stat.isSymbolicLink() ||
+      !info.stat.isFile()
+    ) {
+      continue
+    }
+    const raw = readLocalBoundedNoFollow(path, MAX_SAFETY_GUARD_CONFIG_BYTES, {
       rejectOversize: true,
     })
     if (raw !== null && hasSentinelHeader(raw, header, true)) unlinkSync(path)
   }
-}
-
-const isSafetyGuardCommandEntry = (entry: unknown): boolean =>
-  isPlainRecord(entry) &&
-  typeof entry.command === 'string' &&
-  entry.command.includes(SAFETY_GUARD_SENTINEL)
-
-const makePreToolUseGroup = (
-  matcher: string,
-  command: string,
-): Record<string, unknown> => ({
-  matcher,
-  hooks: [{ type: 'command', command, timeout: HOOK_TIMEOUT_SECONDS }],
-})
-
-function readJsonConfigFile(filePath: string, rootBoundary: string) {
-  assertSafeTargetFile(filePath, rootBoundary)
-  const info = lstatSafe(filePath)
-  if (!info.ok || !info.stat) {
-    return {
-      existed: false,
-      beforeText: '',
-      parsed: undefined as unknown,
-      existingMode: undefined as number | undefined,
-    }
-  }
-  const beforeText = readLocalBoundedNoFollow(filePath, MAX_CONFIG_FILE_BYTES, {
-    rejectOversize: true,
-  })
-  if (beforeText === null)
-    throw new Error(`${filePath}: cannot safely read config file.`)
-  const existingMode = info.stat.mode & 0o777
-  if (!beforeText.trim())
-    return { existed: true, beforeText, parsed: undefined, existingMode }
-  try {
-    return {
-      existed: true,
-      beforeText,
-      parsed: JSON.parse(beforeText),
-      existingMode,
-    }
-  } catch (error) {
-    throw new Error(`${filePath} is not valid JSON: ${errMessage(error)}`)
-  }
-}
-
-function inspectClaudeOrCodexPreToolUse(
-  rawDoc: unknown,
-  filePath: string,
-  expectedCommand: string,
-) {
-  if (rawDoc !== undefined && !isPlainRecord(rawDoc)) {
-    throw new Error(`${filePath}: expected a JSON object at top level.`)
-  }
-  const root: Record<string, unknown> = rawDoc ? { ...rawDoc } : {}
-  const rawHooks = root.hooks
-  if (rawHooks !== undefined && !isPlainRecord(rawHooks)) {
-    throw new Error(`${filePath}: expected "hooks" to be a JSON object.`)
-  }
-  const rawPre = rawHooks?.PreToolUse
-  if (rawPre !== undefined && !Array.isArray(rawPre)) {
-    throw new Error(`${filePath}: expected "hooks.PreToolUse" to be an array.`)
-  }
-  let foundCount = 0
-  let exactGroups = 0
-  for (const group of rawPre ?? []) {
-    if (!isPlainRecord(group) || !Array.isArray(group.hooks)) continue
-    const managedHooks = group.hooks.filter(isSafetyGuardCommandEntry)
-    if (managedHooks.length === 0) continue
-    foundCount += managedHooks.length
-    const h = managedHooks[0]
-    if (
-      group.matcher === 'Bash' &&
-      group.hooks.length === 1 &&
-      managedHooks.length === 1 &&
-      isPlainRecord(h) &&
-      h.type === 'command' &&
-      h.command === expectedCommand &&
-      h.timeout === HOOK_TIMEOUT_SECONDS
-    ) {
-      exactGroups++
-    }
-  }
-  return {
-    root,
-    hooks: rawHooks,
-    preToolUse: rawPre,
-    foundCount,
-    matchesExactly: foundCount === 1 && exactGroups === 1,
-  }
-}
-
-function filterOutSafetyGuardFromPreToolUse(list: unknown[]) {
-  const preserved: unknown[] = []
-  let removedAny = false
-  for (const group of list) {
-    if (!isPlainRecord(group) || !Array.isArray(group.hooks)) {
-      preserved.push(group)
-      continue
-    }
-    const keptHooks = group.hooks.filter(
-      (entry) => !isSafetyGuardCommandEntry(entry),
-    )
-    if (keptHooks.length === group.hooks.length) {
-      preserved.push(group)
-    } else {
-      removedAny = true
-      if (keptHooks.length > 0) preserved.push({ ...group, hooks: keptHooks })
-    }
-  }
-  return { preserved, removedAny }
 }
 
 function actionsForState(state: SafetyGuardEngineState): SafetyGuardAction[] {
@@ -470,46 +326,6 @@ function finalizeManagedStatus(
     id,
     path,
     matchesExactly && runnerState === 'ready' ? 'installed' : 'outdated',
-  )
-}
-
-function isManagedAgyEntry(entry: unknown): boolean {
-  return (
-    isPlainRecord(entry) &&
-    Array.isArray(entry.PreToolUse) &&
-    entry.PreToolUse.some(
-      (group) =>
-        isPlainRecord(group) &&
-        Array.isArray(group.hooks) &&
-        group.hooks.some(isSafetyGuardCommandEntry),
-    )
-  )
-}
-
-function isExactAgyEntry(entry: unknown, expectedCommand: string): boolean {
-  if (
-    !isPlainRecord(entry) ||
-    Object.keys(entry).length !== 1 ||
-    !Array.isArray(entry.PreToolUse) ||
-    entry.PreToolUse.length !== 1
-  ) {
-    return false
-  }
-  const group = entry.PreToolUse[0]
-  if (
-    !isPlainRecord(group) ||
-    group.matcher !== 'run_command' ||
-    !Array.isArray(group.hooks) ||
-    group.hooks.length !== 1
-  ) {
-    return false
-  }
-  const h = group.hooks[0]
-  return (
-    isPlainRecord(h) &&
-    h.type === 'command' &&
-    h.command === expectedCommand &&
-    h.timeout === HOOK_TIMEOUT_SECONDS
   )
 }
 
@@ -586,7 +402,7 @@ function inspectEngine(
 
 /**
  * Pure read-only `< 10ms` inspection snapshot across all 5 engines
- * (`claude`, `codex`, `agy`, `vela`, `pi`) plus discovered custom `.vela/guards/` hooks.
+ * (`claude`, `codex`, `agy`, `vela`, `pi`) plus trusted/skipped custom `.vela/guards/`.
  */
 export function inspectSafetyGuards(
   options?: SafetyGuardOptions,
@@ -594,7 +410,7 @@ export function inspectSafetyGuards(
   const ctx = resolveContext(options)
   const runnerState = inspectRunnerBundle(ctx).state
   const engines = ENGINE_ORDER.map((id) => inspectEngine(ctx, id, runnerState))
-  const customGuardPaths = discoverCustomGuards({
+  const discovery = discoverCustomGuards({
     velaDir: ctx.velaDir,
     homeDir: ctx.homeDir,
     cwd: ctx.cwd,
@@ -604,23 +420,12 @@ export function inspectSafetyGuards(
     scriptPath: ctx.scriptPath,
     wrapperPath: ctx.wrapperPath,
     customGuardsDir: ctx.guardsDir,
-    customGuardCount: customGuardPaths.length,
-    customGuardPaths,
+    customGuardCount: discovery.executablePaths.length,
+    customGuardPaths: discovery.executablePaths,
+    trustedGuardRepos: discovery.trustedRepos,
+    skippedUntrustedGuardPaths: discovery.skippedUntrustedPaths,
     engines,
     hasOutdatedManaged: engines.some((engine) => engine.state === 'outdated'),
-  }
-}
-
-function writeJsonFile(
-  filePath: string,
-  doc: Record<string, unknown>,
-  mode: number,
-  boundary: string,
-  beforeText?: string,
-): void {
-  const text = `${JSON.stringify(doc, null, 2)}\n`
-  if (beforeText === undefined || text !== beforeText) {
-    writeFileAtomicSafe(filePath, text, mode, boundary)
   }
 }
 
@@ -655,8 +460,9 @@ function applySingleEngine(
         return { id, ok: true }
       }
       ensureRunnerBundleWritten(ctx)
-      if (extState !== 'ready')
+      if (extState !== 'ready') {
         writeFileAtomicSafe(path, expected, 0o644, boundary)
+      }
       return { id, ok: true }
     }
 
@@ -682,15 +488,20 @@ function applySingleEngine(
       if (action === 'remove') {
         if (currentEntry !== undefined) {
           delete root[SAFETY_GUARD_SENTINEL]
-          writeJsonFile(path, root, mode, boundary)
+          writeJsonFileAtomic(path, root, mode, boundary)
         }
         return { id, ok: true }
       }
       ensureRunnerBundleWritten(ctx)
+      const preservedEnabled =
+        isPlainRecord(currentEntry) && typeof currentEntry.enabled === 'boolean'
+          ? { enabled: currentEntry.enabled }
+          : {}
       root[SAFETY_GUARD_SENTINEL] = {
+        ...preservedEnabled,
         PreToolUse: [makePreToolUseGroup('run_command', expectedCommand)],
       }
-      writeJsonFile(path, root, mode, boundary, existing.beforeText)
+      writeJsonFileAtomic(path, root, mode, boundary, existing.beforeText)
       return { id, ok: true }
     }
 
@@ -700,8 +511,9 @@ function applySingleEngine(
       expectedCommand,
     )
     if (action === 'remove') {
-      if (!existing.existed || !info.hooks || !info.preToolUse)
+      if (!existing.existed || !info.hooks || !info.preToolUse) {
         return { id, ok: true }
+      }
       const { preserved, removedAny } = filterOutSafetyGuardFromPreToolUse(
         info.preToolUse,
       )
@@ -712,7 +524,7 @@ function applySingleEngine(
       const nextRoot: Record<string, unknown> = { ...info.root }
       if (Object.keys(nextHooks).length === 0) delete nextRoot.hooks
       else nextRoot.hooks = nextHooks
-      writeJsonFile(path, nextRoot, mode, boundary)
+      writeJsonFileAtomic(path, nextRoot, mode, boundary)
       return { id, ok: true }
     }
 
@@ -730,7 +542,7 @@ function applySingleEngine(
         ],
       },
     }
-    writeJsonFile(path, nextRoot, mode, boundary, existing.beforeText)
+    writeJsonFileAtomic(path, nextRoot, mode, boundary, existing.beforeText)
     return { id, ok: true }
   } catch (error) {
     return { id, ok: false, error: errMessage(error) }
@@ -770,24 +582,45 @@ export function manageSafetyGuard(
   const results = targetEngines.map((engineId) =>
     applySingleEngine(ctx, engineId, action),
   )
-  if (action === 'remove') {
+  const allSucceeded = results.every((item) => item.ok)
+  if (action === 'remove' && allSucceeded) {
     const postCheck = inspectSafetyGuards(options)
-    if (
-      !postCheck.engines.some(
-        (engine) => engine.state === 'installed' || engine.state === 'outdated',
-      )
-    ) {
+    if (postCheck.engines.every((engine) => engine.state === 'absent')) {
       removeRunnerBundleIfManaged(ctx)
     }
   }
   const snapshot = inspectSafetyGuards(options)
   const firstError = results.find((item) => !item.ok)?.error
   return {
-    ok: results.every((item) => item.ok),
+    ok: allSucceeded,
     target,
     action,
     results,
     snapshot,
     ...(firstError ? { error: firstError } : {}),
   }
+}
+
+/** Registers a canonical repository root in `<velaDir>/guards/trusted-repos.json` (`0600`). */
+export function trustSafetyGuardRepo(
+  repoPath: string,
+  options?: SafetyGuardOptions,
+): TrustedRepoMutationResult {
+  const ctx = resolveContext(options)
+  return updateTrustedGuardRepo(repoPath, 'trust', {
+    velaDir: ctx.velaDir,
+    homeDir: ctx.homeDir,
+  })
+}
+
+/** Removes a canonical repository root from `<velaDir>/guards/trusted-repos.json`. */
+export function untrustSafetyGuardRepo(
+  repoPath: string,
+  options?: SafetyGuardOptions,
+): TrustedRepoMutationResult {
+  const ctx = resolveContext(options)
+  return updateTrustedGuardRepo(repoPath, 'untrust', {
+    velaDir: ctx.velaDir,
+    homeDir: ctx.homeDir,
+  })
 }

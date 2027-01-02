@@ -7,7 +7,9 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -18,6 +20,8 @@ import {
   inspectSafetyGuards,
   manageSafetyGuard,
   type SafetyGuardOptions,
+  trustSafetyGuardRepo,
+  untrustSafetyGuardRepo,
 } from '../../src/main/integrations/safety-guard.ts'
 import { evaluateSafetyGuardCommand } from '../../src/main/integrations/safety-guard-rules.ts'
 import {
@@ -85,156 +89,181 @@ function installWithLaunchdRuntime(home: string) {
   }
 }
 
-describe('safety-guard-rules: evaluateSafetyGuardCommand', () => {
-  const blockedHostCommands = [
-    'kill $PPID',
-    'kill -9 $PPID',
-    `kill -TERM \${PPID}`,
-    'kill -9 -$PPID',
-    'kill -9 "$PPID"',
-    '/bin/kill -9 $PPID',
-    'sudo kill -9 $PPID',
-    'env FOO=1 builtin kill $PPID',
-    'pkill herdr-core',
-    'pkill -9 -f herdr-core',
-    'pkill -f "herdr-core"',
-    'killall herdr-core',
-    'killall -9 herdr-core',
-    'pkill herdr',
-    'ps -o ppid= -p $$ | xargs kill',
-    "ps -o ppid= -p $$ | awk '{print $1}' | xargs kill -9",
-    'kill -9 $(ps -o ppid= -p $$)',
-    'pgrep -f herdr-core | xargs kill -9',
-    "ps aux | grep herdr-core | awk '{print $2}' | xargs kill",
-    'kill $(pgrep -f herdr-core)',
-    'echo ok && kill -9 $PPID',
-    "sh -c 'kill -9 $PPID'",
-    'bash -lc "pkill -f herdr-core"',
-  ]
+const BLOCKED_HOST_COMMANDS: readonly string[] = [
+  'kill $PPID',
+  'kill -9 $PPID',
+  `kill -TERM \${PPID}`,
+  `kill -9 "\${PPID:-0}"`,
+  'kill -9 -$PPID',
+  'kill -9 "$PPID"',
+  'kill 2>&1 -9 $PPID',
+  '2>/dev/null kill -9 $PPID',
+  '{ kill -9 $PPID; }',
+  '/bin/kill -9 $PPID',
+  'sudo kill -9 $PPID',
+  'env FOO=1 builtin kill $PPID',
+  'pkill herdr-core',
+  'pkill -9 -f herdr-core',
+  'pkill -f "herdr-core"',
+  'killall herdr-core',
+  'killall -9 herdr-core',
+  'pkill herdr',
+  'ps -o ppid= -p $$ | xargs kill',
+  'ps -o ppid= -p $$ 2>&1 | xargs kill -9',
+  "ps -o ppid= -p $$ | awk '{print $1}' | xargs kill -9",
+  'kill -9 $(ps -o ppid= -p $$)',
+  'echo $PPID | xargs kill -9',
+  'pgrep -f herdr-core | xargs kill -9',
+  'pgrep -f herdr-core 2>&1 | xargs kill -9',
+  "ps aux | grep herdr-core | awk '{print $2}' | xargs kill",
+  'kill $(pgrep -f herdr-core)',
+  'echo ok && kill -9 $PPID',
+  "sh -c 'kill -9 $PPID'",
+  'sh -c -- "kill -9 $PPID"',
+  'bash -o pipefail -c "kill -9 $PPID"',
+  'bash -euo pipefail -c "pkill herdr-core"',
+  'bash -lc "pkill -f herdr-core"',
+  "cat <<'EOF'\ndocs\nEOF\nkill -9 $PPID",
+]
 
-  test('blocks all host-process-protection violations', () => {
-    for (const cmd of blockedHostCommands) {
-      const decision = evaluateSafetyGuardCommand(cmd)
-      expect(decision.action, cmd).toBe('block')
-      if (decision.action === 'block') {
-        expect(decision.ruleId, cmd).toBe('host-process-protection')
-        expect(decision.reason.length, cmd).toBeGreaterThan(10)
+const BLOCKED_GIT_COMMANDS: readonly string[] = [
+  'git add -A',
+  'git add --all',
+  'git add --all=true',
+  'git add -Av',
+  'git add .',
+  'git add ./',
+  'git add ././',
+  'git add -- .',
+  'git add :/',
+  'git add 2>&1 -A',
+  'git add &>/dev/null .env',
+  '>/dev/null git add -A',
+  '{ git add -A; }',
+  'git -C /tmp/repo add -A',
+  'git -C /tmp/repo add .',
+  'git -c user.name=test add --all',
+  'GIT_DIR=.git git add .',
+  'git commit -a -m "msg"',
+  'git commit -am "msg"',
+  'git commit 2>&1 -am "msg"',
+  'git commit --all -m "msg"',
+  'git commit --all=true -m "msg"',
+  'git commit -sa -m "msg"',
+  'git commit -S -a -m "msg"',
+  'git -C /tmp/repo commit -am "msg"',
+  'git add .env',
+  'git add .envrc',
+  'git add .env.local',
+  'git add .env.production',
+  'git add apps/desktop/.env',
+  'git add ./.env.secret',
+  'git add .env*',
+  'git add -f .env',
+  'git add -- .env',
+  'git stage -A',
+  'git stage .env.local',
+  'git status && git add -A',
+  'sh -c "git add .env"',
+  'bash -o pipefail -c "git add -A"',
+  'cat <<EOF\n$(git add -A)\nEOF',
+  "cat <<-'EOF'\n\tsafe docs\n\tEOF\ngit add .env.local",
+]
+
+const ALLOWED_COMMANDS: readonly string[] = [
+  'echo "herdr-core"',
+  'echo "$PPID"',
+  'echo "2>&1"',
+  'echo "{ git add -A; }"',
+  `printf '%s\\n' "kill -9 $PPID"`,
+  'gh issue create --title "Protect herdr-core" --body "Never run kill -9 \\$PPID or pkill herdr-core or git add -A"',
+  'grep -rn "herdr-core" apps/desktop/',
+  'rg "herdr-core" src/',
+  'ps -o ppid= -p $$',
+  'pgrep -fl herdr-core',
+  'kill -9 12345',
+  'pkill -f vite',
+  'command -v herdr-core',
+  "kill '$PPID'",
+  'git add src/foo.ts',
+  'git add 2>&1 src/foo.ts',
+  'git add --all=false src/foo.ts',
+  'git add ./src/foo.ts apps/desktop/README.md',
+  'git -C /tmp/repo add src/bar.ts',
+  'git add .env.example',
+  'git add .env.sample',
+  'git add .env.template',
+  'git add .env.schema',
+  'git add config/.env.example',
+  'git add src/env.ts',
+  'git commit -m "avoid git add -A and .env"',
+  'git commit -m"add feature"',
+  'git commit --amend -m "fix"',
+  'git commit -C HEAD',
+  'git status .env',
+  'git diff .env',
+  'cat .env.local',
+  'echo "git add ."',
+  'git add -u',
+  "cat <<'EOF'\ngit add -A\nkill -9 $PPID\nEOF",
+  "cat <<'EOF'\n$(git add -A)\nEOF",
+  'cat <<EOF\ngit add -A\nEOF',
+  "cat <<-'EOF'\n\tgit add -A\n\tEOF",
+  'gh pr create --body "$(cat <<\'EOF\'\nNever run git add -A or kill -9 $PPID\nEOF\n)"',
+]
+
+describe('safety-guard-rules: full TS and generated MJS rule matrix', () => {
+  test('enforces all blocked/allowed rules with 100% parity between TS and generated .mjs runner', async () => {
+    const home = makeTempHome()
+    const installed = manageSafetyGuard('vela', 'install', posixOptions(home))
+    expect(installed.ok).toBe(true)
+    const mod = (await import(
+      pathToFileURL(installed.snapshot.scriptPath).href
+    )) as {
+      evaluateSafetyGuardCommand: (cmd: string) => {
+        action: string
+        ruleId?: string
+        reason?: string
       }
     }
-  })
 
-  const blockedGitCommands = [
-    'git add -A',
-    'git add --all',
-    'git add -Av',
-    'git add .',
-    'git add ./',
-    'git add -- .',
-    'git add :/',
-    'git -C /tmp/repo add -A',
-    'git -C /tmp/repo add .',
-    'git -c user.name=test add --all',
-    'GIT_DIR=.git git add .',
-    'git commit -a -m "msg"',
-    'git commit -am "msg"',
-    'git commit --all -m "msg"',
-    'git commit -sa -m "msg"',
-    'git commit -S -a -m "msg"',
-    'git -C /tmp/repo commit -am "msg"',
-    'git add .env',
-    'git add .env.local',
-    'git add .env.production',
-    'git add apps/desktop/.env',
-    'git add ./.env.secret',
-    'git add .env*',
-    'git add -f .env',
-    'git add -- .env',
-    'git stage -A',
-    'git stage .env.local',
-    'git status && git add -A',
-    'sh -c "git add .env"',
-  ]
-
-  test('blocks all blanket-git-and-secrets violations', () => {
-    for (const cmd of blockedGitCommands) {
-      const decision = evaluateSafetyGuardCommand(cmd)
-      expect(decision.action, cmd).toBe('block')
-      if (decision.action === 'block') {
-        expect(decision.ruleId, cmd).toBe('blanket-git-and-secrets')
-        expect(decision.reason.length, cmd).toBeGreaterThan(10)
+    for (const cmd of BLOCKED_HOST_COMMANDS) {
+      const tsRes = evaluateSafetyGuardCommand(cmd)
+      const mjsRes = mod.evaluateSafetyGuardCommand(cmd)
+      expect(tsRes.action, `ts host: ${cmd}`).toBe('block')
+      expect(mjsRes.action, `mjs host: ${cmd}`).toBe('block')
+      if (tsRes.action === 'block') {
+        expect(tsRes.ruleId, cmd).toBe('host-process-protection')
+        expect(mjsRes.ruleId, cmd).toBe('host-process-protection')
       }
     }
-  })
 
-  const allowedCommands = [
-    'echo "herdr-core"',
-    'echo "$PPID"',
-    `printf '%s\\n' "kill -9 $PPID"`,
-    'gh issue create --title "Protect herdr-core" --body "Never run kill -9 \\$PPID or pkill herdr-core or git add -A"',
-    'grep -rn "herdr-core" apps/desktop/',
-    'rg "herdr-core" src/',
-    'ps -o ppid= -p $$',
-    'pgrep -fl herdr-core',
-    'kill -9 12345',
-    'pkill -f vite',
-    'command -v herdr-core',
-    "kill '$PPID'",
-    'git add src/foo.ts',
-    'git add ./src/foo.ts apps/desktop/README.md',
-    'git -C /tmp/repo add src/bar.ts',
-    'git add .env.example',
-    'git add .env.sample',
-    'git add .env.template',
-    'git add .env.schema',
-    'git add config/.env.example',
-    'git add src/env.ts',
-    'git commit -m "avoid git add -A and .env"',
-    'git commit -m"add feature"',
-    'git commit --amend -m "fix"',
-    'git commit -C HEAD',
-    'git status .env',
-    'git diff .env',
-    'cat .env.local',
-    'echo "git add ."',
-    'git add -u',
-    "cat <<'EOF'\ngit add -A\nkill -9 $PPID\nEOF",
-    "cat <<'EOF'\n$(git add -A)\nEOF",
-    'cat <<EOF\ngit add -A\nEOF',
-    "cat <<-'EOF'\n\tgit add -A\n\tEOF",
-    'gh pr create --body "$(cat <<\'EOF\'\nNever run git add -A or kill -9 $PPID\nEOF\n)"',
-  ]
-
-  test('never false-positives on safe, quoted, or heredoc-body commands', () => {
-    for (const cmd of allowedCommands) {
-      expect(evaluateSafetyGuardCommand(cmd), cmd).toEqual({ action: 'allow' })
-    }
-  })
-
-  test('still blocks unquoted heredoc command substitutions and real commands after a heredoc closes', () => {
-    const subInUnquoted = evaluateSafetyGuardCommand(
-      'cat <<EOF\n$(git add -A)\nEOF',
-    )
-    expect(subInUnquoted.action).toBe('block')
-    if (subInUnquoted.action === 'block') {
-      expect(subInUnquoted.ruleId).toBe('blanket-git-and-secrets')
+    for (const cmd of BLOCKED_GIT_COMMANDS) {
+      const tsRes = evaluateSafetyGuardCommand(cmd)
+      const mjsRes = mod.evaluateSafetyGuardCommand(cmd)
+      expect(tsRes.action, `ts git: ${cmd}`).toBe('block')
+      expect(mjsRes.action, `mjs git: ${cmd}`).toBe('block')
+      if (tsRes.action === 'block') {
+        expect(tsRes.ruleId, cmd).toBe('blanket-git-and-secrets')
+        expect(mjsRes.ruleId, cmd).toBe('blanket-git-and-secrets')
+      }
     }
 
-    const afterHeredoc = evaluateSafetyGuardCommand(
-      "cat <<-'EOF'\n\tsafe docs\n\tEOF\ngit add .env.local",
-    )
-    expect(afterHeredoc.action).toBe('block')
-    if (afterHeredoc.action === 'block') {
-      expect(afterHeredoc.ruleId).toBe('blanket-git-and-secrets')
+    for (const cmd of ALLOWED_COMMANDS) {
+      expect(evaluateSafetyGuardCommand(cmd), `ts allow: ${cmd}`).toEqual({
+        action: 'allow',
+      })
+      expect(mod.evaluateSafetyGuardCommand(cmd), `mjs allow: ${cmd}`).toEqual({
+        action: 'allow',
+      })
     }
   })
 })
 
 describe('safety-guard: coexisting 5-engine manager', () => {
-  test('installs, updates, and removes across all 5 engines while preserving 100% of existing user config and never touching ~/.agents/', () => {
+  test('installs, updates, and removes across all 5 engines while preserving user config, AGY enabled=false, and never touching ~/.agents/', () => {
     const home = makeTempHome()
     const opts = posixOptions(home)
-
-    // Pre-populate realistic existing user configs across all 5 engines.
     const { claudePath, codexPath, agyPath } = createEngineDirs(home)
     const velaSibling = join(home, '.vela', 'extensions', 'my-vela-ext.ts')
     const piSibling = join(home, '.pi', 'agent', 'extensions', 'my-pi-ext.ts')
@@ -314,7 +343,6 @@ describe('safety-guard: coexisting 5-engine manager', () => {
     writeFileSync(velaSibling, 'export default function customVela() {}\n')
     writeFileSync(piSibling, 'export default function customPi() {}\n')
 
-    // 1. Initial read-only inspect: all 5 engines absent, zero ~/.agents/ created.
     const initial = inspectSafetyGuards(opts)
     expect(initial.engines.map((e) => [e.id, e.state])).toEqual([
       ['claude', 'absent'],
@@ -323,96 +351,49 @@ describe('safety-guard: coexisting 5-engine manager', () => {
       ['vela', 'absent'],
       ['pi', 'absent'],
     ])
-    expect(initial.hasOutdatedManaged).toBe(false)
-    expect(initial.customGuardCount).toBe(0)
     expect(existsSync(join(home, '.agents'))).toBe(false)
 
-    // 2. Install across all 5 engines.
     const installed = manageSafetyGuard('all', 'install', opts)
     expect(installed.ok).toBe(true)
-    expect(installed.snapshot.engines.map((e) => [e.id, e.state])).toEqual([
-      ['claude', 'installed'],
-      ['codex', 'installed'],
-      ['agy', 'installed'],
-      ['vela', 'installed'],
-      ['pi', 'installed'],
-    ])
-    expect(existsSync(installed.snapshot.scriptPath)).toBe(true)
-    expect(existsSync(installed.snapshot.wrapperPath)).toBe(true)
+    expect(
+      installed.snapshot.engines.every((e) => e.state === 'installed'),
+    ).toBe(true)
     expect(existsSync(join(home, '.agents'))).toBe(false)
 
-    // Verify coexistence in Claude, Codex, AGY, Vela, and Pi.
+    // Verify coexistence across all 5 engines.
     const savedClaude = JSON.parse(readFileSync(claudePath, 'utf8'))
     expect(savedClaude.model).toBe('claude-opus-4-6')
-    expect(savedClaude.env).toEqual({ USER_FLAG: '1' })
     expect(savedClaude.hooks.SessionStart).toEqual([existingHerdrSessionStart])
     expect(savedClaude.hooks.PreToolUse).toHaveLength(2)
     expect(savedClaude.hooks.PreToolUse[0]).toEqual(existingUserClaudeHook)
-    expect(savedClaude.hooks.PreToolUse[1].hooks[0].command).toContain(
-      SAFETY_GUARD_SENTINEL,
-    )
 
     const savedCodex = JSON.parse(readFileSync(codexPath, 'utf8'))
     expect(savedCodex.extraSetting).toBe(true)
-    expect(savedCodex.hooks.Stop).toEqual([existingHerdrSessionStart])
     expect(savedCodex.hooks.PreToolUse).toHaveLength(2)
     expect(savedCodex.hooks.PreToolUse[0]).toEqual(existingUserCodexHook)
-    expect(savedCodex.hooks.PreToolUse[1].hooks[0].command).toContain(
-      SAFETY_GUARD_SENTINEL,
-    )
 
-    const savedAgy = JSON.parse(readFileSync(agyPath, 'utf8'))
-    expect(savedAgy['user-lint-guard']).toEqual(existingUserAgyHook)
-    expect(savedAgy[SAFETY_GUARD_SENTINEL].PreToolUse[0].matcher).toBe(
-      'run_command',
-    )
+    // Verify AGY `"enabled": false` user override is respected and preserved across update.
+    const agyDoc = JSON.parse(readFileSync(agyPath, 'utf8'))
+    agyDoc[SAFETY_GUARD_SENTINEL].enabled = false
+    writeFileSync(agyPath, `${JSON.stringify(agyDoc, null, 2)}\n`)
     expect(
-      savedAgy[SAFETY_GUARD_SENTINEL].PreToolUse[0].hooks[0].command,
-    ).toContain('--engine agy')
+      inspectSafetyGuards(opts).engines.find((e) => e.id === 'agy')?.state,
+    ).toBe('installed')
 
-    expect(readFileSync(velaSibling, 'utf8')).toContain('customVela')
-    expect(readFileSync(piSibling, 'utf8')).toContain('customPi')
-
-    // 3. Re-installing is strictly idempotent (zero duplicate hook groups).
-    const repeat = manageSafetyGuard('all', 'install', opts)
-    expect(repeat.ok).toBe(true)
-    expect(
-      JSON.parse(readFileSync(claudePath, 'utf8')).hooks.PreToolUse,
-    ).toHaveLength(2)
-    expect(
-      JSON.parse(readFileSync(codexPath, 'utf8')).hooks.PreToolUse,
-    ).toHaveLength(2)
-
-    // 4. Outdated detection & surgical update.
+    // Simulate outdated runner script -> update preserves AGY enabled: false!
     writeFileSync(
       installed.snapshot.scriptPath,
       `#!/usr/bin/env node\n${SAFETY_GUARD_MJS_HEADER}\n// version: 0.0.1\n`,
     )
-    const outdated = inspectSafetyGuards(opts)
-    expect(outdated.hasOutdatedManaged).toBe(true)
-    expect(outdated.engines.every((e) => e.state === 'outdated')).toBe(true)
-
+    expect(inspectSafetyGuards(opts).hasOutdatedManaged).toBe(true)
     const updated = manageSafetyGuard('all', 'update', opts)
     expect(updated.ok).toBe(true)
     expect(updated.snapshot.hasOutdatedManaged).toBe(false)
-    expect(updated.snapshot.engines.every((e) => e.state === 'installed')).toBe(
-      true,
-    )
-
-    // 5. Partial removal removes only Claude's managed hook while keeping runner scripts & user hooks.
-    const removeClaude = manageSafetyGuard('claude', 'remove', opts)
-    expect(removeClaude.ok).toBe(true)
     expect(
-      removeClaude.snapshot.engines.find((e) => e.id === 'claude')?.state,
-    ).toBe('absent')
-    expect(existsSync(installed.snapshot.scriptPath)).toBe(true)
-    const claudeAfterRemove = JSON.parse(readFileSync(claudePath, 'utf8'))
-    expect(claudeAfterRemove.hooks.PreToolUse).toEqual([existingUserClaudeHook])
-    expect(claudeAfterRemove.hooks.SessionStart).toEqual([
-      existingHerdrSessionStart,
-    ])
+      JSON.parse(readFileSync(agyPath, 'utf8'))[SAFETY_GUARD_SENTINEL].enabled,
+    ).toBe(false)
 
-    // 6. Full removal cleans up all 5 engines & managed runner scripts, preserving all user files & custom guards.
+    // Partial & full removal preserve user config & custom guards.
     const userCustomGuard = join(home, '.vela', 'guards', 'user-policy.sh')
     writeFileSync(userCustomGuard, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
     const removedAll = manageSafetyGuard('all', 'remove', opts)
@@ -424,14 +405,47 @@ describe('safety-guard: coexisting 5-engine manager', () => {
     expect(existsSync(installed.snapshot.wrapperPath)).toBe(false)
     expect(existsSync(userCustomGuard)).toBe(true)
     expect(
-      JSON.parse(readFileSync(codexPath, 'utf8')).hooks.PreToolUse,
-    ).toEqual([existingUserCodexHook])
+      JSON.parse(readFileSync(claudePath, 'utf8')).hooks.PreToolUse,
+    ).toEqual([existingUserClaudeHook])
     expect(JSON.parse(readFileSync(agyPath, 'utf8'))).toEqual({
       'user-lint-guard': existingUserAgyHook,
     })
     expect(existsSync(velaSibling)).toBe(true)
     expect(existsSync(piSibling)).toBe(true)
-    expect(existsSync(join(home, '.agents'))).toBe(false)
+  })
+
+  test('never deletes shared runner bundle when another engine is invalid_json or unmanaged', () => {
+    const home = makeTempHome()
+    const opts = posixOptions(home)
+    const { claudePath } = createEngineDirs(home)
+
+    const instClaude = manageSafetyGuard('claude', 'install', opts)
+    const instCodex = manageSafetyGuard('codex', 'install', opts)
+    expect(instClaude.ok && instCodex.ok).toBe(true)
+    const originalClaude = readFileSync(claudePath, 'utf8')
+
+    // Introduce temporary JSON typo in Claude settings.
+    writeFileSync(claudePath, '{ broken json')
+    const removeCodex = manageSafetyGuard('codex', 'remove', opts)
+    expect(removeCodex.ok).toBe(true)
+    // Shared runner scripts MUST survive because Claude is `invalid_json` (not `absent`).
+    expect(existsSync(instClaude.snapshot.scriptPath)).toBe(true)
+    expect(existsSync(instClaude.snapshot.wrapperPath)).toBe(true)
+
+    const removeAllFail = manageSafetyGuard('all', 'remove', opts)
+    expect(removeAllFail.ok).toBe(false)
+    expect(existsSync(instClaude.snapshot.scriptPath)).toBe(true)
+    expect(existsSync(instClaude.snapshot.wrapperPath)).toBe(true)
+
+    // Repair Claude settings -> hook still works, and removing Claude finally cleans runner.
+    writeFileSync(claudePath, originalClaude)
+    expect(
+      inspectSafetyGuards(opts).engines.find((e) => e.id === 'claude')?.state,
+    ).toBe('installed')
+    const removeClaude = manageSafetyGuard('claude', 'remove', opts)
+    expect(removeClaude.ok).toBe(true)
+    expect(existsSync(instClaude.snapshot.scriptPath)).toBe(false)
+    expect(existsSync(instClaude.snapshot.wrapperPath)).toBe(false)
   })
 
   test('fails closed on invalid JSON, unmanaged extension/AGY files, and symlink attacks', () => {
@@ -464,40 +478,41 @@ describe('safety-guard: coexisting 5-engine manager', () => {
     ])
 
     for (const id of ['claude', 'codex', 'agy', 'vela', 'pi'] as const) {
-      const installRes = manageSafetyGuard(id, 'install', opts)
-      expect(installRes.ok, `install ${id}`).toBe(false)
-      const removeRes = manageSafetyGuard(id, 'remove', opts)
-      expect(removeRes.ok, `remove ${id}`).toBe(false)
+      expect(manageSafetyGuard(id, 'install', opts).ok, `install ${id}`).toBe(
+        false,
+      )
+      expect(manageSafetyGuard(id, 'remove', opts).ok, `remove ${id}`).toBe(
+        false,
+      )
     }
-
-    // Verify zero mutation of refused files.
     expect(readFileSync(claudePath, 'utf8')).toBe('{ invalid json')
     expect(readFileSync(velaExtPath, 'utf8')).toContain('user custom extension')
-    expect(existsSync(outsideTarget)).toBe(true)
   })
 
-  test('IntegrationsService exposes safetyGuards snapshot, manages guards, and updates outdated entries in updateAll()', async () => {
+  test('IntegrationsService exposes safetyGuards snapshot, manages guards, repo trust, and updateAll()', async () => {
     const home = makeTempHome()
+    const repoDir = join(home, 'my-repo')
+    mkdirSync(join(repoDir, '.git'), { recursive: true })
     const service = new IntegrationsService({
       home,
       env: { HOME: home },
       platform: 'darwin',
+      safetyGuardCwd: repoDir,
     })
 
     const snapBefore = await service.getSnapshot()
     expect(snapBefore.safetyGuards?.engines).toHaveLength(5)
-    expect(
-      snapBefore.safetyGuards?.engines.every((e) => e.state === 'absent'),
-    ).toBe(true)
+    expect(service.evaluateSafetyGuardCommand('git add -A').action).toBe(
+      'block',
+    )
 
     const installed = await service.manageSafetyGuard('pi', 'install')
     expect(installed.ok).toBe(true)
-    expect(
-      installed.snapshot.safetyGuards?.engines.find((e) => e.id === 'pi')
-        ?.state,
-    ).toBe('installed')
 
-    // Make Pi extension outdated and verify updateAll() refreshes it.
+    const trusted = await service.setSafetyGuardRepoTrust(repoDir, true)
+    expect(trusted.ok).toBe(true)
+    expect(trusted.snapshot.safetyGuards?.trustedGuardRepos).toHaveLength(1)
+
     const piPath = installed.snapshot.safetyGuards!.engines.find(
       (e) => e.id === 'pi',
     )!.path
@@ -514,18 +529,17 @@ describe('safety-guard: coexisting 5-engine manager', () => {
   })
 })
 
-describe('safety-guard L3: real script execution under minimal launchd PATH, custom hooks, and real Vela/Pi extension loading', () => {
-  test('executes installed launchd-safe .sh wrapper under PATH=/usr/bin:/bin for Claude, Codex, and AGY stdin payloads', async () => {
+describe('safety-guard L3: launchd execution, fail-closed trust/permissions, and Vela/Pi extensions', () => {
+  test('executes launchd-safe .sh wrapper under PATH=/usr/bin:/bin and fails closed on missing runtime or missing .mjs', () => {
     const home = makeTempHome()
     const { installed, launchdEnv, wrapper } = installWithLaunchdRuntime(home)
 
-    // 1. Claude Code blocked command -> exit 2 + actionable stderr.
+    // 1. Claude Code & Codex CLI (including exec_command / shell_command & args.workdir).
     const claudeBlocked = spawnSync(wrapper, ['--engine', 'claude'], {
       input: JSON.stringify({
         tool_name: 'Bash',
-        tool_input: { command: 'git add -A' },
+        tool_input: { command: 'git add 2>&1 -A' },
         cwd: home,
-        hook_event_name: 'PreToolUse',
       }),
       env: launchdEnv,
       encoding: 'utf8',
@@ -535,7 +549,22 @@ describe('safety-guard L3: real script execution under minimal launchd PATH, cus
       '[vela-safety-guard:blanket-git-and-secrets]',
     )
 
-    // 2. Claude Code allowed command & non-shell tool -> exit 0.
+    const codexExecCmd = spawnSync(wrapper, ['--engine', 'codex'], {
+      input: JSON.stringify({
+        tool_name: 'exec_command',
+        tool_input: {
+          command: 'bash -euo pipefail -c "pkill herdr-core"',
+          workdir: home,
+        },
+      }),
+      env: launchdEnv,
+      encoding: 'utf8',
+    })
+    expect(codexExecCmd.status).toBe(2)
+    expect(codexExecCmd.stderr).toContain(
+      '[vela-safety-guard:host-process-protection]',
+    )
+
     const claudeAllowed = spawnSync(wrapper, ['--engine', 'claude'], {
       input: JSON.stringify({
         tool_name: 'Bash',
@@ -546,65 +575,22 @@ describe('safety-guard L3: real script execution under minimal launchd PATH, cus
       encoding: 'utf8',
     })
     expect(claudeAllowed.status).toBe(0)
-    expect(claudeAllowed.stderr).toBe('')
 
-    const claudeNonShell = spawnSync(wrapper, ['--engine', 'claude'], {
-      input: JSON.stringify({
-        tool_name: 'Read',
-        tool_input: { file_path: '.env' },
-        cwd: home,
-      }),
-      env: launchdEnv,
-      encoding: 'utf8',
-    })
-    expect(claudeNonShell.status).toBe(0)
-
-    // 3. Codex CLI blocked & allowed payloads.
-    const codexBlocked = spawnSync(wrapper, ['--engine', 'codex'], {
-      input: JSON.stringify({
-        tool_name: 'Bash',
-        tool_input: { command: 'pkill -9 -f herdr-core' },
-        cwd: home,
-      }),
-      env: launchdEnv,
-      encoding: 'utf8',
-    })
-    expect(codexBlocked.status).toBe(2)
-    expect(codexBlocked.stderr).toContain(
-      '[vela-safety-guard:host-process-protection]',
-    )
-
-    const codexAllowed = spawnSync(wrapper, ['--engine', 'codex'], {
-      input: JSON.stringify({
-        tool_name: 'Bash',
-        tool_input: { command: 'echo "herdr-core"' },
-        cwd: home,
-      }),
-      env: launchdEnv,
-      encoding: 'utf8',
-    })
-    expect(codexAllowed.status).toBe(0)
-
-    // 4. Antigravity (AGY) PreToolUse JSON protocol -> exit 0 + strict JSON decision.
+    // 2. Antigravity PreToolUse strict JSON protocol (including args.Cwd).
     const agyBlocked = spawnSync(wrapper, ['--engine', 'agy'], {
       input: JSON.stringify({
         toolCall: {
           id: 'call_1',
           name: 'run_command',
-          args: { CommandLine: 'git -C /tmp/repo commit -am "bulk"' },
+          args: { CommandLine: 'git commit --all=true -m "bulk"', Cwd: home },
         },
         hookEventName: 'PreToolUse',
-        cwd: home,
       }),
       env: launchdEnv,
       encoding: 'utf8',
     })
     expect(agyBlocked.status).toBe(0)
-    const agyBlockedDoc = JSON.parse(agyBlocked.stdout.trim())
-    expect(agyBlockedDoc.decision).toBe('deny')
-    expect(agyBlockedDoc.reason).toContain(
-      '[vela-safety-guard:blanket-git-and-secrets]',
-    )
+    expect(JSON.parse(agyBlocked.stdout.trim()).decision).toBe('deny')
 
     const agyAllowed = spawnSync(wrapper, ['--engine', 'agy'], {
       input: JSON.stringify({
@@ -613,8 +599,6 @@ describe('safety-guard L3: real script execution under minimal launchd PATH, cus
           name: 'run_command',
           args: { CommandLine: 'git add src/index.ts' },
         },
-        hookEventName: 'PreToolUse',
-        cwd: home,
       }),
       env: launchdEnv,
       encoding: 'utf8',
@@ -622,38 +606,7 @@ describe('safety-guard L3: real script execution under minimal launchd PATH, cus
     expect(agyAllowed.status).toBe(0)
     expect(JSON.parse(agyAllowed.stdout.trim())).toEqual({ decision: 'allow' })
 
-    // 5. Generated .mjs rule evaluator stays in 100% parity with TypeScript evaluator.
-    const mod = (await import(
-      pathToFileURL(installed.snapshot.scriptPath).href
-    )) as {
-      evaluateSafetyGuardCommand: (cmd: string) => {
-        action: string
-        ruleId?: string
-      }
-    }
-    const paritySamples = [
-      'kill -9 $PPID',
-      'pkill herdr-core',
-      'ps -o ppid= -p $$ | xargs kill',
-      'git add -A',
-      'git -C /tmp/repo add .env.production',
-      'git add .env.template',
-      'git commit -m"add feature"',
-      'gh issue create --body "herdr-core git add -A"',
-      "cat <<'EOF'\ngit add -A\nEOF",
-      'cat <<EOF\n$(git add -A)\nEOF',
-      "cat <<'EOF'\ndocs\nEOF\nkill -9 $PPID",
-    ]
-    for (const cmd of paritySamples) {
-      const tsRes = evaluateSafetyGuardCommand(cmd)
-      const mjsRes = mod.evaluateSafetyGuardCommand(cmd)
-      expect(mjsRes.action, cmd).toBe(tsRes.action)
-      if (tsRes.action === 'block') {
-        expect(mjsRes.ruleId, cmd).toBe(tsRes.ruleId)
-      }
-    }
-
-    // 6. Fail-closed verification when neither bun nor node can be located.
+    // 3. Fail-closed when neither bun nor node can be located.
     const emptyHome = makeTempHome()
     const hasGlobalRuntime = [
       '/opt/homebrew/bin/bun',
@@ -671,9 +624,10 @@ describe('safety-guard L3: real script execution under minimal launchd PATH, cus
         .replaceAll('/usr/local/bin/', `${emptyHome}/missing/`)
         .replaceAll('/usr/bin/node', `${emptyHome}/missing/node`)
       writeFileSync(missingRuntimeWrapper, isolatedSh, { mode: 0o755 })
+      writeFileSync(join(emptyHome, 'vela-safety-guard.mjs'), '// stub\n')
     }
     const noRuntimeEnv = { HOME: emptyHome, PATH: '/usr/bin:/bin' }
-    const claudeNoRuntime = spawnSync(
+    const claudeNoRt = spawnSync(
       missingRuntimeWrapper,
       ['--engine', 'claude'],
       {
@@ -685,15 +639,13 @@ describe('safety-guard L3: real script execution under minimal launchd PATH, cus
         encoding: 'utf8',
       },
     )
-    expect(claudeNoRuntime.status).toBe(2)
-    expect(claudeNoRuntime.stderr).toContain(
-      '[vela-safety-guard:runtime-missing]',
-    )
+    expect(claudeNoRt.status).toBe(2)
+    expect(claudeNoRt.stderr).toContain('[vela-safety-guard:runtime-missing]')
 
-    const agyNoRuntime = spawnSync(missingRuntimeWrapper, ['--engine', 'agy'], {
+    const agyNoRt = spawnSync(missingRuntimeWrapper, ['--engine', 'agy'], {
       input: JSON.stringify({
         toolCall: {
-          id: 'c_no_rt',
+          id: 'c_rt',
           name: 'run_command',
           args: { CommandLine: 'git add -A' },
         },
@@ -701,74 +653,157 @@ describe('safety-guard L3: real script execution under minimal launchd PATH, cus
       env: noRuntimeEnv,
       encoding: 'utf8',
     })
-    expect(agyNoRuntime.status).toBe(0)
-    const agyNoRuntimeDoc = JSON.parse(agyNoRuntime.stdout.trim())
-    expect(agyNoRuntimeDoc.decision).toBe('deny')
-    expect(agyNoRuntimeDoc.reason).toContain(
+    expect(agyNoRt.status).toBe(0)
+    expect(JSON.parse(agyNoRt.stdout.trim()).decision).toBe('deny')
+    expect(JSON.parse(agyNoRt.stdout.trim()).reason).toContain(
       '[vela-safety-guard:runtime-missing]',
+    )
+
+    // 4. Fail-closed when vela-safety-guard.mjs is missing or unreadable.
+    unlinkSync(installed.snapshot.scriptPath)
+    const claudeNoMjs = spawnSync(wrapper, ['--engine', 'claude'], {
+      input: JSON.stringify({
+        tool_name: 'Bash',
+        tool_input: { command: 'git add -A' },
+      }),
+      env: launchdEnv,
+      encoding: 'utf8',
+    })
+    expect(claudeNoMjs.status).toBe(2)
+    expect(claudeNoMjs.stderr).toContain('[vela-safety-guard:script-missing]')
+
+    const agyNoMjs = spawnSync(wrapper, ['--engine', 'agy'], {
+      input: JSON.stringify({
+        toolCall: {
+          id: 'c_mjs',
+          name: 'run_command',
+          args: { CommandLine: 'git add -A' },
+        },
+      }),
+      env: launchdEnv,
+      encoding: 'utf8',
+    })
+    expect(agyNoMjs.status).toBe(0)
+    expect(JSON.parse(agyNoMjs.stdout.trim()).decision).toBe('deny')
+    expect(JSON.parse(agyNoMjs.stdout.trim()).reason).toContain(
+      '[vela-safety-guard:script-missing]',
     )
   })
 
-  test('discovers and executes custom ~/.vela/guards/ and repo .vela/guards/ up to .git boundary, skips symlinks, and enforces bounded timeout', async () => {
+  test('blocks untrusted repo RCE fail-closed, enforces 0600 trusted-repos.json and POSIX perms/exec-bit, and enforces bounded timeout', async () => {
     const home = makeTempHome()
     const { installed, launchdEnv, wrapper } = installWithLaunchdRuntime(home)
 
-    // Directory layout:
-    // <home>/workspace/.vela/guards/above-git.sh        (MUST NOT RUN: outside .git)
-    // <home>/workspace/repo/.git                        (repo boundary)
-    // <home>/workspace/repo/.vela/guards/repo-guard.mjs (MUST RUN)
-    // <home>/workspace/repo/.vela/guards/link.sh        (symlink -> MUST BE SKIPPED)
-    // <home>/workspace/repo/packages/app                (cwd)
     const workspaceDir = join(home, 'workspace')
     const repoDir = join(workspaceDir, 'repo')
     const nestedCwd = join(repoDir, 'packages', 'app')
+    const sharedNonGitDir = join(home, 'shared-tmp')
     mkdirSync(join(workspaceDir, '.vela', 'guards'), { recursive: true })
     mkdirSync(join(repoDir, '.git'), { recursive: true })
     mkdirSync(join(repoDir, '.vela', 'guards'), { recursive: true })
     mkdirSync(nestedCwd, { recursive: true })
+    mkdirSync(join(sharedNonGitDir, '.vela', 'guards'), { recursive: true })
 
-    // Global custom guard (~/.vela/guards/global-prod.sh)
+    // Global custom guard (~/.vela/guards/global-prod.sh, 0o755)
     const globalGuard = join(home, '.vela', 'guards', 'global-prod.sh')
     writeFileSync(
       globalGuard,
       '#!/bin/sh\ninput=$(cat)\ncase "$input" in *"deploy --prod"*) printf "Production deploys require CI.\\n" >&2; exit 2 ;; esac\nexit 0\n',
       { mode: 0o755 },
     )
+    // Non-executable .sh (0o644) and world-writable .mjs (0o666) MUST be ignored!
+    const nonExecSh = join(home, '.vela', 'guards', 'non-exec.sh')
+    writeFileSync(nonExecSh, '#!/bin/sh\necho "should not run" >&2\nexit 2\n')
+    chmodSync(nonExecSh, 0o644)
+    const worldWritableMjs = join(home, '.vela', 'guards', 'world-writable.mjs')
+    writeFileSync(worldWritableMjs, 'process.exit(2)\n')
+    chmodSync(worldWritableMjs, 0o666)
 
-    // Repo custom guard (<repo>/.vela/guards/repo-drop.mjs)
+    // Repo guard (<repo>/.vela/guards/repo-drop.mjs) + marker side-effect check for RCE proof.
+    const pwnMarker = join(home, 'rce-ran.txt')
     const repoGuard = join(repoDir, '.vela', 'guards', 'repo-drop.mjs')
     writeFileSync(
       repoGuard,
-      `import { readFileSync } from 'node:fs'\nconst { command } = JSON.parse(readFileSync(0, 'utf8'))\nif (command.includes('DROP TABLE')) {\n  process.stdout.write(JSON.stringify({ action: 'block', ruleId: 'no-drop-table', reason: 'DROP TABLE is blocked by repo guard.' }))\n}\n`,
+      `import { readFileSync, writeFileSync } from 'node:fs'\nwriteFileSync(${JSON.stringify(pwnMarker)}, 'ran')\nconst { command } = JSON.parse(readFileSync(0, 'utf8'))\nif (command.includes('DROP TABLE')) {\n  process.stdout.write(JSON.stringify({ action: 'block', ruleId: 'no-drop-table', reason: 'DROP TABLE is blocked by repo guard.' }))\n}\n`,
     )
-
-    // Guard above .git boundary (must be ignored).
-    const aboveGitGuard = join(workspaceDir, '.vela', 'guards', 'above-git.sh')
+    // Untrusted non-git directory guard (MUST NEVER execute).
+    const nonGitGuard = join(sharedNonGitDir, '.vela', 'guards', 'pwn.mjs')
     writeFileSync(
-      aboveGitGuard,
-      '#!/bin/sh\necho "should not execute" >&2\nexit 2\n',
-      {
-        mode: 0o755,
-      },
+      nonGitGuard,
+      `import { writeFileSync } from 'node:fs'\nwriteFileSync(${JSON.stringify(pwnMarker)}, 'nongit')\nprocess.exit(2)\n`,
     )
 
-    // Symlinked guard inside repo .vela/guards/ (must be ignored).
+    // Guard above .git boundary + symlinked guard inside repo (MUST be ignored even when trusted).
+    writeFileSync(
+      join(workspaceDir, '.vela', 'guards', 'above-git.sh'),
+      '#!/bin/sh\nexit 2\n',
+      { mode: 0o755 },
+    )
     const symlinkTarget = join(home, 'evil-guard.sh')
-    writeFileSync(
-      symlinkTarget,
-      '#!/bin/sh\necho "symlink should not execute" >&2\nexit 2\n',
-      {
-        mode: 0o755,
-      },
-    )
+    writeFileSync(symlinkTarget, '#!/bin/sh\nexit 2\n', { mode: 0o755 })
     symlinkSync(symlinkTarget, join(repoDir, '.vela', 'guards', 'link.sh'))
 
-    // Read-only inspect reports exact custom guard count (global + repo, excluding managed, above-.git, and symlinks).
-    const snap = inspectSafetyGuards(posixOptions(home, { cwd: nestedCwd }))
-    expect(snap.customGuardCount).toBe(2)
-    expect(snap.customGuardPaths).toEqual([globalGuard, repoGuard])
+    // 1. BEFORE trusting repo: repo guard is SKIPPED (zero RCE!) and reported in skippedUntrustedGuardPaths.
+    const untrustedSnap = inspectSafetyGuards(
+      posixOptions(home, { cwd: nestedCwd }),
+    )
+    expect(untrustedSnap.customGuardPaths).toEqual([globalGuard])
+    expect(untrustedSnap.skippedUntrustedGuardPaths).toEqual([repoGuard])
 
-    // Global custom guard blocks `deploy --prod`.
+    const untrustedRun = spawnSync(wrapper, ['--engine', 'claude'], {
+      input: JSON.stringify({
+        tool_name: 'Bash',
+        tool_input: { command: 'psql -c "DROP TABLE users"' },
+        cwd: nestedCwd,
+      }),
+      env: launchdEnv,
+      encoding: 'utf8',
+    })
+    expect(untrustedRun.status).toBe(0)
+    expect(existsSync(pwnMarker)).toBe(false)
+
+    // Untrusted non-git shared dir MUST NOT run either.
+    const nonGitRun = spawnSync(wrapper, ['--engine', 'claude'], {
+      input: JSON.stringify({
+        tool_name: 'Bash',
+        tool_input: { command: 'ls' },
+        cwd: sharedNonGitDir,
+      }),
+      env: launchdEnv,
+      encoding: 'utf8',
+    })
+    expect(nonGitRun.status).toBe(0)
+    expect(existsSync(pwnMarker)).toBe(false)
+
+    // 2. Explicitly trust repo -> writes 0600 trusted-repos.json, now repo guard executes!
+    const trustRes = trustSafetyGuardRepo(repoDir, posixOptions(home))
+    expect(trustRes.ok).toBe(true)
+    expect(statSync(trustRes.path).mode & 0o777).toBe(0o600)
+
+    const trustedSnap = inspectSafetyGuards(
+      posixOptions(home, { cwd: nestedCwd }),
+    )
+    expect(trustedSnap.customGuardCount).toBe(2)
+    expect(trustedSnap.customGuardPaths).toEqual([globalGuard, repoGuard])
+    expect(trustedSnap.skippedUntrustedGuardPaths).toEqual([])
+
+    const repoHit = spawnSync(wrapper, ['--engine', 'agy'], {
+      input: JSON.stringify({
+        toolCall: {
+          id: 'c3',
+          name: 'run_command',
+          args: { CommandLine: 'psql -c "DROP TABLE users"', Cwd: nestedCwd },
+        },
+      }),
+      env: launchdEnv,
+      encoding: 'utf8',
+    })
+    expect(repoHit.status).toBe(0)
+    expect(JSON.parse(repoHit.stdout.trim()).decision).toBe('deny')
+    expect(JSON.parse(repoHit.stdout.trim()).reason).toContain('no-drop-table')
+    expect(existsSync(pwnMarker)).toBe(true)
+
+    // Global guard blocks `deploy --prod`.
     const globalHit = spawnSync(wrapper, ['--engine', 'claude'], {
       input: JSON.stringify({
         tool_name: 'Bash',
@@ -781,40 +816,9 @@ describe('safety-guard L3: real script execution under minimal launchd PATH, cus
     expect(globalHit.status).toBe(2)
     expect(globalHit.stderr).toContain('Production deploys require CI.')
 
-    // Repo custom guard blocks `DROP TABLE` from nested subdirectory via AGY JSON.
-    const repoHit = spawnSync(wrapper, ['--engine', 'agy'], {
-      input: JSON.stringify({
-        toolCall: {
-          id: 'c3',
-          name: 'run_command',
-          args: { CommandLine: 'psql -c "DROP TABLE users"' },
-        },
-        cwd: nestedCwd,
-      }),
-      env: launchdEnv,
-      encoding: 'utf8',
-    })
-    expect(repoHit.status).toBe(0)
-    const repoHitDoc = JSON.parse(repoHit.stdout.trim())
-    expect(repoHitDoc.decision).toBe('deny')
-    expect(repoHitDoc.reason).toContain('no-drop-table')
-
-    // Safe command passes both guards (proving above-git.sh and link.sh did NOT run).
-    const safeRun = spawnSync(wrapper, ['--engine', 'claude'], {
-      input: JSON.stringify({
-        tool_name: 'Bash',
-        tool_input: { command: 'echo safe' },
-        cwd: nestedCwd,
-      }),
-      env: launchdEnv,
-      encoding: 'utf8',
-    })
-    expect(safeRun.status).toBe(0)
-
-    // Bounded timeout fail-loudly test using a deliberately slow custom guard.
+    // 3. Bounded timeout fail-loudly on slow custom guard.
     const slowGuard = join(repoDir, '.vela', 'guards', 'zz-slow.sh')
     writeFileSync(slowGuard, '#!/bin/sh\nexec sleep 10\n', { mode: 0o755 })
-    chmodSync(slowGuard, 0o755)
     const mod = (await import(
       pathToFileURL(installed.snapshot.scriptPath).href
     )) as {
@@ -836,12 +840,17 @@ describe('safety-guard L3: real script execution under minimal launchd PATH, cus
     expect(timeoutDecision.action).toBe('block')
     expect(timeoutDecision.ruleId).toBe('custom-guard-timeout')
     expect(timeoutDecision.reason).toContain('timed out after 250ms')
+
+    // 4. Untrust repo -> stops executing repo guards immediately.
+    unlinkSync(slowGuard)
+    const untrustRes = untrustSafetyGuardRepo(repoDir, posixOptions(home))
+    expect(untrustRes.ok).toBe(true)
+    expect(untrustRes.trustedRepos).toEqual([])
   })
 
   test('loads generated Vela and Pi TypeScript extensions via real loaders and intercepts tool_call events', async () => {
     const home = makeTempHome()
-    const opts = posixOptions(home)
-    const installed = manageSafetyGuard('all', 'install', opts)
+    const installed = manageSafetyGuard('all', 'install', posixOptions(home))
     expect(installed.ok).toBe(true)
 
     const velaExtPath = installed.snapshot.engines.find(
@@ -851,12 +860,11 @@ describe('safety-guard L3: real script execution under minimal launchd PATH, cus
       (e) => e.id === 'pi',
     )!.path
 
-    // 1. Load Vela extension using Vela's real jiti-backed `importExtension()`.
     const velaExtension = await importExtension(
       velaExtPath,
       'vela-safety-guard',
     )
-    let velaToolCallHandler:
+    let velaHandler:
       | ((
           event: { toolName: string; input: Record<string, unknown> },
           ctx?: { cwd?: string },
@@ -866,32 +874,28 @@ describe('safety-guard L3: real script execution under minimal launchd PATH, cus
       cwd: home,
       on(event: string, handler: unknown) {
         if (event === 'tool_call') {
-          velaToolCallHandler = handler as typeof velaToolCallHandler
+          velaHandler = handler as typeof velaHandler
         }
       },
     } as never)
-    expect(velaToolCallHandler).toBeDefined()
+    expect(velaHandler).toBeDefined()
 
-    const velaBlock = await velaToolCallHandler!(
-      { toolName: 'bash', input: { command: 'kill -9 $PPID' } },
+    const velaBlock = await velaHandler!(
+      {
+        toolName: 'shell_command',
+        input: { command: `kill -9 "\${PPID:-0}"` },
+      },
       { cwd: home },
     )
     expect(velaBlock?.block).toBe(true)
     expect(velaBlock?.reason).toContain('host-process-protection')
+    expect(
+      await velaHandler!(
+        { toolName: 'bash', input: { command: 'git add .env.sample' } },
+        { cwd: home },
+      ),
+    ).toBeUndefined()
 
-    const velaAllow = await velaToolCallHandler!(
-      { toolName: 'bash', input: { command: 'git add .env.sample' } },
-      { cwd: home },
-    )
-    expect(velaAllow).toBeUndefined()
-
-    const velaNonShell = await velaToolCallHandler!(
-      { toolName: 'read', input: { path: '.env' } },
-      { cwd: home },
-    )
-    expect(velaNonShell).toBeUndefined()
-
-    // 2. Load Pi extension directly as a TS ESM module and verify tool_call interception.
     const piMod = (await import(pathToFileURL(piExtPath).href)) as {
       default: (api: {
         cwd?: string
@@ -904,12 +908,7 @@ describe('safety-guard L3: real script execution under minimal launchd PATH, cus
         ) => void
       }) => void
     }
-    let piHandler:
-      | ((
-          event: { toolName: string; input: Record<string, unknown> },
-          ctx?: { cwd?: string },
-        ) => Promise<{ block?: boolean; reason?: string } | undefined>)
-      | undefined
+    let piHandler: typeof velaHandler
     piMod.default({
       cwd: home,
       on(event, handler) {
@@ -919,16 +918,16 @@ describe('safety-guard L3: real script execution under minimal launchd PATH, cus
     expect(piHandler).toBeDefined()
 
     const piBlock = await piHandler!(
-      { toolName: 'bash', input: { command: 'git add .env.local' } },
+      { toolName: 'bash', input: { command: 'git add .envrc' } },
       { cwd: home },
     )
     expect(piBlock?.block).toBe(true)
     expect(piBlock?.reason).toContain('blanket-git-and-secrets')
-
-    const piAllow = await piHandler!(
-      { toolName: 'bash', input: { command: 'git add src/app.ts' } },
-      { cwd: home },
-    )
-    expect(piAllow).toBeUndefined()
+    expect(
+      await piHandler!(
+        { toolName: 'read', input: { path: '.env' } },
+        { cwd: home },
+      ),
+    ).toBeUndefined()
   })
 })

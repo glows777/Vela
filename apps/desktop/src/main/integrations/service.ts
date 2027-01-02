@@ -70,6 +70,8 @@ import {
   inspectSafetyGuards,
   manageSafetyGuard,
   type SafetyGuardOptions,
+  trustSafetyGuardRepo,
+  untrustSafetyGuardRepo,
 } from './safety-guard.ts'
 import {
   evaluateSafetyGuardCommand,
@@ -403,6 +405,24 @@ export class IntegrationsService implements IntegrationsBridge {
 
   evaluateSafetyGuardCommand(command: string): SafetyGuardDecision {
     return evaluateSafetyGuardCommand(command)
+  }
+
+  setSafetyGuardRepoTrust(
+    repoPath: string,
+    trusted: boolean,
+  ): Promise<IntegrationsActionResult> {
+    return this.queue.run(SERIAL_QUEUE_KEY, async () => {
+      const opts = this.safetyGuardOptions()
+      const res = trusted
+        ? trustSafetyGuardRepo(repoPath, opts)
+        : untrustSafetyGuardRepo(repoPath, opts)
+      const snapshot = await this.buildSnapshot()
+      return {
+        ok: res.ok,
+        snapshot,
+        ...(res.error ? { error: res.error } : {}),
+      }
+    })
   }
 
   manageOpenArtifacts(

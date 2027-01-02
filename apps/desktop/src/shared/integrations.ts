@@ -152,6 +152,8 @@ export type SafetyGuardSnapshot = {
   customGuardsDir: string
   customGuardCount: number
   customGuardPaths: string[]
+  trustedGuardRepos: string[]
+  skippedUntrustedGuardPaths: string[]
   engines: SafetyGuardEngineStatus[]
   hasOutdatedManaged: boolean
 }
