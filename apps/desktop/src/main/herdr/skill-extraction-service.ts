@@ -304,6 +304,7 @@ export class HerdrSkillExtractionService {
     if (!quiet.ok || (quiet.value > 0 && nowMs < quiet.value)) return null
 
     const totalTools = countSettledToolCalls(input.messages)
+    if (totalTools < FRICTION_MIN_TOOL_CALLS) return null
     const friction = detectSessionFrictionSignals(input.messages)
     const effectiveMinTools = friction.hasFriction
       ? Math.min(settings.minToolCalls, FRICTION_MIN_TOOL_CALLS)

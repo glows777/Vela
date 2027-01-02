@@ -9,6 +9,7 @@
 
 import type { Message, MessageToolCall } from '../../shared/bridge.ts'
 import { normalizeStepSummaryToolName } from '../../shared/herdr-step-summary.ts'
+import { parseProjectForwardedMessage } from '../../shared/projects-forwarded.ts'
 
 export const FRICTION_MIN_TOOL_CALLS = 3
 const GIT_REWORK_TRIGGER_THRESHOLD = 2
@@ -35,6 +36,20 @@ const GIT_GLOBAL_VALUE_OPTS = new Set([
   '--config-env',
 ])
 
+const SYNTHETIC_USER_PREFIXES = [
+  '[Wake Context',
+  '[Cross-Project Message',
+  '[Routine:',
+  '# Project Main Coordinator Handoff',
+  '[Background note]',
+  '[Request interrupted',
+] as const
+
+const HERDR_SUBAGENT_RELAY_RE = /^>\s+\*\*From `[^`]+`\*\*/
+const HERDR_HC_TAG_RE = /<hc\b/i
+const CLAUDE_SYNTHETIC_TAG_RE =
+  /<(?:task-notification|teammate-message|system-reminder)\b/i
+
 const EN_CORRECTION_PATTERNS: readonly RegExp[] = [
   /\bstill\s+(?:broken|failing|fails|failed|buggy|wrong|not\s+working|errors?|errored)\b/i,
   /\bdid(?:n['’]t| not)\s+(?:fix|work|help|resolve|solve)\b/i,
@@ -42,27 +57,38 @@ const EN_CORRECTION_PATTERNS: readonly RegExp[] = [
   /\bnot\s+(?:fixed|working|resolved)\b/i,
   /\byou\s+(?:broke|missed|reverted)\b/i,
   /\bactually\s*,?\s*no\b/i,
-  /\breverted\b/i,
-  /\bwrong\b/i,
+  /\b(?:that['’]?s|this\s+is|it['’]?s|you(?:['’]re|\s+are)|still|went)\s+wrong\b/i,
+  /^(?:no[,.\s!]+)?wrong\b/i,
+  /(?<!\b(?:test|check|handle|reject|for|nothing|not)\s+)wrong\s+(?:file|branch|path|repo|approach|answer|output|result|behaviou?r)\b/i,
+  /\b(?:i|we)\s+(?:just\s+|already\s+)?reverted\b/i,
+  /\b(?:i|we)\s+had\s+to\s+revert\b/i,
+  /\b(?:please\s+|let['’]?s\s+)?revert\s+(?:this|that|it|the\s+(?:last|previous|change|commit|patch|pr))\b/i,
+  /^\s*reverted\b/i,
 ]
 
 const ZH_CORRECTION_PATTERNS: readonly RegExp[] = [
   /还是失败/,
   /没修好/,
-  /不对/,
+  /(?:^|[，,。！!？?；;：:\s]|这[个里边儿]?|结果|逻辑|方向|格式|顺序|类型|颜色|样式|位置|数值|改得|写得|算得|还是|根本|完全|明显|好像|看着|感觉)不对(?:$|(?=[，,。！!？?；;：:\s]|了|劲|啊|吧|哦|呀|呢))/,
   /搞错了/,
   /没生效/,
-  /没试过/,
-  /回滚/,
+  /(?:先|还是|请|帮我|帮忙|已经|只好|只能|赶紧|快|立刻|马上|直接)回滚/,
+  /^回滚(?:吧|一下|掉|这个|刚才|上次|到|$|[，,。！!])/,
   /还是报错/,
   /怪怪的/,
-  /失败了/,
   /还是不行/,
   /没解决/,
   /改错了/,
   /写错了/,
   /又挂了/,
 ]
+
+const ZH_CONDITIONAL_FAIL_RE =
+  /(?:如果|要是|假如|倘若|若|当|万一)[^，,。；;！!？?]*失败了/
+const ZH_HYPOTHETICAL_FAIL_SUFFIX_RE =
+  /失败了\s*(?:就|再|则|的话|怎么|如何|要|会|可以|需要)/
+const ZH_SELF_UNTRIED_RE =
+  /(?:我|俺|自己|大家|用户|以前|之前|从来|从|还)\s*没试过/
 
 type GitReworkKind =
   | 'git revert'
@@ -339,7 +365,17 @@ function collectGitReworkFromTokens(
         j++
         break
       }
-      if (!arg.startsWith('-') || arg === '-') break
+      if (arg === '-o' || arg === '+o') {
+        j += 2
+        continue
+      }
+      if (
+        (!arg.startsWith('-') && !arg.startsWith('+')) ||
+        arg === '-' ||
+        arg === '+'
+      ) {
+        break
+      }
       if (SHELL_C_FLAG_RE.test(arg)) hasCFlag = true
       j++
     }
@@ -355,6 +391,7 @@ function collectGitReworkFromTokens(
   while (i < tokens.length) {
     const opt = tokens[i]!
     if (!opt.startsWith('-')) break
+    if (opt === '--help' || opt === '-h') return
     if (GIT_GLOBAL_VALUE_OPTS.has(opt)) {
       i += 2
       continue
@@ -390,12 +427,33 @@ function collectGitReworkFromScript(
   }
 }
 
+function isSyntheticUserTurn(text: string): boolean {
+  if (parseProjectForwardedMessage(text) !== null) return true
+  for (const prefix of SYNTHETIC_USER_PREFIXES) {
+    if (text.startsWith(prefix)) return true
+  }
+  if (HERDR_SUBAGENT_RELAY_RE.test(text)) return true
+  if (HERDR_HC_TAG_RE.test(text)) return true
+  if (CLAUDE_SYNTHETIC_TAG_RE.test(text)) return true
+  return false
+}
+
 function isExplicitCorrectionText(text: string): boolean {
   for (const pattern of EN_CORRECTION_PATTERNS) {
     if (pattern.test(text)) return true
   }
   for (const pattern of ZH_CORRECTION_PATTERNS) {
     if (pattern.test(text)) return true
+  }
+  if (
+    text.includes('失败了') &&
+    !ZH_CONDITIONAL_FAIL_RE.test(text) &&
+    !ZH_HYPOTHETICAL_FAIL_SUFFIX_RE.test(text)
+  ) {
+    return true
+  }
+  if (text.includes('没试过') && !ZH_SELF_UNTRIED_RE.test(text)) {
+    return true
   }
   return false
 }
@@ -458,6 +516,7 @@ export function detectSessionFrictionSignals(
     if (current.role !== 'user' || prev.role !== 'assistant') continue
     const text = current.text.trim()
     if (text.length === 0 || text.length > MAX_CORRECTION_TURN_CHARS) continue
+    if (isSyntheticUserTurn(text)) continue
     if (isExplicitCorrectionText(text)) {
       correctionTurnCount++
     }

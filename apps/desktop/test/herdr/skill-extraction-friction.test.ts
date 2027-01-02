@@ -7,6 +7,7 @@ import {
   realpathSync,
 } from 'node:fs'
 import { join } from 'node:path'
+import { parseClaudeTranscript } from '../../src/main/herdr/parsers/claude.ts'
 import {
   detectSessionFrictionSignals,
   type SessionFrictionSignals,
@@ -244,6 +245,9 @@ describe('detectSessionFrictionSignals', () => {
             "cat <<'EOF' > notes.md\ngit reset --hard HEAD~1\ngit revert HEAD\nEOF",
         }),
         toolCall('t7', 'Bash', { command: 'git revert --help' }),
+        toolCall('t7b', 'Bash', {
+          command: 'git --help reset && git -h revert',
+        }),
         toolCall('t8', 'Edit', { command: 'git reset --hard HEAD~1' }),
       ]),
     ]
@@ -283,13 +287,19 @@ describe('detectSessionFrictionSignals', () => {
         toolCall('t3', 'exec_command', {
           cmd: "sh -lc -- 'git reset --hard HEAD~1' && echo ok",
         }),
+        toolCall('t3b', 'Bash', {
+          command: "bash -o pipefail -c 'git reset --soft HEAD~1'",
+        }),
+        toolCall('t3c', 'Bash', {
+          command: "bash +o errexit -lc 'git revert --no-edit def456'",
+        }),
         toolCall('t4', 'Bash', { command: 'git status' }),
       ]),
     ]
 
     const signals = detectSessionFrictionSignals(messages)
     expect(signals.hasFriction).toBe(true)
-    expect(signals.gitReworkCount).toBe(3)
+    expect(signals.gitReworkCount).toBe(5)
     expect(signals.summaryLines[0]).toContain('git restore')
     expect(signals.summaryLines[0]).toContain('git revert')
     expect(signals.summaryLines[0]).toContain('git reset')
@@ -378,6 +388,235 @@ describe('detectSessionFrictionSignals', () => {
     expect(signals.correctionTurnCount).toBe(1)
     expect(signals.hasFriction).toBe(false)
     expect(signals.summaryLines).toEqual([])
+  })
+
+  test('ignores machine-injected and forwarded synthetic user turns across all 5 categories', () => {
+    const syntheticMessages: Message[] = [
+      userTurn('u0', 'Run worker delegation and verify build'),
+      assistantTurn('a1', 'Dispatched worker.', [
+        toolCall('t1', 'Bash', { command: 'bun run typecheck' }),
+      ]),
+      userTurn(
+        'u-hc-norm',
+        '> **From `worker-1`**\n> I reverted the bad mock and wrong file.',
+      ),
+      assistantTurn('a2', 'Noted worker report.', [
+        toolCall('t2', 'Bash', { command: 'bun run lint' }),
+      ]),
+      userTurn(
+        'u-hc-raw',
+        '<hc from="worker-2">Still broken, wrong output</hc>',
+      ),
+      assistantTurn('a3', 'Checked hc tag.', [
+        toolCall('t3', 'Read', { file_path: 'src/a.ts' }),
+      ]),
+      userTurn(
+        'u-claude-task',
+        '<task-notification><summary>wrong branch reverted</summary></task-notification>',
+      ),
+      assistantTurn('a4', 'Handled task notification.'),
+      userTurn(
+        'u-claude-teammate',
+        '<teammate-message from="qa">still failing, didn\'t work</teammate-message>',
+      ),
+      assistantTurn('a5', 'Handled teammate message.'),
+      userTurn(
+        'u-claude-reminder',
+        '<system-reminder>still broken and not fixed</system-reminder>',
+      ),
+      assistantTurn('a6', 'Handled system reminder.'),
+      userTurn(
+        'u-wake',
+        '[Wake Context — applies to this wake turn only]\nwake_reason: event\nstill broken',
+      ),
+      assistantTurn('a7', 'Handled wake context.'),
+      userTurn(
+        'u-p2p',
+        '[Cross-Project Message · notify · from Ops (ops)]\nwrong config reverted',
+      ),
+      assistantTurn('a8', 'Handled cross-project message.'),
+      userTurn(
+        'u-routine',
+        '[Routine: nightly-audit (cron)]\nstill failing on main',
+      ),
+      assistantTurn('a9', 'Handled routine.'),
+      userTurn(
+        'u-handoff',
+        '# Project Main Coordinator Handoff — Vela (`vela`)\nwrong branch',
+      ),
+      assistantTurn('a10', 'Handled handoff.'),
+      userTurn('u-bg', '[Background note] build failed, reverted'),
+      assistantTurn('a11', 'Handled background note.'),
+      userTurn('u-int', '[Request interrupted by user] still broken'),
+    ]
+
+    const syntheticSignals = detectSessionFrictionSignals(syntheticMessages)
+    expect(syntheticSignals.correctionTurnCount).toBe(0)
+    expect(syntheticSignals.hasFriction).toBe(false)
+
+    // Real parseClaudeTranscript round-trip: 0 human follow-ups with <hc> + <task-notification>.
+    const claudeLines = [
+      JSON.stringify({
+        type: 'user',
+        uuid: 'c-u1',
+        timestamp: '2027-01-02T00:00:00.000Z',
+        message: { role: 'user', content: 'Run checks across the module' },
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'c-a1',
+        timestamp: '2027-01-02T00:00:05.000Z',
+        message: {
+          role: 'assistant',
+          content: [
+            {
+              type: 'tool_use',
+              id: 'tu-1',
+              name: 'Bash',
+              input: { command: 'bun run test' },
+            },
+            {
+              type: 'tool_use',
+              id: 'tu-2',
+              name: 'Read',
+              input: { file_path: 'a.ts' },
+            },
+            {
+              type: 'tool_use',
+              id: 'tu-3',
+              name: 'Edit',
+              input: { file_path: 'a.ts' },
+            },
+          ],
+        },
+      }),
+      JSON.stringify({
+        type: 'user',
+        uuid: 'c-tr1',
+        timestamp: '2027-01-02T00:00:06.000Z',
+        message: {
+          role: 'user',
+          content: [
+            { type: 'tool_result', tool_use_id: 'tu-1', content: 'ok' },
+            { type: 'tool_result', tool_use_id: 'tu-2', content: 'ok' },
+            { type: 'tool_result', tool_use_id: 'tu-3', content: 'ok' },
+          ],
+        },
+      }),
+      JSON.stringify({
+        type: 'user',
+        uuid: 'c-hc',
+        timestamp: '2027-01-02T00:00:10.000Z',
+        message: {
+          role: 'user',
+          content: '<hc from="worker">I reverted the draft patch.</hc>',
+        },
+      }),
+      JSON.stringify({
+        type: 'assistant',
+        uuid: 'c-a2',
+        timestamp: '2027-01-02T00:00:12.000Z',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Acknowledged worker update.' }],
+        },
+      }),
+      JSON.stringify({
+        type: 'user',
+        uuid: 'c-tn',
+        timestamp: '2027-01-02T00:00:15.000Z',
+        message: {
+          role: 'user',
+          content:
+            '<task-notification><summary>That was wrong</summary></task-notification>',
+        },
+      }),
+    ].map((text, idx) => ({ lineNumber: idx + 1, text }))
+
+    const parsed = parseClaudeTranscript(claudeLines, 'claude-synth')
+    expect(
+      parsed.messages.some(
+        (m) => m.role === 'user' && m.text.includes('From `worker`'),
+      ),
+    ).toBe(true)
+    const parsedSignals = detectSessionFrictionSignals(parsed.messages)
+    expect(parsedSignals.correctionTurnCount).toBe(0)
+    expect(parsedSignals.hasFriction).toBe(false)
+  })
+
+  test('does not false-positive on normal EN/ZH coding prompts while catching genuine contextual corrections', () => {
+    const normalZh: Message[] = [
+      userTurn('u0', '实现鉴权中间件'),
+      assistantTurn('a1', '已实现基础中间件。', [
+        toolCall('t1', 'Edit', { file_path: 'auth.ts' }),
+      ]),
+      userTurn('u1', '好，注意不对公开接口启用这个中间件'),
+      assistantTurn('a2', '已跳过公开接口。', [
+        toolCall('t2', 'Edit', { file_path: 'auth.ts' }),
+      ]),
+      userTurn('u2', '顺便加个事务回滚的单元测试'),
+      assistantTurn('a3', '已添加事务回滚单测。', [
+        toolCall('t3', 'Write', { file_path: 'tx.test.ts' }),
+      ]),
+      userTurn('u3', '你看看这样写对不对？如果请求失败了就重试三次'),
+      assistantTurn('a4', '逻辑没问题，已补充重试。'),
+      userTurn('u4', '我没试过这个库，帮我看看文档'),
+    ]
+    expect(detectSessionFrictionSignals(normalZh)).toMatchObject({
+      hasFriction: false,
+      correctionTurnCount: 0,
+    })
+
+    const normalEn: Message[] = [
+      userTurn('u0', 'Implement login validator'),
+      assistantTurn('a1', 'Added email/password validator.', [
+        toolCall('t1', 'Edit', { file_path: 'login.ts' }),
+      ]),
+      userTurn('u1', 'Great! Add a test for wrong password input.'),
+      assistantTurn('a2', 'Added password validation test.', [
+        toolCall('t2', 'Write', { file_path: 'login.test.ts' }),
+      ]),
+      userTurn(
+        'u2',
+        'Nice, also check if the earlier hotfix was reverted on main.',
+      ),
+      assistantTurn('a3', 'Checked git log on main.', [
+        toolCall('t3', 'Bash', { command: 'git log -n 5' }),
+      ]),
+      userTurn(
+        'u3',
+        'Handle wrong path gracefully and add a revert button in the toolbar.',
+      ),
+    ]
+    expect(detectSessionFrictionSignals(normalEn)).toMatchObject({
+      hasFriction: false,
+      correctionTurnCount: 0,
+    })
+
+    const realCorrections: Message[] = [
+      userTurn('u0', 'Fix migration script'),
+      assistantTurn('a1', 'Patched script.', [
+        toolCall('t1', 'Edit', { file_path: 'migrate.ts' }),
+      ]),
+      userTurn('u1', "That's wrong, you edited the wrong file."),
+      assistantTurn('a2', 'Adjusted target file.', [
+        toolCall('t2', 'Edit', { file_path: 'migrate-v2.ts' }),
+      ]),
+      userTurn(
+        'u2',
+        'I reverted that commit, please revert the schema change too.',
+      ),
+      assistantTurn('a3', 'Reverted schema.', [
+        toolCall('t3', 'Edit', { file_path: 'schema.sql' }),
+      ]),
+      userTurn('u3', '这个不对，先回滚吧，你根本没试过'),
+      assistantTurn('a4', 'Rolled back.'),
+      userTurn('u4', '跑测试失败了'),
+    ]
+    expect(detectSessionFrictionSignals(realCorrections)).toMatchObject({
+      hasFriction: true,
+      correctionTurnCount: 4,
+    })
   })
 })
 
