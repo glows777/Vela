@@ -338,6 +338,8 @@ func (h *Host) refreshWindows(ctx context.Context, onlyIfChanged bool) []ipc.Win
 	}
 	if wins == nil {
 		wins = []ipc.WindowSummary{}
+	} else {
+		wins = ipc.TrimWindowsToFrameBudget(wins, ipc.MaxJSONFrameBytes)
 	}
 
 	h.mu.Lock()

@@ -393,6 +393,41 @@ public enum ScreenWindowHelpers {
     }
 }
 
+/// Validates and decodes base64 PNG app icons attached to `ScreenWindowSummary.icon`.
+public enum ScreenWindowIconDecoder {
+    public static let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+    public static let maxDecodedBytes: Int = 16 * 1024
+    public static let maxBase64Length: Int = ((maxDecodedBytes + 2) / 3) * 4
+
+    public static func decodePNGData(from base64: String?) -> Data? {
+        guard let raw = base64,
+              raw.count >= 12,
+              raw.count <= maxBase64Length,
+              raw.count % 4 == 0
+        else {
+            return nil
+        }
+        guard raw.utf8.allSatisfy({ b in
+            (b >= 65 && b <= 90)
+                || (b >= 97 && b <= 122)
+                || (b >= 48 && b <= 57)
+                || b == 43
+                || b == 47
+                || b == 61
+        }) else {
+            return nil
+        }
+        guard let data = Data(base64Encoded: raw),
+              data.count >= pngSignature.count,
+              data.count <= maxDecodedBytes,
+              data.starts(with: pngSignature)
+        else {
+            return nil
+        }
+        return data
+    }
+}
+
 public enum ScreenHudFormatter {
     public static func bitrate(_ kbps: Double) -> String {
         guard kbps.isFinite, kbps > 0 else { return "0 kbps" }

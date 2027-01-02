@@ -996,3 +996,130 @@ func TestHostBoundaryValidationClipboardDedupAndLockCaptureRace(t *testing.T) {
 	_ = wr.WriteJSON(ipc.AdapterEnvelope{Type: "shutdown"})
 	<-done
 }
+
+func TestHostWindowIconsForwardingDiffStabilityAndFrameBudget(t *testing.T) {
+	serverConn, clientConn := newLoopbackPair(t)
+	defer serverConn.Close()
+	defer clientConn.Close()
+
+	ctrl := newMockController()
+	ctrl.windows[0].Icon = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+	ctrl.windows[1].Icon = ""
+
+	h := New(clientConn, Config{
+		Token:               "icon-diff-token",
+		Version:             "0.19.0-test",
+		Backend:             &fakeBackend{},
+		Controller:          ctrl,
+		PulseInterval:       500 * time.Millisecond,
+		StatsInterval:       500 * time.Millisecond,
+		WindowsPollInterval: 20 * time.Millisecond,
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- h.Run(ctx) }()
+
+	rd := ipc.NewReader(serverConn)
+	wr := ipc.NewWriter(serverConn)
+
+	var rxMu sync.Mutex
+	var windowsPayloads []string
+	go func() {
+		for {
+			fr, err := rd.ReadFrame()
+			if err != nil {
+				return
+			}
+			if fr.Kind == ipc.FrameKindJSON && strings.Contains(string(fr.Payload), `"type":"windows"`) {
+				rxMu.Lock()
+				windowsPayloads = append(windowsPayloads, string(fr.Payload))
+				rxMu.Unlock()
+			}
+		}
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		rxMu.Lock()
+		n := len(windowsPayloads)
+		rxMu.Unlock()
+		if n >= 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	// Identical cached icons across multiple poll ticks MUST NOT trigger duplicate broadcasts.
+	time.Sleep(80 * time.Millisecond)
+	rxMu.Lock()
+	initialCount := len(windowsPayloads)
+	firstPayload := ""
+	if initialCount > 0 {
+		firstPayload = windowsPayloads[0]
+	}
+	rxMu.Unlock()
+	if initialCount != 1 {
+		t.Fatalf("expected exactly 1 windows broadcast for unchanged cached icons, got %d", initialCount)
+	}
+	if !strings.Contains(firstPayload, ctrl.windows[0].Icon) {
+		t.Fatalf("expected windows broadcast to carry Icon base64, got: %s", firstPayload)
+	}
+
+	// Updating an icon triggers a single fresh diff broadcast.
+	ctrl.mu.Lock()
+	ctrl.windows[1].Icon = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2Z0AAAAASUVORK5CYII="
+	ctrl.mu.Unlock()
+
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		rxMu.Lock()
+		n := len(windowsPayloads)
+		rxMu.Unlock()
+		if n >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	rxMu.Lock()
+	updatedCount := len(windowsPayloads)
+	lastPayload := ""
+	if updatedCount > 0 {
+		lastPayload = windowsPayloads[updatedCount-1]
+	}
+	rxMu.Unlock()
+	if updatedCount != 2 || !strings.Contains(lastPayload, ctrl.windows[1].Icon) {
+		t.Fatalf("expected single updated broadcast carrying new icon, count=%d payload=%s", updatedCount, lastPayload)
+	}
+
+	// Verify TrimWindowsToFrameBudget keeps frontmost icons and stays within IPC frame cap.
+	bigIcon := strings.Repeat("A", 10_000)
+	many := make([]ipc.WindowSummary, 40)
+	for i := range many {
+		many[i] = ipc.WindowSummary{
+			ID: uint32(i + 1), PID: int32(100 + i), App: "App", Title: "Win",
+			Bounds: ipc.Rect{Width: 800, Height: 600}, DisplayID: 1, Icon: bigIcon,
+		}
+	}
+	trimmed := ipc.TrimWindowsToFrameBudget(many, ipc.MaxJSONFrameBytes)
+	raw, err := json.Marshal(ipc.HostEnvelope{
+		Type:    "msg",
+		Message: ipc.WindowsMessage{Type: "windows", Windows: trimmed},
+	})
+	if err != nil {
+		t.Fatalf("marshal trimmed windows: %v", err)
+	}
+	if len(raw) > ipc.MaxJSONFrameBytes {
+		t.Fatalf("trimmed windows frame %d exceeds MaxJSONFrameBytes %d", len(raw), ipc.MaxJSONFrameBytes)
+	}
+	if trimmed[0].Icon == "" {
+		t.Fatal("expected frontmost window to retain its icon after frame budget trim")
+	}
+	if trimmed[len(trimmed)-1].Icon != "" {
+		t.Fatal("expected trailing window icon to be trimmed to fit IPC frame budget")
+	}
+
+	_ = wr.WriteJSON(ipc.AdapterEnvelope{Type: "shutdown"})
+	<-done
+}

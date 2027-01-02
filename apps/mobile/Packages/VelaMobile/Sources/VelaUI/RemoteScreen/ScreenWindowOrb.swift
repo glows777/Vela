@@ -130,25 +130,89 @@ struct ScreenWindowOrb: View {
 
     @ViewBuilder
     private func orbGlyph(for window: ScreenWindowSummary?, fallbackSymbol: String) -> some View {
-        if let iconB64 = window?.icon,
-           let data = Data(base64Encoded: iconB64),
-           let image = UIImage(data: data)
-        {
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFit()
-                .frame(width: 24, height: 24)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        } else if let window {
-            Text(verbatim: String(window.app.prefix(1)).uppercased())
-                .font(.caption.weight(.bold))
-                .foregroundStyle(ScreenGlassTokens.colors.ink)
-                .frame(width: 24, height: 24)
-                .background(Color.white.opacity(0.20), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        if let window {
+            ScreenWindowAppIconView(
+                window: window,
+                size: 24,
+                cornerRadius: 6,
+                fallbackBackground: Color.white.opacity(0.20),
+                fallbackForeground: ScreenGlassTokens.colors.ink
+            )
         } else {
             Image(systemName: fallbackSymbol)
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(ScreenGlassTokens.colors.ink)
+        }
+    }
+}
+
+/// Bounded main-actor cache of decoded macOS app icon images so SwiftUI renders
+/// of `ScreenWindowOrb` and `ScreenWindowPickerSheet` avoid repeated PNG decoding.
+@MainActor
+enum ScreenWindowIconImageCache {
+    private static let maxEntries = 64
+    private static var images: [String: UIImage] = [:]
+    private static var order: [String] = []
+
+    static func image(for iconBase64: String?) -> UIImage? {
+        guard let key = iconBase64, !key.isEmpty else { return nil }
+        if let cached = images[key] {
+            return cached
+        }
+        guard let pngData = ScreenWindowIconDecoder.decodePNGData(from: key),
+              let image = UIImage(data: pngData)
+        else {
+            return nil
+        }
+        if images.count >= maxEntries, !order.isEmpty {
+            let evicted = order.removeFirst()
+            images.removeValue(forKey: evicted)
+        }
+        images[key] = image
+        order.append(key)
+        return image
+    }
+
+    static func resetForTesting() {
+        images.removeAll(keepingCapacity: false)
+        order.removeAll(keepingCapacity: false)
+    }
+}
+
+/// Shared crisp macOS app icon renderer with a monochrome initial/glyph fallback.
+struct ScreenWindowAppIconView: View {
+    let window: ScreenWindowSummary
+    let size: CGFloat
+    let cornerRadius: CGFloat
+    let fallbackBackground: Color
+    let fallbackForeground: Color
+
+    var body: some View {
+        if let image = ScreenWindowIconImageCache.image(for: window.icon) {
+            Image(uiImage: image)
+                .resizable()
+                .interpolation(.high)
+                .scaledToFit()
+                .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        } else if let initial = window.app.trimmingCharacters(in: .whitespacesAndNewlines).first {
+            Text(verbatim: String(initial).uppercased())
+                .font(.caption.weight(.bold))
+                .foregroundStyle(fallbackForeground)
+                .frame(width: size, height: size)
+                .background(
+                    fallbackBackground,
+                    in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                )
+        } else {
+            Image(systemName: "macwindow")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(fallbackForeground)
+                .frame(width: size, height: size)
+                .background(
+                    fallbackBackground,
+                    in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                )
         }
     }
 }
@@ -173,6 +237,7 @@ struct ScreenWindowPickerSheet: View {
                         HStack(spacing: 12) {
                             Image(systemName: "display")
                                 .foregroundStyle(colors.ink)
+                                .frame(width: 28, height: 28)
                             Text(VelaL10n.r("Full Desktop", locale: locale))
                                 .foregroundStyle(colors.ink)
                             Spacer()
@@ -213,6 +278,13 @@ struct ScreenWindowPickerSheet: View {
     private func windowRow(_ window: ScreenWindowSummary, colors: VelaMonoColors) -> some View {
         let isStreamed = model.activeWindow?.id == window.id
         return HStack(spacing: 12) {
+            ScreenWindowAppIconView(
+                window: window,
+                size: 28,
+                cornerRadius: 7,
+                fallbackBackground: colors.surfaceSubtle,
+                fallbackForeground: colors.ink
+            )
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(verbatim: window.app)

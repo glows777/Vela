@@ -196,6 +196,7 @@ public final class BridgeRouter {
 
     public init(backend: ControlBackend = LiveControlBackend()) {
         self.backend = backend
+        self.encoder.outputFormatting = [.withoutEscapingSlashes]
     }
 
     /// Processes a single UTF-8 NDJSON request payload and returns a JSON line (without trailing `\n`).

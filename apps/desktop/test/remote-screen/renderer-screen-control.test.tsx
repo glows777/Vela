@@ -7,7 +7,10 @@ import {
   applyLocalePreference,
   I18nProvider,
 } from '../../src/renderer/i18n.tsx'
-import { resetRemoteHostsStoreForTest } from '../../src/renderer/projects/remote-hosts-store.ts'
+import {
+  applyRemoteHostsEvent,
+  resetRemoteHostsStoreForTest,
+} from '../../src/renderer/projects/remote-hosts-store.ts'
 import { SidebarProjects } from '../../src/renderer/projects/sidebar-projects.tsx'
 import {
   detectDesktopScreenCodecs,
@@ -22,6 +25,7 @@ import {
   PointerMotionCoalescer,
   RemoteInputStateTracker,
 } from '../../src/renderer/remote-screen/input-mapper.ts'
+import { RemoteScreenToolbar } from '../../src/renderer/remote-screen/remote-screen-toolbar.tsx'
 import {
   createGenerationJpegDecoder,
   createInitialVideoLayerState,
@@ -35,6 +39,7 @@ import {
   shouldArmVideoFrameNotification,
   shouldShowLiveVideo,
 } from '../../src/renderer/remote-screen/video-visibility.ts'
+import { toSafeWindowIconDataUrl } from '../../src/renderer/remote-screen/window-icon.ts'
 import { RemoteHostRow } from '../../src/renderer/settings/remote-hosts-rows.tsx'
 import { filterSettingsSearchEntries } from '../../src/renderer/settings/settings-search.ts'
 import { createTranslator } from '../../src/shared/i18n/index.ts'
@@ -470,8 +475,8 @@ describe('2A quiet entries & zero-noise when 0 remote hosts', () => {
     )
   })
 
-  test('SidebarProjects renders 0 remote screen chrome when 0 remote hosts exist', () => {
-    const html = renderToStaticMarkup(
+  const renderSidebarProjects = () =>
+    renderToStaticMarkup(
       createElement(
         I18nProvider,
         null,
@@ -484,8 +489,136 @@ describe('2A quiet entries & zero-noise when 0 remote hosts', () => {
         }),
       ),
     )
+
+  test('SidebarProjects renders 0 remote screen chrome when 0 remote hosts exist', () => {
+    const html = renderSidebarProjects()
     expect(html).not.toContain('data-sidebar-remote-screen')
     expect(html).not.toContain('data-sidebar-remote-host')
+  })
+
+  test('SidebarProjects keeps connected remote host Screen entry quietly visible at rest (opacity-65)', () => {
+    applyRemoteHostsEvent({
+      type: 'hosts_updated',
+      hosts: [
+        makeHost('mbp', 'MacBook Pro', 'connected'),
+        makeHost('mini', 'Mac mini', 'disconnected'),
+      ],
+    })
+    const html = renderSidebarProjects()
+    const btnMatch = html.match(
+      /<button[^>]*data-sidebar-remote-screen="mbp"[^>]*>/,
+    )
+    expect(btnMatch).not.toBeNull()
+    expect(btnMatch?.[0]).toContain('opacity-65')
+    expect(btnMatch?.[0]).toContain('group-hover/host:opacity-100')
+    expect(btnMatch?.[0]).not.toContain('opacity-0')
+    expect(html).not.toContain('data-sidebar-remote-screen="mini"')
+  })
+
+  test('toSafeWindowIconDataUrl strictly validates PNG base64 and RemoteScreenToolbar renders safe icons only', () => {
+    const validPng =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+    expect(toSafeWindowIconDataUrl(validPng)).toBe(
+      `data:image/png;base64,${validPng}`,
+    )
+
+    // Rejects SVG, data URI prefix, JS URL, JPEG, whitespace, invalid base64, and oversized PNG payloads.
+    const svgBase64 = Buffer.from('<svg onload="alert(1)"></svg>').toString(
+      'base64',
+    )
+    const jpegBase64 = Buffer.from([
+      0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0xff, 0xd9,
+    ]).toString('base64')
+    const oversizedPng = Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.alloc(16 * 1024 + 1),
+    ]).toString('base64')
+
+    expect(toSafeWindowIconDataUrl(undefined)).toBeNull()
+    expect(toSafeWindowIconDataUrl('')).toBeNull()
+    expect(toSafeWindowIconDataUrl(svgBase64)).toBeNull()
+    expect(toSafeWindowIconDataUrl(jpegBase64)).toBeNull()
+    expect(
+      toSafeWindowIconDataUrl(`data:image/png;base64,${validPng}`),
+    ).toBeNull()
+    expect(toSafeWindowIconDataUrl('javascript:alert(1)')).toBeNull()
+    expect(toSafeWindowIconDataUrl(`${validPng}\n`)).toBeNull()
+    expect(toSafeWindowIconDataUrl(oversizedPng)).toBeNull()
+
+    const renderToolbarWithWindowIcon = (icon?: string) =>
+      renderToStaticMarkup(
+        createElement(
+          I18nProvider,
+          null,
+          createElement(RemoteScreenToolbar, {
+            hostName: 'MBP',
+            connectionState: 'connected',
+            status: {
+              displayId: 1,
+              width: 1920,
+              height: 1080,
+              scale: 2,
+              mode: 'window',
+              locked: false,
+              displays: [
+                {
+                  id: 1,
+                  name: 'Built-in',
+                  width: 1920,
+                  height: 1080,
+                  scale: 2,
+                  primary: true,
+                },
+              ],
+              windows: true,
+              window: {
+                id: 101,
+                pid: 500,
+                app: 'Safari',
+                title: 'Docs',
+                bounds: { x: 0, y: 0, width: 800, height: 600 },
+                displayId: 1,
+                focused: true,
+                icon,
+              },
+              phoneDisplay: { active: false, supported: true },
+              privacyScreen: { state: 'off', supported: true },
+              audio: true,
+              codecs: ['h264_high', 'jpeg'],
+            },
+            windows: [],
+            qualityPreset: 'balanced',
+            audioMuted: false,
+            statsOpen: false,
+            isFullscreen: false,
+            sidebarCollapsed: false,
+            isMac: true,
+            onBack: () => {},
+            onToggleSidebar: () => {},
+            onSelectDisplay: () => {},
+            onSelectWindow: () => {},
+            onFocusWindow: () => {},
+            onCloseWindow: () => {},
+            onFocusPrevious: () => {},
+            onTogglePrivacy: () => {},
+            onLock: () => {},
+            onOpenUnlock: () => {},
+            onQualityChange: () => {},
+            onToggleAudioMuted: () => {},
+            onToggleStats: () => {},
+            onReconnect: () => {},
+            onToggleFullscreen: () => {},
+          }),
+        ),
+      )
+
+    const validHtml = renderToolbarWithWindowIcon(validPng)
+    expect(validHtml).toContain('data-remote-screen-active-window-icon="true"')
+    expect(validHtml).toContain(`src="data:image/png;base64,${validPng}"`)
+
+    const invalidHtml = renderToolbarWithWindowIcon(svgBase64)
+    expect(invalidHtml).not.toContain('data-remote-screen-active-window-icon')
+    expect(invalidHtml).not.toContain('<img')
   })
 
   test('RemoteHostRow renders Screen button strictly when host is connected', () => {

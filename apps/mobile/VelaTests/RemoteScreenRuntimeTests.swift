@@ -214,18 +214,54 @@ final class RemoteScreenRuntimeTests: XCTestCase {
         XCTAssertEqual(firstPoint.y, 0.5, accuracy: 0.001)
     }
 
-    func testScreenWindowOrbHighContrastSurfaceTokensAndHosting() {
+    func testScreenWindowOrbHighContrastSurfaceTokensAndHosting() throws {
         XCTAssertGreaterThan(ScreenGlassTokens.highContrastBackdropOpacity, ScreenGlassTokens.backdropOpacity)
         XCTAssertGreaterThan(ScreenGlassTokens.orbHairlineOpacity, ScreenGlassTokens.hairlineOpacity)
         XCTAssertGreaterThanOrEqual(ScreenGlassTokens.orbIdleOpacity, 0.65)
 
+        ScreenWindowIconImageCache.resetForTesting()
+        let validPngBase64 = try XCTUnwrap(
+            UIGraphicsImageRenderer(size: CGSize(width: 48, height: 48)).pngData { ctx in
+                UIColor.systemBlue.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 48, height: 48))
+            }.base64EncodedString()
+        )
+        let svgBase64 = Data("<svg></svg>".utf8).base64EncodedString()
+
+        let img1 = try XCTUnwrap(ScreenWindowIconImageCache.image(for: validPngBase64))
+        let img2 = try XCTUnwrap(ScreenWindowIconImageCache.image(for: validPngBase64))
+        XCTAssertTrue(img1 === img2)
+        XCTAssertNil(ScreenWindowIconImageCache.image(for: svgBase64))
+        XCTAssertNil(ScreenWindowIconImageCache.image(for: nil))
+
+        let rect = ScreenRect(x: 0, y: 0, width: 1200, height: 800)
         let model = ScreenLiveModel()
+        model.windows = [
+            ScreenWindowSummary(
+                id: 1, pid: 10, app: "Safari", bundleId: "com.apple.Safari",
+                title: "Docs", bounds: rect, displayId: 1, focused: true, icon: validPngBase64
+            ),
+            ScreenWindowSummary(
+                id: 2, pid: 20, app: "Terminal", bundleId: "com.apple.Terminal",
+                title: "zsh", bounds: rect, displayId: 1, focused: false, icon: nil
+            ),
+            ScreenWindowSummary(
+                id: 3, pid: 30, app: "BadIconApp", bundleId: "com.example.bad",
+                title: "Fallback", bounds: rect, displayId: 1, focused: false, icon: svgBase64
+            ),
+        ]
+
         let orbHost = UIHostingController(
             rootView: ScreenWindowOrb(model: model, bounds: CGRect(x: 0, y: 0, width: 393, height: 852))
         )
         orbHost.view.frame = CGRect(x: 0, y: 0, width: 393, height: 852)
         orbHost.view.layoutIfNeeded()
         XCTAssertEqual(orbHost.view.bounds.size, CGSize(width: 393, height: 852))
+
+        let pickerHost = UIHostingController(rootView: ScreenWindowPickerSheet(model: model))
+        pickerHost.view.frame = CGRect(x: 0, y: 0, width: 393, height: 640)
+        pickerHost.view.layoutIfNeeded()
+        XCTAssertEqual(pickerHost.view.bounds.size, CGSize(width: 393, height: 640))
     }
 }
 

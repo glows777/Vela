@@ -2,6 +2,8 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 /// Wire-compatible window summary aligned with `ScreenWindowSummary` in `screen-protocol-types.ts`.
 public struct WindowSummaryDTO: Codable, Equatable, Sendable {
@@ -13,6 +15,7 @@ public struct WindowSummaryDTO: Codable, Equatable, Sendable {
     public let bounds: RectDTO
     public let displayId: UInt32
     public let focused: Bool
+    public let icon: String?
 
     public init(
         id: UInt32,
@@ -22,7 +25,8 @@ public struct WindowSummaryDTO: Codable, Equatable, Sendable {
         title: String,
         bounds: RectDTO,
         displayId: UInt32,
-        focused: Bool
+        focused: Bool,
+        icon: String? = nil
     ) {
         self.id = id
         self.pid = pid
@@ -32,6 +36,186 @@ public struct WindowSummaryDTO: Codable, Equatable, Sendable {
         self.bounds = bounds
         self.displayId = displayId
         self.focused = focused
+        self.icon = icon
+    }
+}
+
+/// Thread-safe, bounded in-memory cache that encodes macOS app icons into compact
+/// 48x48 (24pt @ 2x) PNG base64 strings for Remote Screen window lists.
+public final class AppIconCache: @unchecked Sendable {
+    public static let defaultPixelSize = 48
+    public static let defaultMaxPNGBytes = 8 * 1024
+    public static let defaultMaxEntries = 128
+
+    private static let pngSignature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+
+    private let lock = NSLock()
+    private let pixelSize: Int
+    private let maxPNGBytes: Int
+    private let maxEntries: Int
+    private var entries: [String: String?] = [:]
+    private var order: [String] = []
+
+    public init(
+        pixelSize: Int = defaultPixelSize,
+        maxPNGBytes: Int = defaultMaxPNGBytes,
+        maxEntries: Int = defaultMaxEntries
+    ) {
+        self.pixelSize = max(1, pixelSize)
+        self.maxPNGBytes = max(1, maxPNGBytes)
+        self.maxEntries = max(1, maxEntries)
+    }
+
+    public static func cacheKey(bundleId: String?, pid: pid_t) -> String {
+        if let bid = bundleId, !bid.isEmpty {
+            return bid
+        }
+        return "pid:\(pid)"
+    }
+
+    public var count: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries.count
+    }
+
+    public func clear() {
+        lock.lock()
+        defer { lock.unlock() }
+        entries.removeAll(keepingCapacity: false)
+        order.removeAll(keepingCapacity: false)
+    }
+
+    public func icon(forKey key: String, loader: () -> NSImage?) -> String? {
+        lock.lock()
+        if let cached = entries[key] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let encoded = loader().flatMap {
+            Self.encodePNG($0, pixelSize: pixelSize, maxBytes: maxPNGBytes)
+        }
+
+        lock.lock()
+        defer { lock.unlock() }
+        if let existing = entries[key] {
+            return existing
+        }
+        if entries.count >= maxEntries, !order.isEmpty {
+            let evicted = order.removeFirst()
+            entries.removeValue(forKey: evicted)
+        }
+        entries[key] = encoded
+        order.append(key)
+        return encoded
+    }
+
+    /// Resolves and caches a running macOS app's icon via `NSRunningApplication.icon`,
+    /// falling back to `NSWorkspace.shared.icon(forFile:)` when needed.
+    public func resolveIcon(running: NSRunningApplication?, pid: pid_t) -> String? {
+        let key = Self.cacheKey(bundleId: running?.bundleIdentifier, pid: pid)
+        return icon(forKey: key) {
+            if let direct = running?.icon {
+                return direct
+            }
+            if let bundlePath = running?.bundleURL?.path, !bundlePath.isEmpty {
+                return NSWorkspace.shared.icon(forFile: bundlePath)
+            }
+            return nil
+        }
+    }
+
+    /// Renders `image` into an exact `pixelSize x pixelSize` sRGB PNG and returns its
+    /// base64 string when the encoded PNG is within `maxBytes`, otherwise `nil`.
+    public static func encodePNG(
+        _ image: NSImage,
+        pixelSize: Int = defaultPixelSize,
+        maxBytes: Int = defaultMaxPNGBytes
+    ) -> String? {
+        guard pixelSize > 0, maxBytes >= pngSignature.count else { return nil }
+        guard let rendered = renderCGImage(image, pixelSize: pixelSize) else { return nil }
+        guard let pngData = encodeCGImageAsPNG(rendered) else { return nil }
+        guard pngData.count >= pngSignature.count, pngData.count <= maxBytes else { return nil }
+        guard pngData.starts(with: pngSignature) else { return nil }
+        return pngData.base64EncodedString()
+    }
+
+    private static func renderCGImage(_ image: NSImage, pixelSize: Int) -> CGImage? {
+        let side = CGFloat(pixelSize)
+        var proposed = NSRect(x: 0, y: 0, width: side, height: side)
+        if let src = image.cgImage(forProposedRect: &proposed, context: nil, hints: nil) {
+            let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+            guard let ctx = CGContext(
+                data: nil,
+                width: pixelSize,
+                height: pixelSize,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else {
+                return nil
+            }
+            ctx.interpolationQuality = .high
+            let srcW = CGFloat(max(1, src.width))
+            let srcH = CGFloat(max(1, src.height))
+            let scale = min(side / srcW, side / srcH)
+            let drawW = srcW * scale
+            let drawH = srcH * scale
+            let drawRect = CGRect(
+                x: (side - drawW) * 0.5,
+                y: (side - drawH) * 0.5,
+                width: drawW,
+                height: drawH
+            )
+            ctx.draw(src, in: drawRect)
+            return ctx.makeImage()
+        }
+
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pixelSize,
+            pixelsHigh: pixelSize,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .calibratedRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return nil
+        }
+        rep.size = NSSize(width: side, height: side)
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        guard let nsCtx = NSGraphicsContext(bitmapImageRep: rep) else { return nil }
+        NSGraphicsContext.current = nsCtx
+        nsCtx.imageInterpolation = .high
+        image.draw(
+            in: NSRect(x: 0, y: 0, width: side, height: side),
+            from: .zero,
+            operation: .copy,
+            fraction: 1.0
+        )
+        return rep.cgImage
+    }
+
+    private static func encodeCGImageAsPNG(_ cgImage: CGImage) -> Data? {
+        let data = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(
+            data,
+            UTType.png.identifier as CFString,
+            1,
+            nil
+        ) else {
+            return nil
+        }
+        CGImageDestinationAddImage(dest, cgImage, nil)
+        guard CGImageDestinationFinalize(dest) else { return nil }
+        return data as Data
     }
 }
 
@@ -95,6 +279,7 @@ public enum WindowManager {
     private static let stateLock = NSLock()
     private static var previousTracker = PreviousWindowTracker()
     private static var boundsCache: CachedWindowBounds?
+    public static let iconCache = AppIconCache()
 
     /// Clears the lightweight single-window motion bounds cache.
     public static func invalidateBoundsCache(for windowId: CGWindowID? = nil) {
@@ -212,7 +397,8 @@ public enum WindowManager {
                 title: raw.title,
                 bounds: RectDTO(raw.bounds),
                 displayId: displayID(for: raw.bounds),
-                focused: isFocused
+                focused: isFocused,
+                icon: iconCache.resolveIcon(running: raw.running, pid: raw.pid)
             ))
         }
 
@@ -250,7 +436,8 @@ public enum WindowManager {
             title: raw.title,
             bounds: RectDTO(raw.bounds),
             displayId: displayID(for: raw.bounds),
-            focused: frontPid != nil && raw.pid == frontPid
+            focused: frontPid != nil && raw.pid == frontPid,
+            icon: iconCache.resolveIcon(running: raw.running, pid: raw.pid)
         )
     }
 
@@ -420,6 +607,7 @@ public enum WindowManager {
         let pid: pid_t
         let app: String
         let bundleId: String?
+        let running: NSRunningApplication?
         let title: String
         let bounds: CGRect
         let layer: Int
@@ -446,6 +634,7 @@ public enum WindowManager {
             pid: pid,
             app: app,
             bundleId: running?.bundleIdentifier,
+            running: running,
             title: (w[kCGWindowName as String] as? String) ?? "",
             bounds: rect,
             layer: layer,

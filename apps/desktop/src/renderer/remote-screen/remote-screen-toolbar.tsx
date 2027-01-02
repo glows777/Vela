@@ -40,6 +40,7 @@ import {
   type DesktopQualityPresetId,
 } from './codec-capabilities.ts'
 import type { RemoteScreenStatusSnapshot } from './use-remote-screen-session.ts'
+import { toSafeWindowIconDataUrl } from './window-icon.ts'
 
 const ICON_BTN =
   'app-no-drag inline-flex items-center justify-center gap-1.5 h-[26px] px-2 rounded-[7px] border-0 bg-transparent text-[12px] font-medium text-muted cursor-default [transition:background-color_120ms_var(--vela-ease-standard),color_120ms_var(--vela-ease-standard)] hover:bg-fill-quiet hover:text-ink disabled:opacity-40'
@@ -176,6 +177,11 @@ export function RemoteScreenToolbar({
       : t('projects.remoteScreen.statusConnected')
   }, [connectionState, locked, t])
 
+  const activeWindowIconUrl = useMemo(
+    () => toSafeWindowIconDataUrl(status?.window?.icon),
+    [status?.window?.icon],
+  )
+
   const privacyTitle = !privacySupported
     ? t('projects.remoteScreen.privacyUnsupported')
     : privacyState === 'on'
@@ -288,7 +294,20 @@ export function RemoteScreenToolbar({
               data-remote-screen-windows-trigger="true"
               onClick={() => setWinPopoverOpen(!winPopover.open)}
             >
-              <AppWindow size={13} aria-hidden="true" />
+              {activeWindowIconUrl ? (
+                <img
+                  src={activeWindowIconUrl}
+                  alt=""
+                  width={14}
+                  height={14}
+                  decoding="async"
+                  draggable={false}
+                  className="size-[14px] flex-none rounded-[3px] object-contain"
+                  data-remote-screen-active-window-icon="true"
+                />
+              ) : (
+                <AppWindow size={13} aria-hidden="true" />
+              )}
               <span className="hidden md:inline max-w-[110px] truncate">
                 {status.window?.app || t('projects.remoteScreen.windowsButton')}
               </span>
@@ -346,17 +365,18 @@ export function RemoteScreenToolbar({
                     windows.map((win) => {
                       const isCropped = status.window?.id === win.id
                       const label = win.title || win.app
+                      const iconUrl = toSafeWindowIconDataUrl(win.icon)
                       return (
                         <div
                           key={win.id}
                           className={cn(
-                            'group flex items-center gap-1 rounded-[7px] px-2 py-1.5 text-[12px] hover:bg-fill-quiet',
+                            'group flex items-center gap-1.5 rounded-[7px] px-2 py-1.5 text-[12px] hover:bg-fill-quiet',
                             isCropped && 'bg-nav-selected text-on-nav-selected',
                           )}
                         >
                           <button
                             type="button"
-                            className="flex min-w-0 flex-1 flex-col items-start border-0 bg-transparent p-0 text-left text-inherit cursor-default"
+                            className="flex min-w-0 flex-1 items-center gap-2 border-0 bg-transparent p-0 text-left text-inherit cursor-default"
                             aria-label={t(
                               'projects.remoteScreen.windowsFocusAria',
                               { title: label },
@@ -366,21 +386,48 @@ export function RemoteScreenToolbar({
                               setWinPopoverOpen(false)
                             }}
                           >
-                            <span className="w-full truncate font-medium">
-                              {win.app}
-                            </span>
-                            {win.title ? (
+                            {iconUrl ? (
+                              <img
+                                src={iconUrl}
+                                alt=""
+                                width={20}
+                                height={20}
+                                decoding="async"
+                                draggable={false}
+                                className="size-5 flex-none rounded-[4px] object-contain"
+                                data-remote-screen-window-icon={win.id}
+                              />
+                            ) : (
                               <span
                                 className={cn(
-                                  'w-full truncate text-[11px]',
+                                  'grid size-5 flex-none place-items-center rounded-[4px]',
                                   isCropped
-                                    ? 'text-on-nav-selected-hint'
-                                    : 'text-subtle',
+                                    ? 'bg-on-nav-selected/15 text-on-nav-selected'
+                                    : 'bg-fill-quiet text-subtle',
                                 )}
+                                data-remote-screen-window-fallback={win.id}
+                                aria-hidden="true"
                               >
-                                {win.title}
+                                <AppWindow size={12} />
                               </span>
-                            ) : null}
+                            )}
+                            <span className="flex min-w-0 flex-1 flex-col">
+                              <span className="w-full truncate font-medium">
+                                {win.app}
+                              </span>
+                              {win.title ? (
+                                <span
+                                  className={cn(
+                                    'w-full truncate text-[11px]',
+                                    isCropped
+                                      ? 'text-on-nav-selected-hint'
+                                      : 'text-subtle',
+                                  )}
+                                >
+                                  {win.title}
+                                </span>
+                              ) : null}
+                            </span>
                           </button>
                           <button
                             type="button"

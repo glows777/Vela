@@ -462,4 +462,111 @@ final class ScreenControlTests: XCTestCase {
         XCTAssertNil(WindowManager.bounds(of: 0))
         WindowManager.invalidateBoundsCache(for: 0)
     }
+
+    func testAppIconCacheEncodingKeyingBoundingAndByteCap() throws {
+        // Cache key uses bundleId when present and falls back to pid:<pid>.
+        XCTAssertEqual(AppIconCache.cacheKey(bundleId: "com.apple.Safari", pid: 42), "com.apple.Safari")
+        XCTAssertEqual(AppIconCache.cacheKey(bundleId: nil, pid: 42), "pid:42")
+        XCTAssertEqual(AppIconCache.cacheKey(bundleId: "", pid: 99), "pid:99")
+
+        // Build a synthetic 64x64 solid NSImage and verify 48x48 PNG output with valid signature.
+        let solid = makeTestNSImage(width: 64, height: 64, noisy: false)
+        let encoded = try XCTUnwrap(AppIconCache.encodePNG(solid))
+        let pngData = try XCTUnwrap(Data(base64Encoded: encoded))
+        let pngMagic: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+        XCTAssertTrue(pngData.starts(with: pngMagic))
+        XCTAssertLessThanOrEqual(pngData.count, AppIconCache.defaultMaxPNGBytes)
+        let decodedRep = try XCTUnwrap(NSBitmapImageRep(data: pngData))
+        XCTAssertEqual(decodedRep.pixelsWide, AppIconCache.defaultPixelSize)
+        XCTAssertEqual(decodedRep.pixelsHigh, AppIconCache.defaultPixelSize)
+
+        // Strict byte cap skips oversized PNG icons cleanly.
+        let noisy = makeTestNSImage(width: 48, height: 48, noisy: true)
+        XCTAssertNil(AppIconCache.encodePNG(noisy, pixelSize: 48, maxBytes: 128))
+
+        // Cache deduplicates repeated lookups and evicts oldest beyond maxEntries.
+        let cache = AppIconCache(pixelSize: 48, maxPNGBytes: AppIconCache.defaultMaxPNGBytes, maxEntries: 2)
+        var loadCount = 0
+        let first = cache.icon(forKey: "com.example.one") {
+            loadCount += 1
+            return solid
+        }
+        let second = cache.icon(forKey: "com.example.one") {
+            loadCount += 1
+            return solid
+        }
+        XCTAssertEqual(first, encoded)
+        XCTAssertEqual(second, encoded)
+        XCTAssertEqual(loadCount, 1)
+        XCTAssertEqual(cache.count, 1)
+
+        _ = cache.icon(forKey: "com.example.two") { solid }
+        _ = cache.icon(forKey: "com.example.three") { solid }
+        XCTAssertEqual(cache.count, 2)
+
+        // "com.example.one" was evicted, so requesting it invokes the loader again.
+        _ = cache.icon(forKey: "com.example.one") {
+            loadCount += 1
+            return solid
+        }
+        XCTAssertEqual(loadCount, 2)
+
+        // WindowSummaryDTO encodes "icon" when present and omits it when nil.
+        let withIcon = WindowSummaryDTO(
+            id: 1, pid: 10, app: "Safari", bundleId: "com.apple.Safari",
+            title: "Docs", bounds: RectDTO(x: 0, y: 0, width: 800, height: 600),
+            displayId: 1, focused: true, icon: encoded
+        )
+        let withoutIcon = WindowSummaryDTO(
+            id: 2, pid: 11, app: "Notes", bundleId: "com.apple.Notes",
+            title: "Memo", bounds: RectDTO(x: 0, y: 0, width: 800, height: 600),
+            displayId: 1, focused: false, icon: nil
+        )
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.withoutEscapingSlashes]
+        let jsonWith = try XCTUnwrap(String(data: enc.encode(withIcon), encoding: .utf8))
+        let jsonWithout = try XCTUnwrap(String(data: enc.encode(withoutIcon), encoding: .utf8))
+        XCTAssertTrue(jsonWith.contains("\"icon\":\"\(encoded)\""))
+        XCTAssertFalse(jsonWithout.contains("\"icon\""))
+        let roundTripped = try JSONDecoder().decode(WindowSummaryDTO.self, from: Data(jsonWith.utf8))
+        XCTAssertEqual(roundTripped, withIcon)
+    }
+
+    private func makeTestNSImage(width: Int, height: Int, noisy: Bool) -> NSImage {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        var pixels = [UInt8](repeating: 0, count: width * height * 4)
+        var state: UInt32 = 0x1234_5678
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            if noisy {
+                state = state &* 1_664_525 &+ 1_013_904_223
+                pixels[i] = UInt8((state >> 24) & 0xFF)
+                state = state &* 1_664_525 &+ 1_013_904_223
+                pixels[i + 1] = UInt8((state >> 24) & 0xFF)
+                state = state &* 1_664_525 &+ 1_013_904_223
+                pixels[i + 2] = UInt8((state >> 24) & 0xFF)
+                pixels[i + 3] = 255
+            } else {
+                pixels[i] = 32
+                pixels[i + 1] = 128
+                pixels[i + 2] = 220
+                pixels[i + 3] = 255
+            }
+        }
+        let data = Data(pixels)
+        let provider = CGDataProvider(data: data as CFData)!
+        let cg = CGImage(
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: width * 4,
+            space: colorSpace,
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        )!
+        return NSImage(cgImage: cg, size: NSSize(width: width, height: height))
+    }
 }

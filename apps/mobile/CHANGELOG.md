@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Improved
+
+- **Remote Screen Control real macOS app icons in `ScreenWindowOrb` & `ScreenWindowPickerSheet`**: added strict PNG base64 icon validation (`ScreenWindowIconDecoder`) and bounded main-actor `UIImage` caching (`ScreenWindowIconImageCache`) shared by `ScreenWindowOrb` and `ScreenWindowPickerSheet`, rendering real 48×48 macOS app icons beside every open window row with a clean monochrome initial/glyph fallback when absent. [#1525](https://github.com/glows777/Vela/issues/1525)
+
 ### Added
 
 - Native iOS 26 **Remote Screen Control** (`0 WKWebView`, BSD `stasel/WebRTC` `153.0.0` `WebRTC.xcframework` `.iOS`-only): added `ScreenWebSocketClient` (`/v1/screen/ws` with `Authorization: Bearer` header authentication, 9-byte big-endian binary JPEG fallback with `frame_ack` backpressure, and 6s pulse stall watchdog), custom playout-only `ScreenAudioOut` (`RTCAudioDevice` over 48 kHz stereo `AVAudioEngine` with recording strictly refused), `ScreenRTCClient` (hardware-decoded `AVSampleBufferDisplayLayer` (`ScreenSampleBufferVideoHost`) + negotiated unordered `motion` DataChannel id `100` & ordered `input` DataChannel), cross-platform `ScreenLiveCore` & `ScreenLiveModel`, and full Liquid Glass remote desktop UI (`ScreenLiveView`, Trackpad/Direct Touch dual modes with pinch zoom & long-press `fresh: true` drag, collapsible `ScreenQuickRow` with sticky `⌘`/`⌥`/`⌃`/`⇧` and IME text bridge, draggable `ScreenWindowOrb` & Window Picker, one-tap debounced `Fit to Phone`, Privacy Screen toggle with honest `unsupported` explanation, one-shot in-memory Lock/Unlock prompt, 5 fps background throttling with 30s auto-disconnect, floating PiP resume capsule on `VelaRootView`, restrained entries in `Inbox`, `Settings`, and `Quick Switcher`, and complete `en` + `zh-Hans` localization). [#1515](https://github.com/glows777/Vela/issues/1515)
