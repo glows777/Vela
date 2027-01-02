@@ -107,7 +107,12 @@ export function lstatSafe(
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code
     if (code === 'ENOENT') return { ok: true, stat: null }
-    if (code === 'ENOTDIR' || code === 'ELOOP' || code === 'EACCES') {
+    if (
+      code === 'ENOTDIR' ||
+      code === 'ELOOP' ||
+      code === 'EACCES' ||
+      code === 'EPERM'
+    ) {
       return { ok: false }
     }
     throw error

@@ -676,8 +676,15 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
     0,
   )
   writeFileSync(brokenCodexPath, '{}\n', 'utf8')
+  await panel.locator('[data-integrations-refresh="true"]').click()
+  await safetyCard
+    .locator(
+      '[data-safety-guard-engine="codex"] [data-safety-guard-state="absent"]',
+    )
+    .waitFor()
 
-  // 8c. Read-only Cross-Engine Diagnostics card starts collapsed, scans on expand, re-scans, and copies report.
+  // 8c. Read-only Cross-Engine Diagnostics card starts collapsed, scans on expand,
+  // auto-refreshes when Safety Guards mutate, re-scans, and copies home-redacted report.
   const diagCard = panel.locator('#row-harness-diagnostics')
   await diagCard.waitFor()
   expect(
@@ -692,6 +699,15 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
       .locator('[data-diag-finding="skills:broken:shared:broken-demo"]')
       .waitFor()
   }
+  // Remove Codex safety guard while Diagnostics stays open -> Codex absent finding appears automatically!
+  await diagCard
+    .locator('[data-diag-finding="safety-guards:absent:codex"]')
+    .waitFor()
+  await safetyCard.locator('[data-safety-guard-action="codex:install"]').click()
+  await diagCard
+    .locator('[data-diag-finding="safety-guards:absent:codex"]')
+    .waitFor({ state: 'detached' })
+
   await diagCard.locator('[data-diag-rescan="true"]').click()
   await diagCard.locator('[data-diag-copy="true"]').click()
   await panel.locator('[data-integrations-toast="notice"]').waitFor()
@@ -699,11 +715,12 @@ test('Settings › Integrations E2E: startup badge, section jumps, diff preview,
     () => (window as unknown as { __copiedTexts: string[] }).__copiedTexts,
   )
   expect(copiedTexts.length).toBeGreaterThanOrEqual(1)
-  expect(copiedTexts[copiedTexts.length - 1]).toContain(
-    'Vela Desktop Harness Diagnostics (Read-Only)',
-  )
+  const latestReport = copiedTexts[copiedTexts.length - 1]!
+  expect(latestReport).toContain('Vela Desktop Harness Diagnostics (Read-Only)')
+  expect(latestReport).not.toContain(fakeHome)
+  expect(latestReport).toContain('~/.agents/skills')
   if (process.platform !== 'win32') {
-    expect(copiedTexts[copiedTexts.length - 1]).toContain('broken-demo')
+    expect(latestReport).toContain('broken-demo')
   }
   // Verify read-only diagnostics never removed or modified the broken symlink in ~/.agents/skills.
   if (process.platform !== 'win32') {

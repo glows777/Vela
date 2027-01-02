@@ -488,6 +488,16 @@ export async function sweepBilingualSurfaceInvariants(
         if ((await safetyToggle.getAttribute('aria-expanded')) !== 'true') {
           await safetyToggle.click()
         }
+        const customToggle = safetyGuardsCard.locator(
+          '[data-safety-guard-custom-toggle="true"]',
+        )
+        await customToggle.waitFor()
+        if ((await customToggle.getAttribute('aria-expanded')) !== 'true') {
+          await customToggle.click()
+        }
+        await safetyGuardsCard
+          .locator('[data-trust-repo-input="true"]')
+          .waitFor()
         const diagToggle = diagnosticsCard.locator('[data-diag-toggle="true"]')
         if ((await diagToggle.getAttribute('aria-expanded')) !== 'true') {
           await diagToggle.click()

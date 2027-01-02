@@ -8,7 +8,7 @@
  */
 
 import { FolderOpen, ShieldAlert } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { TranslateFn } from '../../shared/i18n/index.ts'
 import type {
   SafetyGuardAction,
@@ -18,6 +18,7 @@ import type {
   SafetyGuardTarget,
 } from '../../shared/integrations.ts'
 import { AgentIcon } from '../components/agent-icon.tsx'
+import { errorMessage } from '../errors.ts'
 import { Button } from '../ui/button.tsx'
 import { cn } from '../ui/cn.ts'
 import { Collapsible } from '../ui/collapsible.tsx'
@@ -44,6 +45,7 @@ import { styles } from './settings-page-styles.ts'
 export type RepoTrustOutcome = {
   ok: boolean
   error?: string
+  superseded?: boolean
 }
 
 function describeSafetyGuardBadge(
@@ -172,6 +174,15 @@ export function SafetyGuardsSection({
   const [repoInput, setRepoInput] = useState('')
   const [repoError, setRepoError] = useState<string | null>(null)
   const [pickingDir, setPickingDir] = useState(false)
+  const mountedRef = useRef(true)
+  const submittingRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     if (highlighted) setOpen(true)
@@ -198,40 +209,58 @@ export function SafetyGuardsSection({
       : undefined)
 
   const submitTrustRepo = async (rawPath: string) => {
+    if (anyBusy || submittingRef.current) return
     const trimmed = rawPath.trim()
     if (!trimmed) {
       setRepoError(t('settings.integrations.safetyGuards.enterPathError'))
       return
     }
+    submittingRef.current = true
     setRepoError(null)
-    const outcome = await onSetRepoTrust(trimmed, true)
-    if (outcome.ok) {
-      setRepoInput('')
-      setRepoError(null)
-    } else if (outcome.error) {
-      setRepoError(outcome.error)
+    try {
+      const outcome = await onSetRepoTrust(trimmed, true)
+      if (!mountedRef.current || outcome.superseded) return
+      if (outcome.ok) {
+        setRepoInput('')
+        setRepoError(null)
+      } else if (outcome.error) {
+        setRepoError(outcome.error)
+      }
+    } finally {
+      submittingRef.current = false
     }
   }
 
   const handleBrowse = async () => {
-    if (!pickDirectoryFn || anyBusy || pickingDir) return
+    if (!pickDirectoryFn || anyBusy || pickingDir || submittingRef.current)
+      return
     setPickingDir(true)
     try {
       const picked = await pickDirectoryFn()
+      if (!mountedRef.current) return
       if (picked?.trim()) {
         setRepoInput(picked.trim())
         setRepoError(null)
       }
+    } catch (cause) {
+      if (mountedRef.current) setRepoError(errorMessage(cause))
     } finally {
-      setPickingDir(false)
+      if (mountedRef.current) setPickingDir(false)
     }
   }
 
   const handleRevoke = async (repoPath: string) => {
+    if (anyBusy || submittingRef.current) return
+    submittingRef.current = true
     setRepoError(null)
-    const outcome = await onSetRepoTrust(repoPath, false)
-    if (!outcome.ok && outcome.error) {
-      setRepoError(outcome.error)
+    try {
+      const outcome = await onSetRepoTrust(repoPath, false)
+      if (!mountedRef.current || outcome.superseded) return
+      if (!outcome.ok && outcome.error) {
+        setRepoError(outcome.error)
+      }
+    } finally {
+      submittingRef.current = false
     }
   }
 
@@ -583,12 +612,18 @@ export function SafetyGuardsSection({
                             data-trusted-repo-row={repo}
                             className="flex items-center justify-between gap-3 py-[8px] px-[12px] [&+&]:border-t-[0.5px] [&+&]:border-t-hairline"
                           >
-                            <code className={cn(styles.monoPath, 'selectable')}>
+                            <code
+                              className={cn(
+                                styles.monoPath,
+                                'min-w-0 flex-1 selectable',
+                              )}
+                            >
                               {repo}
                             </code>
                             <Button
                               variant="ghost"
                               size="sm"
+                              className="flex-none"
                               data-revoke-trusted-repo={repo}
                               loading={
                                 busyKey === `safety-guard:trust:revoke:${repo}`
@@ -615,6 +650,12 @@ export function SafetyGuardsSection({
                         data-trust-repo-input="true"
                         value={repoInput}
                         disabled={anyBusy}
+                        aria-invalid={repoError ? 'true' : undefined}
+                        aria-describedby={
+                          repoError
+                            ? 'safety-guard-trust-repo-error'
+                            : undefined
+                        }
                         aria-label={t(
                           'settings.integrations.safetyGuards.repoInputAria',
                         )}
@@ -658,6 +699,7 @@ export function SafetyGuardsSection({
 
                     {repoError ? (
                       <p
+                        id="safety-guard-trust-repo-error"
                         data-trust-repo-error="true"
                         className={styles.error}
                         role="alert"

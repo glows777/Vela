@@ -67,7 +67,7 @@ export const styles = {
   credItem:
     'py-[2px] px-[7px] border border-line rounded-[var(--vela-radius-sm)] bg-canvas text-muted font-mono text-[11px]',
   rowActions: 'flex items-center gap-[6px] flex-none',
-  error: 'm-0 text-accent-ink text-[length:var(--vela-text-sm)]',
+  error: 'm-0 text-accent-ink text-[length:var(--vela-text-sm)] wrap-anywhere',
   microFeedback:
     'm-0 text-live-dot text-[length:var(--vela-text-xs)] font-medium',
   searchHitRow:

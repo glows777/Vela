@@ -200,7 +200,8 @@ describe('harness-doctor: strictly read-only pure-FS cross-engine inspection', (
     expect(driftFindings.map((f) => f.engine).sort()).toEqual(['claude', 'pi'])
     expect(driftFindings.every((f) => f.severity === 'warning')).toBe(true)
 
-    // Unreadable directory produces a `warning` cleanly without throwing.
+    // Unreadable directory produces a `warning` cleanly without throwing
+    // AND does NOT emit a spurious `skill_cross_engine_drift` for that unreadable dir.
     if (process.platform !== 'win32' && process.getuid?.() !== 0) {
       const unreadableDir = join(home, '.pi', 'agent', 'skills')
       chmodSync(unreadableDir, 0o000)
@@ -218,10 +219,76 @@ describe('harness-doctor: strictly read-only pure-FS cross-engine inspection', (
               f.engine === 'pi',
           ),
         ).toBe(true)
+        expect(
+          unreadableDiag.findings.some(
+            (f) => f.code === 'skill_cross_engine_drift' && f.engine === 'pi',
+          ),
+        ).toBe(false)
       } finally {
         chmodSync(unreadableDir, 0o755)
       }
     }
+  })
+
+  it('scans Antigravity ~/.gemini/config/skills and ~/.gemini/skills in union, catches broken symlinks there, and ignores plain non-skill folders lacking SKILL.md', () => {
+    const home = makeTempDir('vela-doctor-agy-union-')
+    const sharedSkills = join(home, '.agents', 'skills')
+    const agyConfigSkills = join(home, '.gemini', 'config', 'skills')
+    const agyLegacySkills = join(home, '.gemini', 'skills')
+    const claudeSkills = join(home, '.claude', 'skills')
+    mkdirSync(join(sharedSkills, 'alpha'), { recursive: true })
+    mkdirSync(join(sharedSkills, 'beta'), { recursive: true })
+    mkdirSync(join(sharedSkills, 'archive'), { recursive: true }) // No SKILL.md -> must be ignored!
+    writeFileSync(join(sharedSkills, 'alpha', 'SKILL.md'), '# alpha\n')
+    writeFileSync(join(sharedSkills, 'beta', 'SKILL.md'), '# beta\n')
+
+    mkdirSync(agyConfigSkills, { recursive: true })
+    mkdirSync(agyLegacySkills, { recursive: true })
+    mkdirSync(join(claudeSkills, 'scripts'), { recursive: true }) // No SKILL.md -> must NOT count or mask drift!
+    mkdirSync(join(claudeSkills, 'alpha'), { recursive: true }) // Empty dir without SKILL.md -> must NOT mask missing alpha!
+
+    // Antigravity has alpha in ~/.gemini/config/skills, beta in ~/.gemini/skills, plus a broken symlink in ~/.gemini/skills.
+    symlinkSync(join(sharedSkills, 'alpha'), join(agyConfigSkills, 'alpha'))
+    symlinkSync(join(sharedSkills, 'beta'), join(agyLegacySkills, 'beta'))
+    symlinkSync(
+      join(home, 'missing-agy-legacy-target'),
+      join(agyLegacySkills, 'dangling-legacy'),
+    )
+
+    const diag = inspectHarnessDiagnostics({
+      home,
+      env: { HOME: home },
+      platform: 'darwin',
+    })
+    const byId = new Map(diag.engineSkillCounts.map((c) => [c.id, c]))
+    expect(byId.get('shared')?.skillCount).toBe(2)
+    expect(byId.get('agy')).toMatchObject({
+      exists: true,
+      skillCount: 2,
+      brokenSymlinkCount: 1,
+    })
+    expect(byId.get('claude')?.skillCount).toBe(0)
+
+    // Antigravity satisfied both shared skills across union dirs -> zero drift, 1 broken symlink error.
+    expect(
+      diag.findings.some(
+        (f) => f.code === 'skill_cross_engine_drift' && f.engine === 'agy',
+      ),
+    ).toBe(false)
+    expect(
+      diag.findings.some(
+        (f) =>
+          f.code === 'skill_broken_symlink' &&
+          f.engine === 'agy' &&
+          f.path === join(agyLegacySkills, 'dangling-legacy'),
+      ),
+    ).toBe(true)
+
+    // Claude's empty alpha/ + scripts/ without SKILL.md must NOT mask missing alpha & beta.
+    const claudeDrift = diag.findings.find(
+      (f) => f.code === 'skill_cross_engine_drift' && f.engine === 'claude',
+    )
+    expect(claudeDrift?.params?.missingCount).toBe(2)
   })
 
   it('reports safety guard invalid_json/outdated/absent/untrusted-repo and Vela managed integration drift cleanly', () => {
@@ -391,6 +458,14 @@ describe('integrations-domain & service: local-electron-only enforcement and saf
       { method: 'manageSafetyGuard', target: 'claude', action: 'replace' },
       { method: 'setSafetyGuardRepoTrust', repoPath: '', trusted: true },
       { method: 'setSafetyGuardRepoTrust', repoPath: '   ', trusted: true },
+      { method: 'setSafetyGuardRepoTrust', repoPath: '.', trusted: true },
+      { method: 'setSafetyGuardRepoTrust', repoPath: '..', trusted: true },
+      {
+        method: 'setSafetyGuardRepoTrust',
+        repoPath: 'relative/dir',
+        trusted: true,
+      },
+      { method: 'setSafetyGuardRepoTrust', repoPath: '~', trusted: true },
       {
         method: 'setSafetyGuardRepoTrust',
         repoPath: `${gitRepo}\0`,
@@ -443,12 +518,20 @@ describe('integrations-domain & service: local-electron-only enforcement and saf
     expect(nonGitRes.error).toContain('Git repository')
     expect(nonGitRes.snapshot.safetyGuards?.trustedGuardRepos).toEqual([])
 
-    // 4. Valid Git repo (with surrounding spaces trimmed by Zod) trusts cleanly with 0600 allowlist and revokes cleanly.
-    const trustRes = (await router.dispatch(
+    // 3b. Direct service call rejects relative paths fail-closed (never resolves against process.cwd()).
+    for (const rel of ['.', '..', 'relative/dir']) {
+      const relRes = await service.setSafetyGuardRepoTrust(rel, true)
+      expect(relRes.ok, `relative rejected: ${rel}`).toBe(false)
+      expect(relRes.error).toContain('absolute path')
+    }
+
+    // 4. Tilde path `~/valid-repo` expands strictly against isolated homeDir (never process.cwd()),
+    // writes 0600 allowlist, and revoking still succeeds even if the repo path is replaced by a file/symlink!
+    const tildeTrustRes = (await router.dispatch(
       'integrations',
       {
         method: 'setSafetyGuardRepoTrust',
-        repoPath: `  ${gitRepo}  `,
+        repoPath: '  ~/valid-repo  ',
         trusted: true,
       },
       { caller: 'local-electron-only' },
@@ -456,19 +539,49 @@ describe('integrations-domain & service: local-electron-only enforcement and saf
       ok: boolean
       snapshot: { safetyGuards?: { trustedGuardRepos: string[] } }
     }
-    expect(trustRes.ok).toBe(true)
-    expect(trustRes.snapshot.safetyGuards?.trustedGuardRepos).toHaveLength(1)
+    expect(tildeTrustRes.ok).toBe(true)
+    expect(tildeTrustRes.snapshot.safetyGuards?.trustedGuardRepos).toHaveLength(
+      1,
+    )
+    const trustedCanonical =
+      tildeTrustRes.snapshot.safetyGuards!.trustedGuardRepos[0]!
     const allowlistPath = join(home, '.vela', 'guards', 'trusted-repos.json')
     expect(existsSync(allowlistPath)).toBe(true)
     if (process.platform !== 'win32') {
       expect(statSync(allowlistPath).mode & 0o777).toBe(0o600)
     }
 
+    // Replace trusted repo path with a regular file -> Revoke must still succeed cleanly!
+    const replacedPath = join(home, 'replaced-repo')
+    mkdirSync(join(replacedPath, '.git'), { recursive: true })
+    const replacedTrust = await service.setSafetyGuardRepoTrust(
+      replacedPath,
+      true,
+    )
+    expect(replacedTrust.ok).toBe(true)
+    const replacedCanonical =
+      replacedTrust.snapshot.safetyGuards!.trustedGuardRepos.find((p) =>
+        p.endsWith('replaced-repo'),
+      )!
+    const { rmSync } = await import('node:fs')
+    rmSync(replacedPath, { recursive: true, force: true })
+    writeFileSync(replacedPath, 'now a regular file\n')
+    const revokeDamaged = await service.setSafetyGuardRepoTrust(
+      replacedCanonical,
+      false,
+    )
+    expect(revokeDamaged.ok).toBe(true)
+    expect(
+      revokeDamaged.snapshot.safetyGuards?.trustedGuardRepos.includes(
+        replacedCanonical,
+      ),
+    ).toBe(false)
+
     const revokeRes = (await router.dispatch(
       'integrations',
       {
         method: 'setSafetyGuardRepoTrust',
-        repoPath: gitRepo,
+        repoPath: trustedCanonical,
         trusted: false,
       },
       { caller: 'local-electron-only' },

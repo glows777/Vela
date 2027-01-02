@@ -52,7 +52,9 @@ const SafetyGuardActionSchema = z.enum(['install', 'update', 'remove'], {
   error: 'Invalid integrations safety guard action',
 })
 
-function hasControlChar(value: string): boolean {
+const WINDOWS_DRIVE_ABS_RE = /^[A-Za-z]:[\\/]/
+
+export function hasControlCharacters(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i)
     if (code < 0x20 || code === 0x7f) return true
@@ -60,13 +62,24 @@ function hasControlChar(value: string): boolean {
   return false
 }
 
+export function isAbsoluteOrTildeRepoPath(value: string): boolean {
+  return (
+    value.startsWith('/') ||
+    value.startsWith('~/') ||
+    value.startsWith('~\\') ||
+    WINDOWS_DRIVE_ABS_RE.test(value) ||
+    value.startsWith('\\\\')
+  )
+}
+
 const SafetyGuardRepoPathSchema = z
   .string({ error: 'Invalid integrations safety guard repo path' })
-  .refine((value) => !hasControlChar(value), {
+  .max(4096, { error: 'Invalid integrations safety guard repo path' })
+  .refine((value) => !hasControlCharacters(value), {
     error: 'Invalid integrations safety guard repo path',
   })
   .transform((value) => value.trim())
-  .refine((value) => value.length >= 1 && value.length <= 4096, {
+  .refine((value) => value.length >= 1 && isAbsoluteOrTildeRepoPath(value), {
     error: 'Invalid integrations safety guard repo path',
   })
 

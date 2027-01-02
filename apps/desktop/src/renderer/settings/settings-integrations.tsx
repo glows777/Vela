@@ -1,9 +1,11 @@
 /**
- * Focused Vela-only `Settings › Integrations` 4-group hub:
+ * Focused Vela-only `Settings › Integrations` 6-group hub:
  * 1. Vela Managed Skill (`intelligent-ui` single source + 5-engine chip/Switch matrix)
  * 2. Vela Managed MCP & Plugins (Shared Artifacts Service, Open Artifacts adapters, `vela-project-mcp`)
  * 3. Vela Injected Prompt (`Inject Vela Desktop host context` + co-located Antigravity plugin + preview)
- * 4. External Terminal Hooks, CLI & Scripts (Claude/Codex hooks w/ Diff + Switch, `vela` CLI, internal scripts)
+ * 4. Safety Guards (5-engine pre-execution command guards + custom `.vela/guards/` trusted repos)
+ * 5. External Terminal Hooks, CLI & Scripts (Claude/Codex hooks w/ Diff + Switch, `vela` CLI, internal scripts)
+ * 6. Cross-Engine Diagnostics (Read-Only pure-FS harness doctor)
  *
  * Strictly manages only Vela Desktop's own 5-engine integrations and never touches
  * users' personal skills, personal AGENTS.md, or third-party MCP servers.
@@ -78,14 +80,17 @@ type MutationOutcome = {
 
 export function SettingsIntegrations({
   highlightRowId,
+  homeDir,
 }: {
   highlightRowId?: string | null
+  homeDir?: string
 }) {
   const { t } = useI18n()
   const { status: openArtifactsStatus, cards: openArtifactsCards } =
     useOpenArtifactsStatus()
   const herdrSettings = useHerdrSettings()
   const [snapshot, setSnapshot] = useState<IntegrationsSnapshot | null>(null)
+  const [snapshotVersion, setSnapshotVersion] = useState(0)
   const [loading, setLoading] = useState(false)
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [doneKey, setDoneKey] = useState<'refresh' | 'update-all' | null>(null)
@@ -151,6 +156,11 @@ export function SettingsIntegrations({
     }
   }, [])
 
+  const commitSnapshot = useCallback((next: IntegrationsSnapshot) => {
+    setSnapshot(next)
+    setSnapshotVersion((v) => v + 1)
+  }, [])
+
   const refresh = useCallback(
     async (manual = false) => {
       const api = vela?.integrations
@@ -165,7 +175,7 @@ export function SettingsIntegrations({
           syncIntegrationsBadge(next.badge)
         }
         if (!mountedRef.current || gen !== requestGenRef.current) return
-        setSnapshot(next)
+        commitSnapshot(next)
         if (manual) {
           flashDone('refresh')
           showToast('notice', t('settings.integrations.refreshDone'))
@@ -179,7 +189,7 @@ export function SettingsIntegrations({
         }
       }
     },
-    [flashDone, showToast, t],
+    [commitSnapshot, flashDone, showToast, t],
   )
 
   useEffect(() => {
@@ -203,7 +213,7 @@ export function SettingsIntegrations({
           syncIntegrationsBadge(outcome.snapshot.badge)
         }
         if (!mountedRef.current || gen !== requestGenRef.current) return
-        setSnapshot(outcome.snapshot)
+        commitSnapshot(outcome.snapshot)
         if (outcome.error) {
           showToast('error', outcome.error)
         } else {
@@ -219,7 +229,7 @@ export function SettingsIntegrations({
         }
       }
     },
-    [flashDone, showToast],
+    [commitSnapshot, flashDone, showToast],
   )
 
   const runAction = useCallback(
@@ -347,48 +357,40 @@ export function SettingsIntegrations({
   const handleInstallMissingSafetyGuards = useCallback(
     (targets: SafetyGuardEngineId[]) => {
       const api = vela?.integrations
-      if (
-        !api ||
-        typeof api.manageSafetyGuard !== 'function' ||
-        targets.length === 0
-      ) {
-        return
-      }
+      if (!api?.manageSafetyGuard || targets.length === 0) return
       void runMutation('safety-guard:install-missing', async () => {
         let latest = snapshot
         const failures: string[] = []
         let installedCount = 0
         for (const engineId of targets) {
-          const result = await api.manageSafetyGuard(engineId, 'install')
-          latest = result.snapshot
-          if (result.ok) {
-            installedCount++
-          } else {
-            const label =
-              result.snapshot.safetyGuards?.engines.find(
-                (item) => item.id === engineId,
-              )?.title ?? engineId
-            failures.push(result.error ? `${label}: ${result.error}` : label)
+          const res = await api.manageSafetyGuard(engineId, 'install')
+          latest = res.snapshot
+          if (res.ok) installedCount++
+          else {
+            const name =
+              res.snapshot.safetyGuards?.engines.find((e) => e.id === engineId)
+                ?.title ?? engineId
+            failures.push(res.error ? `${name}: ${res.error}` : name)
           }
         }
         const finalSnapshot = latest ?? (await api.getSnapshot())
-        if (failures.length > 0) {
-          const details = failures.join('; ')
+        if (failures.length === 0) {
           return {
             snapshot: finalSnapshot,
-            error:
-              installedCount > 0
-                ? t('settings.integrations.updateAllPartialError', {
-                    updated: installedCount,
-                    failed: failures.length,
-                    details,
-                  })
-                : t('settings.integrations.updateAllError', { details }),
+            notice: t('settings.integrations.actionDone'),
           }
         }
+        const details = failures.join('; ')
         return {
           snapshot: finalSnapshot,
-          notice: t('settings.integrations.actionDone'),
+          error:
+            installedCount > 0
+              ? t('settings.integrations.updateAllPartialError', {
+                  updated: installedCount,
+                  failed: failures.length,
+                  details,
+                })
+              : t('settings.integrations.updateAllError', { details }),
         }
       })
     },
@@ -398,7 +400,7 @@ export function SettingsIntegrations({
   const handleSetSafetyGuardRepoTrust = useCallback(
     async (repoPath: string, trusted: boolean): Promise<RepoTrustOutcome> => {
       const api = vela?.integrations
-      if (!api || typeof api.setSafetyGuardRepoTrust !== 'function') {
+      if (!api?.setSafetyGuardRepoTrust) {
         return { ok: false, error: t('settings.integrations.unavailable') }
       }
       const key = trusted
@@ -409,19 +411,18 @@ export function SettingsIntegrations({
       setLoading(false)
       setBusyKey(key)
       try {
-        const result = await api.setSafetyGuardRepoTrust(repoPath, trusted)
+        const res = await api.setSafetyGuardRepoTrust(repoPath, trusted)
         if (gen === requestGenRef.current) {
-          syncIntegrationsBadge(result.snapshot.badge)
+          syncIntegrationsBadge(res.snapshot.badge)
         }
         if (!mountedRef.current || gen !== requestGenRef.current) {
-          return { ok: result.ok, error: result.error }
+          return { ok: false, superseded: true }
         }
-        setSnapshot(result.snapshot)
-        if (!result.ok) {
-          const message =
-            result.error || t('settings.integrations.actionFailed')
-          showToast('error', message)
-          return { ok: false, error: message }
+        commitSnapshot(res.snapshot)
+        if (!res.ok) {
+          const msg = res.error || t('settings.integrations.actionFailed')
+          showToast('error', msg)
+          return { ok: false, error: msg }
         }
         showToast(
           'notice',
@@ -431,18 +432,19 @@ export function SettingsIntegrations({
         )
         return { ok: true }
       } catch (cause) {
-        const message = errorMessage(cause)
-        if (mountedRef.current && gen === requestGenRef.current) {
-          showToast('error', message)
+        if (!mountedRef.current || gen !== requestGenRef.current) {
+          return { ok: false, superseded: true }
         }
-        return { ok: false, error: message }
+        const msg = errorMessage(cause)
+        showToast('error', msg)
+        return { ok: false, error: msg }
       } finally {
         if (mountedRef.current && mutGen === mutationGenRef.current) {
           setBusyKey(null)
         }
       }
     },
-    [showToast, t],
+    [commitSnapshot, showToast, t],
   )
 
   const handleFetchHarnessDiagnostics =
@@ -763,6 +765,8 @@ export function SettingsIntegrations({
           <HarnessDiagnosticsSection
             onFetchDiagnostics={handleFetchHarnessDiagnostics}
             onNotify={showToast}
+            snapshotVersion={snapshotVersion}
+            homeDir={homeDir}
             highlighted={highlightRowId === 'row-harness-diagnostics'}
             t={t}
           />

@@ -24,7 +24,11 @@ import {
   type Stats,
   writeFileSync,
 } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
+import {
+  hasControlCharacters,
+  isAbsoluteOrTildeRepoPath,
+} from '../../shared/protocol/integrations-contract.ts'
 import { isStrictlyInside, readLocalBoundedNoFollow } from '../herdr/safe-fs.ts'
 import {
   hasUnsafeParentChain,
@@ -246,38 +250,65 @@ function readTrustedGuardRepos(
 
 const MAX_REPO_PATH_LENGTH = 4096
 
-function hasControlChar(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    const code = value.charCodeAt(i)
-    if (code < 0x20 || code === 0x7f) return true
+function expandRepoPathStrict(
+  trimmed: string,
+  homeDir: string,
+): { ok: true; expanded: string } | { ok: false; error: string } {
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    return { ok: true, expanded: resolve(resolve(homeDir), trimmed.slice(2)) }
   }
-  return false
+  if (isAbsolute(trimmed) || isAbsoluteOrTildeRepoPath(trimmed)) {
+    return { ok: true, expanded: resolve(trimmed) }
+  }
+  return {
+    ok: false,
+    error: `Repository path must be an absolute path or start with ~/: ${trimmed}`,
+  }
 }
 
 function canonicalizeRepoTarget(
   rawRepoPath: string,
   requireExistingOwnedDir: boolean,
-): { ok: true; canonical: string } | { ok: false; error: string } {
-  if (typeof rawRepoPath !== 'string' || hasControlChar(rawRepoPath)) {
+  homeDir: string,
+):
+  | { ok: true; canonical: string; expanded: string }
+  | { ok: false; error: string } {
+  if (
+    typeof rawRepoPath !== 'string' ||
+    rawRepoPath.length > MAX_REPO_PATH_LENGTH
+  ) {
+    return {
+      ok: false,
+      error: 'Repository path must be between 1 and 4096 characters.',
+    }
+  }
+  if (hasControlCharacters(rawRepoPath)) {
     return {
       ok: false,
       error: 'Repository path contains invalid control characters.',
     }
   }
   const trimmed = rawRepoPath.trim()
-  if (!trimmed || trimmed.length > MAX_REPO_PATH_LENGTH) {
+  if (!trimmed) {
     return {
       ok: false,
       error: 'Repository path must be between 1 and 4096 characters.',
     }
   }
-  const resolved = resolve(trimmed)
+  const expandedRes = expandRepoPathStrict(trimmed, homeDir)
+  if (!expandedRes.ok) return expandedRes
+  const resolved = expandedRes.expanded
   const info = lstatSafe(resolved)
   if (!info.ok || !info.stat) {
-    if (!requireExistingOwnedDir) return { ok: true, canonical: resolved }
+    if (!requireExistingOwnedDir) {
+      return { ok: true, canonical: resolved, expanded: resolved }
+    }
     return { ok: false, error: `Repository path does not exist: ${resolved}` }
   }
   if (info.stat.isSymbolicLink() || !info.stat.isDirectory()) {
+    if (!requireExistingOwnedDir) {
+      return { ok: true, canonical: resolved, expanded: resolved }
+    }
     return {
       ok: false,
       error: `Refusing to trust symlink or non-directory: ${resolved}`,
@@ -314,9 +345,12 @@ function canonicalizeRepoTarget(
   }
   const real = realpathOrNull(targetDir)
   if (!real) {
+    if (!requireExistingOwnedDir) {
+      return { ok: true, canonical: resolved, expanded: resolved }
+    }
     return { ok: false, error: `Cannot resolve realpath for ${targetDir}.` }
   }
-  return { ok: true, canonical: real }
+  return { ok: true, canonical: real, expanded: resolved }
 }
 
 /**
@@ -329,7 +363,11 @@ export function updateTrustedGuardRepo(
 ): TrustedRepoMutationResult {
   const filePath = resolveTrustedReposPath(options.velaDir)
   const boundary = resolveVelaBoundary(options.velaDir, options.homeDir)
-  const canonicalRes = canonicalizeRepoTarget(rawRepoPath, mode === 'trust')
+  const canonicalRes = canonicalizeRepoTarget(
+    rawRepoPath,
+    mode === 'trust',
+    options.homeDir,
+  )
   if (!canonicalRes.ok) {
     return {
       ok: false,
@@ -350,8 +388,12 @@ export function updateTrustedGuardRepo(
     }
   }
   const set = new Set(current.repos)
-  if (mode === 'trust') set.add(canonicalRes.canonical)
-  else set.delete(canonicalRes.canonical)
+  if (mode === 'trust') {
+    set.add(canonicalRes.canonical)
+  } else {
+    set.delete(canonicalRes.canonical)
+    set.delete(canonicalRes.expanded)
+  }
   const next = [...set].sort((a, b) => a.localeCompare(b))
   try {
     writeFileAtomicSafe(

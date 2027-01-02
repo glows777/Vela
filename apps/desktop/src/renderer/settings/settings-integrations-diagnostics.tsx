@@ -243,10 +243,53 @@ function formatCheckedTime(checkedAt: number): string {
   }
 }
 
+function inferHomeDirFromSnapshot(
+  snapshot: HarnessDiagnosticsSnapshot,
+): string | undefined {
+  const sharedPath = snapshot.engineSkillCounts.find(
+    (item) => item.id === 'shared',
+  )?.path
+  if (!sharedPath) return undefined
+  const posixSuffix = '/.agents/skills'
+  if (sharedPath.endsWith(posixSuffix)) {
+    return sharedPath.slice(0, -posixSuffix.length)
+  }
+  const winSuffix = '\\.agents\\skills'
+  if (sharedPath.endsWith(winSuffix)) {
+    return sharedPath.slice(0, -winSuffix.length)
+  }
+  return undefined
+}
+
+function redactHomePath(rawPath: string, homeDir?: string): string {
+  const normalizedHome = homeDir?.trim().replace(/[\\/]+$/, '')
+  if (!normalizedHome) return rawPath
+  if (rawPath === normalizedHome) return '~'
+  if (
+    rawPath.startsWith(`${normalizedHome}/`) ||
+    rawPath.startsWith(`${normalizedHome}\\`)
+  ) {
+    return `~${rawPath.slice(normalizedHome.length)}`
+  }
+  return rawPath
+}
+
+function redactHomeInText(text: string, homeDir?: string): string {
+  const normalizedHome = homeDir?.trim().replace(/[\\/]+$/, '')
+  if (!normalizedHome) return text
+  return text
+    .replaceAll(`${normalizedHome}/`, '~/')
+    .replaceAll(`${normalizedHome}\\`, '~\\')
+    .replaceAll(normalizedHome, '~')
+}
+
 function formatHarnessDiagnosticsReport(
   snapshot: HarnessDiagnosticsSnapshot,
   t: TranslateFn,
+  homeDir?: string,
 ): string {
+  const effectiveHome = homeDir?.trim() || inferHomeDirFromSnapshot(snapshot)
+  const pathLabel = t('settings.integrations.diagnostics.reportPathLabel')
   const lines: string[] = [
     t('settings.integrations.diagnostics.reportHeader'),
     `${t('settings.integrations.diagnostics.checkedAt', { time: new Date(snapshot.checkedAt).toISOString() })}`,
@@ -262,7 +305,9 @@ function formatHarnessDiagnosticsReport(
         : t('settings.integrations.diagnostics.skillCount', {
             count: dir.skillCount,
           })
-    lines.push(`- ${skillDirTitle(dir, t)}: ${status} [${dir.path}]`)
+    lines.push(
+      `- ${skillDirTitle(dir, t)}: ${status} [${redactHomePath(dir.path, effectiveHome)}]`,
+    )
   }
   lines.push('')
   if (snapshot.findings.length === 0) {
@@ -275,9 +320,15 @@ function formatHarnessDiagnosticsReport(
           ? t('settings.integrations.diagnostics.severityError')
           : t('settings.integrations.diagnostics.severityWarning')
       const cat = describeCategory(finding.category, t)
-      lines.push(`[${sev}] (${cat}) ${desc.title}`)
-      if (finding.path) lines.push(`  path: ${finding.path}`)
-      lines.push(`  -> ${desc.guide}`)
+      lines.push(
+        `[${sev}] (${cat}) ${redactHomeInText(desc.title, effectiveHome)}`,
+      )
+      if (finding.path) {
+        lines.push(
+          `  ${pathLabel}: ${redactHomePath(finding.path, effectiveHome)}`,
+        )
+      }
+      lines.push(`  -> ${redactHomeInText(desc.guide, effectiveHome)}`)
     }
   }
   return `${lines.join('\n')}\n`
@@ -300,6 +351,8 @@ export function HarnessDiagnosticsSection({
   onNotify,
   onCopyText,
   initialSnapshot = null,
+  snapshotVersion = 0,
+  homeDir,
   highlighted = false,
   defaultOpen = false,
   t,
@@ -308,6 +361,8 @@ export function HarnessDiagnosticsSection({
   onNotify?: (kind: 'notice' | 'error', text: string) => void
   onCopyText?: (text: string) => Promise<void> | void
   initialSnapshot?: HarnessDiagnosticsSnapshot | null
+  snapshotVersion?: number
+  homeDir?: string
   highlighted?: boolean
   defaultOpen?: boolean
   t: TranslateFn
@@ -323,6 +378,7 @@ export function HarnessDiagnosticsSection({
   const liveRef = useRef({
     mounted: true,
     scanGen: 0,
+    lastVersion: snapshotVersion,
     copyTimer: undefined as ReturnType<typeof setTimeout> | undefined,
   })
 
@@ -345,6 +401,7 @@ export function HarnessDiagnosticsSection({
       setSnapshot(next)
     } catch (cause) {
       if (!liveRef.current.mounted || gen !== liveRef.current.scanGen) return
+      setSnapshot(null)
       setError(
         t('settings.integrations.diagnostics.loadError', {
           error: errorMessage(cause),
@@ -362,6 +419,19 @@ export function HarnessDiagnosticsSection({
   }, [highlighted])
 
   useEffect(() => {
+    if (snapshotVersion === liveRef.current.lastVersion) return
+    liveRef.current.lastVersion = snapshotVersion
+    liveRef.current.scanGen++
+    if (open) {
+      void runScan()
+    } else {
+      setSnapshot(null)
+      setError(null)
+      setLoading(false)
+    }
+  }, [snapshotVersion, open, runScan])
+
+  useEffect(() => {
     if (open && snapshot === null && !loading && error === null) {
       void runScan()
     }
@@ -369,7 +439,7 @@ export function HarnessDiagnosticsSection({
 
   const handleCopy = async () => {
     if (!snapshot) return
-    const text = formatHarnessDiagnosticsReport(snapshot, t)
+    const text = formatHarnessDiagnosticsReport(snapshot, t, homeDir)
     try {
       if (onCopyText) await onCopyText(text)
       else await copyTextToClipboard(text)
@@ -386,7 +456,9 @@ export function HarnessDiagnosticsSection({
         t('settings.integrations.diagnostics.copiedFeedback'),
       )
     } catch (cause) {
-      onNotify?.('error', errorMessage(cause))
+      if (liveRef.current.mounted) {
+        onNotify?.('error', errorMessage(cause))
+      }
     }
   }
 
@@ -478,7 +550,10 @@ export function HarnessDiagnosticsSection({
               </span>
             ) : error ? (
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <span className={styles.error} role="alert">
+                <span
+                  className={cn(styles.error, 'min-w-0 flex-1')}
+                  role="alert"
+                >
                   {error}
                 </span>
                 <Button
@@ -588,7 +663,7 @@ export function HarnessDiagnosticsSection({
                   <span className="text-[11px] font-medium text-subtle">
                     {t('settings.integrations.diagnostics.skillDirsLabel')}
                   </span>
-                  <div className="grid grid-cols-[repeat(auto-fit,minmax(112px,1fr))] gap-[6px]">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-[6px]">
                     {snapshot.engineSkillCounts.map((dir) => (
                       <div
                         key={dir.id}

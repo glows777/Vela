@@ -13,7 +13,12 @@
  *    and Open Artifacts).
  */
 
-import { readdirSync, readlinkSync } from 'node:fs'
+import {
+  accessSync,
+  constants as fsConstants,
+  readdirSync,
+  readlinkSync,
+} from 'node:fs'
 import { join, resolve } from 'node:path'
 import type {
   DesktopEngineHooksSnapshot,
@@ -80,7 +85,9 @@ export type HarnessDiagnosticsOptions = {
 type SkillDirSpec = {
   id: HarnessDiagnosticsSkillDirId
   title: string
+  /** Canonical display path (primary) plus any additional paths scanned in union. */
   path: string
+  paths: readonly string[]
   engine?: SafetyGuardEngineId
 }
 
@@ -91,9 +98,39 @@ type ScannedSkillDir = {
   readable: boolean
 }
 
+function lstatSafeReadOnly(targetPath: string) {
+  try {
+    return lstatSafe(targetPath)
+  } catch {
+    return { ok: false as const }
+  }
+}
+
 function existsEntry(targetPath: string): boolean {
-  const res = lstatSafe(targetPath)
+  const res = lstatSafeReadOnly(targetPath)
   return Boolean(res.ok && res.stat)
+}
+
+function hasReadableSkillFile(dirPath: string): boolean {
+  const skillMdPath = join(dirPath, 'SKILL.md')
+  const info = lstatSafeReadOnly(skillMdPath)
+  if (!info.ok || !info.stat) return false
+  let targetFile = skillMdPath
+  if (info.stat.isSymbolicLink()) {
+    const resolved = realpathOrNull(skillMdPath)
+    if (!resolved) return false
+    const resolvedStat = lstatSafeReadOnly(resolved)
+    if (!resolvedStat.ok || !resolvedStat.stat?.isFile()) return false
+    targetFile = resolved
+  } else if (!info.stat.isFile()) {
+    return false
+  }
+  try {
+    accessSync(targetFile, fsConstants.R_OK)
+    return true
+  } catch {
+    return false
+  }
 }
 
 function detectLocalEngines(
@@ -104,6 +141,7 @@ function detectLocalEngines(
   const resolvedHome = resolve(homeDir)
   const agyDetected =
     isAgyDetectedLocally(resolvedHome) ||
+    existsEntry(join(resolvedHome, '.gemini', 'skills')) ||
     existsEntry(join(resolvedHome, '.gemini', 'antigravity-cli', 'skills')) ||
     existsEntry(join(resolvedHome, '.gemini', 'config', 'hooks.json')) ||
     Boolean(options.agyHooksPath && existsEntry(resolve(options.agyHooksPath)))
@@ -132,52 +170,64 @@ function detectLocalEngines(
   }
 }
 
-function resolveAgySkillsDir(homeDir: string): string {
-  const primary = join(homeDir, '.gemini', 'antigravity-cli', 'skills')
-  if (existsEntry(primary)) return primary
-  const fallback = join(homeDir, '.gemini', 'config', 'skills')
-  if (existsEntry(fallback)) return fallback
-  return primary
-}
-
 function buildSkillDirSpecs(
   homeDir: string,
   velaAgentDir: string,
 ): SkillDirSpec[] {
+  const agyPaths = [
+    join(homeDir, '.gemini', 'config', 'skills'),
+    join(homeDir, '.gemini', 'skills'),
+    join(homeDir, '.gemini', 'antigravity-cli', 'skills'),
+  ] as const
+  const agyDisplayPath =
+    agyPaths.find((candidate) => existsEntry(candidate)) ?? agyPaths[0]
+
+  const sharedPath = join(homeDir, '.agents', 'skills')
+  const claudePath = join(homeDir, '.claude', 'skills')
+  const codexPath = join(homeDir, '.codex', 'skills')
+  const piPath = join(homeDir, '.pi', 'agent', 'skills')
+  const velaPath = join(velaAgentDir, 'skills')
+
   return [
     {
       id: 'shared',
       title: '~/.agents/skills',
-      path: join(homeDir, '.agents', 'skills'),
+      path: sharedPath,
+      paths: [sharedPath],
     },
     {
       id: 'claude',
       title: ENGINE_TITLES.claude,
-      path: join(homeDir, '.claude', 'skills'),
+      path: claudePath,
+      paths: [claudePath],
       engine: 'claude',
     },
     {
       id: 'codex',
       title: ENGINE_TITLES.codex,
-      path: join(homeDir, '.codex', 'skills'),
+      path: codexPath,
+      paths: [codexPath],
       engine: 'codex',
     },
     {
       id: 'agy',
       title: ENGINE_TITLES.agy,
-      path: resolveAgySkillsDir(homeDir),
+      path: agyDisplayPath,
+      paths: agyPaths,
       engine: 'agy',
     },
     {
       id: 'pi',
       title: ENGINE_TITLES.pi,
-      path: join(homeDir, '.pi', 'agent', 'skills'),
+      path: piPath,
+      paths: [piPath],
       engine: 'pi',
     },
     {
       id: 'vela',
       title: ENGINE_TITLES.vela,
-      path: join(velaAgentDir, 'skills'),
+      path: velaPath,
+      paths: [velaPath],
       engine: 'vela',
     },
   ]
@@ -191,107 +241,80 @@ function readlinkTargetSafe(targetPath: string): string {
   }
 }
 
-function unreadableSkillDirResult(
+type SinglePathScanResult = {
+  exists: boolean
+  readable: boolean
+  brokenSymlinkCount: number
+}
+
+function pushUnreadableDirFinding(
   spec: SkillDirSpec,
+  dirPath: string,
   findings: HarnessDiagnosticsFinding[],
-): ScannedSkillDir {
+  suffix = '',
+): SinglePathScanResult {
   findings.push({
-    id: `skills:unreadable:${spec.id}`,
+    id: `skills:unreadable:${spec.id}${suffix}`,
     severity: 'warning',
     category: 'skills',
     ...(spec.engine ? { engine: spec.engine } : {}),
-    path: spec.path,
+    path: dirPath,
     code: 'skill_dir_unreadable',
     params: { target: spec.title },
   })
-  return {
-    spec,
-    count: {
-      id: spec.id,
-      title: spec.title,
-      path: spec.path,
-      exists: true,
-      skillCount: 0,
-      brokenSymlinkCount: 0,
-    },
-    skillNames: new Set<string>(),
-    readable: false,
-  }
+  return { exists: true, readable: false, brokenSymlinkCount: 0 }
 }
 
-function scanSkillDir(
+function scanSingleSkillPath(
   spec: SkillDirSpec,
+  dirPath: string,
+  pathIndex: number,
+  skillNames: Set<string>,
   findings: HarnessDiagnosticsFinding[],
-): ScannedSkillDir {
-  const skillNames = new Set<string>()
-  const rootInfo = lstatSafe(spec.path)
+): SinglePathScanResult {
+  const idSuffix = pathIndex > 0 ? `:${pathIndex}` : ''
+  const rootInfo = lstatSafeReadOnly(dirPath)
   if (!rootInfo.ok) {
-    return unreadableSkillDirResult(spec, findings)
+    return pushUnreadableDirFinding(spec, dirPath, findings, idSuffix)
   }
-
   if (!rootInfo.stat) {
-    return {
-      spec,
-      count: {
-        id: spec.id,
-        title: spec.title,
-        path: spec.path,
-        exists: false,
-        skillCount: 0,
-        brokenSymlinkCount: 0,
-      },
-      skillNames,
-      readable: true,
-    }
+    return { exists: false, readable: true, brokenSymlinkCount: 0 }
   }
 
-  let dirToRead = spec.path
+  let dirToRead = dirPath
   if (rootInfo.stat.isSymbolicLink()) {
-    const resolved = realpathOrNull(spec.path)
+    const resolved = realpathOrNull(dirPath)
     if (!resolved) {
       findings.push({
-        id: `skills:broken-root:${spec.id}`,
+        id: `skills:broken-root:${spec.id}${idSuffix}`,
         severity: 'error',
         category: 'skills',
         ...(spec.engine ? { engine: spec.engine } : {}),
-        path: spec.path,
+        path: dirPath,
         code: 'skill_broken_symlink',
         params: {
           skill: spec.id,
-          target: readlinkTargetSafe(spec.path),
+          target: readlinkTargetSafe(dirPath),
         },
       })
-      return {
-        spec,
-        count: {
-          id: spec.id,
-          title: spec.title,
-          path: spec.path,
-          exists: true,
-          skillCount: 0,
-          brokenSymlinkCount: 1,
-        },
-        skillNames,
-        readable: false,
-      }
+      return { exists: true, readable: false, brokenSymlinkCount: 1 }
     }
-    const targetInfo = lstatSafe(resolved)
+    const targetInfo = lstatSafeReadOnly(resolved)
     if (!targetInfo.ok || !targetInfo.stat?.isDirectory()) {
-      return unreadableSkillDirResult(spec, findings)
+      return pushUnreadableDirFinding(spec, dirPath, findings, idSuffix)
     }
     dirToRead = resolved
   } else if (!rootInfo.stat.isDirectory()) {
-    return unreadableSkillDirResult(spec, findings)
+    return pushUnreadableDirFinding(spec, dirPath, findings, idSuffix)
   }
 
   let entries: string[]
   try {
     entries = readdirSync(dirToRead).sort((a, b) => a.localeCompare(b))
   } catch {
-    return unreadableSkillDirResult(spec, findings)
+    return pushUnreadableDirFinding(spec, dirPath, findings, idSuffix)
   }
 
-  let skillCount = 0
   let brokenSymlinkCount = 0
   let inspected = 0
 
@@ -300,11 +323,11 @@ function scanSkillDir(
     if (inspected >= MAX_SKILL_DIR_ENTRIES) break
     inspected++
 
-    const entryPath = join(spec.path, name)
-    const info = lstatSafe(entryPath)
+    const entryPath = join(dirPath, name)
+    const info = lstatSafeReadOnly(entryPath)
     if (!info.ok || !info.stat) {
       findings.push({
-        id: `skills:unreadable:${spec.id}:${name}`,
+        id: `skills:unreadable:${spec.id}${idSuffix}:${name}`,
         severity: 'warning',
         category: 'skills',
         ...(spec.engine ? { engine: spec.engine } : {}),
@@ -320,7 +343,7 @@ function scanSkillDir(
       if (!resolvedTarget) {
         brokenSymlinkCount++
         findings.push({
-          id: `skills:broken:${spec.id}:${name}`,
+          id: `skills:broken:${spec.id}${idSuffix}:${name}`,
           severity: 'error',
           category: 'skills',
           ...(spec.engine ? { engine: spec.engine } : {}),
@@ -333,18 +356,45 @@ function scanSkillDir(
         })
         continue
       }
-      const targetStat = lstatSafe(resolvedTarget)
-      if (targetStat.ok && targetStat.stat?.isDirectory()) {
-        skillCount++
+      const targetStat = lstatSafeReadOnly(resolvedTarget)
+      if (
+        targetStat.ok &&
+        targetStat.stat?.isDirectory() &&
+        hasReadableSkillFile(resolvedTarget)
+      ) {
         skillNames.add(name)
       }
       continue
     }
 
-    if (info.stat.isDirectory()) {
-      skillCount++
+    if (info.stat.isDirectory() && hasReadableSkillFile(entryPath)) {
       skillNames.add(name)
     }
+  }
+
+  return { exists: true, readable: true, brokenSymlinkCount }
+}
+
+function scanSkillDir(
+  spec: SkillDirSpec,
+  findings: HarnessDiagnosticsFinding[],
+): ScannedSkillDir {
+  const skillNames = new Set<string>()
+  let exists = false
+  let readable = true
+  let brokenSymlinkCount = 0
+
+  for (let i = 0; i < spec.paths.length; i++) {
+    const res = scanSingleSkillPath(
+      spec,
+      spec.paths[i]!,
+      i,
+      skillNames,
+      findings,
+    )
+    if (res.exists) exists = true
+    if (!res.readable) readable = false
+    brokenSymlinkCount += res.brokenSymlinkCount
   }
 
   return {
@@ -353,12 +403,12 @@ function scanSkillDir(
       id: spec.id,
       title: spec.title,
       path: spec.path,
-      exists: true,
-      skillCount,
+      exists,
+      skillCount: skillNames.size,
       brokenSymlinkCount,
     },
     skillNames,
-    readable: true,
+    readable,
   }
 }
 
@@ -610,6 +660,7 @@ export function inspectHarnessDiagnostics(
   for (const scan of scannedDirs) {
     let drifted = false
     if (
+      scan.readable &&
       scan.spec.engine &&
       NON_NATIVE_SKILL_ENGINES.has(scan.spec.engine) &&
       sharedScan.skillNames.size > 0 &&

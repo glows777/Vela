@@ -460,7 +460,10 @@ export function SettingsPage({
                 onOpenRemoteScreen={onOpenRemoteScreen}
               />
             ) : section === 'integrations' ? (
-              <SettingsIntegrations highlightRowId={highlightRowId} />
+              <SettingsIntegrations
+                highlightRowId={highlightRowId}
+                homeDir={settings.homeDir}
+              />
             ) : section === 'about' ? (
               <About settings={settings} highlightRowId={highlightRowId} />
             ) : (

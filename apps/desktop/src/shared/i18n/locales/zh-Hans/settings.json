@@ -267,6 +267,7 @@
   "settings.integrations.diagnostics.loading": "正在只读扫描 Skill 目录与各引擎集成…",
   "settings.integrations.diagnostics.notFound": "未找到",
   "settings.integrations.diagnostics.reportHeader": "Vela Desktop 跨引擎诊断报告（只读）",
+  "settings.integrations.diagnostics.reportPathLabel": "路径",
   "settings.integrations.diagnostics.rescan": "重新扫描",
   "settings.integrations.diagnostics.severityError": "错误",
   "settings.integrations.diagnostics.severityWarning": "警告",

@@ -272,6 +272,7 @@
   "settings.integrations.diagnostics.loading": "Scanning skill directories and integrations…",
   "settings.integrations.diagnostics.notFound": "Not found",
   "settings.integrations.diagnostics.reportHeader": "Vela Desktop Harness Diagnostics (Read-Only)",
+  "settings.integrations.diagnostics.reportPathLabel": "Path",
   "settings.integrations.diagnostics.rescan": "Re-scan",
   "settings.integrations.diagnostics.severityError": "Error",
   "settings.integrations.diagnostics.severityWarning": "Warning",
