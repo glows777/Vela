@@ -47,6 +47,7 @@ import {
   isSideChatSupportedTerminal,
   useHerdrSideChat,
 } from './herdr-side-chat.tsx'
+import { HerdrSkillSuggestionsSlot } from './herdr-skill-suggestions-slot.tsx'
 import { deriveHerdrStartupState } from './herdr-startup-card.tsx'
 import { useHerdrChatSnapshot } from './herdr-store.ts'
 import { herdrTabPanesForTerminal } from './herdr-tab-panes.ts'
@@ -493,17 +494,35 @@ export function HerdrChatView({
     onSend: handleSend,
   })
 
-  const renderedStreamFooter = useMemo(
-    () =>
-      !streamFooterSlot
-        ? null
-        : typeof streamFooterSlot === 'function'
-          ? streamFooterSlot(
-              collectInlineCardIds(boundTranscript?.canonicalTurns),
-            )
-          : streamFooterSlot,
-    [streamFooterSlot, boundTranscript?.canonicalTurns],
-  )
+  const renderedStreamFooter = useMemo(() => {
+    const baseFooter = !streamFooterSlot
+      ? null
+      : typeof streamFooterSlot === 'function'
+        ? streamFooterSlot(
+            collectInlineCardIds(boundTranscript?.canonicalTurns),
+          )
+        : streamFooterSlot
+    const skillSlot =
+      isAgent && isGuiChat ? (
+        <HerdrSkillSuggestionsSlot
+          terminalAddress={terminal.address}
+          enabled={isAgent && isGuiChat}
+        />
+      ) : null
+    if (!baseFooter && !skillSlot) return null
+    return (
+      <>
+        {baseFooter}
+        {skillSlot}
+      </>
+    )
+  }, [
+    streamFooterSlot,
+    boundTranscript?.canonicalTurns,
+    isAgent,
+    isGuiChat,
+    terminal.address,
+  ])
 
   const shellContent = (
     <div

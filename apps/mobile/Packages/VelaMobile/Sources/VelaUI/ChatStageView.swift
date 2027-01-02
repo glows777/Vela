@@ -141,7 +141,10 @@ public struct ChatStageView: View {
         let previewTextLen = activeLivePreview?.text?.count ?? 0
         let previewSegCount = activeLivePreview?.displaySegments?.count ?? 0
         let previewThinkLen = activeLivePreview?.thinking?.count ?? 0
-        return "\(lastId)::\(lastTextLen)::\(lastSegCount)::\(lastBlockCount)::\(lastToolCount)::\(previewTextLen)::\(previewSegCount)::\(previewThinkLen)"
+        let skillSig = session.visibleSkillSuggestions(for: terminal.address)
+            .map { "\($0.id):\($0.status.rawValue)" }
+            .joined(separator: ",")
+        return "\(lastId)::\(lastTextLen)::\(lastSegCount)::\(lastBlockCount)::\(lastToolCount)::\(previewTextLen)::\(previewSegCount)::\(previewThinkLen)::\(skillSig)"
     }
 
     public var body: some View {
@@ -242,9 +245,14 @@ public struct ChatStageView: View {
             }
             await controller.loadReplySuggestions(terminal: terminal, session: session)
         }
-        .onChange(of: terminal.address) { _, newAddress in
+        .task(id: "\(terminal.address)::\(session.connectionStatus.isConnected ? 1 : 0)") {
+            guard session.connectionStatus.isConnected else { return }
+            await session.loadSkillSuggestions(for: terminal.address)
+        }
+        .onChange(of: terminal.address) { oldAddress, newAddress in
             isPinnedToBottom = true
             hasUserScrolled = false
+            session.invalidateSkillSuggestionLoad(for: oldAddress)
             controller.syncActiveTerminal(to: newAddress, session: session)
         }
         .onChange(of: inlineProjectCardIds, initial: true) { _, ids in
@@ -323,6 +331,11 @@ public struct ChatStageView: View {
                     .id("chat-live-preview")
                 }
 
+                ChatSkillSuggestionsSection(
+                    session: session,
+                    terminalAddress: terminal.address
+                )
+
                 Color.clear
                     .frame(height: 1)
                     .id("chat-bottom-anchor")
@@ -395,6 +408,11 @@ public struct ChatStageView: View {
                         onOpenBindSheet: { showBindSheet = true }
                     )
                 }
+
+                ChatSkillSuggestionsSection(
+                    session: session,
+                    terminalAddress: terminal.address
+                )
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)

@@ -711,4 +711,47 @@ public enum VelaL10n {
         }
         return (tr("\(count) files", locale: locale, bundle: bundle), false)
     }
+
+    // MARK: - Skill Auto-Extraction Formatters
+
+    public static func skillSuggestionActionBadge(
+        _ action: SkillSuggestionAction,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        switch action {
+        case .created: return tr("New Skill", locale: locale, bundle: bundle)
+        case .updated: return tr("Update Skill", locale: locale, bundle: bundle)
+        }
+    }
+
+    public static func skillSuggestionPrimaryAction(
+        _ action: SkillSuggestionAction,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        switch action {
+        case .created: return tr("Save Skill", locale: locale, bundle: bundle)
+        case .updated: return tr("Update Skill", locale: locale, bundle: bundle)
+        }
+    }
+
+    public static func skillSuggestionAcceptedTitle(
+        _ action: SkillSuggestionAction,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        switch action {
+        case .created: return tr("Saved skill", locale: locale, bundle: bundle)
+        case .updated: return tr("Updated skill", locale: locale, bundle: bundle)
+        }
+    }
+
+    public static func skillSuggestionSavedPath(
+        _ path: String,
+        locale: Locale = .current,
+        bundle: Bundle = VelaL10n.resourceBundle
+    ) -> String {
+        tr("Saved to \(path)", locale: locale, bundle: bundle)
+    }
 }

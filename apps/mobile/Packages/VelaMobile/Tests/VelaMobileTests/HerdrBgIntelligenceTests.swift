@@ -180,4 +180,181 @@ struct HerdrBgIntelligenceTests {
         let fallbackLabel = VelaL10n.stepGroupSummary(bareSettled, locale: Locale(identifier: "en"))
         #expect(!fallbackLabel.isEmpty)
     }
+
+    @Test("SkillSuggestionStore handles snapshot merge, live push upserts, stale-load guards, hideAccepted, and reset")
+    func skillSuggestionStoreLifecycle() {
+        var store = SkillSuggestionStore()
+        let t1 = "t-codex"
+        let t2 = "bridge:mac-studio:t-claude"
+
+        let pending = SkillSuggestionRecord(
+            id: "skill_1",
+            sessionKey: "codex:s1",
+            terminal: t1,
+            turnId: "m1",
+            status: .pending,
+            action: .created,
+            skillName: "deploy-staging",
+            skillDescription: "Safely deploy staging builds.",
+            reasoning: "Repeated 6-step deploy verification.",
+            content: "---\nname: deploy-staging\ndescription: Safely deploy staging builds.\n---\n\n# Steps\n",
+            createdAt: 1_700_000_000_000,
+            updatedAt: 1_700_000_000_000
+        )
+
+        // Start a load for t1, then switch/invalidate before snapshot resolves -> stale response must be discarded.
+        let staleToken = store.beginLoad(for: t1)
+        store.invalidateLoad(for: t1)
+        let staleSnapshot = SkillExtractionSnapshot(
+            terminal: t1,
+            sessionKey: "codex:s1",
+            silenced: false,
+            quietUntilMs: 0,
+            suggestions: [pending]
+        )
+        let appliedStale = store.applySnapshot(staleSnapshot, expectedTerminal: t1, loadToken: staleToken)
+        #expect(appliedStale == false)
+        #expect(store.visibleSuggestions(for: t1).isEmpty)
+
+        // Live push event arrives while a fresh load is in flight; snapshot merge preserves the fresher live status.
+        let freshToken = store.beginLoad(for: t1)
+        let accepted = SkillSuggestionRecord(
+            id: "skill_1",
+            sessionKey: "codex:s1",
+            terminal: t1,
+            turnId: "m1",
+            status: .accepted,
+            action: .created,
+            skillName: "deploy-staging",
+            skillDescription: "Safely deploy staging builds.",
+            reasoning: "Repeated 6-step deploy verification.",
+            content: pending.content,
+            existingPath: "/Users/test/.agents/skills/deploy-staging",
+            syncedEngines: ["claude", "agy", "pi", "vela", "codex"],
+            createdAt: 1_700_000_000_000,
+            updatedAt: 1_700_000_010_000
+        )
+        store.applyUpdate(SkillSuggestionUpdate(terminal: t1, suggestion: accepted))
+        let appliedFresh = store.applySnapshot(staleSnapshot, expectedTerminal: t1, loadToken: freshToken)
+        #expect(appliedFresh == true)
+        #expect(store.visibleSuggestions(for: t1).count == 1)
+        #expect(store.visibleSuggestions(for: t1).first?.status == .accepted)
+        #expect(store.visibleSuggestions(for: t1).first?.syncedEngines == ["claude", "agy", "pi", "vela", "codex"])
+
+        // Hiding an accepted confirmation removes it from visibleSuggestions without wiping other terminals.
+        store.hideAccepted(id: "skill_1")
+        #expect(store.visibleSuggestions(for: t1).isEmpty)
+
+        // Multi-host terminal address preserved verbatim; dismissed cards are hidden from visibleSuggestions.
+        let remotePending = SkillSuggestionRecord(
+            id: "skill_2",
+            sessionKey: "claude:s2",
+            terminal: t2,
+            turnId: "m2",
+            status: .pending,
+            action: .updated,
+            skillName: "xcode-sim-debug",
+            skillDescription: "Debug iOS simulator issues.",
+            reasoning: "Multi-step diagnostic sequence.",
+            content: "---\nname: xcode-sim-debug\ndescription: Debug iOS simulator issues.\n---\n\n# Steps\n",
+            createdAt: 1_700_000_020_000,
+            updatedAt: 1_700_000_020_000
+        )
+        store.applyUpdate(SkillSuggestionUpdate(terminal: t2, suggestion: remotePending))
+        #expect(store.visibleSuggestions(for: t2).map(\.id) == ["skill_2"])
+
+        var dismissedRemote = remotePending
+        dismissedRemote.status = .dismissed
+        dismissedRemote.updatedAt = 1_700_000_030_000
+        store.applyUpdate(SkillSuggestionUpdate(terminal: t2, suggestion: dismissedRemote))
+        #expect(store.visibleSuggestions(for: t2).isEmpty)
+
+        // Global reset clears all cached terminals and hidden IDs.
+        store.reset()
+        #expect(store.byTerminal.isEmpty)
+        #expect(store.hiddenAcceptedIds.isEmpty)
+    }
+
+    @Test("SkillSuggestion bilingual en and zh-Hans localization resolves through VelaL10n")
+    func skillSuggestionLocalization() throws {
+        try LocalizationTests.withCompiledVelaUIBundle { bundle in
+            let en = Locale(identifier: "en")
+            let zh = Locale(identifier: "zh-Hans")
+
+            #expect(VelaL10n.skillSuggestionActionBadge(.created, locale: en, bundle: bundle) == "New Skill")
+            #expect(VelaL10n.skillSuggestionActionBadge(.created, locale: zh, bundle: bundle) == "新建技能")
+            #expect(VelaL10n.skillSuggestionActionBadge(.updated, locale: en, bundle: bundle) == "Update Skill")
+            #expect(VelaL10n.skillSuggestionActionBadge(.updated, locale: zh, bundle: bundle) == "更新技能")
+
+            #expect(VelaL10n.skillSuggestionPrimaryAction(.created, locale: en, bundle: bundle) == "Save Skill")
+            #expect(VelaL10n.skillSuggestionPrimaryAction(.created, locale: zh, bundle: bundle) == "保存技能")
+            #expect(VelaL10n.skillSuggestionPrimaryAction(.updated, locale: en, bundle: bundle) == "Update Skill")
+            #expect(VelaL10n.skillSuggestionPrimaryAction(.updated, locale: zh, bundle: bundle) == "更新技能")
+
+            #expect(VelaL10n.skillSuggestionAcceptedTitle(.created, locale: en, bundle: bundle) == "Saved skill")
+            #expect(VelaL10n.skillSuggestionAcceptedTitle(.created, locale: zh, bundle: bundle) == "已保存技能")
+            #expect(VelaL10n.skillSuggestionAcceptedTitle(.updated, locale: en, bundle: bundle) == "Updated skill")
+            #expect(VelaL10n.skillSuggestionAcceptedTitle(.updated, locale: zh, bundle: bundle) == "已更新技能")
+
+            #expect(
+                VelaL10n.skillSuggestionSavedPath("~/.agents/skills/deploy-staging", locale: en, bundle: bundle)
+                    == "Saved to ~/.agents/skills/deploy-staging"
+            )
+            #expect(
+                VelaL10n.skillSuggestionSavedPath("~/.agents/skills/deploy-staging", locale: zh, bundle: bundle)
+                    == "已保存到 ~/.agents/skills/deploy-staging"
+            )
+            #expect(VelaL10n.tr("Preview SKILL.md", locale: zh, bundle: bundle) == "预览 SKILL.md")
+            #expect(
+                VelaL10n.tr("Dismissing silences skill suggestions for this session.", locale: zh, bundle: bundle)
+                    == "忽略后本会话将不再提示技能建议。"
+            )
+        }
+    }
 }
+
+#if os(iOS)
+import VelaTestSupport
+
+@Suite("BridgeSessionModel Skill Suggestion Push & Disconnect Reset (iOS)")
+struct BridgeSessionSkillSuggestionTests {
+    @MainActor
+    @Test("BridgeSessionModel applies .skillSuggestion push updates when paired and clears on disconnect")
+    func bridgeSessionAppliesPushAndResetsOnDisconnect() throws {
+        let store = InMemoryCredentialStore()
+        try store.save(
+            BridgeCredentials(
+                baseURL: URL(string: "https://bridge.example.test:8443")!,
+                token: "test-token",
+                name: "Test Mac",
+                pairedAt: Date(timeIntervalSince1970: 1_766_200_000)
+            )
+        )
+        let suiteName = "vela.test.skill-suggestions.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let model = BridgeSessionModel(credentialStore: store, defaults: defaults)
+        let rec = SkillSuggestionRecord(
+            id: "skill_ios_1",
+            sessionKey: "codex:s1",
+            terminal: "t-codex",
+            turnId: "m1",
+            status: .pending,
+            action: .created,
+            skillName: "deploy-staging",
+            skillDescription: "Deploy staging safely.",
+            reasoning: "Reusable workflow.",
+            content: "---\nname: deploy-staging\ndescription: Deploy staging safely.\n---\n\n# Steps\n",
+            createdAt: 1_700_000_000_000,
+            updatedAt: 1_700_000_000_000
+        )
+
+        model.apply(.skillSuggestion(SkillSuggestionUpdate(terminal: "t-codex", suggestion: rec)))
+        #expect(model.visibleSkillSuggestions(for: "t-codex").map(\.id) == ["skill_ios_1"])
+
+        model.apply(.connectionChanged(.disconnected))
+        #expect(model.visibleSkillSuggestions(for: "t-codex").isEmpty)
+    }
+}
+#endif

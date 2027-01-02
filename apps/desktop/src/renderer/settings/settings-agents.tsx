@@ -26,6 +26,7 @@ import {
   SettingsPaneHeader,
   useHerdrSnapshotState,
 } from './settings-shared.tsx'
+import { SkillExtractionSection } from './skill-extraction-section.tsx'
 
 function formatRuntimeSummary(
   snapshot: HerdrSnapshot | null,
@@ -214,6 +215,11 @@ export function SettingsAgents({
       </div>
 
       <VelaModelsSection settings={settings} highlightRowId={highlightRowId} />
+
+      <SkillExtractionSection
+        settings={settings}
+        highlightRowId={highlightRowId}
+      />
 
       <p className={styles.groupLabel}>
         <TurningText text={t('settings.agents.runtimeGroup')} delayMs={80} />
