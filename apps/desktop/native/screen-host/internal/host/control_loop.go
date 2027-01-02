@@ -357,17 +357,18 @@ func (h *Host) refreshWindows(ctx context.Context, onlyIfChanged bool) []ipc.Win
 		h.selectedWindow = nil
 	}
 	changed := !h.hasLastWindows || !windowsSummariesEqual(h.lastWindows, wins)
-	if changed {
-		h.lastWindows = append([]ipc.WindowSummary(nil), wins...)
-		h.hasLastWindows = true
-	}
 	h.mu.Unlock()
 
 	if !onlyIfChanged || changed {
-		_ = h.sendHostMessage("", ipc.WindowsMessage{
+		if err := h.sendHostMessage("", ipc.WindowsMessage{
 			Type:    "windows",
 			Windows: wins,
-		})
+		}); err == nil {
+			h.mu.Lock()
+			h.lastWindows = append([]ipc.WindowSummary(nil), wins...)
+			h.hasLastWindows = true
+			h.mu.Unlock()
+		}
 	}
 	return wins
 }

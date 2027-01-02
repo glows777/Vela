@@ -26,6 +26,7 @@ import {
   RemoteInputStateTracker,
 } from '../../src/renderer/remote-screen/input-mapper.ts'
 import { RemoteScreenToolbar } from '../../src/renderer/remote-screen/remote-screen-toolbar.tsx'
+import { RemoteScreenWindowList } from '../../src/renderer/remote-screen/remote-screen-window-list.tsx'
 import {
   createGenerationJpegDecoder,
   createInitialVideoLayerState,
@@ -534,6 +535,21 @@ describe('2A quiet entries & zero-noise when 0 remote hosts', () => {
       Buffer.alloc(16 * 1024 + 1),
     ]).toString('base64')
 
+    const makePngHeader = (width: number, height: number, chunk = 'IHDR') => {
+      const buf = Buffer.alloc(24)
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0)
+      buf.writeUInt32BE(13, 8)
+      buf.write(chunk, 12, 4, 'ascii')
+      buf.writeUInt32BE(width, 16)
+      buf.writeUInt32BE(height, 20)
+      return buf.toString('base64')
+    }
+    const bombPng = makePngHeader(4096, 4096)
+    const boundaryPng = makePngHeader(256, 256)
+    const shortPng = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0,
+    ]).toString('base64')
+
     expect(toSafeWindowIconDataUrl(undefined)).toBeNull()
     expect(toSafeWindowIconDataUrl('')).toBeNull()
     expect(toSafeWindowIconDataUrl(svgBase64)).toBeNull()
@@ -544,6 +560,15 @@ describe('2A quiet entries & zero-noise when 0 remote hosts', () => {
     expect(toSafeWindowIconDataUrl('javascript:alert(1)')).toBeNull()
     expect(toSafeWindowIconDataUrl(`${validPng}\n`)).toBeNull()
     expect(toSafeWindowIconDataUrl(oversizedPng)).toBeNull()
+    expect(toSafeWindowIconDataUrl(shortPng)).toBeNull()
+    expect(toSafeWindowIconDataUrl(makePngHeader(48, 48, 'tEXt'))).toBeNull()
+    expect(toSafeWindowIconDataUrl(makePngHeader(0, 48))).toBeNull()
+    expect(toSafeWindowIconDataUrl(makePngHeader(257, 48))).toBeNull()
+    expect(toSafeWindowIconDataUrl(makePngHeader(48, 257))).toBeNull()
+    expect(toSafeWindowIconDataUrl(bombPng)).toBeNull()
+    expect(toSafeWindowIconDataUrl(boundaryPng)).toBe(
+      `data:image/png;base64,${boundaryPng}`,
+    )
 
     const renderToolbarWithWindowIcon = (icon?: string) =>
       renderToStaticMarkup(
@@ -619,6 +644,69 @@ describe('2A quiet entries & zero-noise when 0 remote hosts', () => {
     const invalidHtml = renderToolbarWithWindowIcon(svgBase64)
     expect(invalidHtml).not.toContain('data-remote-screen-active-window-icon')
     expect(invalidHtml).not.toContain('<img')
+
+    // Window popover rows render real PNG icons and fall back cleanly for missing or unsafe icons.
+    const listHtml = renderToStaticMarkup(
+      createElement(
+        I18nProvider,
+        null,
+        createElement(RemoteScreenWindowList, {
+          windows: [
+            {
+              id: 101,
+              pid: 500,
+              app: 'Safari',
+              title: 'Docs',
+              bounds: { x: 0, y: 0, width: 800, height: 600 },
+              displayId: 1,
+              focused: true,
+              icon: validPng,
+            },
+            {
+              id: 202,
+              pid: 501,
+              app: 'Terminal',
+              title: 'zsh',
+              bounds: { x: 0, y: 0, width: 800, height: 600 },
+              displayId: 1,
+              focused: false,
+            },
+            {
+              id: 303,
+              pid: 502,
+              app: 'Malicious',
+              title: 'SVG',
+              bounds: { x: 0, y: 0, width: 800, height: 600 },
+              displayId: 1,
+              focused: false,
+              icon: svgBase64,
+            },
+            {
+              id: 404,
+              pid: 503,
+              app: 'Bomb',
+              title: '4096x4096',
+              bounds: { x: 0, y: 0, width: 800, height: 600 },
+              displayId: 1,
+              focused: false,
+              icon: bombPng,
+            },
+          ],
+          croppedWindowId: 101,
+          onFocusWindow: () => {},
+          onToggleCropWindow: () => {},
+          onCloseWindow: () => {},
+        }),
+      ),
+    )
+    expect(listHtml).toContain('data-remote-screen-window-icon="101"')
+    expect(listHtml).toContain(`src="data:image/png;base64,${validPng}"`)
+    expect(listHtml).toContain('data-remote-screen-window-fallback="202"')
+    expect(listHtml).toContain('data-remote-screen-window-fallback="303"')
+    expect(listHtml).toContain('data-remote-screen-window-fallback="404"')
+    expect(listHtml).not.toContain('data-remote-screen-window-icon="202"')
+    expect(listHtml).not.toContain('data-remote-screen-window-icon="303"')
+    expect(listHtml).not.toContain('data-remote-screen-window-icon="404"')
   })
 
   test('RemoteHostRow renders Screen button strictly when host is connected', () => {

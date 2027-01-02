@@ -333,6 +333,21 @@ struct ScreenLiveTests {
         let oversized = Data(ScreenWindowIconDecoder.pngSignature + [UInt8](repeating: 0, count: ScreenWindowIconDecoder.maxDecodedBytes))
             .base64EncodedString()
 
+        func makePngHeader(width: UInt32, height: UInt32, chunk: [UInt8] = ScreenWindowIconDecoder.ihdrChunkType) -> String {
+            var bytes = ScreenWindowIconDecoder.pngSignature
+            bytes.append(contentsOf: [0x00, 0x00, 0x00, 0x0D])
+            bytes.append(contentsOf: chunk)
+            bytes.append(contentsOf: [
+                UInt8((width >> 24) & 0xFF), UInt8((width >> 16) & 0xFF),
+                UInt8((width >> 8) & 0xFF), UInt8(width & 0xFF),
+                UInt8((height >> 24) & 0xFF), UInt8((height >> 16) & 0xFF),
+                UInt8((height >> 8) & 0xFF), UInt8(height & 0xFF),
+            ])
+            return Data(bytes).base64EncodedString()
+        }
+
+        let shortPng = Data(ScreenWindowIconDecoder.pngSignature + [0, 0, 0, 0]).base64EncodedString()
+
         #expect(ScreenWindowIconDecoder.decodePNGData(from: nil) == nil)
         #expect(ScreenWindowIconDecoder.decodePNGData(from: "") == nil)
         #expect(ScreenWindowIconDecoder.decodePNGData(from: svgBase64) == nil)
@@ -340,6 +355,13 @@ struct ScreenLiveTests {
         #expect(ScreenWindowIconDecoder.decodePNGData(from: "data:image/png;base64,\(validPngBase64)") == nil)
         #expect(ScreenWindowIconDecoder.decodePNGData(from: "\(validPngBase64)\n") == nil)
         #expect(ScreenWindowIconDecoder.decodePNGData(from: oversized) == nil)
+        #expect(ScreenWindowIconDecoder.decodePNGData(from: shortPng) == nil)
+        #expect(ScreenWindowIconDecoder.decodePNGData(from: makePngHeader(width: 48, height: 48, chunk: [0x74, 0x45, 0x58, 0x74])) == nil)
+        #expect(ScreenWindowIconDecoder.decodePNGData(from: makePngHeader(width: 0, height: 48)) == nil)
+        #expect(ScreenWindowIconDecoder.decodePNGData(from: makePngHeader(width: 257, height: 48)) == nil)
+        #expect(ScreenWindowIconDecoder.decodePNGData(from: makePngHeader(width: 48, height: 257)) == nil)
+        #expect(ScreenWindowIconDecoder.decodePNGData(from: makePngHeader(width: 4096, height: 4096)) == nil)
+        #expect(ScreenWindowIconDecoder.decodePNGData(from: makePngHeader(width: 256, height: 256)) != nil)
     }
 
     // MARK: - Loopback ScreenWebSocketClient Tests

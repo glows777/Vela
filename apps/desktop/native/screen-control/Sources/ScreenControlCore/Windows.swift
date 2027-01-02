@@ -94,8 +94,10 @@ public final class AppIconCache: @unchecked Sendable {
         }
         lock.unlock()
 
-        let encoded = loader().flatMap {
-            Self.encodePNG($0, pixelSize: pixelSize, maxBytes: maxPNGBytes)
+        let encoded: String? = autoreleasepool {
+            loader().flatMap {
+                Self.encodePNG($0, pixelSize: pixelSize, maxBytes: maxPNGBytes)
+            }
         }
 
         lock.lock()
@@ -134,12 +136,14 @@ public final class AppIconCache: @unchecked Sendable {
         pixelSize: Int = defaultPixelSize,
         maxBytes: Int = defaultMaxPNGBytes
     ) -> String? {
-        guard pixelSize > 0, maxBytes >= pngSignature.count else { return nil }
-        guard let rendered = renderCGImage(image, pixelSize: pixelSize) else { return nil }
-        guard let pngData = encodeCGImageAsPNG(rendered) else { return nil }
-        guard pngData.count >= pngSignature.count, pngData.count <= maxBytes else { return nil }
-        guard pngData.starts(with: pngSignature) else { return nil }
-        return pngData.base64EncodedString()
+        autoreleasepool {
+            guard pixelSize > 0, maxBytes >= pngSignature.count else { return nil }
+            guard let rendered = renderCGImage(image, pixelSize: pixelSize) else { return nil }
+            guard let pngData = encodeCGImageAsPNG(rendered) else { return nil }
+            guard pngData.count >= pngSignature.count, pngData.count <= maxBytes else { return nil }
+            guard pngData.starts(with: pngSignature) else { return nil }
+            return pngData.base64EncodedString()
+        }
     }
 
     private static func renderCGImage(_ image: NSImage, pixelSize: Int) -> CGImage? {

@@ -1152,3 +1152,59 @@ func TestHostWindowIconsForwardingDiffStabilityAndFrameBudget(t *testing.T) {
 	_ = wr.WriteJSON(ipc.AdapterEnvelope{Type: "shutdown"})
 	<-done
 }
+
+type failingOnceRW struct {
+	mu      sync.Mutex
+	failW   bool
+	written []byte
+}
+
+func (f *failingOnceRW) Read([]byte) (int, error) { return 0, errors.New("eof") }
+func (f *failingOnceRW) Write(p []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failW {
+		return 0, errors.New("transient ipc write failure")
+	}
+	f.written = append(f.written, p...)
+	return len(p), nil
+}
+
+func TestHostRefreshWindowsRetriesAfterSendFailure(t *testing.T) {
+	rw := &failingOnceRW{failW: true}
+	ctrl := newMockController()
+	h := New(rw, Config{
+		Token:      "retry-send-fail-token",
+		Version:    "0.19.0-test",
+		Backend:    &fakeBackend{},
+		Controller: ctrl,
+	})
+
+	// First diff poll fails to write: must NOT commit lastWindows.
+	h.refreshWindows(context.Background(), true)
+	h.mu.Lock()
+	committedAfterFailure := h.hasLastWindows
+	h.mu.Unlock()
+	if committedAfterFailure {
+		t.Fatal("expected hasLastWindows to stay false when sendHostMessage fails")
+	}
+
+	// Once transport recovers, the next diff poll MUST retry and commit lastWindows.
+	rw.mu.Lock()
+	rw.failW = false
+	rw.mu.Unlock()
+
+	h.refreshWindows(context.Background(), true)
+	h.mu.Lock()
+	committedAfterSuccess := h.hasLastWindows
+	h.mu.Unlock()
+	if !committedAfterSuccess {
+		t.Fatal("expected hasLastWindows to become true after sendHostMessage succeeds")
+	}
+	rw.mu.Lock()
+	gotBytes := len(rw.written)
+	rw.mu.Unlock()
+	if gotBytes == 0 {
+		t.Fatal("expected retry refreshWindows to write windows frame after recovery")
+	}
+}

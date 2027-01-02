@@ -146,35 +146,38 @@ struct ScreenWindowOrb: View {
     }
 }
 
-/// Bounded main-actor cache of decoded macOS app icon images so SwiftUI renders
-/// of `ScreenWindowOrb` and `ScreenWindowPickerSheet` avoid repeated PNG decoding.
+/// Bounded main-actor cache of decoded macOS app icon images (including negative
+/// entries for invalid icon strings) so SwiftUI renders of `ScreenWindowOrb` and
+/// `ScreenWindowPickerSheet` avoid repeated PNG decoding.
 @MainActor
 enum ScreenWindowIconImageCache {
     private static let maxEntries = 64
-    private static var images: [String: UIImage] = [:]
+    private static var entries: [String: UIImage?] = [:]
     private static var order: [String] = []
+
+    static var cachedEntryCount: Int {
+        entries.count
+    }
 
     static func image(for iconBase64: String?) -> UIImage? {
         guard let key = iconBase64, !key.isEmpty else { return nil }
-        if let cached = images[key] {
+        if let cached = entries[key] {
             return cached
         }
-        guard let pngData = ScreenWindowIconDecoder.decodePNGData(from: key),
-              let image = UIImage(data: pngData)
-        else {
-            return nil
-        }
-        if images.count >= maxEntries, !order.isEmpty {
+        let decoded: UIImage? = ScreenWindowIconDecoder
+            .decodePNGData(from: key)
+            .flatMap { UIImage(data: $0) }
+        if entries.count >= maxEntries, !order.isEmpty {
             let evicted = order.removeFirst()
-            images.removeValue(forKey: evicted)
+            entries.removeValue(forKey: evicted)
         }
-        images[key] = image
+        entries[key] = decoded
         order.append(key)
-        return image
+        return decoded
     }
 
     static func resetForTesting() {
-        images.removeAll(keepingCapacity: false)
+        entries.removeAll(keepingCapacity: false)
         order.removeAll(keepingCapacity: false)
     }
 }

@@ -231,7 +231,12 @@ final class RemoteScreenRuntimeTests: XCTestCase {
         let img1 = try XCTUnwrap(ScreenWindowIconImageCache.image(for: validPngBase64))
         let img2 = try XCTUnwrap(ScreenWindowIconImageCache.image(for: validPngBase64))
         XCTAssertTrue(img1 === img2)
+        XCTAssertEqual(ScreenWindowIconImageCache.cachedEntryCount, 1)
+        // Invalid icon string is negatively cached so repeated SwiftUI renders skip decoding.
         XCTAssertNil(ScreenWindowIconImageCache.image(for: svgBase64))
+        XCTAssertEqual(ScreenWindowIconImageCache.cachedEntryCount, 2)
+        XCTAssertNil(ScreenWindowIconImageCache.image(for: svgBase64))
+        XCTAssertEqual(ScreenWindowIconImageCache.cachedEntryCount, 2)
         XCTAssertNil(ScreenWindowIconImageCache.image(for: nil))
 
         let rect = ScreenRect(x: 0, y: 0, width: 1200, height: 800)

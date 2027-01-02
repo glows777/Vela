@@ -107,19 +107,32 @@ func TrimWindowsToFrameBudget(wins []WindowSummary, maxJSONBytes int) []WindowSu
 		Type:    "msg",
 		Message: WindowsMessage{Type: "windows", Windows: wins},
 	}
-	if raw, err := json.Marshal(env); err != nil || len(raw) <= maxJSONBytes {
+	raw, err := json.Marshal(env)
+	if err != nil || len(raw) <= maxJSONBytes {
 		return wins
 	}
 	trimmed := append([]WindowSummary(nil), wins...)
-	for i := len(trimmed) - 1; i >= 0; i-- {
-		if trimmed[i].Icon == "" {
-			continue
+	idx := len(trimmed) - 1
+	for len(raw) > maxJSONBytes && idx >= 0 {
+		excess := len(raw) - maxJSONBytes
+		stripped := 0
+		for idx >= 0 && stripped < excess {
+			if trimmed[idx].Icon != "" {
+				// Clearing an icon removes at least `,"icon":"<value>"` (10 + len bytes).
+				stripped += len(trimmed[idx].Icon) + 10
+				trimmed[idx].Icon = ""
+			}
+			idx--
 		}
-		trimmed[i].Icon = ""
+		if stripped == 0 {
+			break
+		}
 		env.Message = WindowsMessage{Type: "windows", Windows: trimmed}
-		if raw, err := json.Marshal(env); err == nil && len(raw) <= maxJSONBytes {
-			return trimmed
+		nextRaw, err := json.Marshal(env)
+		if err != nil {
+			break
 		}
+		raw = nextRaw
 	}
 	return trimmed
 }
