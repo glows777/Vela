@@ -96,7 +96,7 @@ export function OverviewActiveWork({
       <Collapsible open={open}>
         <div className="px-3 pb-2.5 pt-1.5 border-t border-t-hairline flex flex-col gap-2">
           {activeWork.description ? (
-            <p className="m-0 text-[11.5px] text-subtle leading-[1.4]">
+            <p className="m-0 text-[11.5px] text-subtle leading-[1.4] break-words">
               {activeWork.description}
             </p>
           ) : null}

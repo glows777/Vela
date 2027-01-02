@@ -22,6 +22,7 @@
   "projects.cleanupBanner.errorCount": {
     "other": "失败 {count} 个"
   },
+  "projects.cleanupBanner.errorFallback": "无法清理已合入 Worktree。",
   "projects.cleanupBanner.nothingCleaned": "未清理任何 Worktree。",
   "projects.cleanupBanner.skippedCount": {
     "other": "跳过 {count} 个"
@@ -61,6 +62,7 @@
   "projects.flushMemory.compactedLines": {
     "other": "MEMORY.md 已压缩（{count} 行）"
   },
+  "projects.flushMemory.errorFallback": "无法刷盘并压缩记忆。",
   "projects.flushMemory.mergedGroups": {
     "other": "已合并 {count} 组重复"
   },

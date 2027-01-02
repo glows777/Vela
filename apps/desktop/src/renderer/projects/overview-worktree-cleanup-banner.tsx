@@ -59,7 +59,7 @@ export function OverviewWorktreeCleanupBanner({
               className="flex-none text-muted"
               aria-hidden="true"
             />
-            <span className="text-[12px] text-ink leading-[1.35] truncate tabular-nums">
+            <span className="text-[12px] text-ink leading-[1.35] line-clamp-2 break-words tabular-nums">
               {formattedSize
                 ? t('projects.cleanupBanner.titleWithSize', {
                     count: cleanable.count,
@@ -110,7 +110,9 @@ export function OverviewWorktreeCleanupBanner({
           data-overview-cleanup-feedback={feedback.kind}
         >
           <div className="min-w-0 flex flex-col gap-0.5">
-            <span className="font-medium tabular-nums">{feedback.summary}</span>
+            <span className="font-medium break-words tabular-nums">
+              {feedback.summary}
+            </span>
             {feedback.detail ? (
               <span className="text-[11px] opacity-85 break-words selectable">
                 {feedback.detail}

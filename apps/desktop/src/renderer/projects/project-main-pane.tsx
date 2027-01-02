@@ -486,8 +486,8 @@ export function ProjectMainPane(
       data-project-flush-memory-notice={props.flushMemoryNotice.kind}
       className={
         props.flushMemoryNotice.kind === 'error'
-          ? 'fixed right-5 bottom-5 z-40 max-w-[380px] rounded-[11px] bg-paper border border-need-ring shadow-popover px-3 py-2 flex items-center gap-2 text-[12px] text-accent-ink'
-          : 'fixed right-5 bottom-5 z-40 max-w-[380px] rounded-[11px] bg-paper border border-paper-edge shadow-popover px-3 py-2 flex items-center gap-2 text-[12px] text-ink'
+          ? 'fixed right-5 bottom-5 z-[95] max-w-[380px] rounded-[11px] bg-paper border border-need-ring shadow-popover px-3 py-2 flex items-center gap-2 text-[12px] text-accent-ink'
+          : 'fixed right-5 bottom-5 z-[95] max-w-[380px] rounded-[11px] bg-paper border border-paper-edge shadow-popover px-3 py-2 flex items-center gap-2 text-[12px] text-ink'
       }
     >
       <span className="min-w-0 break-words leading-[1.4]">

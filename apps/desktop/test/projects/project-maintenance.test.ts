@@ -433,6 +433,61 @@ describe('Projects v3 Maintenance RPCs & Active Work Projection', () => {
     expect(mock.sentDeliveries.length).toBe(1)
   })
 
+  test('queued memory_flush_compact drops cleanly if Main exits mid-turn or Stop Turn cancels it', async () => {
+    const { mock, runtime, router, project } = await setupRuntimeWithRouter()
+    const main = await runtime.launchMain(project.slug)
+    const mainAddr = main.terminal.address
+
+    // Put Main in working state without an in-flight wake so flush queues with deferDrain: true
+    mock.setTerminalState(mainAddr, {
+      status: { state: 'working', msg: 'Working' },
+    })
+    const queuedForExit = (await router.dispatch(
+      'projects',
+      { method: 'flushMemoryAndCompact', projectSlug: project.slug },
+      { caller: 'local-electron-only' },
+    )) as ProjectFlushMemoryCompactResult
+    expect(queuedForExit.coordinatorAction).toBe('queued')
+    expect(mock.sentDeliveries.length).toBe(0)
+
+    // Main exits mid-turn and resetSession drains pending: beforeDeliver must drop the stale flush
+    // instead of auto-launching a fresh offline Main terminal.
+    const terminalsBeforeExit = mock.terminals.size
+    await mock.herdr.client.kill(mainAddr)
+    await runtime.wakeScheduler.resetSession(
+      project.slug,
+      { role: 'coordinator' },
+      { drainPending: true },
+    )
+    expect(mock.terminals.size).toBe(terminalsBeforeExit)
+    expect(mock.sentDeliveries.length).toBe(0)
+
+    // Relaunch Main, queue another memory_flush_compact while working, then Stop Turn:
+    // stopSlotPending must strip memory_flush_compact so returning to idle does not re-wake Main.
+    const relaunched = await runtime.launchMain(project.slug)
+    const relaunchedAddr = relaunched.terminal.address
+    mock.setTerminalState(relaunchedAddr, {
+      status: { state: 'working', msg: 'Working again' },
+    })
+    const queuedForStop = (await router.dispatch(
+      'projects',
+      { method: 'flushMemoryAndCompact', projectSlug: project.slug },
+      { caller: 'local-electron-only' },
+    )) as ProjectFlushMemoryCompactResult
+    expect(queuedForStop.coordinatorAction).toBe('queued')
+
+    runtime.wakeScheduler.stopInFlightTurn(project.slug, {
+      role: 'coordinator',
+    })
+    mock.setTerminalState(relaunchedAddr, {
+      status: { state: 'idle', msg: 'Stopped' },
+    })
+    await runtime.wakeScheduler.drainPendingIfIdle(project.slug, {
+      role: 'coordinator',
+    })
+    expect(mock.sentDeliveries.length).toBe(0)
+  })
+
   test('ProjectInfoResult activeWork projection is strictly read-only, omits when absent, matches active-work, and bounds preview to <= 600 chars', async () => {
     const { runtime, router, project } = await setupRuntimeWithRouter()
     const memLoc = runtime.memoryService.resolveLayerLocation({
@@ -520,6 +575,63 @@ describe('Projects v3 Maintenance RPCs & Active Work Projection', () => {
     expect(exactInfo.activeWork?.preview).toBe(
       '- Shipping Wave B3b\n- Verifying iOS 26',
     )
+
+    // 3b. Emoji surrogate pair crossing UTF-16 boundary 598/599 must NOT leave a lone high surrogate
+    // (which would crash Foundation JSONDecoder on iOS with dataCorrupted Code 3840).
+    const emojiCrossBoundary = `${'a'.repeat(598)}🚀 trailing text beyond 600 chars`
+    await runtime.memoryService.save(
+      { layer: 'project', slug: project.slug },
+      {
+        filename: 'active-work.md',
+        name: 'active-work',
+        description: 'Emoji boundary test',
+        type: 'project',
+        content: emojiCrossBoundary,
+      },
+    )
+    const emojiInfo = (await router.dispatch(
+      'projects',
+      { method: 'info', projectSlug: project.slug },
+      { caller: 'bridge' },
+    )) as {
+      activeWork?: {
+        preview: string
+        updatedAt: number
+      }
+    }
+    const emojiPreview = emojiInfo.activeWork?.preview ?? ''
+    expect(emojiPreview.length).toBeLessThanOrEqual(600)
+    expect(emojiPreview.endsWith('…')).toBe(true)
+    expect(Number.isInteger(emojiInfo.activeWork?.updatedAt)).toBe(true)
+    // Verify zero lone high or low UTF-16 surrogates in the projected preview
+    for (let i = 0; i < emojiPreview.length; i++) {
+      const code = emojiPreview.charCodeAt(i)
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const next = emojiPreview.charCodeAt(i + 1)
+        expect(next).toBeGreaterThanOrEqual(0xdc00)
+        expect(next).toBeLessThanOrEqual(0xdfff)
+        i++
+      } else {
+        expect(code < 0xdc00 || code > 0xdfff).toBe(true)
+      }
+    }
+
+    // 3c. Hand-edited BOM + CRLF frontmatter-only active-work.md strips frontmatter cleanly
+    await writeFile(
+      join(memLoc.memoryDir, 'active-work.md'),
+      '\uFEFF---\r\nname: Active Work\r\ndescription: Empty body\r\n---\r\n',
+      'utf8',
+    )
+    const emptyBodyInfo = (await router.dispatch(
+      'projects',
+      { method: 'info', projectSlug: project.slug },
+      { caller: 'bridge' },
+    )) as {
+      activeWork?: { preview: string; totalLines: number; updatedAt: number }
+    }
+    expect(emptyBodyInfo.activeWork?.preview).toBe('')
+    expect(emptyBodyInfo.activeWork?.totalLines).toBe(0)
+    expect(Number.isInteger(emptyBodyInfo.activeWork?.updatedAt)).toBe(true)
 
     // 4. Unreadable/symlink failure inside memory dir surfaces actionable `activeWorkError` loudly instead of hiding
     const outsideFile = join(dirs.makeTempDir('vela-maint-outside-'), 'leak.md')

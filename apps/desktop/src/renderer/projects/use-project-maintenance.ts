@@ -24,7 +24,7 @@ import type {
 } from '../../shared/projects-bridge.ts'
 import type { ProjectKey } from '../../shared/remote-hosts.ts'
 import { errorMessage } from '../errors.ts'
-import { getLocaleState, useI18n } from '../i18n.tsx'
+import { getLocaleState } from '../i18n.tsx'
 import {
   reportProjectPresenceView,
   setProjectMainMessagesDraft,
@@ -35,11 +35,12 @@ import {
   inspectCleanableLandedWorktrees,
 } from './projects-actions.ts'
 import { formatLibraryBytes } from './projects-resources-actions.ts'
+import { onProjectKeyDeleted } from './projects-store.ts'
 import type { ProjectThreadWorktreeMeta } from './projects-worktree-meta.ts'
 
 export const LANDED_WORKTREE_BANNER_THRESHOLD = 3
 
-export type LandedWorktreeCleanupFeedback = {
+type LandedWorktreeCleanupFeedback = {
   kind: 'ok' | 'warn' | 'error'
   summary: string
   detail?: string
@@ -50,19 +51,83 @@ export type ProjectFlushMemoryNotice = {
   message: string
 }
 
-type FlushStoreSnapshot = {
-  busyByKey: Readonly<Record<ProjectKey, boolean>>
-  noticeByKey: Readonly<Record<ProjectKey, ProjectFlushMemoryNotice>>
+type MaintenanceStoreSnapshot = {
+  flushBusyByKey: Readonly<Record<ProjectKey, boolean>>
+  flushNoticeByKey: Readonly<Record<ProjectKey, ProjectFlushMemoryNotice>>
+  cleanupBusyByKey: Readonly<Record<ProjectKey, boolean>>
+  cleanupFeedbackByKey: Readonly<
+    Record<ProjectKey, LandedWorktreeCleanupFeedback>
+  >
+  cleanupVersionByKey: Readonly<Record<ProjectKey, number>>
+  dismissedBannerByKey: Readonly<Record<ProjectKey, boolean>>
 }
 
-const dismissedBannerKeys = new Set<ProjectKey>()
 const inFlightFlushKeys = new Set<ProjectKey>()
-const flushListeners = new Set<() => void>()
-let flushState: FlushStoreSnapshot = { busyByKey: {}, noticeByKey: {} }
+const inFlightCleanupKeys = new Set<ProjectKey>()
+const keyGeneration = new Map<ProjectKey, number>()
+const maintenanceListeners = new Set<() => void>()
+let maintenanceState: MaintenanceStoreSnapshot = {
+  flushBusyByKey: {},
+  flushNoticeByKey: {},
+  cleanupBusyByKey: {},
+  cleanupFeedbackByKey: {},
+  cleanupVersionByKey: {},
+  dismissedBannerByKey: {},
+}
 
-function emitFlushState(next: FlushStoreSnapshot): void {
-  flushState = next
-  for (const listener of flushListeners) listener()
+function emitMaintenanceState(next: MaintenanceStoreSnapshot): void {
+  maintenanceState = next
+  for (const listener of maintenanceListeners) listener()
+}
+
+function omitKey<T>(
+  record: Readonly<Record<ProjectKey, T>>,
+  key: ProjectKey,
+): Readonly<Record<ProjectKey, T>> {
+  if (!(key in record)) return record
+  const next = { ...record }
+  delete next[key]
+  return next
+}
+
+function clearProjectMaintenanceState(projectKey: ProjectKey): void {
+  keyGeneration.set(projectKey, (keyGeneration.get(projectKey) ?? 0) + 1)
+  inFlightFlushKeys.delete(projectKey)
+  inFlightCleanupKeys.delete(projectKey)
+  const next: MaintenanceStoreSnapshot = {
+    flushBusyByKey: omitKey(maintenanceState.flushBusyByKey, projectKey),
+    flushNoticeByKey: omitKey(maintenanceState.flushNoticeByKey, projectKey),
+    cleanupBusyByKey: omitKey(maintenanceState.cleanupBusyByKey, projectKey),
+    cleanupFeedbackByKey: omitKey(
+      maintenanceState.cleanupFeedbackByKey,
+      projectKey,
+    ),
+    cleanupVersionByKey: omitKey(
+      maintenanceState.cleanupVersionByKey,
+      projectKey,
+    ),
+    dismissedBannerByKey: omitKey(
+      maintenanceState.dismissedBannerByKey,
+      projectKey,
+    ),
+  }
+  if (
+    next.flushBusyByKey !== maintenanceState.flushBusyByKey ||
+    next.flushNoticeByKey !== maintenanceState.flushNoticeByKey ||
+    next.cleanupBusyByKey !== maintenanceState.cleanupBusyByKey ||
+    next.cleanupFeedbackByKey !== maintenanceState.cleanupFeedbackByKey ||
+    next.cleanupVersionByKey !== maintenanceState.cleanupVersionByKey ||
+    next.dismissedBannerByKey !== maintenanceState.dismissedBannerByKey
+  ) {
+    emitMaintenanceState(next)
+  }
+}
+
+onProjectKeyDeleted(clearProjectMaintenanceState)
+
+function nonEmptyErrorMessage(cause: unknown, fallback: string): string {
+  const raw = errorMessage(cause).trim()
+  return raw.length > 0 ? raw : fallback
 }
 
 export function formatReclaimedBytes(bytes: number): string {
@@ -167,19 +232,24 @@ export async function runProjectFlushMemoryAndCompact(
 ): Promise<ProjectFlushMemoryCompactResult | null> {
   if (inFlightFlushKeys.has(projectKey)) return null
   inFlightFlushKeys.add(projectKey)
-  const nextNotice = { ...flushState.noticeByKey }
-  delete nextNotice[projectKey]
-  emitFlushState({
-    busyByKey: { ...flushState.busyByKey, [projectKey]: true },
-    noticeByKey: nextNotice,
+  const gen = keyGeneration.get(projectKey) ?? 0
+  emitMaintenanceState({
+    ...maintenanceState,
+    flushBusyByKey: { ...maintenanceState.flushBusyByKey, [projectKey]: true },
+    flushNoticeByKey: omitKey(maintenanceState.flushNoticeByKey, projectKey),
   })
   const t = createTranslator(getLocaleState().locale)
   try {
     const res = await flushProjectMemoryAndCompact(projectKey)
-    emitFlushState({
-      busyByKey: { ...flushState.busyByKey, [projectKey]: false },
-      noticeByKey: {
-        ...flushState.noticeByKey,
+    if ((keyGeneration.get(projectKey) ?? 0) !== gen) return res
+    emitMaintenanceState({
+      ...maintenanceState,
+      flushBusyByKey: {
+        ...maintenanceState.flushBusyByKey,
+        [projectKey]: false,
+      },
+      flushNoticeByKey: {
+        ...maintenanceState.flushNoticeByKey,
         [projectKey]: {
           kind: 'ok',
           message: formatFlushMemoryResultMessage(res, t),
@@ -188,24 +258,129 @@ export async function runProjectFlushMemoryAndCompact(
     })
     return res
   } catch (cause) {
-    emitFlushState({
-      busyByKey: { ...flushState.busyByKey, [projectKey]: false },
-      noticeByKey: {
-        ...flushState.noticeByKey,
-        [projectKey]: { kind: 'error', message: errorMessage(cause) },
+    if ((keyGeneration.get(projectKey) ?? 0) !== gen) return null
+    emitMaintenanceState({
+      ...maintenanceState,
+      flushBusyByKey: {
+        ...maintenanceState.flushBusyByKey,
+        [projectKey]: false,
+      },
+      flushNoticeByKey: {
+        ...maintenanceState.flushNoticeByKey,
+        [projectKey]: {
+          kind: 'error',
+          message: nonEmptyErrorMessage(
+            cause,
+            t('projects.flushMemory.errorFallback'),
+          ),
+        },
       },
     })
     return null
   } finally {
-    inFlightFlushKeys.delete(projectKey)
+    if ((keyGeneration.get(projectKey) ?? 0) === gen) {
+      inFlightFlushKeys.delete(projectKey)
+    }
+  }
+}
+
+function finishCleanupState(
+  projectKey: ProjectKey,
+  feedback: LandedWorktreeCleanupFeedback,
+  bumpVersion: boolean,
+): void {
+  emitMaintenanceState({
+    ...maintenanceState,
+    cleanupBusyByKey: {
+      ...maintenanceState.cleanupBusyByKey,
+      [projectKey]: false,
+    },
+    cleanupFeedbackByKey: {
+      ...maintenanceState.cleanupFeedbackByKey,
+      [projectKey]: feedback,
+    },
+    ...(bumpVersion
+      ? {
+          cleanupVersionByKey: {
+            ...maintenanceState.cleanupVersionByKey,
+            [projectKey]:
+              (maintenanceState.cleanupVersionByKey[projectKey] ?? 0) + 1,
+          },
+        }
+      : {}),
+  })
+}
+
+async function runProjectCleanupLandedWorktrees(
+  projectKey: ProjectKey,
+): Promise<void> {
+  if (inFlightCleanupKeys.has(projectKey)) return
+  inFlightCleanupKeys.add(projectKey)
+  const gen = keyGeneration.get(projectKey) ?? 0
+  emitMaintenanceState({
+    ...maintenanceState,
+    cleanupBusyByKey: {
+      ...maintenanceState.cleanupBusyByKey,
+      [projectKey]: true,
+    },
+    cleanupFeedbackByKey: omitKey(
+      maintenanceState.cleanupFeedbackByKey,
+      projectKey,
+    ),
+  })
+  const t = createTranslator(getLocaleState().locale)
+  try {
+    const res = await cleanupLandedWorktrees(projectKey)
+    if ((keyGeneration.get(projectKey) ?? 0) !== gen) return
+    finishCleanupState(projectKey, formatCleanupLandedFeedback(res, t), true)
+  } catch (cause) {
+    if ((keyGeneration.get(projectKey) ?? 0) !== gen) return
+    finishCleanupState(
+      projectKey,
+      {
+        kind: 'error',
+        summary: nonEmptyErrorMessage(
+          cause,
+          t('projects.cleanupBanner.errorFallback'),
+        ),
+      },
+      false,
+    )
+  } finally {
+    if ((keyGeneration.get(projectKey) ?? 0) === gen) {
+      inFlightCleanupKeys.delete(projectKey)
+    }
   }
 }
 
 function dismissProjectFlushNotice(projectKey: ProjectKey): void {
-  if (!(projectKey in flushState.noticeByKey)) return
-  const nextNotice = { ...flushState.noticeByKey }
-  delete nextNotice[projectKey]
-  emitFlushState({ ...flushState, noticeByKey: nextNotice })
+  if (!(projectKey in maintenanceState.flushNoticeByKey)) return
+  emitMaintenanceState({
+    ...maintenanceState,
+    flushNoticeByKey: omitKey(maintenanceState.flushNoticeByKey, projectKey),
+  })
+}
+
+function dismissProjectCleanupBanner(projectKey: ProjectKey): void {
+  if (maintenanceState.dismissedBannerByKey[projectKey]) return
+  emitMaintenanceState({
+    ...maintenanceState,
+    dismissedBannerByKey: {
+      ...maintenanceState.dismissedBannerByKey,
+      [projectKey]: true,
+    },
+  })
+}
+
+function dismissProjectCleanupFeedback(projectKey: ProjectKey): void {
+  if (!(projectKey in maintenanceState.cleanupFeedbackByKey)) return
+  emitMaintenanceState({
+    ...maintenanceState,
+    cleanupFeedbackByKey: omitKey(
+      maintenanceState.cleanupFeedbackByKey,
+      projectKey,
+    ),
+  })
 }
 
 export type ProjectWorktreeCleanupBannerState = {
@@ -235,36 +410,23 @@ export function useProjectMaintenance(params: {
     detailLoadedAt = 0,
     isRemoteOffline,
   } = params
-  const { t } = useI18n()
-  const [cleanable, setCleanable] =
-    useState<ProjectInspectCleanableLandedWorktreesResult | null>(null)
-  const [dismissed, setDismissed] = useState(() =>
-    dismissedBannerKeys.has(projectKey),
-  )
-  const [cleanupBusy, setCleanupBusy] = useState(false)
-  const [cleanupFeedback, setCleanupFeedback] =
-    useState<LandedWorktreeCleanupFeedback | null>(null)
-  const [flushTick, setFlushTick] = useState(0)
-  const cleanupBusyRef = useRef(false)
+  const [cleanableEntry, setCleanableEntry] = useState<{
+    key: ProjectKey
+    result: ProjectInspectCleanableLandedWorktreesResult | null
+  }>({ key: projectKey, result: null })
+  const [storeTick, setStoreTick] = useState(0)
   const inspectSeqRef = useRef(0)
-  const trackedKeyRef = useRef(projectKey)
 
   useEffect(() => {
-    const onChange = () => setFlushTick((n) => n + 1)
-    flushListeners.add(onChange)
+    const onChange = () => setStoreTick((n) => n + 1)
+    maintenanceListeners.add(onChange)
     return () => {
-      flushListeners.delete(onChange)
+      maintenanceListeners.delete(onChange)
     }
   }, [])
 
-  if (trackedKeyRef.current !== projectKey) {
-    trackedKeyRef.current = projectKey
-    setCleanable(null)
-    setDismissed(dismissedBannerKeys.has(projectKey))
-    setCleanupFeedback(null)
-    setCleanupBusy(false)
-    cleanupBusyRef.current = false
-  }
+  void storeTick
+  const cleanupVersion = maintenanceState.cleanupVersionByKey[projectKey] ?? 0
 
   const doneUncleanedSig = useMemo(() => {
     const entries = threads
@@ -281,93 +443,64 @@ export function useProjectMaintenance(params: {
         return `${th.id}:${th.updatedAt}:${termState}:${prState}`
       })
       .sort()
-    return `${entries.length}|${detailLoadedAt}|${entries.join(',')}`
-  }, [threads, terminalsByAddress, worktreeMetaById, detailLoadedAt])
+    return `${entries.length}|${detailLoadedAt}|${cleanupVersion}|${entries.join(',')}`
+  }, [
+    threads,
+    terminalsByAddress,
+    worktreeMetaById,
+    detailLoadedAt,
+    cleanupVersion,
+  ])
 
-  const doneUncleanedCount = Number(doneUncleanedSig.split('|', 1)[0] ?? 0)
-
-  const refreshCleanable = useCallback(async () => {
+  useEffect(() => {
+    let active = true
     const seq = ++inspectSeqRef.current
+    const doneUncleanedCount = Number(doneUncleanedSig.split('|', 1)[0] ?? 0)
     if (
       isRemoteOffline ||
       doneUncleanedCount < LANDED_WORKTREE_BANNER_THRESHOLD
     ) {
-      setCleanable(null)
-      return
-    }
-    try {
-      const inspected = await inspectCleanableLandedWorktrees(projectKey)
-      if (
-        inspectSeqRef.current !== seq ||
-        trackedKeyRef.current !== projectKey
-      ) {
-        return
-      }
-      setCleanable(inspected)
-    } catch {
-      if (
-        inspectSeqRef.current === seq &&
-        trackedKeyRef.current === projectKey
-      ) {
-        setCleanable(null)
+      setCleanableEntry({ key: projectKey, result: null })
+      return () => {
+        active = false
       }
     }
-  }, [projectKey, isRemoteOffline, doneUncleanedCount])
-
-  useEffect(() => {
-    if (!doneUncleanedSig) return
-    void refreshCleanable()
-  }, [doneUncleanedSig, refreshCleanable])
-
-  const handleCleanupLanded = useCallback(() => {
-    if (cleanupBusyRef.current || isRemoteOffline) return
-    cleanupBusyRef.current = true
-    setCleanupBusy(true)
-    setCleanupFeedback(null)
-    const targetKey = projectKey
     void (async () => {
       try {
-        const res = await cleanupLandedWorktrees(targetKey)
-        if (trackedKeyRef.current !== targetKey) return
-        setCleanupFeedback(formatCleanupLandedFeedback(res, t))
-        const seq = ++inspectSeqRef.current
-        const refreshed = await inspectCleanableLandedWorktrees(
-          targetKey,
-        ).catch(() => null)
-        if (
-          trackedKeyRef.current === targetKey &&
-          inspectSeqRef.current === seq
-        ) {
-          setCleanable(refreshed)
-        }
-      } catch (cause) {
-        if (trackedKeyRef.current === targetKey) {
-          setCleanupFeedback({
-            kind: 'error',
-            summary: errorMessage(cause),
-          })
-        }
-      } finally {
-        cleanupBusyRef.current = false
-        if (trackedKeyRef.current === targetKey) {
-          setCleanupBusy(false)
-        }
+        const inspected = await inspectCleanableLandedWorktrees(projectKey)
+        if (!active || inspectSeqRef.current !== seq) return
+        setCleanableEntry({ key: projectKey, result: inspected })
+      } catch {
+        if (!active || inspectSeqRef.current !== seq) return
+        setCleanableEntry({ key: projectKey, result: null })
       }
     })()
-  }, [projectKey, isRemoteOffline, t])
+    return () => {
+      active = false
+    }
+  }, [projectKey, isRemoteOffline, doneUncleanedSig])
+
+  const handleCleanupLanded = useCallback(() => {
+    if (isRemoteOffline) return
+    void runProjectCleanupLandedWorktrees(projectKey)
+  }, [projectKey, isRemoteOffline])
 
   const handleDismissBanner = useCallback(() => {
-    dismissedBannerKeys.add(projectKey)
-    setDismissed(true)
+    dismissProjectCleanupBanner(projectKey)
   }, [projectKey])
 
   const handleDismissFeedback = useCallback(() => {
-    setCleanupFeedback(null)
-  }, [])
+    dismissProjectCleanupFeedback(projectKey)
+  }, [projectKey])
 
-  void flushTick
-  const flushBusy = Boolean(flushState.busyByKey[projectKey])
-  const flushNotice = flushState.noticeByKey[projectKey] ?? null
+  const cleanable =
+    cleanableEntry.key === projectKey ? cleanableEntry.result : null
+  const dismissed = Boolean(maintenanceState.dismissedBannerByKey[projectKey])
+  const cleanupBusy = Boolean(maintenanceState.cleanupBusyByKey[projectKey])
+  const cleanupFeedback =
+    maintenanceState.cleanupFeedbackByKey[projectKey] ?? null
+  const flushBusy = Boolean(maintenanceState.flushBusyByKey[projectKey])
+  const flushNotice = maintenanceState.flushNoticeByKey[projectKey] ?? null
 
   const worktreeBanner: ProjectWorktreeCleanupBannerState = {
     cleanable,

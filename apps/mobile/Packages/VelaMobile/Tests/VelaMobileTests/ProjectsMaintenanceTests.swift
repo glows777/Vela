@@ -292,4 +292,69 @@ struct ProjectsMaintenanceTests {
         #expect(state.lastCleanupResultBySlug["vela-core"] == nil)
         #expect(state.lastFlushResultBySlug["vela-core"] == nil)
     }
+
+    @Test("ProjectsMaintenanceState invalidates banner on live threadWorktreeCleaned/threadReopened and rejects stale inspect responses")
+    func liveEventInvalidationAndStaleInspectGuard() {
+        var state = ProjectsMaintenanceState()
+        let items = [1, 2, 3].map { idx in
+            ProjectCleanableLandedWorktreeItem(
+                projectSlug: "vela-core",
+                threadId: "thr_\(idx)",
+                worktreePath: "/tmp/wt-\(idx)",
+                branch: "feat/\(idx)",
+                estimatedBytes: 1_048_576
+            )
+        }
+        let threeCleanable = ProjectInspectCleanableLandedWorktreesResult(
+            projectSlug: "vela-core",
+            count: 3,
+            estimatedBytes: 3 * 1_048_576,
+            items: items
+        )
+
+        // 1. Live `.threadWorktreeCleaned` immediately prunes cleaned thread and drops banner below threshold
+        let tok1 = state.beginInspect(for: "vela-core")
+        let accepted1 = state.recordCleanable(threeCleanable, token: tok1)
+        #expect(accepted1)
+        #expect(state.shouldShowCleanupBanner(for: "vela-core"))
+
+        state.apply(.threadWorktreeCleaned(
+            projectSlug: "vela-core",
+            thread: Self.makeThread(id: "thr_1", worktreeCleanedAt: 9_999)
+        ))
+        #expect(state.cleanableBySlug["vela-core"]?.count == 2)
+        #expect(state.cleanableBySlug["vela-core"]?.estimatedBytes == 2 * 1_048_576)
+        #expect(!state.shouldShowCleanupBanner(for: "vela-core"))
+
+        // 2. Live `.threadReopened` immediately prunes reopened thread as well
+        let tok2 = state.beginInspect(for: "vela-core")
+        let accepted2 = state.recordCleanable(threeCleanable, token: tok2)
+        #expect(accepted2)
+        state.apply(.threadReopened(
+            projectSlug: "vela-core",
+            thread: Self.makeThread(id: "thr_2", status: .working)
+        ))
+        #expect(state.cleanableBySlug["vela-core"]?.count == 2)
+        #expect(!state.shouldShowCleanupBanner(for: "vela-core"))
+
+        // 3. Stale out-of-order inspect response after cleanup invalidation, project deletion, or resetAll cannot resurrect banner
+        let staleCleanupToken = state.beginInspect(for: "vela-core")
+        state.invalidateInspect(for: "vela-core")
+        state.clearCleanable(for: "vela-core")
+        let acceptedAfterCleanup = state.recordCleanable(threeCleanable, token: staleCleanupToken)
+        #expect(!acceptedAfterCleanup)
+        #expect(!state.shouldShowCleanupBanner(for: "vela-core"))
+
+        let staleDeleteToken = state.beginInspect(for: "vela-core")
+        state.apply(.projectDeleted(slug: "vela-core"))
+        let acceptedAfterDelete = state.recordCleanable(threeCleanable, token: staleDeleteToken)
+        #expect(!acceptedAfterDelete)
+        #expect(!state.shouldShowCleanupBanner(for: "vela-core"))
+
+        let staleResetToken = state.beginInspect(for: "vela-core")
+        state.resetAll()
+        let acceptedAfterReset = state.recordCleanable(threeCleanable, token: staleResetToken)
+        #expect(!acceptedAfterReset)
+        #expect(!state.shouldShowCleanupBanner(for: "vela-core"))
+    }
 }

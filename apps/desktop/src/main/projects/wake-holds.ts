@@ -399,7 +399,9 @@ export function stopSlotPending(
 ): void {
   slot.pending = slot.pending.filter(
     (it) =>
-      it.reason !== 'turn_unclosed_nudge' && !isFollowUpWakeReason(it.reason),
+      it.reason !== 'turn_unclosed_nudge' &&
+      !isFollowUpWakeReason(it.reason) &&
+      it.eventKind !== 'memory_flush_compact',
   )
   resetSlotPause(
     slot,

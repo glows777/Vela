@@ -26,6 +26,7 @@
     "one": "{count} failed",
     "other": "{count} failed"
   },
+  "projects.cleanupBanner.errorFallback": "Could not clean up landed worktrees.",
   "projects.cleanupBanner.nothingCleaned": "No landed worktrees were cleaned.",
   "projects.cleanupBanner.skippedCount": {
     "one": "{count} skipped",
@@ -73,6 +74,7 @@
     "one": "MEMORY.md compacted ({count} line)",
     "other": "MEMORY.md compacted ({count} lines)"
   },
+  "projects.flushMemory.errorFallback": "Could not flush and compact memory.",
   "projects.flushMemory.mergedGroups": {
     "one": "{count} duplicate merged",
     "other": "{count} duplicates merged"

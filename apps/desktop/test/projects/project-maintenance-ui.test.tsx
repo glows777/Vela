@@ -103,6 +103,7 @@ describe('Projects v3 Overview Maintenance UI (SSR & formatters)', () => {
 
     const visibleEn = renderBannerState({ cleanable: threeCleanable })
     expect(visibleEn).toContain('data-overview-worktree-cleanup-banner="true"')
+    expect(visibleEn).toContain('line-clamp-2 break-words')
     expect(visibleEn).toContain('3 landed worktrees can be cleaned')
     expect(visibleEn).toContain('3.0 MB')
     expect(visibleEn).toContain('Clean Up')
@@ -228,18 +229,19 @@ describe('Projects v3 Overview Maintenance Interactive E2E (Playwright)', () => 
     page = p
   })
 
-  test('banner threshold, batch Clean Up with skipped/error feedback, Flush Memory menu, and Active Work Open in Memory flow', async () => {
-    const now = Date.UTC(2027, 0, 2, 12, 0, 0)
-    const seed = buildProjectsE2EInitArgs(now)
-    const doneThreads: ProjectThreadRef[] = [1, 2, 3].map((idx) => ({
-      id: `thr_done_${idx}`,
-      title: `Landed slice ${idx}`,
-      terminalAddress: `local/done-${idx}`,
+  const makeDoneWorktreeThreads = (
+    now: number,
+    prefix: string,
+  ): ProjectThreadRef[] =>
+    [1, 2, 3].map((idx) => ({
+      id: `thr_${prefix}_${idx}`,
+      title: `${prefix} slice ${idx}`,
+      terminalAddress: `local/${prefix}-${idx}`,
       machine: null,
       engine: 'codex',
       repoId: 'repo_1',
-      worktreePath: `/Users/dev/.vela/worktrees/slice-${idx}`,
-      branch: `feat/slice-${idx}`,
+      worktreePath: `/Users/dev/.vela/worktrees/${prefix}-${idx}`,
+      branch: `feat/${prefix}-${idx}`,
       baseRef: 'main',
       origin: 'manual',
       status: 'done',
@@ -247,6 +249,11 @@ describe('Projects v3 Overview Maintenance Interactive E2E (Playwright)', () => 
       createdAt: now - 30_000,
       updatedAt: now - 10_000,
     }))
+
+  test('banner threshold, batch Clean Up with skipped/error feedback, Flush Memory menu, and Active Work Open in Memory flow', async () => {
+    const now = Date.UTC(2027, 0, 2, 12, 0, 0)
+    const seed = buildProjectsE2EInitArgs(now)
+    const doneThreads = makeDoneWorktreeThreads(now, 'done')
     await page.addInitScript(installProjectsE2EBridge, seed)
     await page.addInitScript(
       ({
@@ -424,5 +431,170 @@ describe('Projects v3 Overview Maintenance Interactive E2E (Playwright)', () => 
     expect(noticeText).toContain('MEMORY.md compacted (38 lines)')
     expect(noticeText).toContain('1 duplicate merged')
     expect(noticeText).toContain('Coordinator notified')
+  }, 30_000)
+
+  test('in-flight landed worktree cleanup keeps per-project busy lock and error feedback across A -> B -> A switches', async () => {
+    const now = Date.UTC(2027, 0, 2, 12, 5, 0)
+    const seed = buildProjectsE2EInitArgs(now)
+    const projectB: ProjectRecord = {
+      ...seed.baseProject,
+      id: 'proj-vela-beta',
+      slug: 'vela-beta',
+      name: 'Vela Beta',
+    }
+
+    await page.addInitScript(installProjectsE2EBridge, seed)
+    await page.addInitScript(
+      ({
+        extraProject,
+        threadsA,
+        threadsB,
+      }: {
+        extraProject: ProjectRecord
+        threadsA: ProjectThreadRef[]
+        threadsB: ProjectThreadRef[]
+      }) => {
+        const vela = (
+          window as unknown as { vela: { projects: Record<string, unknown> } }
+        ).vela
+        const origList = vela.projects.listProjects as (
+          params?: Record<string, unknown>,
+        ) => Promise<ProjectRecord[]>
+        const origInfo = vela.projects.info as (
+          params: Record<string, unknown>,
+        ) => Promise<Record<string, unknown>>
+        const cleanupCallsBySlug: Record<string, number> = {}
+        const pendingResolvers: Record<string, () => void> = {}
+        ;(window as unknown as Record<string, unknown>).__abMaint = {
+          getCalls: (slug: string) => cleanupCallsBySlug[slug] ?? 0,
+          resolveCleanup: (slug: string) => {
+            pendingResolvers[slug]?.()
+            delete pendingResolvers[slug]
+          },
+        }
+        vela.projects.listProjects = async (
+          params?: Record<string, unknown>,
+        ) => {
+          const base = await origList(params)
+          return [...base, extraProject]
+        }
+        vela.projects.info = async (params: Record<string, unknown>) => {
+          const slug = String(params.projectSlug ?? '')
+          if (slug === extraProject.slug) {
+            return {
+              project: extraProject,
+              instructions: '',
+              threads: threadsB,
+              pendingProposals: [],
+              pendingP2PApprovals: [],
+              p2pGrants: [],
+            }
+          }
+          const base = await origInfo(params)
+          const existing = Array.isArray(base.threads) ? base.threads : []
+          return { ...base, threads: [...existing, ...threadsA] }
+        }
+        vela.projects.inspectCleanableLandedWorktrees = async (params: {
+          projectSlug: string
+        }) => ({
+          projectSlug: params.projectSlug,
+          count: 3,
+          estimatedBytes: 3 * 1024 * 1024,
+          items: [1, 2, 3].map((i) => ({
+            projectSlug: params.projectSlug,
+            threadId: `thr_${params.projectSlug}_${i}`,
+            worktreePath: `/Users/dev/.vela/worktrees/${params.projectSlug}-${i}`,
+            branch: `feat/${params.projectSlug}-${i}`,
+            estimatedBytes: 1024 * 1024,
+          })),
+        })
+        vela.projects.cleanupLandedWorktrees = async (params: {
+          projectSlug: string
+        }) => {
+          const slug = params.projectSlug
+          cleanupCallsBySlug[slug] = (cleanupCallsBySlug[slug] ?? 0) + 1
+          await new Promise<void>((resolve) => {
+            pendingResolvers[slug] = resolve
+          })
+          return {
+            projectSlug: slug,
+            cleanedCount: 2,
+            skippedCount: 0,
+            errorCount: 1,
+            reclaimedBytes: 2 * 1024 * 1024,
+            cleaned: [],
+            skipped: [],
+            errors: [
+              {
+                projectSlug: slug,
+                threadId: `thr_${slug}_3`,
+                error: 'worktree locked',
+              },
+            ],
+          }
+        }
+      },
+      {
+        extraProject: projectB,
+        threadsA: makeDoneWorktreeThreads(now, 'vela-core'),
+        threadsB: makeDoneWorktreeThreads(now, 'vela-beta'),
+      },
+    )
+
+    await openRenderer()
+    await page.locator('[data-sidebar-project="vela-core"]').click()
+    const cleanBtn = page.locator('[data-overview-cleanup-landed-btn="true"]')
+    await cleanBtn.waitFor({ state: 'visible' })
+    await cleanBtn.click()
+    expect(await cleanBtn.isDisabled()).toBe(true)
+
+    // Switch to project B while A's cleanup is still in flight -> B's button is independent & enabled
+    await page.locator('[data-sidebar-project="vela-beta"]').click()
+    await cleanBtn.waitFor({ state: 'visible' })
+    expect(await cleanBtn.isDisabled()).toBe(false)
+
+    // Switch back to project A -> A's Clean Up button MUST stay busy/disabled (no concurrent re-trigger)
+    await page.locator('[data-sidebar-project="vela-core"]').click()
+    await cleanBtn.waitFor({ state: 'visible' })
+    expect(await cleanBtn.isDisabled()).toBe(true)
+    expect(
+      await page.evaluate(() =>
+        (
+          window as unknown as {
+            __abMaint: { getCalls: (slug: string) => number }
+          }
+        ).__abMaint.getCalls('vela-core'),
+      ),
+    ).toBe(1)
+
+    // Switch to B, start B cleanup, then resolve A while viewing B:
+    // A finishing MUST NOT clear B's busy lock, and switching back to A MUST preserve A's error feedback.
+    await page.locator('[data-sidebar-project="vela-beta"]').click()
+    await cleanBtn.click()
+    expect(await cleanBtn.isDisabled()).toBe(true)
+
+    await page.evaluate(() => {
+      ;(
+        window as unknown as {
+          __abMaint: { resolveCleanup: (slug: string) => void }
+        }
+      ).__abMaint.resolveCleanup('vela-core')
+    })
+    await page.waitForTimeout(50)
+    expect(await cleanBtn.isDisabled()).toBe(true)
+
+    await page.locator('[data-sidebar-project="vela-core"]').click()
+    const errFeedback = page.locator('[data-overview-cleanup-feedback="error"]')
+    await errFeedback.waitFor({ state: 'visible' })
+    expect(await errFeedback.textContent()).toContain('worktree locked')
+
+    // Clean up B's deferred promise before closing
+    await page.evaluate(() => {
+      ;(
+        window as unknown as {
+          __abMaint: { resolveCleanup: (slug: string) => void }
+        }
+      ).__abMaint.resolveCleanup('vela-beta')
+    })
   }, 30_000)
 })

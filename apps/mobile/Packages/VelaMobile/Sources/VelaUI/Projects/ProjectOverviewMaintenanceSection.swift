@@ -142,6 +142,7 @@ private struct ProjectMaintenanceFeedbackStrip: View {
                         .foregroundStyle(isError ? colors.blocked : colors.inkTertiary)
                 }
             }
+            .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
@@ -256,10 +257,14 @@ public struct ProjectOverviewWorktreeCleanupBanner: View {
                             .controlSize(.mini)
                         Text(VelaL10n.r("Cleaning…", locale: locale))
                             .font(.caption2.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                     }
                 } else {
                     Text(VelaL10n.r("Clean Up", locale: locale))
                         .font(.caption2.weight(.semibold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
             }
             .buttonStyle(.plain)
@@ -315,13 +320,21 @@ public struct ProjectFlushMemoryFeedbackBanner: View {
         let result = state.lastFlushResultBySlug[projectSlug]
         let error = state.lastFlushErrorBySlug[projectSlug]
 
-        if result != nil || error != nil {
-            let isError = error != nil
+        if let error {
             ProjectMaintenanceFeedbackStrip(
-                summary: error ?? ProjectMaintenanceL10n.flushSummary(result!, locale: locale),
+                summary: error,
                 detail: nil,
-                systemImage: isError ? "exclamationmark.triangle" : "checkmark.circle",
-                isError: isError,
+                systemImage: "exclamationmark.triangle",
+                isError: true,
+                accessibilityId: "projectFlushMemoryFeedbackBanner",
+                onDismiss: { session.projects.clearFlushFeedback(for: projectSlug) }
+            )
+        } else if let result {
+            ProjectMaintenanceFeedbackStrip(
+                summary: ProjectMaintenanceL10n.flushSummary(result, locale: locale),
+                detail: nil,
+                systemImage: "checkmark.circle",
+                isError: false,
                 accessibilityId: "projectFlushMemoryFeedbackBanner",
                 onDismiss: { session.projects.clearFlushFeedback(for: projectSlug) }
             )
@@ -420,6 +433,8 @@ public struct ProjectOverviewActiveWorkCard: View {
                             Button(action: onOpenMemory) {
                                 Text(VelaL10n.r("Open in Memory", locale: locale))
                                     .font(.caption2.weight(.semibold))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
                                     .foregroundStyle(colors.ink)
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 4)

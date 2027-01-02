@@ -37,18 +37,32 @@ function isActiveWorkFilename(filename: string): boolean {
   return normalized === 'active work' || normalized === 'project active work'
 }
 
+function stripLeadingFrontmatter(raw: string): string {
+  const normalized = raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
+  const match = /^---[ \t]*\n(?:[\s\S]*?\n)?---[ \t]*(?:\n|$)/.exec(normalized)
+  return match ? normalized.slice(match[0].length) : normalized
+}
+
 function boundActiveWorkPreview(rawBody: string): {
   preview: string
   totalLines: number
 } {
-  const normalized = rawBody.replace(/\r\n/g, '\n').replace(/\n+$/, '')
+  const normalized = rawBody
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n?/g, '\n')
+    .replace(/\n+$/, '')
   const totalLines =
     normalized.trim().length === 0 ? 0 : normalized.split('\n').length
   const trimmed = normalized.trim()
   if (trimmed.length <= ACTIVE_WORK_PREVIEW_MAX_CHARS) {
     return { preview: trimmed, totalLines }
   }
-  const sliced = trimmed.slice(0, ACTIVE_WORK_PREVIEW_MAX_CHARS - 1).trimEnd()
+  let cut = ACTIVE_WORK_PREVIEW_MAX_CHARS - 1
+  const lastCode = trimmed.charCodeAt(cut - 1)
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    cut -= 1
+  }
+  const sliced = trimmed.slice(0, cut).trimEnd()
   return { preview: `${sliced}…`, totalLines }
 }
 
@@ -89,7 +103,7 @@ export async function readProjectActiveWorkProjection(
     if (!exactFilename && !nameMatches && !fileMatches) continue
 
     const stat = await lstat(file.filePath).catch(() => null)
-    const fallbackMtime = stat ? Math.round(stat.mtimeMs) : Date.now()
+    const fallbackMtime = Math.round(stat ? stat.mtimeMs : Date.now())
     if (parsed.ok) {
       candidates.push({
         exactFilename,
@@ -97,7 +111,7 @@ export async function readProjectActiveWorkProjection(
         name: parsed.entry.name.trim() || 'Active Work',
         description: parsed.entry.description.trim(),
         body: parsed.entry.content,
-        updatedAt: parsed.entry.lastWriteAt ?? fallbackMtime,
+        updatedAt: Math.round(parsed.entry.lastWriteAt ?? fallbackMtime),
       })
     } else if (exactFilename || fileMatches) {
       candidates.push({
@@ -105,7 +119,7 @@ export async function readProjectActiveWorkProjection(
         filename: file.filename,
         name: 'Active Work',
         description: '',
-        body: file.raw,
+        body: stripLeadingFrontmatter(file.raw),
         updatedAt: fallbackMtime,
       })
     }
@@ -213,12 +227,12 @@ export async function flushProjectMemoryAndCompact(
 
   const inFlight = ctx.wakeScheduler.getInFlightWake(project.slug, wakeTarget)
   const isWorking = resolved.terminal.status?.state === 'working'
-  const shouldQueue =
-    inFlight !== null || queueState.items.length > 0 || isWorking
   const deferDrain = inFlight === null && isWorking
+  const expectedTerminalAddress = resolved.terminal.address
 
   const promptText = buildCoordinatorFlushPrompt(dreamReport)
   let dispatched = false
+  let immediateSkipAction: ProjectFlushCoordinatorAction | null = null
   let deliveryError: Error | null = null
 
   await ctx.wakeScheduler.enqueueWake(
@@ -230,6 +244,22 @@ export async function flushProjectMemoryAndCompact(
       timestamp: ctx.now(),
       content: promptText,
       skipBlockedRecovery: true,
+      beforeDeliver: async () => {
+        const latest = await ctx.resolveTarget(project.slug, 'channel')
+        if (
+          !latest.isLiveAwake ||
+          !latest.terminal ||
+          latest.terminal.address !== expectedTerminalAddress
+        ) {
+          if (!dispatched) immediateSkipAction = 'skipped_offline'
+          return false
+        }
+        if (latest.terminal.status?.state === 'blocked') {
+          if (!dispatched) immediateSkipAction = 'skipped_blocked'
+          return false
+        }
+        return true
+      },
       onDispatched: () => {
         dispatched = true
       },
@@ -244,11 +274,9 @@ export async function flushProjectMemoryAndCompact(
     throw deliveryError
   }
 
-  const coordinatorAction: ProjectFlushCoordinatorAction = shouldQueue
-    ? 'queued'
-    : dispatched
-      ? 'notified'
-      : 'queued'
+  const coordinatorAction: ProjectFlushCoordinatorAction = dispatched
+    ? 'notified'
+    : (immediateSkipAction ?? 'queued')
 
   return {
     projectSlug: project.slug,

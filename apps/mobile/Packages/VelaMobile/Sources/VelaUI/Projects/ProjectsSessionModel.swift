@@ -98,7 +98,7 @@ public final class ProjectsSessionModel {
         globalPendingP2PApprovals = []
         lastActionError = nil
         messagesState = ProjectsMessagesUIState()
-        maintenanceState = ProjectsMaintenanceState()
+        maintenanceState.resetAll()
         cleaningLandedWorktreeSlugs = []
         flushingMemorySlugs = []
     }
@@ -234,6 +234,7 @@ public final class ProjectsSessionModel {
 
     public func apply(_ event: ProjectBridgeEvent) {
         liveState.apply(event)
+        maintenanceState.apply(event)
         switch event {
         case .approvalResolved(_, let threadId, _, _):
             approvalRevisionByThreadId[threadId, default: 0] += 1
@@ -256,7 +257,6 @@ public final class ProjectsSessionModel {
             summaryRefreshErrorsBySlug.removeValue(forKey: slug)
             globalPendingP2PApprovals.removeAll { $0.fromProjectSlug == slug || $0.toProjectSlug == slug }
             clearMessagesState(for: slug)
-            maintenanceState.clearProject(slug)
             cleaningLandedWorktreeSlugs.remove(slug)
             flushingMemorySlugs.remove(slug)
             if activeProjectSlug == slug {

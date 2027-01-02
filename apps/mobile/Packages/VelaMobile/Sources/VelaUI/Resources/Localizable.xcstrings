@@ -4387,6 +4387,22 @@
         }
       }
     },
+    "Could not clean up landed worktrees.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not clean up landed worktrees."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法清理已合入 Worktree。"
+          }
+        }
+      }
+    },
     "Could not dismiss suggestion.": {
       "localizations": {
         "en": {
@@ -4399,6 +4415,22 @@
           "stringUnit": {
             "state": "translated",
             "value": "忽略技能建议失败。"
+          }
+        }
+      }
+    },
+    "Could not flush and compact memory.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Could not flush and compact memory."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法刷盘并压缩记忆。"
           }
         }
       }

@@ -30,6 +30,18 @@ public enum ProjectsMaintenanceHelpers {
     }
 }
 
+/// Generation + per-slug sequence token guarding async `inspectCleanableLandedWorktrees`
+/// responses against out-of-order completion, cleanup races, project deletion, or session reset.
+public struct MaintenanceInspectToken: Sendable, Equatable {
+    public let sessionGeneration: UInt64
+    public let inspectSequence: UInt64
+
+    public init(sessionGeneration: UInt64, inspectSequence: UInt64) {
+        self.sessionGeneration = sessionGeneration
+        self.inspectSequence = inspectSequence
+    }
+}
+
 /// Pure, `Sendable`, `Equatable` maintenance UI state container for `ProjectsSessionModel`
 /// and unit tests across macOS SwiftPM and iOS.
 public struct ProjectsMaintenanceState: Sendable, Equatable {
@@ -39,6 +51,8 @@ public struct ProjectsMaintenanceState: Sendable, Equatable {
     public var lastCleanupErrorBySlug: [String: String] = [:]
     public var lastFlushResultBySlug: [String: ProjectFlushMemoryCompactResult] = [:]
     public var lastFlushErrorBySlug: [String: String] = [:]
+    public private(set) var sessionGeneration: UInt64 = 0
+    private var inspectSequenceBySlug: [String: UInt64] = [:]
 
     public init() {}
 
@@ -49,12 +63,42 @@ public struct ProjectsMaintenanceState: Sendable, Equatable {
         )
     }
 
-    public mutating func recordCleanable(_ result: ProjectInspectCleanableLandedWorktreesResult) {
-        cleanableBySlug[result.projectSlug] = result
+    public mutating func beginInspect(for slug: String) -> MaintenanceInspectToken {
+        let next = (inspectSequenceBySlug[slug] ?? 0) &+ 1
+        inspectSequenceBySlug[slug] = next
+        return MaintenanceInspectToken(sessionGeneration: sessionGeneration, inspectSequence: next)
     }
 
-    public mutating func clearCleanable(for slug: String) {
+    public mutating func invalidateInspect(for slug: String) {
+        inspectSequenceBySlug[slug] = (inspectSequenceBySlug[slug] ?? 0) &+ 1
+    }
+
+    public func isCurrentInspect(_ token: MaintenanceInspectToken, for slug: String) -> Bool {
+        token.sessionGeneration == sessionGeneration && inspectSequenceBySlug[slug] == token.inspectSequence
+    }
+
+    @discardableResult
+    public mutating func recordCleanable(
+        _ result: ProjectInspectCleanableLandedWorktreesResult,
+        token: MaintenanceInspectToken? = nil
+    ) -> Bool {
+        if let token, !isCurrentInspect(token, for: result.projectSlug) {
+            return false
+        }
+        cleanableBySlug[result.projectSlug] = result
+        return true
+    }
+
+    @discardableResult
+    public mutating func clearCleanable(
+        for slug: String,
+        token: MaintenanceInspectToken? = nil
+    ) -> Bool {
+        if let token, !isCurrentInspect(token, for: slug) {
+            return false
+        }
         cleanableBySlug.removeValue(forKey: slug)
+        return true
     }
 
     public mutating func dismissCleanupBanner(for slug: String) {
@@ -91,12 +135,53 @@ public struct ProjectsMaintenanceState: Sendable, Equatable {
         lastFlushErrorBySlug.removeValue(forKey: slug)
     }
 
+    public mutating func apply(_ event: ProjectBridgeEvent) {
+        switch event {
+        case .threadWorktreeCleaned(let slug, let thread),
+             .threadReopened(let slug, let thread):
+            invalidateInspect(for: slug)
+            pruneThreadFromCleanable(threadId: thread.id, slug: slug)
+        case .projectDeleted(let slug):
+            clearProject(slug)
+        default:
+            break
+        }
+    }
+
+    private mutating func pruneThreadFromCleanable(threadId: String, slug: String) {
+        guard let existing = cleanableBySlug[slug] else { return }
+        let remaining = existing.items.filter { $0.threadId != threadId }
+        if remaining.count == existing.items.count || remaining.isEmpty {
+            cleanableBySlug.removeValue(forKey: slug)
+            return
+        }
+        let estimatedBytes = remaining.reduce(0) { $0 + $1.estimatedBytes }
+        cleanableBySlug[slug] = ProjectInspectCleanableLandedWorktreesResult(
+            projectSlug: existing.projectSlug,
+            count: remaining.count,
+            estimatedBytes: estimatedBytes,
+            items: remaining
+        )
+    }
+
     public mutating func clearProject(_ slug: String) {
+        invalidateInspect(for: slug)
         cleanableBySlug.removeValue(forKey: slug)
         dismissedCleanupBannerSlugs.remove(slug)
         lastCleanupResultBySlug.removeValue(forKey: slug)
         lastCleanupErrorBySlug.removeValue(forKey: slug)
         lastFlushResultBySlug.removeValue(forKey: slug)
         lastFlushErrorBySlug.removeValue(forKey: slug)
+    }
+
+    public mutating func resetAll() {
+        sessionGeneration &+= 1
+        inspectSequenceBySlug = [:]
+        cleanableBySlug = [:]
+        dismissedCleanupBannerSlugs = []
+        lastCleanupResultBySlug = [:]
+        lastCleanupErrorBySlug = [:]
+        lastFlushResultBySlug = [:]
+        lastFlushErrorBySlug = [:]
     }
 }
