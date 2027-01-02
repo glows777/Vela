@@ -103,13 +103,6 @@ func TrimWindowsToFrameBudget(wins []WindowSummary, maxJSONBytes int) []WindowSu
 	if len(wins) == 0 || maxJSONBytes <= 0 {
 		return wins
 	}
-	est := 64
-	for i := range wins {
-		est += 256 + len(wins[i].App) + len(wins[i].BundleID) + len(wins[i].Title) + len(wins[i].Icon)
-	}
-	if est <= maxJSONBytes {
-		return wins
-	}
 	env := HostEnvelope{
 		Type:    "msg",
 		Message: WindowsMessage{Type: "windows", Windows: wins},

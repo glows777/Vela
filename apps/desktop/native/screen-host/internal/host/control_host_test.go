@@ -1120,6 +1120,35 @@ func TestHostWindowIconsForwardingDiffStabilityAndFrameBudget(t *testing.T) {
 		t.Fatal("expected trailing window icon to be trimmed to fit IPC frame budget")
 	}
 
+	// Regression: JSON-escaped characters (`<`, `>`, `&` expand 6x in Go json.Marshal)
+	// must never bypass frame-budget trimming.
+	escapedIcon := strings.Repeat("A", 8_000)
+	escapedTitle := strings.Repeat("<", 60)
+	escapedWins := make([]ipc.WindowSummary, 31)
+	for i := range escapedWins {
+		escapedWins[i] = ipc.WindowSummary{
+			ID: uint32(i + 1), PID: int32(200 + i), App: "App", Title: escapedTitle,
+			Bounds: ipc.Rect{Width: 800, Height: 600}, DisplayID: 1, Icon: escapedIcon,
+		}
+	}
+	trimmedEscaped := ipc.TrimWindowsToFrameBudget(escapedWins, ipc.MaxJSONFrameBytes)
+	rawEscaped, err := json.Marshal(ipc.HostEnvelope{
+		Type:    "msg",
+		Message: ipc.WindowsMessage{Type: "windows", Windows: trimmedEscaped},
+	})
+	if err != nil {
+		t.Fatalf("marshal trimmed escaped windows: %v", err)
+	}
+	if len(rawEscaped) > ipc.MaxJSONFrameBytes {
+		t.Fatalf("trimmed escaped windows frame %d exceeds MaxJSONFrameBytes %d", len(rawEscaped), ipc.MaxJSONFrameBytes)
+	}
+	if trimmedEscaped[0].Icon == "" {
+		t.Fatal("expected frontmost escaped window to retain its icon")
+	}
+	if trimmedEscaped[len(trimmedEscaped)-1].Icon != "" {
+		t.Fatal("expected trailing escaped window icon to be trimmed")
+	}
+
 	_ = wr.WriteJSON(ipc.AdapterEnvelope{Type: "shutdown"})
 	<-done
 }
