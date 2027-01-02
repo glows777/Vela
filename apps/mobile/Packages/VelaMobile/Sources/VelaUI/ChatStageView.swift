@@ -245,8 +245,8 @@ public struct ChatStageView: View {
             }
             await controller.loadReplySuggestions(terminal: terminal, session: session)
         }
-        .task(id: "\(terminal.address)::\(session.connectionStatus.isConnected ? 1 : 0)") {
-            guard session.connectionStatus.isConnected else { return }
+        .task(id: "\(terminal.address)::\(scenePhase == .active ? 1 : 0)::\(session.connectionStatus.isConnected ? 1 : 0)") {
+            guard scenePhase == .active, session.connectionStatus.isConnected else { return }
             await session.loadSkillSuggestions(for: terminal.address)
         }
         .onChange(of: terminal.address) { oldAddress, newAddress in
@@ -356,6 +356,7 @@ public struct ChatStageView: View {
         )
         .refreshable {
             await controller.loadTranscriptSnapshot(terminal: terminal, session: session)
+            await session.loadSkillSuggestions(for: terminal.address)
         }
         .onChange(of: scrollIdentity) { _, _ in
             isPinnedToBottom = !hasActiveFindQuery && currentHighlightedTurnID == nil
@@ -422,6 +423,7 @@ public struct ChatStageView: View {
         .scrollEdgeEffectStyle(.soft, for: .all)
         .refreshable {
             await controller.loadTranscriptSnapshot(terminal: terminal, session: session)
+            await session.loadSkillSuggestions(for: terminal.address)
         }
     }
 

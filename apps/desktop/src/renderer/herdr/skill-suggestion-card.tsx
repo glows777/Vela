@@ -49,6 +49,7 @@ export function SkillSuggestionCard({
   )
   const [localError, setLocalError] = useState<string | null>(null)
   const mountedRef = useRef(true)
+  const busyRef = useRef(false)
   const terminalRef = useRef(terminalAddress)
   terminalRef.current = terminalAddress
 
@@ -86,20 +87,25 @@ export function SkillSuggestionCard({
       | undefined,
     fallbackError: string,
   ) => {
-    if (typeof rpc !== 'function' || busyAction !== null) return
+    if (typeof rpc !== 'function' || busyRef.current) return
     const targetTerminal = terminalAddress
+    busyRef.current = true
     setBusyAction(kind)
     setLocalError(null)
     try {
       const res = await rpc(targetTerminal, suggestion.id)
       if (!mountedRef.current || terminalRef.current !== targetTerminal) return
       if (res.suggestion) onUpdated?.(res.suggestion)
-      if (!res.ok) setLocalError(res.error || fallbackError)
+      if (!res.ok) {
+        const trimmed = res.error?.trim() ?? ''
+        setLocalError(trimmed || fallbackError)
+      }
     } catch (cause) {
       if (mountedRef.current && terminalRef.current === targetTerminal) {
         setLocalError(errorMessage(cause))
       }
     } finally {
+      busyRef.current = false
       if (mountedRef.current && terminalRef.current === targetTerminal) {
         setBusyAction(null)
       }

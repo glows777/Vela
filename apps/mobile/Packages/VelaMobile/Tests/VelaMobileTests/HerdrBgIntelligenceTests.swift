@@ -269,21 +269,47 @@ struct HerdrBgIntelligenceTests {
         store.applyUpdate(SkillSuggestionUpdate(terminal: t2, suggestion: dismissedRemote))
         #expect(store.visibleSuggestions(for: t2).isEmpty)
 
+        // Monotonic updatedAt guard: late out-of-order push older than stored record is ignored.
+        var olderRemote = remotePending
+        olderRemote.status = .pending
+        olderRemote.updatedAt = 1_700_000_015_000
+        #expect(store.applyUpdate(SkillSuggestionUpdate(terminal: t2, suggestion: olderRemote)) == false)
+        #expect(store.visibleSuggestions(for: t2).isEmpty)
+
         // Stale load error is discarded; active load error surfaces and clears on snapshot/update/reset.
         var errToken = store.beginLoad(for: t1)
         store.invalidateLoad(for: t1)
         #expect(store.setLoadError("Stale disconnect", for: t1, loadToken: errToken) == false)
         #expect(store.loadError(for: t1) == nil)
 
+        let epochBeforeReset = store.storeEpoch
         errToken = store.beginLoad(for: t1)
-        #expect(store.setLoadError("SSH host disconnected", for: t1, loadToken: errToken) == true)
+        #expect(store.setLoadError("SSH host disconnected", for: t1, loadToken: errToken, epoch: epochBeforeReset) == true)
         #expect(store.loadError(for: t1) == "SSH host disconnected")
 
-        // Global reset clears all cached terminals, load errors, and hidden IDs.
+        // Global reset increments storeEpoch, preventing cross-host token collision after reset().
         store.reset()
+        #expect(store.storeEpoch == epochBeforeReset &+ 1)
         #expect(store.byTerminal.isEmpty)
         #expect(store.loadErrorByTerminal.isEmpty)
         #expect(store.hiddenAcceptedIds.isEmpty)
+
+        let newHostToken = store.beginLoad(for: t1)
+        #expect(
+            store.applySnapshot(
+                staleSnapshot,
+                expectedTerminal: t1,
+                loadToken: newHostToken,
+                epoch: epochBeforeReset
+            ) == false
+        )
+        #expect(
+            store.applyUpdate(
+                SkillSuggestionUpdate(terminal: t1, suggestion: pending),
+                epoch: epochBeforeReset
+            ) == false
+        )
+        #expect(store.visibleSuggestions(for: t1).isEmpty)
     }
 
     @Test("SkillSuggestion bilingual en and zh-Hans localization resolves through VelaL10n")

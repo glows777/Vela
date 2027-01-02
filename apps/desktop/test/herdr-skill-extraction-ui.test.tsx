@@ -216,6 +216,11 @@ declare global {
       setHoldLocalGet: (hold: boolean) => void
       setFailNextGet: (errorText: string | null) => void
       setFailNextAccept: (errorText: string | null) => void
+      setFailNextPrefSave: (errorText: string | null) => void
+      addHiddenWindowSuggestion: (
+        terminal: string,
+        rec: SkillSuggestionRecord,
+      ) => void
       emitReconnect: () => void
     }
   }
@@ -375,7 +380,9 @@ describe('Skill Auto-Extraction full-window Electron renderer flows', () => {
         const savedPrefPatches: Array<Partial<DesktopPreferences>> = []
         let failNextAccept: string | null = 'Disk write failed (EACCES)'
         let failNextGet: string | null = 'SSH host disconnected'
+        let failNextPrefSave: string | null = null
         let holdLocalGet = false
+        const persistedByTerminal = new Map<string, SkillSuggestionRecord[]>()
 
         const baseSuggestion: SkillSuggestionRecord = {
           id: 'skill_local_1',
@@ -410,6 +417,11 @@ describe('Skill Auto-Extraction full-window Electron renderer flows', () => {
           updatedAt: 1_700_000_010_000,
         }
 
+        persistedByTerminal.set('t-codex', [baseSuggestion])
+        persistedByTerminal.set('bridge:mac-studio:t-remote', [
+          remoteSuggestion,
+        ])
+
         window.__skillUiTest = {
           copiedTexts,
           getCalls,
@@ -432,6 +444,16 @@ describe('Skill Auto-Extraction full-window Electron renderer flows', () => {
           },
           setFailNextAccept(err) {
             failNextAccept = err
+          },
+          setFailNextPrefSave(err) {
+            failNextPrefSave = err
+          },
+          addHiddenWindowSuggestion(terminal, rec) {
+            const list = (persistedByTerminal.get(terminal) ?? []).filter(
+              (item) => item.id !== rec.id,
+            )
+            list.unshift(rec)
+            persistedByTerminal.set(terminal, list)
           },
           emitReconnect() {
             const cur = tb.getSnapshot()
@@ -463,7 +485,7 @@ describe('Skill Auto-Extraction full-window Electron renderer flows', () => {
                   sessionKey: 'codex:sess-t-codex',
                   silenced: false,
                   quietUntilMs: 0,
-                  suggestions: [baseSuggestion],
+                  suggestions: [...(persistedByTerminal.get(terminal) ?? [])],
                 }
               }
               return await new Promise<SkillExtractionSnapshot>((resolve) => {
@@ -477,7 +499,7 @@ describe('Skill Auto-Extraction full-window Electron renderer flows', () => {
               sessionKey: 'claude:sess-remote',
               silenced: false,
               quietUntilMs: 0,
-              suggestions: [remoteSuggestion],
+              suggestions: [...(persistedByTerminal.get(terminal) ?? [])],
             }
           },
           onSkillSuggestion: (fn: (u: SkillSuggestionUpdate) => void) => {
@@ -505,6 +527,11 @@ describe('Skill Auto-Extraction full-window Electron renderer flows', () => {
               error: null,
               updatedAt: Date.now(),
             }
+            const nextList = (persistedByTerminal.get(terminal) ?? []).filter(
+              (item) => item.id !== accepted.id,
+            )
+            nextList.unshift(accepted)
+            persistedByTerminal.set(terminal, nextList)
             return { ok: true, suggestion: accepted }
           },
           dismissSkillSuggestion: async (
@@ -543,6 +570,11 @@ describe('Skill Auto-Extraction full-window Electron renderer flows', () => {
         tb.patchBridge({
           settings: async () => currentSettings,
           savePreferences: async (patch: Partial<DesktopPreferences>) => {
+            if (failNextPrefSave) {
+              const err = failNextPrefSave
+              failNextPrefSave = null
+              throw new Error(err)
+            }
             savedPrefPatches.push(patch)
             currentSettings = {
               ...currentSettings,
@@ -675,13 +707,51 @@ describe('Skill Auto-Extraction full-window Electron renderer flows', () => {
         { terminal: 't-codex', id: 'skill_local_2' },
       ])
 
-      // Multi-host addressing + stale-response guard across terminal switches:
-      // Switch to remote terminal, switch back to local (triggers delayed fetch #2),
-      // immediately switch back to remote, then resolve delayed local fetch -> must NOT leak into remote view.
+      // Multi-host addressing + stale-response guard across terminal switches + persistent hidden-accepted guard:
+      // Switch to remote terminal, switch back to local (non-delayed) -> closed accepted `skill_local_1` MUST stay hidden!
       await sidebar.getByRole('button', { name: /Remote Mac Session/ }).click()
       const remoteCard = page.locator(
         '[data-skill-suggestion-card="skill_remote_1"]',
       )
+      await remoteCard.waitFor({ state: 'visible' })
+
+      await sidebar
+        .getByRole('button', { name: /Local Staging Session/ })
+        .click()
+      await page.waitForTimeout(80)
+      expect(
+        await page
+          .locator('[data-skill-suggestion-card="skill_local_1"]')
+          .count(),
+      ).toBe(0)
+
+      // Hidden-window recovery (`⌘W`/`⌘H`): a suggestion generated while hidden misses `onSkillSuggestion`,
+      // then `visibilitychange` back to `'visible'` automatically refetches and renders it.
+      await page.evaluate(() => {
+        window.__skillUiTest?.addHiddenWindowSuggestion('t-codex', {
+          id: 'skill_visibility_1',
+          sessionKey: 'codex:sess-t-codex',
+          terminal: 't-codex',
+          turnId: 'a-vis-1',
+          status: 'pending',
+          action: 'created',
+          skillName: 'release-smoke-check',
+          skillDescription:
+            'Verify release artifacts after hidden-window turn.',
+          reasoning: 'Generated while window was hidden.',
+          content:
+            '---\nname: release-smoke-check\ndescription: Verify release artifacts.\n---\n\n# Steps\n',
+          createdAt: 1_700_000_060_000,
+          updatedAt: 1_700_000_060_000,
+        })
+        document.dispatchEvent(new Event('visibilitychange'))
+      })
+      await page
+        .locator('[data-skill-suggestion-card="skill_visibility_1"]')
+        .waitFor({ state: 'visible' })
+
+      // Switch back to remote, then hold local fetch & rapidly switch local -> remote to verify stale guard.
+      await sidebar.getByRole('button', { name: /Remote Mac Session/ }).click()
       await remoteCard.waitFor({ state: 'visible' })
 
       await page.evaluate(() => {
@@ -775,6 +845,18 @@ describe('Skill Auto-Extraction full-window Electron renderer flows', () => {
       expect(await minInput.inputValue()).toBe('3')
 
       await page.locator('[data-skill-extraction-min-inc="true"]').click()
+      expect(await minInput.inputValue()).toBe('4')
+
+      // Failed savePreferences rolls back the numeric input draft cleanly and surfaces inline error.
+      await page.evaluate(() => {
+        window.__skillUiTest?.setFailNextPrefSave('Preferences file locked')
+      })
+      await minInput.fill('12')
+      await minInput.blur()
+      await page
+        .getByRole('alert')
+        .filter({ hasText: 'Preferences file locked' })
+        .waitFor({ state: 'visible' })
       expect(await minInput.inputValue()).toBe('4')
 
       // Opt-in auto-save toggle.

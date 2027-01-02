@@ -43,6 +43,9 @@ export function SkillExtractionSection({
   const [feedback, setFeedback] = useState<string | null>(null)
   const [errorText, setErrorText] = useState<string | null>(null)
   const mountedRef = useRef(true)
+  const savingRef = useRef(false)
+  const minToolCallsRef = useRef(minToolCalls)
+  minToolCallsRef.current = minToolCalls
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   )
@@ -60,6 +63,8 @@ export function SkillExtractionSection({
   }, [])
 
   const persistPatch = async (patch: Partial<DesktopPreferences>) => {
+    if (savingRef.current) return
+    savingRef.current = true
     setSaving(true)
     setErrorText(null)
     try {
@@ -71,8 +76,12 @@ export function SkillExtractionSection({
         if (mountedRef.current) setFeedback(null)
       }, 1500)
     } catch (cause) {
-      if (mountedRef.current) setErrorText(errorMessage(cause))
+      if (mountedRef.current) {
+        setDraftMinTools(String(minToolCallsRef.current))
+        setErrorText(errorMessage(cause))
+      }
     } finally {
+      savingRef.current = false
       if (mountedRef.current) setSaving(false)
     }
   }

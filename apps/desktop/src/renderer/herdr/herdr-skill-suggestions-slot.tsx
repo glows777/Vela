@@ -1,10 +1,18 @@
 /**
  * Session-scoped Herdr skill suggestions fetcher, live `onSkillSuggestion`
- * subscriber (with terminal-switch stale-response guards, reconnect reload,
- * and fail-loud load error + retry), and inline slot.
+ * subscriber (with synchronous terminal projection, bounded module-level
+ * hidden-accepted persistence, `visibilitychange` hidden-window recovery,
+ * reconnect reload, and fail-loud load error + retry), and inline slot.
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import type { SkillSuggestionRecord } from '../../shared/herdr-skill-extraction.ts'
 import { errorMessage } from '../errors.ts'
 import { useI18n } from '../i18n.tsx'
@@ -14,15 +22,60 @@ import { SkillSuggestionCard } from './skill-suggestion-card.tsx'
 
 const UNSUPPORTED_METHOD_RE =
   /unsupported method|unknown method|method not found|not implemented/i
+const MAX_HIDDEN_ACCEPTED_IDS = 500
+
+const hiddenAcceptedIds = new Set<string>()
+const hiddenListeners = new Set<() => void>()
+let hiddenVersion = 0
+
+function subscribeHiddenAccepted(listener: () => void): () => void {
+  hiddenListeners.add(listener)
+  return () => {
+    hiddenListeners.delete(listener)
+  }
+}
+
+function getHiddenAcceptedVersion(): number {
+  return hiddenVersion
+}
+
+function hideAcceptedSkillId(id: string): void {
+  if (!id) return
+  if (hiddenAcceptedIds.has(id)) return
+  hiddenAcceptedIds.add(id)
+  while (hiddenAcceptedIds.size > MAX_HIDDEN_ACCEPTED_IDS) {
+    const oldest = hiddenAcceptedIds.values().next().value
+    if (oldest === undefined) break
+    hiddenAcceptedIds.delete(oldest)
+  }
+  hiddenVersion += 1
+  for (const listener of hiddenListeners) listener()
+}
+
+function unhideAcceptedSkillId(id: string): void {
+  if (!hiddenAcceptedIds.delete(id)) return
+  hiddenVersion += 1
+  for (const listener of hiddenListeners) listener()
+}
 
 function upsertSuggestion(
   current: readonly SkillSuggestionRecord[],
   incoming: SkillSuggestionRecord,
 ): SkillSuggestionRecord[] {
+  const existing = current.find((item) => item.id === incoming.id)
+  if (existing && existing.updatedAt > incoming.updatedAt) {
+    return [...current]
+  }
   const next = current.filter((item) => item.id !== incoming.id)
   next.push(incoming)
   next.sort((a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt)
   return next
+}
+
+type SlotState = {
+  terminal: string
+  items: SkillSuggestionRecord[]
+  loadError: string | null
 }
 
 function useSkillSuggestions(
@@ -36,17 +89,31 @@ function useSkillSuggestions(
   retry: () => void
   applyUpdate: (record: SkillSuggestionRecord) => void
 } {
-  const [suggestions, setSuggestions] = useState<SkillSuggestionRecord[]>([])
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const [slotState, setSlotState] = useState<SlotState>({
+    terminal: terminalAddress,
+    items: [],
+    loadError: null,
+  })
   const [retrying, setRetrying] = useState(false)
   const [retrySeq, setRetrySeq] = useState(0)
   const requestSeqRef = useRef(0)
-  const lastTerminalRef = useRef(terminalAddress)
 
-  const applyUpdate = useCallback((record: SkillSuggestionRecord) => {
-    setLoadError(null)
-    setSuggestions((prev) => upsertSuggestion(prev, record))
-  }, [])
+  const applyUpdate = useCallback(
+    (record: SkillSuggestionRecord) => {
+      if (record.status !== 'accepted') {
+        unhideAcceptedSkillId(record.id)
+      }
+      setSlotState((prev) => {
+        const base = prev.terminal === terminalAddress ? prev.items : []
+        return {
+          terminal: terminalAddress,
+          items: upsertSuggestion(base, record),
+          loadError: null,
+        }
+      })
+    },
+    [terminalAddress],
+  )
 
   const retry = useCallback(() => {
     setRetrySeq((n) => n + 1)
@@ -54,15 +121,9 @@ function useSkillSuggestions(
 
   useEffect(() => {
     void reloadKey
-    requestSeqRef.current += 1
-    const seq = requestSeqRef.current
-    const switchedTerminal = lastTerminalRef.current !== terminalAddress
-    lastTerminalRef.current = terminalAddress
-    if (switchedTerminal || !enabled || !terminalAddress) {
-      setSuggestions([])
-      setLoadError(null)
-    }
+    const effectSeq = ++requestSeqRef.current
     if (!enabled || !terminalAddress) {
+      setSlotState({ terminal: terminalAddress, items: [], loadError: null })
       setRetrying(false)
       return
     }
@@ -78,27 +139,20 @@ function useSkillSuggestions(
     }
 
     let cancelled = false
-    const unsubscribe =
-      typeof onSkillSuggestion === 'function'
-        ? onSkillSuggestion((update) => {
-            if (cancelled || requestSeqRef.current !== seq) return
-            if (update.terminal !== terminalAddress) return
-            setLoadError(null)
-            setSuggestions((prev) => upsertSuggestion(prev, update.suggestion))
-          })
-        : undefined
 
-    if (typeof getSkillSuggestions === 'function') {
-      if (retrySeq > 0) setRetrying(true)
+    const fetchSnapshot = (markRetrying: boolean) => {
+      if (typeof getSkillSuggestions !== 'function') return
+      const fetchSeq = ++requestSeqRef.current
+      if (markRetrying) setRetrying(true)
       void getSkillSuggestions(terminalAddress).then(
         (snapshot) => {
-          if (cancelled || requestSeqRef.current !== seq) return
+          if (cancelled || requestSeqRef.current !== fetchSeq) return
           setRetrying(false)
           if (!snapshot || snapshot.terminal !== terminalAddress) return
-          setLoadError(null)
-          setSuggestions((prev) => {
+          setSlotState((prev) => {
+            const prior = prev.terminal === terminalAddress ? prev.items : []
             let merged = [...snapshot.suggestions]
-            for (const item of prev) {
+            for (const item of prior) {
               const existing = merged.find((entry) => entry.id === item.id)
               if (!existing || item.updatedAt > existing.updatedAt) {
                 merged = upsertSuggestion(merged, item)
@@ -107,26 +161,75 @@ function useSkillSuggestions(
             merged.sort(
               (a, b) => b.updatedAt - a.updatedAt || b.createdAt - a.createdAt,
             )
-            return merged
+            return {
+              terminal: terminalAddress,
+              items: merged,
+              loadError: null,
+            }
           })
         },
         (cause) => {
-          if (cancelled || requestSeqRef.current !== seq) return
+          if (cancelled || requestSeqRef.current !== fetchSeq) return
           setRetrying(false)
           const detail = errorMessage(cause)
           if (UNSUPPORTED_METHOD_RE.test(detail)) return
-          setLoadError(detail)
+          setSlotState((prev) => ({
+            terminal: terminalAddress,
+            items: prev.terminal === terminalAddress ? prev.items : [],
+            loadError: detail,
+          }))
         },
       )
+    }
+
+    const unsubscribe =
+      typeof onSkillSuggestion === 'function'
+        ? onSkillSuggestion((update) => {
+            if (cancelled || requestSeqRef.current < effectSeq) return
+            if (update.terminal !== terminalAddress) return
+            if (update.suggestion.status !== 'accepted') {
+              unhideAcceptedSkillId(update.suggestion.id)
+            }
+            setSlotState((prev) => {
+              const base = prev.terminal === terminalAddress ? prev.items : []
+              return {
+                terminal: terminalAddress,
+                items: upsertSuggestion(base, update.suggestion),
+                loadError: null,
+              }
+            })
+          })
+        : undefined
+
+    fetchSnapshot(retrySeq > 0)
+
+    const onVisibilityChange = () => {
+      if (cancelled || typeof document === 'undefined') return
+      if (document.visibilityState === 'visible') {
+        fetchSnapshot(false)
+      }
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange)
     }
 
     return () => {
       cancelled = true
       unsubscribe?.()
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange)
+      }
     }
   }, [terminalAddress, enabled, reloadKey, retrySeq])
 
-  return { suggestions, loadError, retrying, retry, applyUpdate }
+  const isCurrentTerminal = enabled && slotState.terminal === terminalAddress
+  return {
+    suggestions: isCurrentTerminal ? slotState.items : [],
+    loadError: isCurrentTerminal ? slotState.loadError : null,
+    retrying: isCurrentTerminal ? retrying : false,
+    retry,
+    applyUpdate,
+  }
 }
 
 export function HerdrSkillSuggestionsSlot({
@@ -141,33 +244,23 @@ export function HerdrSkillSuggestionsSlot({
   const { t } = useI18n()
   const { suggestions, loadError, retrying, retry, applyUpdate } =
     useSkillSuggestions(terminalAddress, enabled, reloadKey)
-  const [trackedTerminal, setTrackedTerminal] = useState(terminalAddress)
-  const [hiddenAcceptedIds, setHiddenAcceptedIds] = useState<
-    ReadonlySet<string>
-  >(() => new Set())
-
-  if (trackedTerminal !== terminalAddress) {
-    setTrackedTerminal(terminalAddress)
-    if (hiddenAcceptedIds.size > 0) setHiddenAcceptedIds(new Set())
-  }
-
-  const visibleSuggestions = useMemo(
-    () =>
-      suggestions.filter((item) => {
-        if (item.status === 'pending') return true
-        if (item.status === 'accepted') return !hiddenAcceptedIds.has(item.id)
-        return false
-      }),
-    [suggestions, hiddenAcceptedIds],
+  const hiddenVer = useSyncExternalStore(
+    subscribeHiddenAccepted,
+    getHiddenAcceptedVersion,
+    getHiddenAcceptedVersion,
   )
 
-  const handleHideAccepted = useCallback((id: string) => {
-    setHiddenAcceptedIds((prev) => {
-      if (prev.has(id)) return prev
-      const next = new Set(prev)
-      next.add(id)
-      return next
+  const visibleSuggestions = useMemo(() => {
+    void hiddenVer
+    return suggestions.filter((item) => {
+      if (item.status === 'pending') return true
+      if (item.status === 'accepted') return !hiddenAcceptedIds.has(item.id)
+      return false
     })
+  }, [suggestions, hiddenVer])
+
+  const handleHideAccepted = useCallback((id: string) => {
+    hideAcceptedSkillId(id)
   }, [])
 
   if (visibleSuggestions.length === 0 && !loadError) return null

@@ -289,7 +289,10 @@ public struct SkillSuggestionCardView: View {
                 if result.ok {
                     UINotificationFeedbackGenerator().notificationOccurred(.success)
                 } else {
-                    localError = result.error ?? VelaL10n.tr("Could not save skill.", locale: locale)
+                    let trimmed = result.error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    localError = trimmed.isEmpty
+                        ? VelaL10n.tr("Could not save skill.", locale: locale)
+                        : trimmed
                 }
             } catch is CancellationError {
                 return
@@ -308,7 +311,10 @@ public struct SkillSuggestionCardView: View {
             do {
                 let result = try await onDismiss()
                 if !result.ok {
-                    localError = result.error ?? VelaL10n.tr("Could not dismiss suggestion.", locale: locale)
+                    let trimmed = result.error?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    localError = trimmed.isEmpty
+                        ? VelaL10n.tr("Could not dismiss suggestion.", locale: locale)
+                        : trimmed
                 }
             } catch is CancellationError {
                 return
