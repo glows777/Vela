@@ -696,6 +696,19 @@ describe('Global Settings Shell E2E', () => {
       await licensesDialog.waitFor({ state: 'hidden' })
       await page.locator('[data-about-open-source-link="true"]').click()
       await licensesDialog.waitFor({ state: 'visible' })
+      // Regression guard: closing mid-IME composition (without compositionend) must not leave
+      // imeActiveRef stuck true and break Escape on subsequent opens.
+      await licensesDialog.evaluate((dialog) => {
+        const input = dialog.querySelector<HTMLInputElement>(
+          '[data-licenses-search="true"]',
+        )
+        input?.focus()
+        input?.dispatchEvent(new CompositionEvent('compositionstart'))
+      })
+      await licensesDialog.locator('[data-licenses-close="true"]').click()
+      await licensesDialog.waitFor({ state: 'hidden' })
+      await page.locator('[data-about-open-source-link="true"]').click()
+      await licensesDialog.waitFor({ state: 'visible' })
       await page.keyboard.press('Escape')
       await licensesDialog.waitFor({ state: 'hidden' })
 

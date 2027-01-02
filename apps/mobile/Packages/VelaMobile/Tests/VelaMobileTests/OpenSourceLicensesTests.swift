@@ -5,12 +5,17 @@ import Testing
 @Suite("Open-Source Licenses Manifest & Filtering")
 struct OpenSourceLicensesTests {
 
-    @Test("Loads bundled open-source-licenses.json from Bundle.module with valid iOS dependencies and Special Thanks")
+    @Test("Loads bundled open-source-licenses.json from Bundle.module with valid iOS dependencies, bundled Barlow font, and Special Thanks")
     func decodesBundledManifest() throws {
         let catalog = try OpenSourceLicensesLoader.load(from: VelaL10n.resourceBundle)
 
-        #expect(catalog.packages.map(\.name) == ["SwiftTerm", "Textual", "WebRTC"])
+        #expect(catalog.packages.map(\.name) == ["Barlow", "SwiftTerm", "Textual", "WebRTC"])
         #expect(catalog.specialThanks.map(\.id) == ["pi", "herdrCore", "alma"])
+
+        let barlow = try #require(catalog.packages.first { $0.name == "Barlow" })
+        #expect(barlow.license == "OFL-1.1")
+        #expect(barlow.category == "fonts")
+        #expect(barlow.licenseText.contains("SIL OPEN FONT LICENSE Version 1.1"))
 
         for pkg in catalog.packages {
             #expect(!pkg.version.isEmpty)
@@ -61,6 +66,32 @@ struct OpenSourceLicensesTests {
             )
             #expect(zhThanks.map(\.id) == ["herdrCore"])
         }
+    }
+
+    @Test("Formats version badges with v prefix only for numeric versions")
+    func formatsVersionPrefixConditionally() {
+        let numeric = OpenSourceLicenseItem(
+            id: "ios:SwiftTerm",
+            name: "SwiftTerm",
+            version: "1.18.0",
+            license: "MIT",
+            category: "ios",
+            url: nil,
+            description: nil,
+            licenseText: "MIT"
+        )
+        let nonNumeric = OpenSourceLicenseItem(
+            id: "ios:Font",
+            name: "Font",
+            version: "Subset",
+            license: "OFL-1.1",
+            category: "fonts",
+            url: nil,
+            description: nil,
+            licenseText: "OFL"
+        )
+        #expect(numeric.formattedVersion == "v1.18.0")
+        #expect(nonNumeric.formattedVersion == "Subset")
     }
 
     @Test("Rejects non-HTTPS external URLs on license entries")

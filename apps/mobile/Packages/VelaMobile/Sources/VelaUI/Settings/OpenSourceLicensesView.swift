@@ -58,6 +58,11 @@ public struct OpenSourceLicenseItem: Decodable, Identifiable, Sendable, Equatabl
     public var externalURL: URL? {
         OpenSourceLicensesLoader.validatedHTTPSURL(url)
     }
+
+    /// Prepends `"v"` only for numeric versions so non-numeric labels (e.g. `"Subset"`, `"OFL"`) stay clean.
+    public var formattedVersion: String {
+        version.first?.isNumber == true ? "v\(version)" : version
+    }
 }
 
 /// Bundled manifest decoded from `VelaUI`'s `open-source-licenses.json` resource.
@@ -166,6 +171,7 @@ import SwiftUI
 /// Native iOS 26 Open-Source Licenses & Acknowledgements list (`0 WKWebView`).
 public struct OpenSourceLicensesView: View {
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.locale) private var locale
     @Environment(\.openURL) private var openURL
 
     @State private var searchText = ""
@@ -193,7 +199,8 @@ public struct OpenSourceLicensesView: View {
         guard let catalog else { return [] }
         return OpenSourceLicensesLoader.filter(
             specialThanks: catalog.specialThanks,
-            query: searchText
+            query: searchText,
+            locale: locale
         )
     }
 
@@ -285,7 +292,7 @@ public struct OpenSourceLicensesView: View {
                         .foregroundStyle(colors.inkTertiary)
                 }
             }
-            Text(verbatim: item.localizedNote())
+            Text(verbatim: item.localizedNote(locale: locale))
                 .font(.caption)
                 .foregroundStyle(colors.inkSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -357,7 +364,7 @@ struct OpenSourceLicenseDetailView: View {
                         Text(verbatim: package.name)
                             .font(.headline)
                             .foregroundStyle(colors.ink)
-                        Text(verbatim: "v\(package.version)")
+                        Text(verbatim: package.formattedVersion)
                             .font(.caption.monospaced())
                             .foregroundStyle(colors.inkSecondary)
                         Spacer()

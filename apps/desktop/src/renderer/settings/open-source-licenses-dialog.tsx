@@ -280,8 +280,19 @@ export function OpenSourceLicensesDialog({
 
   const { present, contentRef } = useDialogPresence(open, 125)
 
-  if (open && !wasOpenRef.current) openedAtRef.current = performance.now()
+  if (open && !wasOpenRef.current) {
+    openedAtRef.current = performance.now()
+    imeActiveRef.current = false
+  } else if (!open && wasOpenRef.current) {
+    imeActiveRef.current = false
+  }
   wasOpenRef.current = open
+
+  // Reset IME composition state on open/close so closing mid-composition never jams Escape.
+  useEffect(() => {
+    if (open) imeActiveRef.current = false
+    else imeActiveRef.current = false
+  }, [open])
 
   useEffect(() => {
     return () => {

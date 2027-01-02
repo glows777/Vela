@@ -94,6 +94,11 @@ function createTempRepoSandbox(): string {
     join(dir, 'apps/desktop/src/assets/fonts'),
     { recursive: true },
   )
+  cpSync(
+    join(REPO_ROOT, 'apps/mobile/Vela/Art'),
+    join(dir, 'apps/mobile/Vela/Art'),
+    { recursive: true },
+  )
 
   // Symlink read-only local node_modules so the offline generator resolves installed packages.
   symlinkSync(join(REPO_ROOT, 'node_modules'), join(dir, 'node_modules'))
@@ -207,10 +212,32 @@ dependencies: [
     }
 
     expect(first.ios.map((entry) => entry.name)).toEqual([
+      'Barlow',
       'SwiftTerm',
       'Textual',
       'WebRTC',
     ])
+    const iosBarlow = first.ios.find((entry) => entry.name === 'Barlow')
+    expect(iosBarlow?.license).toBe('OFL-1.1')
+    expect(iosBarlow?.licenseText).toContain(
+      'SIL OPEN FONT LICENSE Version 1.1',
+    )
+
+    // Verify embedded Apache-2.0 text (used by Go module purego) is byte-identical to official ASF text.
+    const purego = first.desktop.find(
+      (entry) => entry.name === 'github.com/ebitengine/purego',
+    )
+    const officialApache2 = readFileSync(
+      join(REPO_ROOT, 'apps/desktop/node_modules/@openartifactsai/cli/LICENSE'),
+      'utf8',
+    )
+      .replace(/\r\n?/g, '\n')
+      .split('\n')
+      .map((line) => line.replace(/[ \t]+$/g, ''))
+      .join('\n')
+      .trim()
+    expect(purego?.licenseText).toBe(officialApache2)
+
     expect(first.specialThanks.map((item) => item.id)).toEqual([
       'pi',
       'herdrCore',
@@ -218,7 +245,7 @@ dependencies: [
     ])
   })
 
-  test('runGenerateLicenses --check passes on synced repo and fails loudly on manifest drift', () => {
+  test('runGenerateLicenses --check catches both output and input-source drift and fails loudly on uncurated dependencies', () => {
     const clean = runGenerateLicenses({ repoRoot: REPO_ROOT, checkOnly: true })
     expect(clean.ok).toBe(true)
     expect(clean.driftedFiles).toEqual([])
@@ -228,21 +255,55 @@ dependencies: [
       true,
     )
 
-    // Mutate generated Desktop module to simulate stale dependency attribution.
+    // Input-source drift: bump a pinned Go module version in go.mod -> Desktop output drifts.
+    const goModFile = join(sandbox, 'apps/desktop/native/screen-host/go.mod')
+    const originalGoMod = readFileSync(goModFile, 'utf8')
+    writeFileSync(
+      goModFile,
+      originalGoMod.replace('purego v0.11.1', 'purego v0.12.0'),
+      'utf8',
+    )
+    const goDrift = runGenerateLicenses({ repoRoot: sandbox, checkOnly: true })
+    expect(goDrift.ok).toBe(false)
+    expect(goDrift.driftedFiles).toEqual([DESKTOP_OUTPUT_REL])
+
+    // Fail loudly when an uncurated direct Go module is added instead of emitting silent fallback text.
+    writeFileSync(
+      goModFile,
+      originalGoMod.replace(
+        'github.com/ebitengine/purego v0.11.1',
+        'github.com/ebitengine/purego v0.11.1\n\tgithub.com/example/uncurated v1.0.0',
+      ),
+      'utf8',
+    )
+    expect(() =>
+      runGenerateLicenses({ repoRoot: sandbox, checkOnly: true }),
+    ).toThrow(/missing curated license metadata for direct Go module/)
+    writeFileSync(goModFile, originalGoMod, 'utf8')
+
+    // Input-source drift: bump a pinned SwiftPM version in Package.resolved -> iOS output drifts.
+    const resolvedFile = join(
+      sandbox,
+      'apps/mobile/Packages/VelaMobile/Package.resolved',
+    )
+    const originalResolved = readFileSync(resolvedFile, 'utf8')
+    writeFileSync(
+      resolvedFile,
+      originalResolved.replace('"version" : "1.18.0"', '"version" : "1.18.9"'),
+      'utf8',
+    )
+    const spmDrift = runGenerateLicenses({ repoRoot: sandbox, checkOnly: true })
+    expect(spmDrift.ok).toBe(false)
+    expect(spmDrift.driftedFiles).toEqual([IOS_OUTPUT_REL])
+    writeFileSync(resolvedFile, originalResolved, 'utf8')
+
+    // Output drift: mutate generated Desktop & iOS manifests directly.
     const desktopFile = join(sandbox, DESKTOP_OUTPUT_REL)
     writeFileSync(
       desktopFile,
       `${readFileSync(desktopFile, 'utf8')}\n// drift\n`,
       'utf8',
     )
-    const desktopDrift = runGenerateLicenses({
-      repoRoot: sandbox,
-      checkOnly: true,
-    })
-    expect(desktopDrift.ok).toBe(false)
-    expect(desktopDrift.driftedFiles).toEqual([DESKTOP_OUTPUT_REL])
-
-    // Mutate iOS manifest too and verify both files are flagged.
     const iosFile = join(sandbox, IOS_OUTPUT_REL)
     writeFileSync(iosFile, '{}\n', 'utf8')
     const bothDrift = runGenerateLicenses({
