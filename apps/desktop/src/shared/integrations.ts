@@ -126,6 +126,38 @@ export type DesktopEngineHooksSnapshot = {
   hasOutdatedManaged: boolean
 }
 
+export type SafetyGuardEngineId = 'claude' | 'codex' | 'agy' | 'vela' | 'pi'
+export type SafetyGuardTarget = SafetyGuardEngineId | 'all'
+export type SafetyGuardAction = 'install' | 'update' | 'remove'
+export type SafetyGuardEngineState =
+  | 'absent'
+  | 'installed'
+  | 'outdated'
+  | 'invalid_json'
+  | 'unmanaged'
+
+export type SafetyGuardEngineStatus = {
+  id: SafetyGuardEngineId
+  title: string
+  path: string
+  state: SafetyGuardEngineState
+  actions: SafetyGuardAction[]
+  error?: string
+}
+
+export type SafetyGuardSnapshot = {
+  version: string
+  scriptPath: string
+  wrapperPath: string
+  customGuardsDir: string
+  customGuardCount: number
+  customGuardPaths: string[]
+  trustedGuardRepos: string[]
+  skippedUntrustedGuardPaths: string[]
+  engines: SafetyGuardEngineStatus[]
+  hasOutdatedManaged: boolean
+}
+
 type ManagedInternalScriptId = 'pi-telemetry' | 'herdr-shell-rest'
 
 export type ManagedInternalScriptItem = {
@@ -172,6 +204,7 @@ export type ProjectMcpIntegrationMetadata = {
 export type IntegrationsSnapshot = {
   intelligentUi: IntelligentUiSkillSnapshot
   hooks: DesktopEngineHooksSnapshot
+  safetyGuards?: SafetyGuardSnapshot
   openArtifacts: OpenArtifactsAgentIntegrationsSnapshot
   projectMcp: ProjectMcpIntegrationMetadata
   hostContextPreview: string
