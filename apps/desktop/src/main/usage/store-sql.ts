@@ -74,6 +74,8 @@ export const INIT_EVENTS_AND_WATERMARKS_SQL = `
   CREATE INDEX IF NOT EXISTS idx_usage_events_engine_ts ON usage_events (engine, ts_ms);
   CREATE INDEX IF NOT EXISTS idx_usage_events_host_ts ON usage_events (host, ts_ms);
   CREATE INDEX IF NOT EXISTS idx_usage_events_file ON usage_events (host, engine, file_path);
+  CREATE INDEX IF NOT EXISTS idx_usage_events_host_engine_session ON usage_events (host, engine, session_id);
+  CREATE INDEX IF NOT EXISTS idx_usage_events_host_cwd ON usage_events (host, cwd);
 `
 
 const PREFER_NEW_EXPR = `excluded.output_tokens > usage_events.output_tokens OR (excluded.output_tokens = usage_events.output_tokens AND (excluded.input_tokens + excluded.output_tokens + excluded.cache_read_tokens + excluded.cache_write_tokens) >= (usage_events.input_tokens + usage_events.output_tokens + usage_events.cache_read_tokens + usage_events.cache_write_tokens))`
@@ -132,6 +134,72 @@ export const UPSERT_AUX_SQL = `
     cache_write_tokens = excluded.cache_write_tokens,
     reasoning_tokens = excluded.reasoning_tokens,
     cost_usd_raw = excluded.cost_usd_raw
+`
+
+export const SELECT_LOCAL_AGY_MISSING_CWD_SESSIONS_SQL = `
+  SELECT DISTINCT session_id AS key
+  FROM usage_events
+  WHERE host = 'local'
+    AND engine = 'agy'
+    AND (cwd IS NULL OR cwd = '')
+    AND session_id > ?
+  ORDER BY session_id ASC
+  LIMIT ?
+`
+
+export const BACKFILL_LOCAL_AGY_CWD_SQL = `
+  UPDATE usage_events
+  SET cwd = ?,
+      project_slug = COALESCE(NULLIF(?, ''), project_slug)
+  WHERE host = 'local'
+    AND engine = 'agy'
+    AND session_id = ?
+    AND (cwd IS NULL OR cwd = '')
+`
+
+export const SELECT_LOCAL_MISSING_PROJECT_CWDS_SQL = `
+  SELECT DISTINCT cwd AS key
+  FROM usage_events
+  WHERE host = 'local'
+    AND cwd IS NOT NULL
+    AND cwd != ''
+    AND (project_slug IS NULL OR project_slug = '')
+    AND cwd > ?
+  ORDER BY cwd ASC
+  LIMIT ?
+`
+
+export const BACKFILL_LOCAL_PROJECT_BY_CWD_SQL = `
+  UPDATE usage_events
+  SET project_slug = ?
+  WHERE host = 'local'
+    AND cwd = ?
+    AND (project_slug IS NULL OR project_slug = '')
+`
+
+export const SELECT_LOCAL_AGY_MISSING_PROJECT_SESSIONS_SQL = `
+  SELECT DISTINCT session_id AS key
+  FROM usage_events
+  WHERE host = 'local'
+    AND engine = 'agy'
+    AND cwd IS NOT NULL
+    AND cwd != ''
+    AND (project_slug IS NULL OR project_slug = '')
+    AND session_id > ?
+  ORDER BY session_id ASC
+  LIMIT ?
+`
+
+export const BACKFILL_LOCAL_AGY_WORKSPACE_PROJECT_SQL = `
+  UPDATE usage_events
+  SET cwd = ?,
+      project_slug = ?
+  WHERE host = 'local'
+    AND engine = 'agy'
+    AND session_id = ?
+    AND cwd IS NOT NULL
+    AND cwd != ''
+    AND (project_slug IS NULL OR project_slug = '')
 `
 
 export type RawQueryRow = {

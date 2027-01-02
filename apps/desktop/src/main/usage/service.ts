@@ -22,6 +22,7 @@ import {
   heatmapQueryStartTsMs,
   resolvePeriodWindow,
 } from './aggregate.ts'
+import { AgyWorkspaceResolver } from './agy-workspace-resolver.ts'
 import { UsagePricer } from './pricing.ts'
 import { ProjectRootsCache } from './project-roots.ts'
 import { UsageQuotasService, type UsageQuotasServiceOptions } from './quotas.ts'
@@ -37,6 +38,8 @@ import type {
 const LAST_SYNC_MS_KEY = 'last_sync_ms'
 const REMOTE_CATCHUP_DELAY_MS = 500
 const REMOTE_CATCHUP_MAX_ROUNDS = 60
+const BACKFILL_BATCH_UPDATES = 200
+const BACKFILL_MAX_BATCHES_PER_REFRESH = 25
 
 export type UsageServiceOptions = {
   dbPath?: string
@@ -72,6 +75,7 @@ export class UsageService {
   private readonly quotas: UsageQuotasService
   private readonly remoteSyncer: RemoteUsageSyncer | null
   private readonly projectRoots: ProjectRootsCache
+  private readonly agyWorkspaceResolver: AgyWorkspaceResolver
   private readonly timeZone?: string
   private readonly now: () => number
   private readonly remoteCatchUpDelayMs: number
@@ -109,7 +113,13 @@ export class UsageService {
       options.getProjectRuntime,
       options.resolveProjectSlug,
       this.now,
+      this.velaAgentDir,
     )
+    this.agyWorkspaceResolver = new AgyWorkspaceResolver({
+      homeDir: this.explicitHomeDir,
+      agyDataDir: this.agyDataDir,
+      now: this.now,
+    })
 
     const dbPath =
       options.dbPath ??
@@ -354,14 +364,37 @@ export class UsageService {
     await this.projectRoots.ensureFresh(true)
     if (this.disposed) return this.disposedRefreshResult(startedMs)
 
+    this.agyWorkspaceResolver.refresh()
+
     const local = await scanLocalUsage(this.store, {
       homeDir: this.explicitHomeDir,
       agyDataDir: this.agyDataDir,
       velaAgentDir: this.velaAgentDir,
+      agyWorkspaceResolver: this.agyWorkspaceResolver,
       resolveProjectSlug: (cwd, host) => this.resolveProject(cwd, host),
+      resolveProjectMatch: (cwd, host) =>
+        this.projectRoots.resolveMatch(cwd, host),
       isDisposed,
       now: this.now,
     })
+
+    if (this.disposed) return this.disposedRefreshResult(startedMs, local)
+
+    for (let batch = 0; batch < BACKFILL_MAX_BATCHES_PER_REFRESH; batch++) {
+      if (this.disposed) return this.disposedRefreshResult(startedMs, local)
+      const bf = this.store.backfillLocalAttribution({
+        resolveAgyWorkspaces: (convId) =>
+          this.agyWorkspaceResolver.resolveWorkspaces(convId),
+        hasAgyWorkspaces: () => this.agyWorkspaceResolver.hasEntries(),
+        resolveProjectMatch: (cwd, host) =>
+          this.projectRoots.resolveMatch(cwd, host),
+        hasProjectRoots: () => this.projectRoots.hasAttributionSource(),
+        maxUpdatesPerPhase: BACKFILL_BATCH_UPDATES,
+        isDisposed,
+      })
+      if (!bf.hasMore) break
+      await new Promise<void>((resolve) => setImmediate(resolve))
+    }
 
     if (this.disposed) return this.disposedRefreshResult(startedMs, local)
 

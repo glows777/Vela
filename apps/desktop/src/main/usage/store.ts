@@ -8,19 +8,26 @@
 import { randomUUID } from 'node:crypto'
 import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname, isAbsolute, join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { DatabaseSync, type SQLInputValue } from 'node:sqlite'
 import type {
   UsageEngine,
   UsageFilterOptions,
   UsageRemoteHostMeta,
   UsageTrackedEngine,
 } from '../../shared/usage.ts'
+import { selectBestAgyWorkspace } from './agy-workspace-resolver.ts'
 import {
+  BACKFILL_LOCAL_AGY_CWD_SQL,
+  BACKFILL_LOCAL_AGY_WORKSPACE_PROJECT_SQL,
+  BACKFILL_LOCAL_PROJECT_BY_CWD_SQL,
   buildUsageWhereClause,
   INIT_EVENTS_AND_WATERMARKS_SQL,
   INIT_META_AND_AUX_SQL,
   mapRawUsageRow,
   type RawQueryRow,
+  SELECT_LOCAL_AGY_MISSING_CWD_SESSIONS_SQL,
+  SELECT_LOCAL_AGY_MISSING_PROJECT_SESSIONS_SQL,
+  SELECT_LOCAL_MISSING_PROJECT_CWDS_SQL,
   sanitizeIncludedEnginesMap,
   UPSERT_AUX_SQL,
   UPSERT_EVENT_SQL,
@@ -32,12 +39,34 @@ import type {
   AuxUsageInput,
   FileWatermark,
   NormalizedUsageEvent,
+  ProjectRootMatcher,
   UsageEventRow,
 } from './types.ts'
 
 const USAGE_DB_FILENAME = 'usage-index-v1.sqlite'
 const INCLUDED_ENGINES_KEY = 'included_engines_json'
 const REMOTE_HOSTS_KEY = 'remote_hosts_json'
+const BACKFILL_CURSOR_AGY_CWD_KEY = 'backfill_cursor_agy_cwd'
+const BACKFILL_CURSOR_LOCAL_CWD_KEY = 'backfill_cursor_local_cwd'
+const BACKFILL_CURSOR_AGY_PROJECT_KEY = 'backfill_cursor_agy_project'
+const DEFAULT_BACKFILL_MAX_UPDATES = 500
+const DEFAULT_BACKFILL_MAX_SCAN_KEYS = 5000
+
+type LocalAttributionBackfillOptions = {
+  resolveAgyWorkspaces?: (conversationId: string) => readonly string[]
+  hasAgyWorkspaces?: () => boolean
+  resolveProjectMatch?: ProjectRootMatcher
+  hasProjectRoots?: () => boolean
+  maxUpdatesPerPhase?: number
+  maxScanKeysPerPhase?: number
+  isDisposed?: () => boolean
+}
+
+type LocalAttributionBackfillResult = {
+  updatedAgyCwdRows: number
+  updatedProjectSlugRows: number
+  hasMore: boolean
+}
 
 export function resolveUsageDbPath(userDataDir: string): string {
   const trimmed = userDataDir.trim()
@@ -293,6 +322,177 @@ export class UsageStore {
     this.db
       .prepare('DELETE FROM usage_events WHERE host = ? AND engine = ?')
       .run(host, engine)
+  }
+
+  private runPaginatedBackfillPhase<T>(input: {
+    selectSql: string
+    updateSql: string
+    cursorKey: string
+    maxUpdates: number
+    maxScanKeys: number
+    isDisposed?: () => boolean
+    resolveUpdate: (key: string) => T | null
+    toParams: (item: T) => readonly SQLInputValue[]
+  }): { updatedRows: number; hasMore: boolean } {
+    if (input.isDisposed?.()) return { updatedRows: 0, hasMore: false }
+
+    const prevCursor = this.getMeta(input.cursorKey) ?? ''
+    const selectStmt = this.db.prepare(input.selectSql)
+    let wrapped = false
+    let rows = selectStmt.all(prevCursor, input.maxScanKeys) as Array<{
+      key: string
+    }>
+    if (rows.length === 0 && prevCursor !== '') {
+      wrapped = true
+      rows = selectStmt.all('', input.maxScanKeys) as Array<{ key: string }>
+    }
+
+    const updates: T[] = []
+    let lastExaminedKey = ''
+    let stoppedAtUpdateCap = false
+
+    for (const row of rows) {
+      lastExaminedKey = row.key
+      const resolved = input.resolveUpdate(row.key)
+      if (!resolved) continue
+      updates.push(resolved)
+      if (updates.length >= input.maxUpdates) {
+        stoppedAtUpdateCap = true
+        break
+      }
+    }
+
+    if (input.isDisposed?.()) return { updatedRows: 0, hasMore: false }
+
+    let updatedRows = 0
+    if (updates.length > 0) {
+      updatedRows = this.runInTransaction(() => {
+        const stmt = this.db.prepare(input.updateSql)
+        let changed = 0
+        for (const item of updates) {
+          const res = stmt.run(...input.toParams(item))
+          changed += Number(res.changes ?? 0)
+        }
+        return changed
+      })
+    }
+
+    if (input.isDisposed?.()) return { updatedRows, hasMore: false }
+
+    const reachedLimit = stoppedAtUpdateCap || rows.length >= input.maxScanKeys
+    const nextCursor = reachedLimit ? lastExaminedKey : ''
+    if (nextCursor !== prevCursor) {
+      this.setMeta(input.cursorKey, nextCursor)
+    }
+
+    return { updatedRows, hasMore: reachedLimit && !wrapped }
+  }
+
+  /**
+   * Bounded, idempotent local backfill with persistent cursor pagination and
+   * wraparound so permanently unresolvable prefixes never starve later keys:
+   * 1) Populates `cwd` (+ `project_slug` when matched) on local `agy` rows
+   *    missing `cwd` via `conversation_summaries.db`.
+   * 2) Re-attributes `project_slug` on local rows with `cwd IS NOT NULL` and
+   *    `project_slug IS NULL`, including multi-workspace `agy` conversations
+   *    whose fallback `cwd` was recorded before the project root was indexed.
+   */
+  backfillLocalAttribution(
+    options: LocalAttributionBackfillOptions,
+  ): LocalAttributionBackfillResult {
+    this.assertOpen()
+    if (options.isDisposed?.()) {
+      return {
+        updatedAgyCwdRows: 0,
+        updatedProjectSlugRows: 0,
+        hasMore: false,
+      }
+    }
+
+    const maxUpdates = Math.max(
+      1,
+      Math.trunc(options.maxUpdatesPerPhase ?? DEFAULT_BACKFILL_MAX_UPDATES),
+    )
+    const maxScanKeys = Math.max(
+      maxUpdates,
+      Math.trunc(options.maxScanKeysPerPhase ?? DEFAULT_BACKFILL_MAX_SCAN_KEYS),
+    )
+
+    let updatedAgyCwdRows = 0
+    let updatedProjectSlugRows = 0
+    let hasMore = false
+
+    const canResolveAgy =
+      Boolean(options.resolveAgyWorkspaces) &&
+      (options.hasAgyWorkspaces?.() ?? true)
+    const canResolveProject =
+      Boolean(options.resolveProjectMatch) &&
+      (options.hasProjectRoots?.() ?? true)
+
+    const resolveAgySessionUpdate = (
+      sessionId: string,
+      requireProjectSlug: boolean,
+    ) => {
+      const candidates = options.resolveAgyWorkspaces!(sessionId)
+      const best = selectBestAgyWorkspace(
+        candidates,
+        options.resolveProjectMatch,
+        'local',
+      )
+      if (!best || (requireProjectSlug && !best.projectSlug)) return null
+      return { sessionId, cwd: best.cwd, projectSlug: best.projectSlug }
+    }
+
+    if (canResolveAgy && !options.isDisposed?.()) {
+      const res = this.runPaginatedBackfillPhase({
+        selectSql: SELECT_LOCAL_AGY_MISSING_CWD_SESSIONS_SQL,
+        updateSql: BACKFILL_LOCAL_AGY_CWD_SQL,
+        cursorKey: BACKFILL_CURSOR_AGY_CWD_KEY,
+        maxUpdates,
+        maxScanKeys,
+        isDisposed: options.isDisposed,
+        resolveUpdate: (sessionId) => resolveAgySessionUpdate(sessionId, false),
+        toParams: (item) => [item.cwd, item.projectSlug, item.sessionId],
+      })
+      updatedAgyCwdRows += res.updatedRows
+      hasMore = hasMore || res.hasMore
+    }
+
+    if (canResolveProject && !options.isDisposed?.()) {
+      const cwdRes = this.runPaginatedBackfillPhase({
+        selectSql: SELECT_LOCAL_MISSING_PROJECT_CWDS_SQL,
+        updateSql: BACKFILL_LOCAL_PROJECT_BY_CWD_SQL,
+        cursorKey: BACKFILL_CURSOR_LOCAL_CWD_KEY,
+        maxUpdates,
+        maxScanKeys,
+        isDisposed: options.isDisposed,
+        resolveUpdate: (cwd) => {
+          const match = options.resolveProjectMatch!(cwd, 'local')
+          return match?.slug ? { cwd, projectSlug: match.slug } : null
+        },
+        toParams: (item) => [item.projectSlug, item.cwd],
+      })
+      updatedProjectSlugRows += cwdRes.updatedRows
+      hasMore = hasMore || cwdRes.hasMore
+
+      if (canResolveAgy && !options.isDisposed?.()) {
+        const agyRes = this.runPaginatedBackfillPhase({
+          selectSql: SELECT_LOCAL_AGY_MISSING_PROJECT_SESSIONS_SQL,
+          updateSql: BACKFILL_LOCAL_AGY_WORKSPACE_PROJECT_SQL,
+          cursorKey: BACKFILL_CURSOR_AGY_PROJECT_KEY,
+          maxUpdates,
+          maxScanKeys,
+          isDisposed: options.isDisposed,
+          resolveUpdate: (sessionId) =>
+            resolveAgySessionUpdate(sessionId, true),
+          toParams: (item) => [item.cwd, item.projectSlug, item.sessionId],
+        })
+        updatedProjectSlugRows += agyRes.updatedRows
+        hasMore = hasMore || agyRes.hasMore
+      }
+    }
+
+    return { updatedAgyCwdRows, updatedProjectSlugRows, hasMore }
   }
 
   recordAuxUsage(input: AuxUsageInput): string {
