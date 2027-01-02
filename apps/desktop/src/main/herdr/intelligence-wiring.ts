@@ -1,6 +1,7 @@
 /**
  * Subdomain wiring for Herdr background intelligence (direct `~/.vela` utility
- * model, all-engine ReplyChips, and settled collapsed step-group LLM summaries).
+ * model, all-engine ReplyChips, settled collapsed step-group LLM summaries,
+ * and cross-5-engine `afterturn` skill auto-extraction).
  * Keeps `runtime-services.ts` and `runtime.ts` concise and strictly Electron-free.
  */
 
@@ -14,11 +15,17 @@ import {
   type HerdrTerminal,
   type HerdrTranscriptState,
   normalizeHerdrEngine,
+  type SkillExtractionSettings,
+  type SkillExtractionSnapshot,
+  type SkillSuggestionActionResult,
+  type SkillSuggestionUpdate,
 } from '../../shared/herdr.ts'
 import type { CanonicalTurn } from '../../shared/herdr-canonical.ts'
+import { loadPreferences } from '../preferences.ts'
 import { readStyledScreenSnapshot } from './attach-snapshot.ts'
 import type { HerdrClient } from './client.ts'
 import { HerdrReplySuggestionService } from './reply-suggestions.ts'
+import { HerdrSkillExtractionService } from './skill-extraction-service.ts'
 import {
   computeStepGroupKey,
   HerdrStepSummaryService,
@@ -31,9 +38,32 @@ import {
   type UtilityModelRunner,
 } from './utility-model.ts'
 
-export type HerdrIntelligenceService = {
+const DEFAULT_SKILL_EXTRACTION_DEBOUNCE_MS = 1_500
+const DEFAULT_SKILL_EXTRACTION_REMOTE_COOLDOWN_MS = 15_000
+const SKILL_EXTRACTION_ENGINES = new Set([
+  'claude',
+  'codex',
+  'agy',
+  'pi',
+  'vela',
+])
+
+export type HerdrIntelligenceSubscriptions = {
+  subscribeReplySuggestions(
+    listener: (state: HerdrReplySuggestionsState) => void,
+  ): () => void
+  subscribeStepSummary(
+    listener: (update: HerdrStepSummaryUpdate) => void,
+  ): () => void
+  subscribeSkillSuggestion(
+    listener: (update: SkillSuggestionUpdate) => void,
+  ): () => void
+}
+
+export type HerdrIntelligenceService = HerdrIntelligenceSubscriptions & {
   readonly replySuggestionService: HerdrReplySuggestionService
   readonly stepSummaryService: HerdrStepSummaryService
+  readonly skillExtractionService: HerdrSkillExtractionService
   enrichTranscript(
     state: HerdrTranscriptState<Message>,
   ): HerdrTranscriptState<Message>
@@ -42,16 +72,34 @@ export type HerdrIntelligenceService = {
     terminal: string,
     keys: readonly string[],
   ): HerdrStepSummariesResult
+  getSkillSuggestions(terminal: string): SkillExtractionSnapshot
+  acceptSkillSuggestion(
+    terminal: string,
+    id: string,
+  ): SkillSuggestionActionResult
+  dismissSkillSuggestion(
+    terminal: string,
+    id: string,
+  ): SkillSuggestionActionResult
   observeSnapshot(snapshot: HerdrSnapshot): void
   observeLifecycleEvent(event: TerminalLifecycleEvent): void
   forgetTerminal(address: string): void
-  subscribeReplySuggestions(
-    listener: (state: HerdrReplySuggestionsState) => void,
-  ): () => void
-  subscribeStepSummary(
-    listener: (update: HerdrStepSummaryUpdate) => void,
-  ): () => void
   dispose(): void
+}
+
+function isSubagentTerminal(terminal: HerdrTerminal): boolean {
+  return (
+    Boolean(terminal.parent) ||
+    Boolean(terminal.labels['vela.subagent']) ||
+    terminal.labels['vela.role'] === 'subagent'
+  )
+}
+
+function resolveTerminalAgentEngine(terminal: HerdrTerminal): string | null {
+  const engine =
+    normalizeHerdrEngine(terminal.status?.app) ??
+    normalizeHerdrEngine(terminal.engine)
+  return engine && SKILL_EXTRACTION_ENGINES.has(engine) ? engine : null
 }
 
 function extractTrailingAssistantTurn(
@@ -70,6 +118,18 @@ function extractTrailingAssistantTurn(
   const text = lastMsg.text.trim()
   if (!text) return null
   return { messageId: lastMsg.id, text }
+}
+
+function extractSessionKeyFromTranscript(
+  state: HerdrTranscriptState<Message>,
+): string | null {
+  if (
+    (state.binding.kind === 'file' || state.binding.kind === 'vela-rpc') &&
+    state.binding.sessionId
+  ) {
+    return `${state.binding.engine}:${state.binding.sessionId}`
+  }
+  return null
 }
 
 function collectSettledStepGroupJobs(
@@ -125,11 +185,34 @@ export function createHerdrIntelligenceServices(params: {
   transcriptService: HerdrTranscriptService
   agentDir?: string
   userDataDir?: string
+  home?: string
+  env?: Record<string, string | undefined>
   utilityModel?: UtilityModelRunner
+  getSkillExtractionSettings?: () => Partial<SkillExtractionSettings>
+  skillExtractionDebounceMs?: number
+  skillExtractionRemoteCooldownMs?: number
+  now?: () => number
 }): HerdrIntelligenceService {
   const { client, transcriptService } = params
+  const now = params.now ?? (() => Date.now())
+  const skillDebounceMs = Math.max(
+    0,
+    params.skillExtractionDebounceMs ?? DEFAULT_SKILL_EXTRACTION_DEBOUNCE_MS,
+  )
+  const skillRemoteCooldownMs = Math.max(
+    0,
+    params.skillExtractionRemoteCooldownMs ??
+      DEFAULT_SKILL_EXTRACTION_REMOTE_COOLDOWN_MS,
+  )
   const replyListeners = new Set<(state: HerdrReplySuggestionsState) => void>()
   const summaryListeners = new Set<(update: HerdrStepSummaryUpdate) => void>()
+  const skillSuggestionListeners = new Set<
+    (update: SkillSuggestionUpdate) => void
+  >()
+  const pendingSkillTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  const inFlightSkillTerminals = new Set<string>()
+  const lastRemoteTranscriptFetchMs = new Map<string, number>()
+  const lastSessionKeyByTerminal = new Map<string, string>()
   let disposed = false
 
   const utilityModel =
@@ -137,6 +220,7 @@ export function createHerdrIntelligenceServices(params: {
     createDirectUtilityModelRunner({
       agentDir: params.agentDir,
       userDataDir: params.userDataDir,
+      env: params.env,
     })
 
   const replySuggestionService = new HerdrReplySuggestionService({
@@ -164,13 +248,165 @@ export function createHerdrIntelligenceServices(params: {
     },
   })
 
+  const skillExtractionService = new HerdrSkillExtractionService({
+    userDataDir: params.userDataDir,
+    utilityModel,
+    now,
+    getSettings:
+      params.getSkillExtractionSettings ??
+      (() => {
+        try {
+          const prefs = loadPreferences(params.userDataDir ?? params.agentDir)
+          return {
+            enabled: prefs.skillExtractionEnabled !== false,
+            ...(prefs.skillExtractionMinToolCalls !== undefined
+              ? { minToolCalls: prefs.skillExtractionMinToolCalls }
+              : {}),
+            autoSave: prefs.skillExtractionAutoSave === true,
+          }
+        } catch {
+          return {}
+        }
+      }),
+    installerOptions: {
+      home: params.home,
+      env: params.env,
+      velaAgentDir: params.agentDir,
+    },
+    onSuggestionUpdate: (update) => {
+      if (disposed) return
+      for (const listener of skillSuggestionListeners) listener(update)
+    },
+  })
+
   const findTerminal = (address: string): HerdrTerminal | undefined =>
     client.getSnapshot().terminals.find((t) => t.address === address)
+
+  const cancelScheduledSkillExtraction = (address: string): void => {
+    const timer = pendingSkillTimers.get(address)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      pendingSkillTimers.delete(address)
+    }
+  }
+
+  const resolveSessionKeyForTerminal = (address: string): string => {
+    const cachedBinding = transcriptService.getCachedBinding(address)
+    if (
+      cachedBinding &&
+      (cachedBinding.kind === 'file' || cachedBinding.kind === 'vela-rpc') &&
+      cachedBinding.sessionId
+    ) {
+      const key = `${cachedBinding.engine}:${cachedBinding.sessionId}`
+      lastSessionKeyByTerminal.set(address, key)
+      return key
+    }
+    return lastSessionKeyByTerminal.get(address) ?? ''
+  }
+
+  const runSkillExtractionForTerminal = async (
+    address: string,
+    turnNumber: number,
+  ): Promise<void> => {
+    if (disposed || inFlightSkillTerminals.has(address)) return
+    const terminal = findTerminal(address)
+    if (
+      terminal?.state !== 'live' ||
+      terminal.status?.state === 'working' ||
+      terminal.status?.state === 'blocked' ||
+      isSubagentTerminal(terminal) ||
+      !resolveTerminalAgentEngine(terminal)
+    ) {
+      return
+    }
+
+    const knownSessionKey = resolveSessionKeyForTerminal(address) || undefined
+    if (!skillExtractionService.canEvaluate(knownSessionKey)) {
+      return
+    }
+
+    inFlightSkillTerminals.add(address)
+    try {
+      const isWatched = transcriptService.isWatched?.(address) === true
+      let state = isWatched
+        ? transcriptService.getCachedTranscript(address)
+        : null
+      if (!state || state.messages.length === 0) {
+        if (terminal.machine !== null) {
+          const lastFetch = lastRemoteTranscriptFetchMs.get(address) ?? 0
+          if (now() - lastFetch < skillRemoteCooldownMs) {
+            return
+          }
+          lastRemoteTranscriptFetchMs.set(address, now())
+        }
+        try {
+          state = await transcriptService.getTranscript(
+            address,
+            false,
+            !isWatched,
+          )
+        } catch {
+          return
+        }
+      }
+      if (disposed || !state || state.messages.length === 0) return
+
+      // Re-verify terminal is still live & idle after async transcript fetch
+      // so a removed/restarted terminal never poisons lastSessionKeyByTerminal.
+      const latestTerminal = findTerminal(address)
+      if (
+        latestTerminal?.state !== 'live' ||
+        latestTerminal.status?.state === 'working' ||
+        latestTerminal.status?.state === 'blocked'
+      ) {
+        return
+      }
+
+      const sessionKey =
+        extractSessionKeyFromTranscript(state) ??
+        lastSessionKeyByTerminal.get(address) ??
+        `terminal:${address}`
+      lastSessionKeyByTerminal.set(address, sessionKey)
+
+      const trailing = extractTrailingAssistantTurn(state)
+      const turnId = trailing?.messageId ?? `turn-${turnNumber}`
+
+      await skillExtractionService.analyzeTurn({
+        terminal: address,
+        sessionKey,
+        turnId,
+        messages: state.messages,
+        isAgent: true,
+        isSubagent: false,
+      })
+    } finally {
+      inFlightSkillTerminals.delete(address)
+    }
+  }
+
+  const scheduleSkillExtraction = (
+    address: string,
+    turnNumber: number,
+  ): void => {
+    if (disposed) return
+    cancelScheduledSkillExtraction(address)
+    const timer = setTimeout(() => {
+      pendingSkillTimers.delete(address)
+      void runSkillExtractionForTerminal(address, turnNumber)
+    }, skillDebounceMs)
+    timer.unref?.()
+    pendingSkillTimers.set(address, timer)
+  }
 
   const enrichTranscript = (
     state: HerdrTranscriptState<Message>,
   ): HerdrTranscriptState<Message> => {
-    if (disposed || !state.canonicalTurns?.length) return state
+    if (disposed) return state
+    const sessionKey = extractSessionKeyFromTranscript(state)
+    if (sessionKey) {
+      lastSessionKeyByTerminal.set(state.terminal, sessionKey)
+    }
+    if (!state.canonicalTurns?.length) return state
     const terminal = findTerminal(state.terminal)
     const isWorking =
       terminal?.state === 'live' && terminal.status?.state === 'working'
@@ -278,6 +514,48 @@ export function createHerdrIntelligenceServices(params: {
     keys: readonly string[],
   ): HerdrStepSummariesResult => stepSummaryService.getStatusForKeys(keys)
 
+  const getSkillSuggestions = (terminal: string): SkillExtractionSnapshot => {
+    if (disposed) {
+      return {
+        terminal,
+        sessionKey: '',
+        silenced: false,
+        quietUntilMs: 0,
+        suggestions: [],
+      }
+    }
+    const sessionKey = resolveSessionKeyForTerminal(terminal)
+    return skillExtractionService.getSnapshot(terminal, sessionKey || undefined)
+  }
+
+  const acceptSkillSuggestion = (
+    terminal: string,
+    id: string,
+  ): SkillSuggestionActionResult => {
+    if (disposed) {
+      return { ok: false, error: 'Herdr intelligence service is disposed.' }
+    }
+    const sessionKey = resolveSessionKeyForTerminal(terminal) || undefined
+    return skillExtractionService.acceptSuggestion(id, {
+      terminal,
+      sessionKey,
+    })
+  }
+
+  const dismissSkillSuggestion = (
+    terminal: string,
+    id: string,
+  ): SkillSuggestionActionResult => {
+    if (disposed) {
+      return { ok: false, error: 'Herdr intelligence service is disposed.' }
+    }
+    const sessionKey = resolveSessionKeyForTerminal(terminal) || undefined
+    return skillExtractionService.dismissSuggestion(id, {
+      terminal,
+      sessionKey,
+    })
+  }
+
   const observeSnapshot = (snapshot: HerdrSnapshot): void => {
     if (disposed) return
     for (const terminal of snapshot.terminals) {
@@ -288,6 +566,7 @@ export function createHerdrIntelligenceServices(params: {
         state === 'blocked'
       ) {
         replySuggestionService.cancelTerminal(terminal.address)
+        cancelScheduledSkillExtraction(terminal.address)
       }
     }
   }
@@ -296,18 +575,42 @@ export function createHerdrIntelligenceServices(params: {
     if (disposed) return
     if (event.type === 'terminal_removed') {
       replySuggestionService.cancelTerminal(event.address)
+      cancelScheduledSkillExtraction(event.address)
+      lastRemoteTranscriptFetchMs.delete(event.address)
+      lastSessionKeyByTerminal.delete(event.address)
       return
     }
-    if (
-      event.type === 'phase_changed' &&
-      (event.phase === 'working' ||
+    if (event.type === 'phase_changed') {
+      if (
+        event.phase === 'working' ||
         event.phase === 'awaiting_approval' ||
         event.phase === 'blocked_startup' ||
         event.phase === 'exited' ||
         event.phase === 'sleeping' ||
-        event.phase === 'bare_shell')
-    ) {
-      replySuggestionService.cancelTerminal(event.address)
+        event.phase === 'bare_shell'
+      ) {
+        replySuggestionService.cancelTerminal(event.address)
+        cancelScheduledSkillExtraction(event.address)
+        return
+      }
+      if (
+        event.previousPhase === 'working' &&
+        event.phase === 'idle' &&
+        !event.isBaseline
+      ) {
+        const terminal = event.current.raw ?? findTerminal(event.address)
+        if (
+          terminal &&
+          terminal.state === 'live' &&
+          !isSubagentTerminal(terminal) &&
+          resolveTerminalAgentEngine(terminal) &&
+          skillExtractionService.canEvaluate(
+            resolveSessionKeyForTerminal(event.address) || undefined,
+          )
+        ) {
+          scheduleSkillExtraction(event.address, event.current.turn)
+        }
+      }
       return
     }
     if (event.type === 'snapshot_reconciled') {
@@ -318,13 +621,20 @@ export function createHerdrIntelligenceServices(params: {
   return {
     replySuggestionService,
     stepSummaryService,
+    skillExtractionService,
     enrichTranscript,
     getReplySuggestions,
     getStepSummaries,
+    getSkillSuggestions,
+    acceptSkillSuggestion,
+    dismissSkillSuggestion,
     observeSnapshot,
     observeLifecycleEvent,
     forgetTerminal(address: string) {
       replySuggestionService.cancelTerminal(address)
+      cancelScheduledSkillExtraction(address)
+      lastRemoteTranscriptFetchMs.delete(address)
+      lastSessionKeyByTerminal.delete(address)
     },
     subscribeReplySuggestions(listener) {
       if (disposed) return () => {}
@@ -340,13 +650,27 @@ export function createHerdrIntelligenceServices(params: {
         summaryListeners.delete(listener)
       }
     },
+    subscribeSkillSuggestion(listener) {
+      if (disposed) return () => {}
+      skillSuggestionListeners.add(listener)
+      return () => {
+        skillSuggestionListeners.delete(listener)
+      }
+    },
     dispose() {
       if (disposed) return
       disposed = true
+      for (const timer of pendingSkillTimers.values()) clearTimeout(timer)
+      pendingSkillTimers.clear()
+      inFlightSkillTerminals.clear()
+      lastRemoteTranscriptFetchMs.clear()
+      lastSessionKeyByTerminal.clear()
       replyListeners.clear()
       summaryListeners.clear()
+      skillSuggestionListeners.clear()
       replySuggestionService.dispose()
       stepSummaryService.dispose()
+      skillExtractionService.dispose()
     },
   }
 }

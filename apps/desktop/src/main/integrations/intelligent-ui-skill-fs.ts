@@ -53,7 +53,7 @@ export type IntelligentUiSkillFsOptions = {
 
 type SkillMetaRecord = {
   managedBy: 'vela-desktop'
-  skill: ManagedSkillId
+  skill: string
   sha256: string
   appVersion: string | null
 }
@@ -421,7 +421,8 @@ export function writeManagedSkillDirAtomic(
   hash: string,
   appVersion: string | null,
   allowOverwriteExisting: boolean,
-  skillId: ManagedSkillId = INTELLIGENT_UI_SKILL_NAME,
+  skillId: string = INTELLIGENT_UI_SKILL_NAME,
+  writeSidecar = true,
 ): void {
   if (hasUnsafeParentChain(targetDir, rootBoundary)) {
     throw new Error(
@@ -465,11 +466,13 @@ export function writeManagedSkillDirAtomic(
       encoding: 'utf8',
       mode: 0o644,
     })
-    writeFileSync(
-      join(stageDir, INTELLIGENT_UI_SKILL_META_FILE),
-      `${JSON.stringify(meta, null, 2)}\n`,
-      { encoding: 'utf8', mode: 0o644 },
-    )
+    if (writeSidecar) {
+      writeFileSync(
+        join(stageDir, INTELLIGENT_UI_SKILL_META_FILE),
+        `${JSON.stringify(meta, null, 2)}\n`,
+        { encoding: 'utf8', mode: 0o644 },
+      )
+    }
     if (!existing) {
       renameSync(stageDir, targetDir)
     } else {
@@ -507,7 +510,8 @@ export function linkOrCopyToEngine(
   platform: NodeJS.Platform,
   bundled: { content: string; hash: string },
   appVersion: string | null,
-  skillId: ManagedSkillId = INTELLIGENT_UI_SKILL_NAME,
+  skillId: string = INTELLIGENT_UI_SKILL_NAME,
+  writeSidecar = true,
 ): void {
   if (hasUnsafeParentChain(targetPath, rootBoundary)) {
     throw new Error(
@@ -536,6 +540,7 @@ export function linkOrCopyToEngine(
         appVersion,
         false,
         skillId,
+        writeSidecar,
       )
       return
     }
@@ -564,7 +569,7 @@ export function resolveEngineSpecs(
   homeDir: string,
   env: Record<string, string | undefined>,
   explicitAgentDir?: string,
-  skillId: ManagedSkillId = INTELLIGENT_UI_SKILL_NAME,
+  skillId: string = INTELLIGENT_UI_SKILL_NAME,
 ): EnginePathSpec[] {
   const velaSkillsDir = resolveVelaSkillsDir(homeDir, env, explicitAgentDir)
   const velaRootBoundary = isStrictlyInside(homeDir, velaSkillsDir)

@@ -5275,6 +5275,121 @@ public extension GeneratedProtocol {
         }
     }
 
+    struct SkillExtractionSnapshot: Codable, Sendable, Equatable {
+        public var terminal: String
+        public var sessionKey: String
+        public var silenced: Bool
+        public var quietUntilMs: Double
+        public var suggestions: [SkillSuggestionRecord]
+
+        public init(
+            terminal: String,
+            sessionKey: String,
+            silenced: Bool,
+            quietUntilMs: Double,
+            suggestions: [SkillSuggestionRecord]
+        ) {
+            self.terminal = terminal
+            self.sessionKey = sessionKey
+            self.silenced = silenced
+            self.quietUntilMs = quietUntilMs
+            self.suggestions = suggestions
+        }
+    }
+
+    enum SkillSuggestionAction: String, Codable, Sendable, Equatable {
+        case created
+        case updated
+    }
+
+    struct SkillSuggestionActionResult: Codable, Sendable, Equatable {
+        public var ok: Bool
+        public var suggestion: SkillSuggestionRecord?
+        public var error: String?
+
+        public init(
+            ok: Bool,
+            suggestion: SkillSuggestionRecord? = nil,
+            error: String? = nil
+        ) {
+            self.ok = ok
+            self.suggestion = suggestion
+            self.error = error
+        }
+    }
+
+    struct SkillSuggestionRecord: Codable, Sendable, Equatable {
+        public var id: String
+        public var sessionKey: String
+        public var terminal: String
+        public var turnId: String
+        public var status: SkillSuggestionStatus
+        public var action: SkillSuggestionAction
+        public var skillName: String
+        public var skillDescription: String
+        public var reasoning: String
+        public var content: String
+        public var existingPath: String?
+        public var syncedEngines: [String]?
+        public var error: String?
+        public var createdAt: Double
+        public var updatedAt: Double
+
+        public init(
+            id: String,
+            sessionKey: String,
+            terminal: String,
+            turnId: String,
+            status: SkillSuggestionStatus,
+            action: SkillSuggestionAction,
+            skillName: String,
+            skillDescription: String,
+            reasoning: String,
+            content: String,
+            existingPath: String? = nil,
+            syncedEngines: [String]? = nil,
+            error: String? = nil,
+            createdAt: Double,
+            updatedAt: Double
+        ) {
+            self.id = id
+            self.sessionKey = sessionKey
+            self.terminal = terminal
+            self.turnId = turnId
+            self.status = status
+            self.action = action
+            self.skillName = skillName
+            self.skillDescription = skillDescription
+            self.reasoning = reasoning
+            self.content = content
+            self.existingPath = existingPath
+            self.syncedEngines = syncedEngines
+            self.error = error
+            self.createdAt = createdAt
+            self.updatedAt = updatedAt
+        }
+    }
+
+    enum SkillSuggestionStatus: String, Codable, Sendable, Equatable {
+        case analyzing
+        case pending
+        case accepted
+        case dismissed
+    }
+
+    struct SkillSuggestionUpdate: Codable, Sendable, Equatable {
+        public var terminal: String
+        public var suggestion: SkillSuggestionRecord
+
+        public init(
+            terminal: String,
+            suggestion: SkillSuggestionRecord
+        ) {
+            self.terminal = terminal
+            self.suggestion = suggestion
+        }
+    }
+
     enum ToolOutputBlock: Codable, Sendable, Equatable {
         case text(index: Int, text: String)
         case image(index: Int, image: OutputImage)
@@ -5422,6 +5537,9 @@ public extension GeneratedProtocol {
         case listCommands
         case getReplySuggestions
         case getStepSummaries
+        case getSkillSuggestions
+        case acceptSkillSuggestion
+        case dismissSkillSuggestion
         case watchInteraction
         case unwatchInteraction
         case refreshInteraction
@@ -5521,6 +5639,9 @@ public extension GeneratedProtocol {
         case listCommands(terminal: String)
         case getReplySuggestions(terminal: String)
         case getStepSummaries(terminal: String, keys: [String])
+        case getSkillSuggestions(terminal: String)
+        case acceptSkillSuggestion(terminal: String, id: String)
+        case dismissSkillSuggestion(terminal: String, id: String)
         case watchInteraction(terminal: String, probeUnreported: Bool? = nil)
         case unwatchInteraction(terminal: String)
         case refreshInteraction(terminal: String)
@@ -5582,6 +5703,7 @@ public extension GeneratedProtocol {
             case watch
             case sessionId
             case probeUnreported
+            case id
             case subagentId
             case refresh
             case messageId
@@ -5734,6 +5856,17 @@ public extension GeneratedProtocol {
                 try container.encode("getStepSummaries", forKey: .method)
                 try container.encode(terminal, forKey: .terminal)
                 try container.encode(keys, forKey: .keys)
+            case .getSkillSuggestions(let terminal):
+                try container.encode("getSkillSuggestions", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+            case .acceptSkillSuggestion(let terminal, let id):
+                try container.encode("acceptSkillSuggestion", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encode(id, forKey: .id)
+            case .dismissSkillSuggestion(let terminal, let id):
+                try container.encode("dismissSkillSuggestion", forKey: .method)
+                try container.encode(terminal, forKey: .terminal)
+                try container.encode(id, forKey: .id)
             case .watchInteraction(let terminal, let probeUnreported):
                 try container.encode("watchInteraction", forKey: .method)
                 try container.encode(terminal, forKey: .terminal)
@@ -5959,6 +6092,18 @@ public extension BridgeRPCClientHost {
 
     func getStepSummaries(terminal: String, keys: [String]) async throws -> HerdrStepSummariesResult {
         try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.getStepSummaries(terminal: terminal, keys: keys), as: HerdrStepSummariesResult.self)
+    }
+
+    func getSkillSuggestions(terminal: String) async throws -> SkillExtractionSnapshot {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.getSkillSuggestions(terminal: terminal), as: SkillExtractionSnapshot.self)
+    }
+
+    func acceptSkillSuggestion(terminal: String, id: String) async throws -> SkillSuggestionActionResult {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.acceptSkillSuggestion(terminal: terminal, id: id), as: SkillSuggestionActionResult.self)
+    }
+
+    func dismissSkillSuggestion(terminal: String, id: String) async throws -> SkillSuggestionActionResult {
+        try await rpcClient.sendRequest(scope: .herdr, payload: GeneratedProtocol.HerdrScopeRequest.dismissSkillSuggestion(terminal: terminal, id: id), as: SkillSuggestionActionResult.self)
     }
 
     func watchInteraction(terminal: String, probeUnreported: Bool? = nil) async throws -> HerdrInteractionState {

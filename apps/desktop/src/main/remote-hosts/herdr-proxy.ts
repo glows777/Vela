@@ -19,12 +19,14 @@ import type {
   HerdrSubagentDetailState,
   HerdrTranscriptState,
   HerdrWatchSubagentInput,
+  SkillSuggestionUpdate,
 } from '../../shared/herdr.ts'
 import { PROJECT_LABEL_KEY } from '../../shared/projects.ts'
 import { herdrRpcContract } from '../../shared/protocol/herdr-contract.ts'
 import { workspaceRpcContract } from '../../shared/protocol/workspace-contract.ts'
 import type { RemoteHostId } from '../../shared/remote-hosts.ts'
 import type { HerdrIpcSender } from '../herdr/ipc-dispatch.ts'
+import { isRecord } from '../herdr/model.ts'
 import type { HerdrRuntime } from '../herdr/runtime.ts'
 import { RemoteAttachRegistry } from './attach-proxy.ts'
 import {
@@ -58,6 +60,7 @@ export type RemoteHerdrProxy = Pick<
   | 'subscribeLivePreview'
   | 'subscribeReplySuggestions'
   | 'subscribeStepSummary'
+  | 'subscribeSkillSuggestion'
   | 'subscribeInteraction'
 > & {
   readonly attachRegistry: RemoteAttachRegistry
@@ -136,6 +139,7 @@ export function createRemoteHerdrProxy(
     livePreview: new Set<(preview: HerdrLivePreview) => void>(),
     replySuggestions: new Set<(state: HerdrReplySuggestionsState) => void>(),
     stepSummary: new Set<(update: HerdrStepSummaryUpdate) => void>(),
+    skillSuggestion: new Set<(update: SkillSuggestionUpdate) => void>(),
     interaction: new Set<(state: HerdrInteractionState<Message>) => void>(),
   }
 
@@ -556,6 +560,40 @@ export function createRemoteHerdrProxy(
           'stepSummary',
           bindPrefixed(hostId, 'stepSummary', listeners.stepSummary),
         ),
+        client.on('skillSuggestion', (update) => {
+          if (disposed) return
+          if (
+            !isRecord(update) ||
+            typeof update.terminal !== 'string' ||
+            !update.terminal.trim() ||
+            !isRecord(update.suggestion) ||
+            typeof update.suggestion.terminal !== 'string' ||
+            !update.suggestion.terminal.trim()
+          ) {
+            emitError(
+              'herdr-proxy:skillSuggestion',
+              new Error('Ignored malformed remote skillSuggestion event frame'),
+            )
+            return
+          }
+          const prefixed: SkillSuggestionUpdate = {
+            terminal: prefixRemoteTerminalAddress(hostId, update.terminal),
+            suggestion: {
+              ...update.suggestion,
+              terminal: prefixRemoteTerminalAddress(
+                hostId,
+                update.suggestion.terminal,
+              ),
+            } as SkillSuggestionUpdate['suggestion'],
+          }
+          for (const listener of [...listeners.skillSuggestion]) {
+            try {
+              listener(prefixed)
+            } catch (error) {
+              emitError('herdr-proxy:skillSuggestion', error)
+            }
+          }
+        }),
         client.on('interaction', (state) => {
           emitPrefixedInteraction(
             hostId,
@@ -728,6 +766,8 @@ export function createRemoteHerdrProxy(
     subscribeReplySuggestions: (fn) =>
       subscribeSet(listeners.replySuggestions, fn),
     subscribeStepSummary: (fn) => subscribeSet(listeners.stepSummary, fn),
+    subscribeSkillSuggestion: (fn) =>
+      subscribeSet(listeners.skillSuggestion, fn),
     subscribeInteraction: (fn) => subscribeSet(listeners.interaction, fn),
     dispose() {
       if (disposed) return

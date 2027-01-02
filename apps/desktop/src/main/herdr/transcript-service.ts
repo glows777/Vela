@@ -297,6 +297,18 @@ export class HerdrTranscriptService {
       : null
   }
 
+  getCachedTranscript(a: string): State | null {
+    const t = this.findTerm(a)
+    const c = this.cache.get(a)
+    return t && c && isReusableTranscriptCache(t, c, this.manualBindings.get(a))
+      ? this.applyEcho(a, c, c.state)
+      : null
+  }
+
+  isWatched(a: string): boolean {
+    return this.watches.isActive(a)
+  }
+
   async resolveActiveBinding(a: string): Promise<ResolvedActiveBinding | null> {
     const t = this.disposed ? undefined : this.findTerm(a)
     return t

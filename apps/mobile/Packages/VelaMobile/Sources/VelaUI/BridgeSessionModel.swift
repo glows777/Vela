@@ -588,7 +588,7 @@ public final class BridgeSessionModel: BridgeRPCClientHost {
         case .project(let projectEvent):
             guard credentials != nil else { return }
             projects.apply(projectEvent)
-        case .transcript, .livePreview, .replySuggestions, .stepSummary, .interaction, .attachEvent, .ptyFrame:
+        case .transcript, .livePreview, .replySuggestions, .stepSummary, .skillSuggestion, .interaction, .attachEvent, .ptyFrame:
             break
         }
     }

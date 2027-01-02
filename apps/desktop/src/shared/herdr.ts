@@ -47,6 +47,11 @@ import {
 } from './herdr-queue.ts'
 import type * as HerdrRewind from './herdr-rewind.ts'
 import type {
+  SkillExtractionSnapshot,
+  SkillSuggestionActionResult,
+  SkillSuggestionUpdate,
+} from './herdr-skill-extraction.ts'
+import type {
   HerdrReplySuggestionsState,
   HerdrStepSummariesResult,
   HerdrStepSummaryUpdate,
@@ -90,6 +95,12 @@ export type * from './herdr-ops-types.ts'
 export type * from './herdr-queue.ts'
 export type * from './herdr-rewind.ts'
 export type {
+  SkillExtractionSettings,
+  SkillExtractionSnapshot,
+  SkillSuggestionActionResult,
+  SkillSuggestionUpdate,
+} from './herdr-skill-extraction.ts'
+export type {
   HerdrLocalizedSummary,
   HerdrReplySuggestionsState,
   HerdrStepSummariesResult,
@@ -105,6 +116,7 @@ export {
   HERDR_NAVIGATE_TERMINAL,
   HERDR_REPLY_SUGGESTIONS,
   HERDR_REQUEST,
+  HERDR_SKILL_SUGGESTION,
   HERDR_SNAPSHOT,
   HERDR_SNAPSHOT_DELTA,
   HERDR_STEP_SUMMARY,
@@ -268,10 +280,22 @@ export interface HerdrBridge<TMessage = unknown>
     terminal: string,
     keys: string[],
   ): Promise<HerdrStepSummariesResult>
+  getSkillSuggestions?(terminal: string): Promise<SkillExtractionSnapshot>
+  acceptSkillSuggestion?(
+    terminal: string,
+    id: string,
+  ): Promise<SkillSuggestionActionResult>
+  dismissSkillSuggestion?(
+    terminal: string,
+    id: string,
+  ): Promise<SkillSuggestionActionResult>
   onReplySuggestions?(
     listener: (state: HerdrReplySuggestionsState) => void,
   ): () => void
   onStepSummary?(listener: (update: HerdrStepSummaryUpdate) => void): () => void
+  onSkillSuggestion?(
+    listener: (update: SkillSuggestionUpdate) => void,
+  ): () => void
   enqueueMessage(
     input: HerdrEnqueueMessageInput,
   ): Promise<HerdrQueuedItemSummary>

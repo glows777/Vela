@@ -64,6 +64,8 @@ export function generateSwiftFiles(): Array<{ path: string; content: string }> {
     HerdrLivePreview: HOST_PROTOCOL_CONTRACTS.herdr.models.HerdrLivePreview,
     HerdrStepSummaryUpdate:
       HOST_PROTOCOL_CONTRACTS.herdr.models.HerdrStepSummaryUpdate,
+    SkillSuggestionUpdate:
+      HOST_PROTOCOL_CONTRACTS.herdr.models.SkillSuggestionUpdate,
   }
   for (const [name, spec] of Object.entries(
     HOST_PROTOCOL_CONTRACTS.herdr.methods,

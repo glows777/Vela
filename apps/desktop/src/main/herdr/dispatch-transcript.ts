@@ -124,5 +124,26 @@ export async function dispatchHerdrTranscriptRequest(
       return extras?.intelligenceService
         ? extras.intelligenceService.getStepSummaries(req.terminal, req.keys)
         : { summaries: {}, pending: [] }
+    case 'getSkillSuggestions':
+      return extras?.intelligenceService
+        ? extras.intelligenceService.getSkillSuggestions(req.terminal)
+        : {
+            terminal: req.terminal,
+            sessionKey: '',
+            silenced: false,
+            quietUntilMs: 0,
+            suggestions: [],
+          }
+    case 'acceptSkillSuggestion':
+      return extras?.intelligenceService
+        ? extras.intelligenceService.acceptSkillSuggestion(req.terminal, req.id)
+        : { ok: false, error: 'Herdr intelligence service is unavailable' }
+    case 'dismissSkillSuggestion':
+      return extras?.intelligenceService
+        ? extras.intelligenceService.dismissSkillSuggestion(
+            req.terminal,
+            req.id,
+          )
+        : { ok: false, error: 'Herdr intelligence service is unavailable' }
   }
 }

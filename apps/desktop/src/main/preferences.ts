@@ -26,6 +26,7 @@ import {
   type WindowBounds,
 } from '../shared/bridge.ts'
 import { type EngineId, isEngine } from '../shared/engine.ts'
+import { normalizeSkillExtractionMinToolCallsPreference } from '../shared/herdr-skill-extraction.ts'
 import { isLocalePreference } from '../shared/i18n/locales.ts'
 import {
   isThemePreference,
@@ -230,6 +231,9 @@ function readPreferences(filePath: string): {
     keepAwakeForMobile?: unknown
     defaultDriver?: unknown
     utilityModel?: unknown
+    skillExtractionEnabled?: unknown
+    skillExtractionMinToolCalls?: unknown
+    skillExtractionAutoSave?: unknown
     defaultTerminal?: unknown
     terminalAppearance?: unknown
     terminalFontSize?: unknown
@@ -252,6 +256,10 @@ function readPreferences(filePath: string): {
       ? parsed.defaultDriver
       : undefined
   const utilityModel = normalizeUtilityModelPreference(parsed.utilityModel)
+  const skillExtractionMinToolCalls =
+    normalizeSkillExtractionMinToolCallsPreference(
+      parsed.skillExtractionMinToolCalls,
+    )
   const defaultTerminal: TerminalAppId | undefined =
     isTerminalAppId(parsed.defaultTerminal) && parsed.defaultTerminal !== 'auto'
       ? parsed.defaultTerminal
@@ -295,6 +303,9 @@ function readPreferences(filePath: string): {
       keepAwakeForMobile: parsed.keepAwakeForMobile === true,
       defaultDriver,
       utilityModel,
+      skillExtractionEnabledFalse: parsed.skillExtractionEnabled === false,
+      skillExtractionMinToolCalls,
+      skillExtractionAutoSave: parsed.skillExtractionAutoSave === true,
       defaultTerminal,
       terminalAppearance,
       terminalFontSize,
@@ -331,6 +342,9 @@ function buildSharedPreferenceFields(opts: {
   keepAwakeForMobile: boolean
   defaultDriver?: DesktopPreferences['defaultDriver']
   utilityModel?: DesktopPreferences['utilityModel']
+  skillExtractionEnabledFalse: boolean
+  skillExtractionMinToolCalls?: DesktopPreferences['skillExtractionMinToolCalls']
+  skillExtractionAutoSave: boolean
   defaultTerminal?: DesktopPreferences['defaultTerminal']
   terminalAppearance?: DesktopPreferences['terminalAppearance']
   terminalFontSize?: DesktopPreferences['terminalFontSize']
@@ -363,6 +377,13 @@ function buildSharedPreferenceFields(opts: {
     ...(opts.keepAwakeForMobile ? { keepAwakeForMobile: true } : {}),
     ...(opts.defaultDriver ? { defaultDriver: opts.defaultDriver } : {}),
     ...(opts.utilityModel ? { utilityModel: opts.utilityModel } : {}),
+    ...(opts.skillExtractionEnabledFalse
+      ? { skillExtractionEnabled: false }
+      : {}),
+    ...(opts.skillExtractionMinToolCalls !== undefined
+      ? { skillExtractionMinToolCalls: opts.skillExtractionMinToolCalls }
+      : {}),
+    ...(opts.skillExtractionAutoSave ? { skillExtractionAutoSave: true } : {}),
     ...(opts.defaultTerminal ? { defaultTerminal: opts.defaultTerminal } : {}),
     ...(opts.terminalAppearance
       ? { terminalAppearance: opts.terminalAppearance }
@@ -469,6 +490,23 @@ export function savePreferences(
       : patch.utilityModel !== undefined
         ? normalizeUtilityModelPreference(patch.utilityModel)
         : normalizeUtilityModelPreference(current.utilityModel)
+  const skillExtractionEnabled =
+    typeof patch.skillExtractionEnabled === 'boolean'
+      ? patch.skillExtractionEnabled
+      : current.skillExtractionEnabled
+  const skillExtractionMinToolCalls =
+    typeof patch.skillExtractionMinToolCalls === 'number' &&
+    Number.isFinite(patch.skillExtractionMinToolCalls)
+      ? normalizeSkillExtractionMinToolCallsPreference(
+          patch.skillExtractionMinToolCalls,
+        )
+      : normalizeSkillExtractionMinToolCallsPreference(
+          current.skillExtractionMinToolCalls,
+        )
+  const skillExtractionAutoSave =
+    typeof patch.skillExtractionAutoSave === 'boolean'
+      ? patch.skillExtractionAutoSave
+      : current.skillExtractionAutoSave
   const defaultTerminal: TerminalAppId | undefined =
     patch.defaultTerminal !== undefined
       ? isTerminalAppId(patch.defaultTerminal) &&
@@ -536,6 +574,9 @@ export function savePreferences(
     keepAwakeForMobile: keepAwakeForMobile === true,
     defaultDriver,
     utilityModel,
+    skillExtractionEnabledFalse: skillExtractionEnabled === false,
+    skillExtractionMinToolCalls,
+    skillExtractionAutoSave: skillExtractionAutoSave === true,
     defaultTerminal,
     terminalAppearance,
     terminalFontSize,

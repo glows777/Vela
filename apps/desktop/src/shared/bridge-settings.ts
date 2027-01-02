@@ -59,6 +59,12 @@ export type DesktopPreferences = ThemeAppearance & {
   defaultDriver?: EngineId
   /** Optional background utility model (`provider/model`, `'off'`, or `null`/unset for default `'deepseek-flash'`). */
   utilityModel?: string | null
+  /** Enable background after-turn skill auto-extraction (default `true`). */
+  skillExtractionEnabled?: boolean
+  /** Minimum settled tool calls before evaluating a session for skill extraction (`3..15`, default `5`). */
+  skillExtractionMinToolCalls?: number
+  /** Automatically write extracted skills without review confirmation (default `false`). */
+  skillExtractionAutoSave?: boolean
   defaultTerminal?: TerminalAppId
   terminalAppearance?: TerminalAppearanceMode
   /** Explicit terminal font size in px (`10..28`); `null` resets to Auto (inherited / Vela scale). */
@@ -93,6 +99,12 @@ export type SettingsState = ThemeAppearance & {
   defaultDriver?: EngineId
   /** Optional background utility model (`provider/model` or `'off'`; absent = default `'deepseek-flash'`). */
   utilityModel?: string
+  /** Whether background after-turn skill auto-extraction is enabled (default `true`). */
+  skillExtractionEnabled?: boolean
+  /** Minimum settled tool calls before evaluating a session for skill extraction (`3..15`, default `5`). */
+  skillExtractionMinToolCalls?: number
+  /** Whether extracted skills are saved automatically without review (default `false`). */
+  skillExtractionAutoSave?: boolean
   defaultTerminal?: TerminalAppId
   terminalAppearance?: TerminalAppearanceMode
   terminalFontSize?: number

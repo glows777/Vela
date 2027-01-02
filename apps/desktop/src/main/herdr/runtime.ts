@@ -10,10 +10,8 @@ import type { Message } from '../../shared/bridge.ts'
 import type {
   HerdrInteractionState,
   HerdrLivePreview,
-  HerdrReplySuggestionsState,
   HerdrSettings,
   HerdrSnapshot,
-  HerdrStepSummaryUpdate,
   HerdrTerminal,
   HerdrTranscriptState,
 } from '../../shared/herdr.ts'
@@ -23,6 +21,7 @@ import { HerdrClient, type HerdrClientOptions } from './client.ts'
 import { HerdrClientPresence } from './client-presence.ts'
 import type { HerdrSnapshotDeltaUpdate } from './client-snapshot.ts'
 import type { HerdrDisconnectedService } from './disconnected-service.ts'
+import type { HerdrIntelligenceSubscriptions } from './intelligence-wiring.ts'
 import {
   dispatchHerdrRequest,
   dispatchValidatedHerdrRequest,
@@ -53,7 +52,7 @@ import type { GitWorktreeService } from './worktree-service.ts'
 
 export type { HerdrRuntimeExtras }
 
-export type HerdrRuntime = {
+export type HerdrRuntime = HerdrIntelligenceSubscriptions & {
   readonly client: HerdrClient
   readonly clientPresence: HerdrClientPresence
   readonly seenTracker: SeenTracker<HerdrTerminal>
@@ -90,12 +89,6 @@ export type HerdrRuntime = {
   ): () => void
   subscribeLivePreview(
     listener: (preview: HerdrLivePreview) => void,
-  ): () => void
-  subscribeReplySuggestions(
-    listener: (state: HerdrReplySuggestionsState) => void,
-  ): () => void
-  subscribeStepSummary(
-    listener: (update: HerdrStepSummaryUpdate) => void,
   ): () => void
   subscribeInteraction(
     listener: (state: HerdrInteractionState<Message>) => void,
@@ -387,6 +380,10 @@ export function createHerdrRuntime(
         : intelligenceService.subscribeReplySuggestions(listener),
     subscribeStepSummary: (listener) =>
       disposed ? () => {} : intelligenceService.subscribeStepSummary(listener),
+    subscribeSkillSuggestion: (listener) =>
+      disposed
+        ? () => {}
+        : intelligenceService.subscribeSkillSuggestion(listener),
     subscribeInteraction: (listener) =>
       disposed ? () => {} : liveInteractionService.subscribe(listener),
     setPaused(nextPaused: boolean): void {

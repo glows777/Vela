@@ -288,6 +288,9 @@ export function applyDesktopPreferences(
     resolvedLocale,
     ...(prefs.defaultDriver ? { defaultDriver: prefs.defaultDriver } : {}),
     ...(prefs.utilityModel ? { utilityModel: prefs.utilityModel } : {}),
+    skillExtractionEnabled: prefs.skillExtractionEnabled !== false,
+    skillExtractionMinToolCalls: prefs.skillExtractionMinToolCalls ?? 5,
+    skillExtractionAutoSave: prefs.skillExtractionAutoSave === true,
     defaultTerminal: prefs.defaultTerminal ?? 'auto',
     terminalAppearance: prefs.terminalAppearance ?? 'system',
     ...(typeof prefs.terminalFontSize === 'number'
