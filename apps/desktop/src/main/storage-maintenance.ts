@@ -427,6 +427,16 @@ export function scheduleVelaDbBackupCompaction(
     }).then(
       (result) => {
         if (controller.signal.aborted) return
+        if (result.errors.length > 0) {
+          const detail = result.errors
+            .map((e) => `${e.name}: ${e.error}`)
+            .join('; ')
+          options.onError?.(
+            new Error(
+              `vela.db backup compaction completed with ${result.errors.length} error(s): ${detail}`,
+            ),
+          )
+        }
         options.onCompleted?.(result)
       },
       (cause) => {

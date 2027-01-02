@@ -311,6 +311,39 @@ describe('storage-maintenance: vela.db.bak gzip compaction & pruning', () => {
     expect(completed.compressedCount).toBe(1)
     expect(existsSync(rawRun)).toBe(false)
     expect(existsSync(`${rawRun}.gz`)).toBe(true)
+
+    // Per-backup failures must be reported via onError while sibling valid backups still succeed.
+    const partialDir = path.join(root, 'partial-error-case')
+    mkdirSync(partialDir, { recursive: true })
+    const goodRaw = path.join(partialDir, 'vela.db.bak-good-schema12')
+    const blockedRaw = path.join(partialDir, 'vela.db.bak-blocked-schema12')
+    writeFileSync(goodRaw, 'good-backup-data'.repeat(128), 'utf8')
+    writeFileSync(blockedRaw, 'blocked-backup-data', 'utf8')
+    const outsideTarget = path.join(root, 'partial-outside.txt')
+    writeFileSync(outsideTarget, 'outside', 'utf8')
+    symlinkSync(outsideTarget, `${blockedRaw}.gz`)
+
+    const reportedErrors: Error[] = []
+    const partialDone = await new Promise<CompactVelaDbBackupsResult>(
+      (resolve) => {
+        scheduleVelaDbBackupCompaction({
+          velaAgentDir: partialDir,
+          delayMs: 5,
+          minAgeMs: 0,
+          onError: (err) => reportedErrors.push(err),
+          onCompleted: resolve,
+        })
+      },
+    )
+    expect(partialDone.compressedCount).toBe(1)
+    expect(partialDone.errors).toHaveLength(1)
+    expect(reportedErrors).toHaveLength(1)
+    expect(reportedErrors[0]?.message).toMatch(
+      /vela\.db\.bak-blocked-schema12.*non-regular target/i,
+    )
+    expect(existsSync(goodRaw)).toBe(false)
+    expect(existsSync(`${goodRaw}.gz`)).toBe(true)
+    expect(existsSync(blockedRaw)).toBe(true)
   })
 
   test('estimateLocalDirectoryBytes is symlink-safe and bounded by maxEntries', async () => {
